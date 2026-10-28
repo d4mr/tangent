@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/tangent_commands.h"
 
 #include "base/logging.h"
@@ -129,7 +130,7 @@ bool ShouldUseCloseTabAccelerator(BrowserWindowInterface *browser) {
       browser->IsDeleteScheduled()) {
     return false;
   }
-  Browser *physical = browser->GetBrowserForMigrationOnly();
+  Browser *physical = tangent::BrowserForInterface(browser);
   BrowserView *view =
       physical ? BrowserView::GetBrowserViewForBrowser(physical) : nullptr;
   TangentBrowserView *tangent_view =
@@ -190,9 +191,9 @@ bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
   // app-modal beforeunload dialog on a never-shown window stalls Quit forever
   // with no timeout (RunBeforeUnloadConfirm stops every beforeunload timer).
   VLOG(1) << "Tangent: skipping unload events on close for internal browser"
-          << " session_id=" << browser->session_id().id() << " role="
+          << " session_id=" << browser->GetSessionID().id() << " role="
           << static_cast<int32_t>(
-                 GetInternalBrowserRole(browser->session_id().id()));
+                 GetInternalBrowserRole(browser->GetSessionID().id()));
   return true;
 }
 

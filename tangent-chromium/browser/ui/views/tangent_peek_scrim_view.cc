@@ -5,6 +5,7 @@
 
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/compositor/layer_type.h"
 #include "ui/views/accessibility/view_accessibility.h"
 
@@ -20,9 +21,9 @@ TangentPeekScrimView::TangentPeekScrimView() {
   // colour is a reported fact, not a derived one.
   // NOTE: never SetFillsBoundsOpaquely on a solid-colour layer — ui::Layer
   // CHECKs on it; a solid-colour layer derives its opaqueness from the
-  // colour's alpha (Layer::SetColorFromAnimation).
+  // colour's alpha (LayerSolidColor::SetColorFromAnimation).
   SetPaintToLayer(ui::LAYER_SOLID_COLOR);
-  layer()->SetColor(color_);
+  layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color_));
   GetViewAccessibility().SetIsInvisible(true);
   SetVisible(false);
 }
@@ -35,7 +36,7 @@ void TangentPeekScrimView::SetScrimColor(SkColor color) {
   }
   color_ = color;
   if (ui::Layer* scrim_layer = layer()) {
-    scrim_layer->SetColor(color_);
+    scrim_layer->AsSolidColor()->SetColor(SkColor4f::FromColor(color_));
   }
   SetVisible(SkColorGetA(color_) > 0);
 }

@@ -50,7 +50,7 @@ class TangentStealCharacterizationTest : public TangentBrowserTestBase {
         base::Uuid::GenerateRandomV4().AsLowercaseString();
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-            space_id, browser()->profile());
+            space_id, browser()->GetProfile());
     Browser* host = registered ? registered->browser.get() : nullptr;
     EXPECT_NE(host, nullptr);
     if (!registered) {
@@ -59,7 +59,7 @@ class TangentStealCharacterizationTest : public TangentBrowserTestBase {
     EXPECT_EQ(TangentPresenterManager::GetInstance()->ResolveHostBrowser(
                   registered->handle),
               host);
-    EXPECT_EQ(GetInternalBrowserRole(host->session_id().id()),
+    EXPECT_EQ(GetInternalBrowserRole(host->GetSessionID().id()),
               InternalBrowserRole::kSpace);
     chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1,
                      /*foreground=*/true);
@@ -75,7 +75,7 @@ class TangentStealCharacterizationTest : public TangentBrowserTestBase {
   }
 
   static NSWindow* HostNSWindow(Browser* host) {
-    return host->window()->GetNativeWindow().GetNativeNSWindow();
+    return host->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   }
 };
 

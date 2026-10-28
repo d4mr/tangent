@@ -14,8 +14,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -118,7 +120,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   result.viewport_id = entry.viewport_id;
   BrowserWindowInterface* viewport = entry.viewport.get();
   result.viewport_browser =
-      viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
+      viewport ? tangent::BrowserForInterface(viewport) : nullptr;
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const workspace::ViewportRecord* viewport_record =
       service->state().FindViewport(workspace::ViewportId(result.viewport_id));
@@ -153,7 +155,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // physical host independently below.
   result.owner_browser = service->CommittedSpaceBrowser(result.viewport_id);
   if (result.owner_browser &&
-      !ProfileOwnsRuntimeKey(result.owner_browser->profile(),
+      !ProfileOwnsRuntimeKey(result.owner_browser->GetProfile(),
                              result.profile_key)) {
     result.owner_browser = nullptr;
     return result;
@@ -200,13 +202,13 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   Browser* profile_host = result.contents_host ? result.contents_host.get()
                                                : result.owner_browser.get();
   if (!profile_host ||
-      !ProfileOwnsRuntimeKey(profile_host->profile(), result.profile_key)) {
+      !ProfileOwnsRuntimeKey(profile_host->GetProfile(), result.profile_key)) {
     result.owner_browser = nullptr;
     result.contents_host = nullptr;
     result.contents = nullptr;
     return result;
   }
-  result.profile = profile_host->profile();
+  result.profile = profile_host->GetProfile();
   return result;
 }
 
@@ -232,7 +234,7 @@ Browser* DisplayContextRegistry::ViewportBrowserById(
     return nullptr;
   }
   BrowserWindowInterface* viewport = it->viewport.get();
-  return viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
+  return viewport ? tangent::BrowserForInterface(viewport) : nullptr;
 }
 
 DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
@@ -254,16 +256,16 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   }
   if (context.owner_browser) {
     if (context.owner_browser->IsDeleteScheduled() ||
-        context.owner_browser->IsAttemptingToCloseBrowser() ||
-        context.owner_browser->profile() != context.profile ||
-        (GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+        context.owner_browser->capabilities()->IsAttemptingToCloseBrowser() ||
+        context.owner_browser->GetProfile() != context.profile ||
+        (GetInternalBrowserRole(context.owner_browser->GetSessionID().id()) !=
              InternalBrowserRole::kSpace &&
-         GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+         GetInternalBrowserRole(context.owner_browser->GetSessionID().id()) !=
              InternalBrowserRole::kEphemeralViewport)) {
       return false;
     }
     const InternalBrowserInfo* info =
-        GetInternalBrowserInfo(context.owner_browser->session_id().id());
+        GetInternalBrowserInfo(context.owner_browser->GetSessionID().id());
     if (!info ||
         (info->role == InternalBrowserRole::kSpace &&
          info->space_id != context.space_id) ||
@@ -274,8 +276,9 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   } else if (!context.contents ||
              !TangentWorkspaceService::GetInstance()->DisplayedTabIsFavorite(
                  context.viewport_id) ||
-             context.contents_host->profile() != context.profile ||
-             GetInternalBrowserRole(context.contents_host->session_id().id()) !=
+             context.contents_host->GetProfile() != context.profile ||
+             GetInternalBrowserRole(
+                 context.contents_host->GetSessionID().id()) !=
                  InternalBrowserRole::kFavoritesHost) {
     return false;
   }

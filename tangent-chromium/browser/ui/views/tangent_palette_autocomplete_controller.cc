@@ -126,12 +126,12 @@ void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
     GpuiPaletteSuggestion suggestion;
     uint8_t kind;
     switch (match.type) {
-      case AutocompleteMatchType::HISTORY_URL:
-      case AutocompleteMatchType::HISTORY_TITLE:
-      case AutocompleteMatchType::HISTORY_BODY:
-      case AutocompleteMatchType::HISTORY_KEYWORD:
-      case AutocompleteMatchType::HISTORY_CLUSTER:
-      case AutocompleteMatchType::HISTORY_EMBEDDINGS:
+      case AutocompleteMatch::Type::kHistoryUrl:
+      case AutocompleteMatch::Type::kHistoryTitle:
+      case AutocompleteMatch::Type::kHistoryBody:
+      case AutocompleteMatch::Type::kHistoryKeyword:
+      case AutocompleteMatch::Type::kHistoryCluster:
+      case AutocompleteMatch::Type::kHistoryEmbeddings:
         kind = 2;  // history
         break;
       default:

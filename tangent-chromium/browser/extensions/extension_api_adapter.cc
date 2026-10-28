@@ -40,6 +40,7 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -373,7 +374,7 @@ class ProductionProjectionSource final
     // LiveSpaceHosts is poison-checked. A hostless catalog row still derives
     // an empty logical window from its bound profile.
     Browser* host = LiveSpaceHostById(space);
-    Profile* profile = host ? host->profile()
+    Profile* profile = host ? host->GetProfile()
                             : LoadedProfileForKey(record->profile_key.value());
     if (!profile) {
       return std::nullopt;
@@ -663,7 +664,7 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
 WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
   Browser* host =
       LiveSpaceHostById(window.space_id.value().AsLowercaseString());
-  if (!host || host->profile() != window.profile.get()) {
+  if (!host || host->GetProfile() != window.profile.get()) {
     return nullptr;
   }
   return BrowserExtensionWindowController::From(host);
@@ -923,7 +924,7 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   BrowserWindowInterface* owner =
       physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
   Browser* owner_browser =
-      owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+      owner ? tangent::BrowserForInterface(owner) : nullptr;
   if (!owner_browser || owner->IsDeleteScheduled()) {
     return false;
   }
@@ -1082,7 +1083,7 @@ std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
   BrowserWindowInterface* owner =
       physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
   Browser* owner_browser =
-      owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+      owner ? tangent::BrowserForInterface(owner) : nullptr;
   const InternalBrowserInfo* owner_info =
       owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
   TabStripModel* model =
@@ -1170,7 +1171,7 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
                                 : nullptr;
             std::move(callback).Run(
                 host &&
-                ProfileOwnsRuntimeKey(host->profile(), profile_key));
+                ProfileOwnsRuntimeKey(host->GetProfile(), profile_key));
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;
@@ -1273,7 +1274,7 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
     }
     // A visible viewport shell maps to its COMMITTED space's window.
     DisplayContext context = DisplayContextRegistry::GetInstance()->ForViewport(
-        browser->GetBrowserForMigrationOnly());
+        tangent::BrowserForInterface(browser));
     std::optional<SpaceUuid> space =
         ParseSpaceId(TangentWorkspaceService::GetInstance()->CommittedSpaceId(
             context.viewport_id));

@@ -5,7 +5,7 @@
 # Usage: ./scripts/fetch-chromium.sh [version-tag]
 set -euo pipefail
 
-CHROMIUM_VERSION="${1:-150.0.7871.115}"  # Mac stable as of 2026-07-14
+CHROMIUM_VERSION="${1:-156.0.8078.74}"  # Mac stable as of 2026-10-28
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"

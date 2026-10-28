@@ -26,6 +26,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -59,7 +60,7 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
  protected:
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
-    view_ = ViewFor(browser());
+    view_ = ViewFor(BrowserForInterface(browser()));
     ASSERT_NE(view_, nullptr);
     if (view_->viewport_id().empty()) {
       view_->InitializeWorkspaceViewportForTesting();
@@ -70,7 +71,7 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
     ASSERT_FALSE(view_->viewport_id().empty());
     ASSERT_NE(view_->devtools_dock_presenter(), nullptr);
     service_ = TangentWorkspaceService::GetInstance();
-    profile_key_ = browser()->profile()->GetBaseName().AsUTF8Unsafe();
+    profile_key_ = browser()->GetProfile()->GetBaseName().AsUTF8Unsafe();
     service_->EnsureCatalogInitialized(profile_key_);
   }
 
@@ -92,7 +93,7 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
     EXPECT_EQ(added.Get(), Status::kOk);
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-            space_id, browser()->profile());
+            space_id, browser()->GetProfile());
     EXPECT_TRUE(registered);
     if (!registered) {
       return nullptr;
@@ -291,7 +292,8 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   SelectSpace(view_, space);
   SelectTab(view_, inspected);
 
-  Browser* second_browser = CreateBrowser(browser()->profile());
+  Browser* second_browser =
+      BrowserForInterface(CreateBrowser(browser()->GetProfile()));
   ASSERT_NE(second_browser, nullptr);
   TangentBrowserView* second_view = ViewFor(second_browser);
   ASSERT_NE(second_view, nullptr);
@@ -339,7 +341,8 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   SelectSpace(view_, space);
   SelectTab(view_, primary);
 
-  Browser* closing_browser = CreateBrowser(browser()->profile());
+  Browser* closing_browser =
+      BrowserForInterface(CreateBrowser(browser()->GetProfile()));
   ASSERT_NE(closing_browser, nullptr);
   TangentBrowserView* closing_view = ViewFor(closing_browser);
   ASSERT_NE(closing_view, nullptr);
@@ -356,7 +359,7 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
                 ->BoundFrontendContents(0),
             frontend);
 
-  closing_browser->window()->Close();
+  closing_browser->GetWindow()->Close();
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(devtools->IsDocked());
   EXPECT_EQ(DevToolsWindowTesting::Get(devtools)->browser(), nullptr);

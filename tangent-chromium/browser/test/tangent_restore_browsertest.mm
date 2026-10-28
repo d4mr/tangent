@@ -37,6 +37,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
@@ -131,10 +132,10 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
         << "The GPUI dylib/bridge must load before restore assertions";
     ASSERT_FALSE(view_->viewport_id().empty());
 
-    profile_key_ = browser()->profile()->GetBaseName().AsUTF8Unsafe();
+    profile_key_ = browser()->GetProfile()->GetBaseName().AsUTF8Unsafe();
     service_ = TangentWorkspaceService::GetInstance();
     service_->EnsureCatalogInitialized(profile_key_);
-    saved_ = TangentSavedTabBridge::GetForProfile(browser()->profile());
+    saved_ = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
     ASSERT_NE(saved_, nullptr);
     ASSERT_TRUE(saved_->ready());
   }
@@ -195,7 +196,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
   Browser* CreateAndBindHost(const std::string& space_id) {
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-            space_id, browser()->profile());
+            space_id, browser()->GetProfile());
     EXPECT_TRUE(registered);
     if (!registered) {
       return nullptr;
@@ -231,7 +232,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
         view_->viewport_id(),
         workspace::TabTarget{
             workspace::ProfileKey(
-                browser()->profile()->GetBaseName().AsUTF8Unsafe()),
+                browser()->GetProfile()->GetBaseName().AsUTF8Unsafe()),
             workspace::TabId(tab_id)},
         result.GetCallback());
     ASSERT_EQ(result.Get(), TabSelectionOutcome::kSelected);
@@ -245,7 +246,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
   }
 
   base::FilePath OraclePath(const char* basename) const {
-    return browser()->profile()->GetPath().AppendASCII(basename);
+    return browser()->GetProfile()->GetPath().AppendASCII(basename);
   }
 
   void WriteOracle(const char* basename,
@@ -576,7 +577,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
 
   Browser* favorites_host =
       TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-          browser()->profile());
+          browser()->GetProfile());
   ASSERT_NE(favorites_host, nullptr);
   ASSERT_EQ(first_host->tab_strip_model()->count(), 2);
   ASSERT_EQ(second_host->tab_strip_model()->count(), 2);
@@ -607,7 +608,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   // pass.
   Browser* favorites_host =
       TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-          browser()->profile());
+          browser()->GetProfile());
   ASSERT_NE(favorites_host, nullptr);
 
   std::map<std::string, int> space_host_count;
@@ -616,12 +617,12 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   size_t live_tab_count = 0;
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
     Browser* candidate =
-        window ? window->GetBrowserForMigrationOnly() : nullptr;
-    if (!candidate || candidate->profile() != browser()->profile()) {
+        window ? tangent::BrowserForInterface(window) : nullptr;
+    if (!candidate || candidate->GetProfile() != browser()->GetProfile()) {
       continue;
     }
     const InternalBrowserInfo* info =
-        GetInternalBrowserInfo(candidate->session_id().id());
+        GetInternalBrowserInfo(candidate->GetSessionID().id());
     if (!info || (info->role != InternalBrowserRole::kSpace &&
                   info->role != InternalBrowserRole::kFavoritesHost)) {
       continue;

@@ -58,10 +58,10 @@ class TangentSplitPresenterTest : public TangentBrowserTestBase {
         base::Uuid::GenerateRandomV4().AsLowercaseString();
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-            space_id, browser()->profile());
+            space_id, browser()->GetProfile());
     Browser* host = registered ? registered->browser.get() : nullptr;
     EXPECT_NE(host, nullptr);
-    EXPECT_EQ(GetInternalBrowserRole(host->session_id().id()),
+    EXPECT_EQ(GetInternalBrowserRole(host->GetSessionID().id()),
               InternalBrowserRole::kSpace);
     chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1,
                      /*foreground=*/true);
@@ -85,7 +85,7 @@ class TangentSplitPresenterTest : public TangentBrowserTestBase {
   }
 
   NSWindow* ViewportNSWindow() {
-    return browser()->window()->GetNativeWindow().GetNativeNSWindow();
+    return browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   }
 
   static NSView* ContentsNSView(content::WebContents* contents) {

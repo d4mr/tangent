@@ -5,7 +5,7 @@
 symlink to `tangent-chromium/`, and is therefore tracked normally. But surgical
 edits to STOCK Chromium files are tracked only by being encoded as tuples in
 `tangent-chromium/patches/apply-wiring.py` (including its chained removal
-passes, or, for the two narrow upstream compatibility fixes,
+passes, or, for narrow upstream compatibility backports,
 `scripts/apply-chromium-compat.py`).
 
 Without this check a stock file could be edited, built against and tested

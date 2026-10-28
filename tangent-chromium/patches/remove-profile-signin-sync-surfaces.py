@@ -82,11 +82,11 @@ def main():
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
-            """NSMenuItem* BuildPeopleMenu(NSApplication* nsapp,
-                            id app_delegate,
-                            const std::u16string& product_name,
-                            bool is_pwa,
-                            bool is_rtl) {
+            """NSMenuItem* BuildProfilesMenu(NSApplication* nsapp,
+                              id app_delegate,
+                              const std::u16string& product_name,
+                              bool is_pwa,
+                              bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_PROFILES_MENU_NAME)
@@ -103,12 +103,13 @@ def main():
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
-            """           &BuildGroupsMenu,
-           &BuildPeopleMenu,
+            # The bookmark gateway later removes the preceding builder entry, so
+            # the marker is a sentinel line rather than the neighbouring entry.
+            """           &BuildProfilesMenu,
            &BuildTabMenu,""",
-            """           &BuildGroupsMenu,
+            """           // Tangent omits Chromium's profile main menu.
            &BuildTabMenu,""",
-            "&BuildGroupsMenu,\n           &BuildTabMenu",
+            "// Tangent omits Chromium's profile main menu.",
         ),
         (
             "chrome/browser/app_controller_mac.mm",
@@ -312,56 +313,50 @@ void AddAvatarToLastMenuItem(const gfx::Image& icon,
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            """  command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, true);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG, true);
-  command_updater_.UpdateCommandEnabled(IDC_TURN_ON_SYNC, true);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, true);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN, true);""".replace("+", ""),
-            """  command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, false);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG,
-                                        false);
-  command_updater_.UpdateCommandEnabled(IDC_TURN_ON_SYNC, false);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, false);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN, false);""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, true);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG, true);
+  command_updater_->UpdateCommandEnabled(IDC_TURN_ON_SYNC, true);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, true);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN, true);""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, false);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG,
+                                         false);
+  command_updater_->UpdateCommandEnabled(IDC_TURN_ON_SYNC, false);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, false);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN, false);""".replace("+", ""),
             "UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, false)",
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            """  command_updater_.UpdateCommandEnabled(
+            """  command_updater_->UpdateCommandEnabled(
       IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
       (!guest_session && !profile()->IsSystemProfile() &&
-       !profile()->IsIncognitoProfile()));""".replace("+", ""),
-            """  command_updater_.UpdateCommandEnabled(
+       !profile()->IsPrimaryOTRProfileWithRegularParent()));""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(
       IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS, false);""".replace("+", ""),
             "IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS, false",
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            """  command_updater_.UpdateCommandEnabled(IDC_CLOSE_PROFILE, true);
-  command_updater_.UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, true);
-  command_updater_.UpdateCommandEnabled(IDC_OPEN_GUEST_PROFILE, true);
-  command_updater_.UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, true);
-  command_updater_.UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, true);""".replace("+", ""),
-            """  command_updater_.UpdateCommandEnabled(IDC_CLOSE_PROFILE, false);
-  command_updater_.UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, false);
-  command_updater_.UpdateCommandEnabled(IDC_OPEN_GUEST_PROFILE, true);
-  command_updater_.UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, false);
-  command_updater_.UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, false);""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_CLOSE_PROFILE, true);
+  command_updater_->UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, true);
+  command_updater_->UpdateCommandEnabled(IDC_OPEN_GUEST_PROFILE, true);
+  command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, true);
+  command_updater_->UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, true);""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_CLOSE_PROFILE, false);
+  command_updater_->UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, false);
+  command_updater_->UpdateCommandEnabled(IDC_OPEN_GUEST_PROFILE, true);
+  command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, false);
+  command_updater_->UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, false);""".replace("+", ""),
             "UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, false)",
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            """  command_updater_.UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU,
-                                        /*state=*/normal_window);
-#endif
-  command_updater_.UpdateCommandEnabled(
-      IDC_SHOW_SAVE_LOCAL_CARD_SIGN_IN_PROMO_IF_APPLICABLE, true);
-  command_updater_.UpdateCommandEnabled(IDC_CLOSE_SIGN_IN_PROMO, true);""".replace("+", ""),
-            """  command_updater_.UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU, false);
-#endif
-  command_updater_.UpdateCommandEnabled(
-      IDC_SHOW_SAVE_LOCAL_CARD_SIGN_IN_PROMO_IF_APPLICABLE, false);
-  command_updater_.UpdateCommandEnabled(IDC_CLOSE_SIGN_IN_PROMO, false);""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU,
+                                         /*state=*/normal_window);
+#endif""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU, false);
+#endif""".replace("+", ""),
             "UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU, false)",
         ),
     ]
@@ -373,24 +368,24 @@ void AddAvatarToLastMenuItem(const gfx::Image& icon,
   map.AddWebUIConfig(std::make_unique<
                      subresource_filter::SubresourceFilterInternalsUIConfig>());
   map.AddWebUIConfig(std::make_unique<SiteEngagementUIConfig>());
+  map.AddWebUIConfig(std::make_unique<SuggestInternalsUIConfig>());
   map.AddWebUIConfig(std::make_unique<SyncInternalsUIConfig>());""".replace("+", ""),
             """  map.AddWebUIConfig(std::make_unique<
                      subresource_filter::SubresourceFilterInternalsUIConfig>());
-  map.AddWebUIConfig(std::make_unique<SiteEngagementUIConfig>());""".replace("+", ""),
+  map.AddWebUIConfig(std::make_unique<SiteEngagementUIConfig>());
+  map.AddWebUIConfig(std::make_unique<SuggestInternalsUIConfig>());""".replace("+", ""),
             "SegmentationInternalsUIConfig>());\n"
             "  map.AddWebUIConfig(std::make_unique<\n"
             "                     subresource_filter",
         ),
         (
             "chrome/browser/ui/webui/chrome_web_ui_configs.cc",
-            """  map.AddWebUIConfig(
-      std::make_unique<private_ai::PrivateAiInternalsUIConfig>());
+            """  map.AddWebUIConfig(std::make_unique<PasswordManagerUIConfig>());
   map.AddWebUIConfig(std::make_unique<ProfileInternalsUIConfig>());
   map.AddWebUIConfig(std::make_unique<ReadingListUIConfig>());""".replace("+", ""),
-            """  map.AddWebUIConfig(
-      std::make_unique<private_ai::PrivateAiInternalsUIConfig>());
+            """  map.AddWebUIConfig(std::make_unique<PasswordManagerUIConfig>());
   map.AddWebUIConfig(std::make_unique<ReadingListUIConfig>());""".replace("+", ""),
-            "PrivateAiInternalsUIConfig>());\n"
+            "PasswordManagerUIConfig>());\n"
             "  map.AddWebUIConfig(std::make_unique<ReadingListUIConfig>()",
         ),
         (
@@ -420,6 +415,7 @@ void AddAvatarToLastMenuItem(const gfx::Image& icon,
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT) || BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  map.AddWebUIConfig(std::make_unique<CrossDeviceSigninQrBubbleUIConfig>());
   map.AddWebUIConfig(std::make_unique<DiceWebSigninInterceptUIConfig>());
   map.AddWebUIConfig(std::make_unique<FeatureShowcaseUIConfig>());
   map.AddWebUIConfig(std::make_unique<SignoutConfirmationUIConfig>());
@@ -498,34 +494,33 @@ bool SettingsUIConfig::ShouldHandleURL(const GURL& url) {
             "return routes.SEARCH;\n  }\n\n  let guestTopLevelRoute",
         ),
         (
-            "chrome/browser/resources/settings/your_saved_info_page/your_saved_info_page.html",
+            "chrome/browser/resources/settings/autofill_page/autofill_page.html",
             """<div id="subtitle" class="secondary">$i18n{yourSavedInfoPageDescription}</div>
 <settings-account-card prefs="{{prefs}}">
 </settings-account-card>
 
-<h2 id="yourSavedInfoPageTitle" class="section-header">""".replace("+", ""),
+<h2 id="autofillPageTitle" class="section-header">""".replace("+", ""),
             """<div id="subtitle" class="secondary">$i18n{yourSavedInfoPageDescription}</div>
-<h2 id="yourSavedInfoPageTitle" class="section-header">""".replace("+", ""),
+<h2 id="autofillPageTitle" class="section-header">""".replace("+", ""),
             "yourSavedInfoPageDescription}</div>\n"
-            "<h2 id=\"yourSavedInfoPageTitle\"",
+            "<h2 id=\"autofillPageTitle\"",
         ),
         (
-            "chrome/browser/resources/settings/your_saved_info_page/your_saved_info_page.ts",
+            "chrome/browser/resources/settings/autofill_page/autofill_page.ts",
             """import './account_card.js';
 import './category_reference_card.js';""".replace("+", ""),
             """import './category_reference_card.js';""",
-            "entry point for users to see\n"
-            " * and manage their saved info.\n */\n"
+            "cr_icon/cr_icon.js';\n"
             "import './category_reference_card.js'",
         ),
         (
-            "chrome/browser/resources/settings/ai_page/ai_suggestions_page.html",
+            "chrome/browser/resources/settings/ai_page/ai_suggestions_page.html.ts",
             """          <div class="secondary">
             <span>$i18n{aiSuggestionsConsider2} </span>
             <a href="chrome://settings/syncSetup"
                 aria-label="$i18n{aiSuggestionsConsider2Link}"
                 aria-description="$i18n{opensInNewTab}" id="syncSettingsLink"
-                on-click="onSyncSettingsClick_" target="_blank">
+                @click="${this.onSyncSettingsLinkClick_}" target="_blank">
               $i18n{aiSuggestionsConsider2Link}
             </a>
           </div>""".replace("+", ""),
@@ -534,7 +529,7 @@ import './category_reference_card.js';""".replace("+", ""),
         ),
         (
             "chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts",
-            """  private onSyncSettingsClick_(event: Event) {
+            """  protected onSyncSettingsLinkClick_(event: Event) {
     event.stopPropagation();
 
     this.recordInteractionMetrics_(
@@ -542,9 +537,9 @@ import './category_reference_card.js';""".replace("+", ""),
         AiPageActions.AI_SUGGESTIONS_SYNC_SETTINGS_CLICKED);
   }
 
-  private onSuggestionsToggleChange_""".replace("+", ""),
+  protected onShowSuggestionsToggleSettingsBooleanControlChange_""".replace("+", ""),
             """  // Tangent has no sync-settings link or Google account surface.
-  private onSuggestionsToggleChange_""".replace("+", ""),
+  protected onShowSuggestionsToggleSettingsBooleanControlChange_""".replace("+", ""),
             "Tangent has no sync-settings link",
         ),
     ])
@@ -561,9 +556,9 @@ import './category_reference_card.js';""".replace("+", ""),
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
             """import type {SyncBrowserProxy, SyncStatus} from '/shared/settings/people_page/sync_browser_proxy.js';
 import {SignedInState, SyncBrowserProxyImpl} from '/shared/settings/people_page/sync_browser_proxy.js';
-import {PrefsMixin}""".replace("+", ""),
-            """import {PrefsMixin}""",
-            "step_indicator.js';\n\nimport {PrefsMixin}",
+import {PrefService} from""".replace("+", ""),
+            """import {PrefService} from""",
+            "step_indicator.js';\n\nimport {PrefService} from",
         ),
         (
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
@@ -575,41 +570,51 @@ import {PrefsMixin}""".replace("+", ""),
         ),
         (
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
-            """      shouldShowAdTopicsCard_: {
-        type: Boolean,
-        value: false,
-      },
-
-      syncStatus_: Object,
-    };""".replace("+", ""),
-            """      shouldShowAdTopicsCard_: {
-        type: Boolean,
-        value: false,
-      },
-    };""".replace("+", ""),
-            "value: false,\n      },\n    };",
+            """      stepIndicatorModel_: {type: Object},
+      syncStatus_: {type: Object},
+      translateMultiplier_: {type: Number},""".replace("+", ""),
+            """      stepIndicatorModel_: {type: Object},
+      translateMultiplier_: {type: Number},""".replace("+", ""),
+            "stepIndicatorModel_: {type: Object},\n"
+            "      translateMultiplier_: {type: Number},",
         ),
         (
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
-            """  private syncBrowserProxy_: SyncBrowserProxy =
+            """  protected accessor stepIndicatorModel_: StepIndicatorModel;
+  private accessor syncStatus_: SyncStatus;
+  protected accessor translateMultiplier_: number = 1;""".replace("+", ""),
+            """  protected accessor stepIndicatorModel_: StepIndicatorModel;
+  protected accessor translateMultiplier_: number = 1;""".replace("+", ""),
+            "accessor stepIndicatorModel_: StepIndicatorModel;\n"
+            "  protected accessor translateMultiplier_",
+        ),
+        (
+            "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
+            """      MetricsBrowserProxyImpl.getInstance();
+  private syncBrowserProxy_: SyncBrowserProxy =
       SyncBrowserProxyImpl.getInstance();
-  declare private syncStatus_: SyncStatus;
-  private animationsEnabled_: boolean = true;""".replace("+", ""),
-            """  private animationsEnabled_: boolean = true;""",
-            "private privacyGuideStepToComponentsMap_:\n"
-            "      Map<PrivacyGuideStep, PrivacyGuideStepComponents>;\n"
-            "  private animationsEnabled_",
+  private privacyGuideStepToComponentsMap_:""".replace("+", ""),
+            """      MetricsBrowserProxyImpl.getInstance();
+  private privacyGuideStepToComponentsMap_:""".replace("+", ""),
+            "MetricsBrowserProxyImpl.getInstance();\n"
+            "  private privacyGuideStepToComponentsMap_:",
         ),
         (
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
-            """    this.addWebUiListener(
+            """      this.addPrefObserver(pref, () => this.onPrefsChanged_());
+    }
+
+    this.addWebUiListener(
         'sync-status-changed',
         (syncStatus: SyncStatus) => this.onSyncStatusChanged_(syncStatus));
     this.syncBrowserProxy_.getSyncStatus().then(
         (syncStatus: SyncStatus) => this.onSyncStatusChanged_(syncStatus));
-    this.privacyGuideBrowserProxy_""".replace("+", ""),
-            """    this.privacyGuideBrowserProxy_""",
-            "super.ready();\n\n    this.privacyGuideBrowserProxy_",
+  }""".replace("+", ""),
+            """      this.addPrefObserver(pref, () => this.onPrefsChanged_());
+    }
+  }""".replace("+", ""),
+            "this.addPrefObserver(pref, () => this.onPrefsChanged_());\n"
+            "    }\n  }",
         ),
         (
             "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
@@ -661,6 +666,7 @@ import {PrefsMixin}""".replace("+", ""),
             """  /** Handler for when the sync state is pushed from the browser. */
   private onSyncStatusChanged_(syncStatus: SyncStatus) {
     this.syncStatus_ = syncStatus;
+    this.stepIndicatorModel_ = this.computeStepIndicatorModel();
     this.navigateForwardIfCurrentCardNoLongerAvailable();
   }
 
@@ -694,9 +700,9 @@ import {PrefsMixin}""".replace("+", ""),
             "Tangent removed history-sync-card eligibility",
         ),
         (
-            "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html",
+            "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html.ts",
             """    <privacy-guide-history-sync-fragment
-        id="[[privacyGuideStepEnum_.HISTORY_SYNC]]" class="managed-fragment"
+        id="${PrivacyGuideStep.HISTORY_SYNC}" class="managed-fragment"
         slot="view">
     </privacy-guide-history-sync-fragment>
 """.replace("+", ""),
@@ -707,6 +713,7 @@ import {PrefsMixin}""".replace("+", ""),
         (
             "chrome/browser/resources/history/app.ts",
             """// <if expr="not is_chromeos">
+import './history_cross_device_signin_promo.js';
 import './history_sync_promo.js';
 // </if>
 """.replace("+", ""),
@@ -719,6 +726,7 @@ import './history_sync_promo.js';
             """      // <if expr="not is_chromeos">
       unoPhase2FollowUpEnabled_: {type: Boolean},
       shouldShowHistorySyncPromo_: {type: Boolean},
+      shouldShowHistoryCrossDeviceSigninPromo_: {type: Boolean},
       // </if>
 """.replace("+", ""),
             "",
@@ -730,6 +738,7 @@ import './history_sync_promo.js';
   protected accessor unoPhase2FollowUpEnabled_: boolean =
       loadTimeData.getBoolean('unoPhase2FollowUp');
   protected accessor shouldShowHistorySyncPromo_: boolean = false;
+  protected accessor shouldShowHistoryCrossDeviceSigninPromo_: boolean = false;
   // </if>
 """.replace("+", ""),
             "",
@@ -739,7 +748,7 @@ import './history_sync_promo.js';
         (
             "chrome/browser/resources/history/app.ts",
             """    // <if expr="not is_chromeos">
-    BrowserServiceImpl.getInstance()
+    BrowserProxyImpl.getInstance()
         .handler.shouldShowHistoryPageHistorySyncPromo()
         .then(
             ({shouldShow}) =>
@@ -769,50 +778,59 @@ import './history_sync_promo.js';
       shouldShowHistorySyncPromo: boolean) {
     this.shouldShowHistorySyncPromo_ = shouldShowHistorySyncPromo;
   }
+
+  protected onShouldShowHistoryCrossDeviceSigninPromo_(
+      e: CustomEvent<{shouldShow: boolean}>) {
+    this.shouldShowHistoryCrossDeviceSigninPromo_ = e.detail.shouldShow;
+  }
   // </if>
 
 """.replace("+", ""),
-            "  // Tangent has no history-sync promo eligibility method.\n",
-            "Tangent has no history-sync promo eligibility method",
+            "  // Tangent has no history sign-in or sync promo eligibility methods.\n",
+            "Tangent has no history sign-in or sync promo eligibility methods",
         ),
         (
             "chrome/browser/resources/history/app.html.ts",
-            """            <if expr="not is_chromeos">
-              ${this.shouldShowHistoryPageHistorySyncPromo_() ? html`
-                <div class="history-cards">
-                  <history-sync-promo></history-sync-promo>
-                </div>` : ''}
-            </if>
+            """<if expr="not is_chromeos">
+        ${this.shouldShowHistoryPageHistorySyncPromo_() ? html`
+          <div class="history-cards">
+            <history-sync-promo></history-sync-promo>
+          </div>
+        ` : ''}
+        <div class="history-cards"
+            ?hidden="${!this.shouldShowHistoryCrossDeviceSigninPromo_}">
+          <history-cross-device-signin-promo id="historyCrossDeviceSigninPromo"
+              @should-show-history-cross-device-signin-promo="${
+                  this.onShouldShowHistoryCrossDeviceSigninPromo_}">
+          </history-cross-device-signin-promo>
+        </div>
+</if>
 """.replace("+", ""),
             "",
             '<div class="cr-scrollable-top-shadow" '
             '?hidden="${this.showTabs_}"></div>\n'
-            "            ${this.enableHistoryEmbeddings_",
+            "        ${this.enableHistoryEmbeddings_",
         ),
         (
             "chrome/browser/resources/history/BUILD.gn",
-            """  if (!is_chromeos) {
-    ts_files += [
+            # history.ts re-exports the cross-device sign-in promo for its
+            # tests, so it stays compiled; app.ts no longer instantiates it.
+            """      "history_cross_device_signin_promo_browser_proxy.ts",
       "history_sync_promo.html.ts",
       "history_sync_promo.ts",
-    ]
-  }
-
-""",
-            "",
-            '"synced_device_manager.ts",\n  ]\n'
-            "  # Files that are passed as input to css_to_wrapper().",
+    ]""",
+            """      "history_cross_device_signin_promo_browser_proxy.ts",
+    ]""",
+            '"history_cross_device_signin_promo_browser_proxy.ts",\n    ]',
         ),
         (
             "chrome/browser/resources/history/BUILD.gn",
-            """  if (!is_chromeos) {
-    css_files += [ "history_sync_promo.css" ]
-  }
-
-""",
-            "",
-            '"synced_device_manager.css",\n  ]\n'
-            "  icons_html_files",
+            """      "history_cross_device_signin_promo.css",
+      "history_sync_promo.css",
+    ]""",
+            """      "history_cross_device_signin_promo.css",
+    ]""",
+            '"history_cross_device_signin_promo.css",\n    ]',
         ),
     ])
 
@@ -866,22 +884,15 @@ import './history_sync_promo.js';
   // Consider original profile even if an off-the-record profile was
   // passed to this method as sign-in state is only defined for the
   // primary profile.
-  Profile* original_profile = profile.GetOriginalProfile();
+  Profile& original_profile = CHECK_DEREF(profile.GetOriginalProfile());
 
   // Don't show for supervised child profiles.
-  if (original_profile->IsChild()) {
+  if (original_profile.IsChild()) {
     return false;
   }
 
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(original_profile);
-  AccountInfo promo_account =
-      signin_ui_util::GetSingleAccountForPromos(identity_manager);
-
   // Don't show if sign in can't be offered (ex: signin disallowed).
-  if (!CanOfferSignin(original_profile, promo_account.gaia, promo_account.email,
-                      /*allow_account_from_other_profile=*/true)
-           .IsOk()) {
+  if (!CanOfferSignInForPromos(original_profile)) {
     return false;
   }
 
@@ -919,67 +930,60 @@ import './history_sync_promo.js';
             "chrome/browser/signin/signin_promo_util.cc",
             """void ComputeProfileMenuAvatarButtonPromoInfo(
     Profile& profile,
-    base::OnceCallback<void(ProfileMenuAvatarButtonPromoInfo)>
-        result_callback) {
-  if (syncer::IsReplaceSyncPromosWithSignInPromosEnabled()) {
-    BatchUploadService* batch_upload =
-        BatchUploadServiceFactory::GetForProfile(&profile);
-    if (!batch_upload) {
-      std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo{});
-      return;
-    }
-
-    // Note: `GetLocalDataDescriptionsForAvailableTypes()` will return no data
-    // if the SyncService is not initialized.
-    batch_upload->GetLocalDataDescriptionsForAvailableTypes(
-        base::BindOnce(
-            &ComputeProfileMenuAvatarButtonPromoInfoWithBatchUploadResult,
-            &profile)
-            .Then(std::move(result_callback)));
+    base::OnceCallback<void(ProfileMenuAvatarButtonPromoInfo)> result_callback,
+    bool allow_batch_upload_promos) {
+  BatchUploadService* batch_upload =
+      BatchUploadServiceFactory::GetForProfile(&profile);
+  if (!batch_upload) {
+    std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo{});
     return;
   }
 
-  // This promo is only possible if `syncer::kReplaceSyncPromosWithSignInPromos`
-  // is disabled, as it promotes Sync.
-  if (switches::IsAvatarSyncPromoFeatureEnabled() &&
-      signin_util::ShouldShowAvatarSyncPromo(&profile)) {
-    std::move(result_callback)
-        .Run(ProfileMenuAvatarButtonPromoInfo{
-            .type = ProfileMenuAvatarButtonPromoInfo::Type::kSyncPromo,
-            .local_data_count = 0});
-    return;
-  }
-
-  // `profile` is not eligible to any promo.
-  std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo());
+  // Note: `GetLocalDataDescriptionsForAvailableTypes()` will return no data
+  // if the SyncService is not initialized.
+  batch_upload->GetLocalDataDescriptionsForAvailableTypes(
+      base::BindOnce(
+          &ComputeProfileMenuAvatarButtonPromoInfoWithBatchUploadResult,
+          &profile, allow_batch_upload_promos)
+          .Then(std::move(result_callback)));
 }""".replace("+", ""),
             """void ComputeProfileMenuAvatarButtonPromoInfo(
     Profile& profile,
-    base::OnceCallback<void(ProfileMenuAvatarButtonPromoInfo)>
-        result_callback) {
+    base::OnceCallback<void(ProfileMenuAvatarButtonPromoInfo)> result_callback,
+    bool allow_batch_upload_promos) {
   std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo());
 }""".replace("+", ""),
-            "result_callback) {\n"
+            "allow_batch_upload_promos) {\n"
             "  std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo());",
         ),
         (
             "chrome/browser/ui/webui/history/browsing_history_handler.cc",
-            """void BrowsingHistoryHandler::TurnOnHistorySync() {
-#if !BUILDFLAG(IS_CHROMEOS)
+            """void BrowsingHistoryHandler::TurnOnHistorySync(
+    history::mojom::AccessPoint access_point) {
+#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
   BrowserWindowInterface* browser =
       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
   if (browser) {
-    signin_ui_util::SignInAndEnableHistorySync(
-        browser, profile_,
-        signin_metrics::AccessPoint::kRecentTabs);
+    signin_metrics::AccessPoint signin_access_point;
+    switch (access_point) {
+      case history::mojom::AccessPoint::kRecentTabs:
+        signin_access_point = signin_metrics::AccessPoint::kRecentTabs;
+        break;
+      case history::mojom::AccessPoint::kHistoryPage:
+        signin_access_point = signin_metrics::AccessPoint::kHistoryPage;
+        break;
+    }
+    signin_ui_util::SignInAndEnableHistorySync(browser, profile_,
+                                               signin_access_point);
   }
 #else
-  // This is not expected to be called on ChromeOS as the screen that uses this
-  // function is never shown for ChromeOS (using <if expr="not is_chromeos">).
+  // This is not expected to be called on Android or ChromeOS as history sync
+  // promos are disabled on those platforms.
   NOTREACHED();
 #endif
 }""".replace("+", ""),
-            """void BrowsingHistoryHandler::TurnOnHistorySync() {
+            """void BrowsingHistoryHandler::TurnOnHistorySync(
+    history::mojom::AccessPoint access_point) {
   // Tangent has no Google sign-in or history-sync opt-in surface.
 }""".replace("+", ""),
             "Tangent has no Google sign-in or history-sync opt-in surface",
@@ -1022,7 +1026,11 @@ import './history_sync_promo.js';
     ShouldShowHistoryPageHistorySyncPromoCallback callback) {
   std::move(callback).Run(false);
 }""",
-            "ShouldShowHistoryPageHistorySyncPromoCallback callback) {\n"
+            # The Android stub already has this body; key the marker to the
+            # desktop branch that follows `#elif !BUILDFLAG(IS_CHROMEOS)`.
+            "#elif !BUILDFLAG(IS_CHROMEOS)\n"
+            "void BrowsingHistoryHandler::ShouldShowHistoryPageHistorySyncPromo(\n"
+            "    ShouldShowHistoryPageHistorySyncPromoCallback callback) {\n"
             "  std::move(callback).Run(false);",
         ),
         (
@@ -1150,6 +1158,7 @@ bool IsSyncAllowedByFlag(const base::CommandLine& command_line) {
             """// <if expr="not is_chromeos">
 import {HistorySignInState} from './constants.js';
 // </if>
+
 """,
             "",
             "import {html} from '//resources/lit/v3_0/lit.rollup.js';\n\n"
@@ -1249,38 +1258,42 @@ import {HistorySignInState} from './constants.js';
             "chrome/browser/ui/toolbar/app_menu_model.cc",
             """#if !BUILDFLAG(IS_CHROMEOS)
   sub_menus_.push_back(std::make_unique<ProfileSubMenuModel>(
-      this, browser()->profile(), browser()->window()->GetColorProvider()));
+      this, browser()->GetProfile(),
+      BrowserWindow::FromBrowser(browser())->GetColorProvider()));
   auto* const profile_submenu_model =
       static_cast<ProfileSubMenuModel*>(sub_menus_.back().get());
-  AddSubMenu(IDC_PROFILE_MENU_IN_APP_MENU,
-             profile_submenu_model->profile_name(), profile_submenu_model);
-  SetIconForCommandId(IDC_PROFILE_MENU_IN_APP_MENU,
+  AddSubMenu(kProfileMenuPlaceholder, profile_submenu_model->profile_name(),
+             profile_submenu_model);
+  SetIconForCommandId(kProfileMenuPlaceholder,
                       profile_submenu_model->avatar_image_model());
-  SetElementIdentifierAt(
-      GetIndexOfCommandId(IDC_PROFILE_MENU_IN_APP_MENU).value(),
-      kProfileMenuItem);
+  SetElementIdentifierAt(GetIndexOfCommandId(kProfileMenuPlaceholder).value(),
+                         kProfileMenuItem);
+  SetAccessibleNameAt(GetIndexOfCommandId(kProfileMenuPlaceholder).value(),
+                      profile_submenu_model->accessible_name());
   AddSeparator(ui::SPACING_SEPARATOR);
 #endif
 
 """,
             "",
             "AddSeparator(ui::NORMAL_SEPARATOR);\n\n"
-            "  if (!browser_->profile()->IsGuestSession())",
+            "  if (!browser_->GetProfile()->IsGuestSession()) {\n"
+            "    sub_menus_.push_back(\n"
+            "        std::make_unique<PasswordsAndAutofillSubMenuModel>",
         ),
         (
-            "chrome/browser/ui/views/toolbar/toolbar_view.cc",
-            "    bool show_avatar_toolbar_button = true;",
-            "    bool show_avatar_toolbar_button = false;",
-            "bool show_avatar_toolbar_button = false",
-        ),
-        (
-            "chrome/browser/ui/views/toolbar/toolbar_view.cc",
-            """    show_avatar_toolbar_button = browser_->profile()->IsIncognitoProfile() ||
-                                 browser_->profile()->IsGuestSession() ||
-                                 browser_->profile()->IsRegularProfile();""",
-            "    show_avatar_toolbar_button = false;",
-            "// DevTools profiles are OffTheRecord, so hide it there.\n"
-            "    show_avatar_toolbar_button = false;",
+            # The native and WebUI toolbars share this avatar visibility gate.
+            "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.cc",
+            """#else
+  // DevTools profiles are OffTheRecord, so hide it there.
+  return profile->IsIncognitoProfile() || profile->IsGuestSession() ||
+         profile->IsEnterpriseIsolatedModeProfile() ||
+         profile->IsRegularProfile();
+#endif""",
+            """#else
+  // Tangent has no Chromium profile avatar toolbar button.
+  return false;
+#endif""",
+            "Tangent has no Chromium profile avatar toolbar button",
         ),
         (
             "chrome/browser/resources/history/synced_device_manager.ts",
@@ -1296,12 +1309,13 @@ import {HistorySignInState} from './constants.js';
         (
             "chrome/browser/resources/history/synced_device_manager.ts",
             """  protected onTurnOnSyncClick_() {
-    BrowserServiceImpl.getInstance().startTurnOnSyncFlow();
+    BrowserProxyImpl.getInstance().startTurnOnSyncFlow();
   }
 
   // <if expr="not is_chromeos">
   protected onTurnOnHistorySyncClick_() {
-    BrowserServiceImpl.getInstance().handler.turnOnHistorySync();
+    BrowserProxyImpl.getInstance().handler.turnOnHistorySync(
+        AccessPoint.kRecentTabs);
   }
 
 """,
@@ -1341,7 +1355,8 @@ import {HistorySignInState} from './constants.js';
       return;
     }
 
-    BrowserServiceImpl.getInstance().recordSigninPendingOffered();
+    BrowserProxyImpl.getInstance().recordSigninPendingOffered(
+        AccessPoint.kRecentTabs);
     this.signinPausedImpressionRecorded_ = true;
   }
 
@@ -1351,22 +1366,39 @@ import {HistorySignInState} from './constants.js';
             "  private searchTermChanged_",
         ),
         (
-            "chrome/browser/resources/history/browser_service.ts",
-            "  recordSigninPendingOffered(): void;\n",
+            "chrome/browser/resources/history/synced_device_manager.ts",
+            "import {AccessPoint} from "
+            "'chrome://resources/cr_components/history/history.mojom-webui.js';\n",
+            "",
+            "foreign_sessions.mojom-webui.js';\n"
+            "// <if expr=\"not is_chromeos\">\n"
+            "import type {AccountInfo}",
+        ),
+        (
+            "chrome/browser/resources/history/browser_proxy.ts",
+            "import type {AccessPoint, PageHandlerRemote} from "
+            "'chrome://resources/cr_components/history/history.mojom-webui.js';",
+            "import type {PageHandlerRemote} from "
+            "'chrome://resources/cr_components/history/history.mojom-webui.js';",
+            "import type {PageHandlerRemote} from",
+        ),
+        (
+            "chrome/browser/resources/history/browser_proxy.ts",
+            "  recordSigninPendingOffered(accessPoint: AccessPoint): void;\n",
             "",
             "recordLongTime(histogram: string, time: number): void;\n"
             "  navigateToUrl",
         ),
         (
-            "chrome/browser/resources/history/browser_service.ts",
+            "chrome/browser/resources/history/browser_proxy.ts",
             "  startTurnOnSyncFlow(): void;\n",
             "",
             "getInitialIdentityState(): Promise<HistoryIdentityState>;\n}",
         ),
         (
-            "chrome/browser/resources/history/browser_service.ts",
-            """  recordSigninPendingOffered() {
-    chrome.send('recordSigninPendingOffered');
+            "chrome/browser/resources/history/browser_proxy.ts",
+            """  recordSigninPendingOffered(accessPoint: AccessPoint) {
+    chrome.send('recordSigninPendingOffered', [accessPoint]);
   }
 
 """,
@@ -1376,22 +1408,25 @@ import {HistorySignInState} from './constants.js';
             "  navigateToUrl",
         ),
         (
-            "chrome/browser/resources/history/browser_service.ts",
+            "chrome/browser/resources/history/browser_proxy.ts",
             """  startTurnOnSyncFlow() {
     chrome.send('startTurnOnSyncFlow');
   }
+
 """,
             "",
             "return sendWithPromise<HistoryIdentityState>"
             "('getInitialIdentityState');\n"
-            "  }\n\n}",
+            "  }\n\n"
+            "  static getInstance()",
         ),
         (
             "chrome/browser/ui/webui/history/history_login_handler.h",
             """  // Handler for the "startTurnOnSyncFlow" message. No args.
   void HandleTurnOnSyncFlow(const base::ListValue& args);
 
-  // Handler for the "recordSigninPendingOffered" message. No args.
+  // Handler for the "recordSigninPendingOffered" message. Takes an
+  // `history::mojom::AccessPoint` integer argument.
   void HandleRecordSigninPendingOffered(const base::ListValue& args);
 
 """,
@@ -1401,10 +1436,14 @@ import {HistorySignInState} from './constants.js';
         ),
         (
             "chrome/browser/ui/webui/history/history_login_handler.cc",
-            '#include "chrome/browser/signin/signin_ui_util.h"\n',
+            """
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/signin/signin_ui_util.h"
+#endif
+""",
             "",
-            '#include "chrome/browser/signin/identity_manager_factory.h"\n'
-            '#include "chrome/browser/sync/sync_service_factory.h"',
+            'history.mojom.h"\n\n'
+            "HistoryLoginHandler::HistoryLoginHandler(",
         ),
         (
             "chrome/browser/ui/webui/history/history_login_handler.cc",
@@ -1442,6 +1481,7 @@ import {HistorySignInState} from './constants.js';
             "chrome/browser/ui/webui/history/history_login_handler.cc",
             """void HistoryLoginHandler::HandleTurnOnSyncFlow(
     const base::ListValue& /*args*/) {
+#if !BUILDFLAG(IS_ANDROID)
   Profile* profile = Profile::FromWebUI(web_ui());
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
@@ -1449,17 +1489,37 @@ import {HistorySignInState} from './constants.js';
       identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
 #if !BUILDFLAG(IS_CHROMEOS)
   if (account_info.IsEmpty()) {
-    account_info = signin_ui_util::GetSingleAccountForPromos(identity_manager);
+    account_info = signin_ui_util::GetSingleAccountForPromos(
+                       identity_manager,
+                       AccountPreviewDataServiceFactory::GetForProfile(profile))
+                       .GetCoreAccountInfo();
   }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
   signin_ui_util::EnableSyncFromSingleAccountPromo(
       profile, account_info, signin_metrics::AccessPoint::kRecentTabs);
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 void HistoryLoginHandler::HandleRecordSigninPendingOffered(
-    const base::ListValue& /*args*/) {
-  signin_metrics::LogSigninPendingOffered(
-      signin_metrics::AccessPoint::kRecentTabs);
+    const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  if (args.empty() || !args[0].is_int()) {
+    return;
+  }
+
+  switch (static_cast<history::mojom::AccessPoint>(args[0].GetInt())) {
+    case history::mojom::AccessPoint::kRecentTabs:
+      signin_metrics::LogSigninPendingOffered(
+          signin_metrics::AccessPoint::kRecentTabs);
+      break;
+    case history::mojom::AccessPoint::kHistoryPage:
+      signin_metrics::LogSigninPendingOffered(
+          signin_metrics::AccessPoint::kHistoryPage);
+      break;
+    default:
+      // Ensure no unexpected values are passed on from the UI.
+      NOTREACHED();
+  }
 }
 
 """,
@@ -1467,6 +1527,19 @@ void HistoryLoginHandler::HandleRecordSigninPendingOffered(
             "FireWebUIListener(\"history-identity-state-changed\",\n"
             "                    GetHistoryIdentityStateDict());\n}\n\n"
             "void HistoryLoginHandler::HandleGetInitialIdentityState",
+        ),
+        (
+            "chrome/test/data/webui/history/history_app_test.ts",
+            """// <if expr="not is_chromeos">
+import {AccessPoint} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
+import {HistorySignInState, SyncState} from 'chrome://history/history.js';
+
+// </if>
+
+""",
+            "",
+            "colors_css_updater.js';\nimport {TestHistoryBrowserProxy}",
         ),
     ])
 
@@ -1478,9 +1551,21 @@ void HistoryLoginHandler::HandleRecordSigninPendingOffered(
         "chrome/browser/resources/history/synced_device_manager.html.ts",
         '<div id="signInGuide"',
         '<cr-lazy-render-lit id="menu"',
-        "919f70b6ee2d8ed9ec41bb59c13d5a9bca96de38a4f1ff9f0ed37814df15f56e",
+        "2a2dec099df48131ba127b83a5cd0ed8b06106df994cf35e32683c53e00cdaaa",
         "${this.noSyncedTabsMessage_()}\n</div>\n\n"
         '<cr-lazy-render-lit id="menu"',
+    )
+
+    # The history sync promo's own suite. Its imports go with it above.
+    remove_exact_span(
+        root,
+        "chrome/test/data/webui/history/history_app_test.ts",
+        '// <if expr="not is_chromeos">\n'
+        "// history sync promo is not shown for ChromeOS.\n",
+        "suite('HistoryFilterChipsVisibility'",
+        "dcf75d658c23342db3e2a5256f5fe2ba7bbbcb2ff3eb6ae88b326609bff342cc",
+        "assertFalse(historyEmbeddingsElement.showRelativeTimes);\n"
+        "  });\n});\n\nsuite('HistoryFilterChipsVisibility'",
     )
 
     return 0

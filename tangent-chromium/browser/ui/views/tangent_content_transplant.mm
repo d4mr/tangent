@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 
 #import <AppKit/AppKit.h>
@@ -16,6 +17,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -56,7 +58,7 @@ std::string TabUuidForLog(content::WebContents *contents) {
 // dialog routing — is the same contract either way.
 bool AttachNativeContents(views::NativeViewHost *host,
                           content::WebContents *contents, Browser *home_browser,
-                          Browser *visible_browser) {
+                          BrowserWindowInterface *visible_browser) {
   if (!contents || !home_browser || !visible_browser ||
       !contents->GetNativeView()) {
     return false;
@@ -64,13 +66,14 @@ bool AttachNativeContents(views::NativeViewHost *host,
 
   BrowserView *home_view = BrowserView::GetBrowserViewForBrowser(home_browser);
   if (IsInternalBrowser(home_browser)) {
-    DCHECK(!home_view || !home_view->contents_web_view() ||
-           !home_view->contents_web_view()->web_contents())
+    DCHECK(!home_view || !home_view->GetActiveContentsWebView() ||
+           !home_view->GetActiveContentsWebView()->web_contents())
         << "internal home BrowserView holds a contents binding — the "
            "steal-prevention seam is being bypassed";
-  } else if (home_view && home_view->contents_web_view() &&
-             home_view->contents_web_view()->web_contents() == contents) {
-    home_view->contents_web_view()->SetWebContents(nullptr);
+  } else if (home_view && home_view->GetActiveContentsWebView() &&
+             home_view->GetActiveContentsWebView()->web_contents() ==
+                 contents) {
+    home_view->GetActiveContentsWebView()->SetWebContents(nullptr);
   }
 
   if (host) {
@@ -105,8 +108,8 @@ void DetachNativeContents(views::NativeViewHost *host,
   if (owner && !IsInternalBrowser(owner) &&
       owner->tab_strip_model()->GetActiveWebContents() == contents) {
     BrowserView *owner_view = BrowserView::GetBrowserViewForBrowser(owner);
-    if (owner_view && owner_view->contents_web_view()) {
-      owner_view->contents_web_view()->SetWebContents(contents);
+    if (owner_view && owner_view->GetActiveContentsWebView()) {
+      owner_view->GetActiveContentsWebView()->SetWebContents(contents);
     }
   } else if (!contents->IsBeingDestroyed()) {
     contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
@@ -249,7 +252,7 @@ bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
     return false;
   }
   const InternalBrowserInfo *info =
-      GetInternalBrowserInfo(target.home->session_id().id());
+      GetInternalBrowserInfo(target.home->GetSessionID().id());
   const base::Uuid *peek_id = TangentTabId::Get(target.contents);
   if (!info || info->role != InternalBrowserRole::kPeek ||
       info->peek_generation != target.generation ||
@@ -569,8 +572,10 @@ Browser *TransplantController::OwningBrowserOf(content::WebContents *contents) {
   if (!window || window->IsDeleteScheduled()) {
     return nullptr;
   }
-  Browser *browser = window->GetBrowserForMigrationOnly();
-  return browser && !browser->IsAttemptingToCloseBrowser() ? browser : nullptr;
+  Browser *browser = tangent::BrowserForInterface(window);
+  return browser && !browser->capabilities()->IsAttemptingToCloseBrowser()
+             ? browser
+             : nullptr;
 }
 
 void TransplantController::EnsureSecondaryHost() {

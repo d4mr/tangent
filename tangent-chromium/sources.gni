@@ -1,0 +1,113 @@
+# Copyright 2026 The Tangent Authors
+#
+# Tangent sources compiled into Chromium's //chrome/browser/ui:ui target.
+#
+# These files call into, and are called from, code inside that target
+# (Browser, BrowserView, the tab strip), so they compile as part of it rather
+# than as a separate library that would form a dependency cycle with it.
+# apply-wiring.py carries exactly ONE anchored edit to
+# chrome/browser/ui/BUILD.gn, which imports this file inside the target's
+# is_mac block and appends these lists. Adding, renaming or deleting a Tangent
+# file therefore changes only this list, never the stock-file wiring.
+#
+# Tangent ships on macOS only; the whole list is compiled there.
+#
+# peek_trigger.cc is deliberately ABSENT: it is compiled once, in
+# //tangent/browser/workspace:workspace_core, which tangent_ui_deps names.
+# Listing it here too links two copies of tangent::ClassifyPeekTrigger into
+# chrome and fails with duplicate symbols.
+
+tangent_ui_sources = [
+  "//tangent/browser/extensions/extension_api_adapter.cc",
+  "//tangent/browser/extensions/extension_api_adapter.h",
+  "//tangent/browser/extensions/extension_topology.cc",
+  "//tangent/browser/extensions/extension_topology.h",
+  "//tangent/browser/reading_list/reading_list_bridge.cc",
+  "//tangent/browser/reading_list/reading_list_bridge.h",
+  "//tangent/browser/saved_tabs/tangent_saved_tab_bridge.cc",
+  "//tangent/browser/saved_tabs/tangent_saved_tab_bridge.h",
+  "//tangent/browser/session/tangent_tab_restore_scope.cc",
+  "//tangent/browser/session/tangent_tab_restore_scope.h",
+  "//tangent/browser/session/tangent_window_tag_controller.cc",
+  "//tangent/browser/session/tangent_window_tag_controller.h",
+  "//tangent/browser/spaces/space_registry.cc",
+  "//tangent/browser/spaces/space_registry.h",
+  "//tangent/browser/surfaces/tangent_device_chooser.cc",
+  "//tangent/browser/surfaces/tangent_device_chooser.h",
+  "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",
+  "//tangent/browser/surfaces/tangent_extension_install_prompt.h",
+  "//tangent/browser/surfaces/tangent_permission_prompt.cc",
+  "//tangent/browser/surfaces/tangent_permission_prompt.h",
+  "//tangent/browser/surfaces/tangent_surface.cc",
+  "//tangent/browser/surfaces/tangent_surface.h",
+  "//tangent/browser/surfaces/tangent_surface_audit.cc",
+  "//tangent/browser/surfaces/tangent_surface_audit.h",
+  "//tangent/browser/surfaces/tangent_tab_surfaces.cc",
+  "//tangent/browser/surfaces/tangent_tab_surfaces.h",
+  "//tangent/browser/tabs/display_context.cc",
+  "//tangent/browser/tabs/display_context.h",
+  "//tangent/browser/tabs/peek_navigation.cc",
+  "//tangent/browser/tabs/peek_navigation.h",
+  "//tangent/browser/tabs/peek_trigger.h",
+  "//tangent/browser/tabs/tangent_infrastructure_tab.cc",
+  "//tangent/browser/tabs/tangent_infrastructure_tab.h",
+  "//tangent/browser/tabs/tangent_presenter_manager.cc",
+  "//tangent/browser/tabs/tangent_presenter_manager.h",
+  "//tangent/browser/tabs/tangent_tab_id.cc",
+  "//tangent/browser/tabs/tangent_tab_id.h",
+  "//tangent/browser/tangent_browser_for_interface.h",
+  "//tangent/browser/tangent_headless_registry.cc",
+  "//tangent/browser/tangent_headless_registry.h",
+  "//tangent/browser/tangent_profile_domain.h",
+  "//tangent/browser/tangent_switches.cc",
+  "//tangent/browser/tangent_switches.h",
+  "//tangent/browser/test/tangent_invariants.cc",
+  "//tangent/browser/test/tangent_invariants.h",
+  "//tangent/browser/ui/tangent_commands.cc",
+  "//tangent/browser/ui/tangent_commands.h",
+  "//tangent/browser/ui/tangent_event_names.h",
+  "//tangent/browser/ui/tangent_ui_thread_watch.cc",
+  "//tangent/browser/ui/tangent_ui_thread_watch.h",
+  "//tangent/browser/ui/views/tangent_browser_view.cc",
+  "//tangent/browser/ui/views/tangent_browser_view.h",
+  "//tangent/browser/ui/views/tangent_browser_view_layout.cc",
+  "//tangent/browser/ui/views/tangent_browser_view_layout.h",
+  "//tangent/browser/ui/views/tangent_browser_view_mac.h",
+  "//tangent/browser/ui/views/tangent_browser_view_mac.mm",
+  "//tangent/browser/ui/views/tangent_content_frame_capturer.cc",
+  "//tangent/browser/ui/views/tangent_content_frame_capturer.h",
+  "//tangent/browser/ui/views/tangent_content_transplant.h",
+  "//tangent/browser/ui/views/tangent_content_transplant.mm",
+  "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.cc",
+  "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.h",
+  "//tangent/browser/ui/views/tangent_devtools_dock_presenter.h",
+  "//tangent/browser/ui/views/tangent_devtools_dock_presenter.mm",
+  "//tangent/browser/ui/views/tangent_downloads_controller.cc",
+  "//tangent/browser/ui/views/tangent_downloads_controller.h",
+  "//tangent/browser/ui/views/tangent_favicon_controller.cc",
+  "//tangent/browser/ui/views/tangent_favicon_controller.h",
+  "//tangent/browser/ui/views/tangent_history_controller.cc",
+  "//tangent/browser/ui/views/tangent_history_controller.h",
+  "//tangent/browser/ui/views/tangent_native_view_host.cc",
+  "//tangent/browser/ui/views/tangent_native_view_host.h",
+  "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.cc",
+  "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.h",
+  "//tangent/browser/ui/views/tangent_peek_layer_view.h",
+  "//tangent/browser/ui/views/tangent_peek_layer_view.mm",
+  "//tangent/browser/ui/views/tangent_peek_scrim_view.cc",
+  "//tangent/browser/ui/views/tangent_peek_scrim_view.h",
+  "//tangent/browser/ui/views/tangent_surfaces_controller.cc",
+  "//tangent/browser/ui/views/tangent_surfaces_controller.h",
+  "//tangent/browser/workspace/tangent_workspace_service.cc",
+  "//tangent/browser/workspace/tangent_workspace_service.h",
+]
+
+tangent_ui_deps = [
+  "//tangent/browser/ui/views:gpui_boundary",
+  "//tangent/browser/workspace:workspace_core",
+]
+
+# The C ABI header of the GPUI dylib (tangent-ui/include), which lives beside
+# the Chromium checkout rather than inside it.
+tangent_ui_include_dirs =
+    [ get_path_info("//", "abspath") + "/../../tangent-ui/include" ]

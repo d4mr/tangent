@@ -33,11 +33,11 @@ IN_PROC_BROWSER_TEST_F(
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
       TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-          space_id, browser()->profile());
+          space_id, browser()->GetProfile());
   ASSERT_TRUE(registered);
   Browser* host = registered->browser.get();
   ASSERT_NE(host, nullptr);
-  EXPECT_EQ(GetInternalBrowserRole(host->session_id().id()),
+  EXPECT_EQ(GetInternalBrowserRole(host->GetSessionID().id()),
             InternalBrowserRole::kSpace);
 
   // A real internal host with no registered viewport: its active contents is
@@ -58,10 +58,11 @@ IN_PROC_BROWSER_TEST_F(
   // test can prove migration leaves only one identity carrier.
   std::unique_ptr<content::WebContents> replacement =
       content::WebContents::Create(
-          content::WebContents::CreateParams(browser()->profile()));
+          content::WebContents::CreateParams(browser()->GetProfile()));
   content::WebContents* replacement_ptr = replacement.get();
   std::unique_ptr<content::WebContents> discarded =
-      model->DiscardWebContentsAt(0, std::move(replacement));
+      model->DiscardWebContents(model->GetWebContentsAt(0),
+                                std::move(replacement));
 
   ASSERT_EQ(model->GetWebContentsAt(0), replacement_ptr);
   ASSERT_EQ(discarded.get(), old_contents);

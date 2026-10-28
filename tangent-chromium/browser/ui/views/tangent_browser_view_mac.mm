@@ -1422,11 +1422,11 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
                 positioned:NSWindowBelow
                 relativeTo:gpui_view];
 
-  void* handle =
-      g_api.create_window((__bridge void*)gpui_view, frame.size.width,
-                          frame.size.height, [ns_window backingScaleFactor],
-                          browser_view->browser()->profile()->IsOffTheRecord(),
-                          browser_view, OnGpuiEvent, OnContentBoundsChanged);
+  void* handle = g_api.create_window(
+      (__bridge void*)gpui_view, frame.size.width, frame.size.height,
+      [ns_window backingScaleFactor],
+      browser_view->browser()->GetProfile()->IsOffTheRecord(), browser_view,
+      OnGpuiEvent, OnContentBoundsChanged);
   if (!handle) {
     LOG(ERROR) << "Failed to create GPUI window";
     [overlay_glass_panel removeFromSuperview];

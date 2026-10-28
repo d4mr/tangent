@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
 
 #include <algorithm>
@@ -273,7 +274,7 @@ void TangentDevToolsDockCoordinator::RefreshStockEndpoints(
     BrowserWindowInterface* owner =
         GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(inspected);
     Browser* owner_browser =
-        owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+        owner ? tangent::BrowserForInterface(owner) : nullptr;
     if (!owner || IsInternalBrowser(owner) || TangentViewFor(owner_browser)) {
       continue;
     }

@@ -88,6 +88,13 @@ UI_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
 export PATH="$DEPOT_TOOLS:$PATH"
 
+# Since Chromium 156, Dawn's Tint generate_sources action runs Dawn's own
+# CIPD-pinned Go (third_party/dawn/tools/golang). An exported GOROOT, such as
+# a version manager's shell activation, points that binary at a different
+# standard library and fails the step ("compile: version ... does not match go
+# tool version ..."). The build owns its Go toolchain; never inherit one.
+unset GOROOT GOTOOLCHAIN
+
 # shellcheck source=scripts/lib/xcode-env.sh
 source "$SCRIPT_DIR/lib/xcode-env.sh"
 tangent_select_xcode

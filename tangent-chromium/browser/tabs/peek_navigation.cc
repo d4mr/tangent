@@ -27,6 +27,7 @@
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/common/isolated_world_ids.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -304,9 +305,9 @@ bool HandleNavigationFromPeek(content::WebContents *source,
       source ? tabs::TabInterface::MaybeGetFromContents(source) : nullptr;
   BrowserWindowInterface *owner =
       tab ? tab->GetBrowserWindowInterface() : nullptr;
-  Browser *browser = owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  Browser *browser = owner ? tangent::BrowserForInterface(owner) : nullptr;
   const InternalBrowserInfo *role =
-      browser ? GetInternalBrowserInfo(browser->session_id().id()) : nullptr;
+      browser ? GetInternalBrowserInfo(browser->GetSessionID().id()) : nullptr;
   if (!role || role->role != InternalBrowserRole::kPeek) {
     return false;
   }
@@ -374,9 +375,9 @@ QualifyAnchor(content::WebContents *source, const GURL &destination,
   tabs::TabInterface *tab = tabs::TabInterface::MaybeGetFromContents(source);
   BrowserWindowInterface *owner =
       tab ? tab->GetBrowserWindowInterface() : nullptr;
-  Browser *host = owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  Browser *host = owner ? tangent::BrowserForInterface(owner) : nullptr;
   const InternalBrowserInfo *host_info =
-      host ? GetInternalBrowserInfo(host->session_id().id()) : nullptr;
+      host ? GetInternalBrowserInfo(host->GetSessionID().id()) : nullptr;
   if (!profile || !profile->IsRegularProfile() || !anchor_uuid ||
       !anchor_uuid->is_valid() || !host || !host_info ||
       host_info->role != InternalBrowserRole::kFavoritesHost) {
@@ -537,9 +538,9 @@ DisplayedFavoriteViewport(content::WebContents *source) {
   tabs::TabInterface *tab = tabs::TabInterface::MaybeGetFromContents(source);
   BrowserWindowInterface *owner =
       tab ? tab->GetBrowserWindowInterface() : nullptr;
-  Browser *host = owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  Browser *host = owner ? tangent::BrowserForInterface(owner) : nullptr;
   const InternalBrowserInfo *host_info =
-      host ? GetInternalBrowserInfo(host->session_id().id()) : nullptr;
+      host ? GetInternalBrowserInfo(host->GetSessionID().id()) : nullptr;
   Profile *profile = Profile::FromBrowserContext(source->GetBrowserContext());
   if (!profile || !profile->IsRegularProfile() || !anchor_uuid ||
       !anchor_uuid->is_valid() || !host_info ||

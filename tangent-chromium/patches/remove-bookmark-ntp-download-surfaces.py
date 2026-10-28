@@ -75,11 +75,14 @@ def main():
             "chrome/browser/ui/webui/chrome_web_ui_configs.cc",
             """#if BUILDFLAG(ENABLE_WEBUI_NTP)
   map.AddWebUIConfig(std::make_unique<NewTabPageUIConfig>());
-#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
-""",
-            "",
-            "RegionalCapabilitiesInternalsUIConfig>());\n\n"
-            "#if BUILDFLAG(ENABLE_WEBUI_CERTIFICATE_VIEWER)",
+  map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>());
+#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)""",
+            """#if BUILDFLAG(ENABLE_WEBUI_NTP)
+  map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>());
+#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)""",
+            "RegionalCapabilitiesInternalsUIConfig>());\n"
+            "#if BUILDFLAG(ENABLE_WEBUI_NTP)\n"
+            "  map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>()",
         ),
         (
             "chrome/browser/ui/webui/chrome_web_ui_configs.cc",
@@ -93,12 +96,12 @@ def main():
         ),
         (
             "chrome/browser/ui/webui/chrome_web_ui_configs.cc",
-            """  map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>());
+            """      std::make_unique<critical_actions::CriticalActionsInternalsUIConfig>());
   map.AddWebUIConfig(std::make_unique<DownloadsUIConfig>());
   map.AddWebUIConfig(std::make_unique<DrivePickerHostUIConfig>());""",
-            """  map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>());
+            """      std::make_unique<critical_actions::CriticalActionsInternalsUIConfig>());
   map.AddWebUIConfig(std::make_unique<DrivePickerHostUIConfig>());""",
-            "CustomizeChromeUIConfig>());\n"
+            "CriticalActionsInternalsUIConfig>());\n"
             "  map.AddWebUIConfig(std::make_unique<DrivePickerHostUIConfig>()",
         ),
         (
@@ -108,10 +111,10 @@ def main():
   map.AddWebUIConfig(std::make_unique<NewTabPageThirdPartyUIConfig>());
 #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
   map.AddWebUIConfig(std::make_unique<NewTabUIConfig>());
-  map.AddWebUIConfig(std::make_unique<OmniboxPopupUIConfig>());""",
-            """  map.AddWebUIConfig(std::make_unique<OmniboxPopupUIConfig>());""",
+  map.AddWebUIConfig(std::make_unique<OmniboxEverywhereUIConfig>());""",
+            """  map.AddWebUIConfig(std::make_unique<OmniboxEverywhereUIConfig>());""",
             "MultistepFilterInternalsUIConfig>());\n"
-            "  map.AddWebUIConfig(std::make_unique<OmniboxPopupUIConfig>()",
+            "  map.AddWebUIConfig(std::make_unique<OmniboxEverywhereUIConfig>()",
         ),
 
         # Do not let policy, search-provider, or extension overrides turn the
@@ -194,17 +197,13 @@ def main():
         (
             "chrome/common/webui_url_constants.cc",
             """      kChromeUISubresourceFilterInternalsHost,
-#if !BUILDFLAG(IS_ANDROID)
       kChromeUISuggestInternalsHost,
-#endif
       kChromeUINTPTilesInternalsHost,
       safe_browsing::kChromeUISafeBrowsingHost,
       kChromeUISyncInternalsHost,
 #if !BUILDFLAG(IS_ANDROID)""".replace("+", ""),
             """      kChromeUISubresourceFilterInternalsHost,
-#if !BUILDFLAG(IS_ANDROID)
       kChromeUISuggestInternalsHost,
-#endif
       kChromeUINTPTilesInternalsHost,
       safe_browsing::kChromeUISafeBrowsingHost,
 #if !BUILDFLAG(IS_ANDROID)""".replace("+", ""),
@@ -236,14 +235,14 @@ def main():
         # bypass a menu model.
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            "  command_updater_.UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, true);",
-            "  command_updater_.UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, false);",
+            "  command_updater_->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, true);",
+            "  command_updater_->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, false);",
             "UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, false)",
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            "  command_updater_.UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, true);",
-            "  command_updater_.UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, false);",
+            "  command_updater_->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, true);",
+            "  command_updater_->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, false);",
             "UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, false)",
         ),
         (
@@ -258,9 +257,9 @@ def main():
         ),
         (
             "chrome/browser/ui/browser_command_controller.cc",
-            """  command_updater_.UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS,
-                                        CanBookmarkAllTabs(browser_));""".replace("+", ""),
-            """  command_updater_.UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS, false);""",
+            """  command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS,
+                                         CanBookmarkAllTabs(browser_));""".replace("+", ""),
+            """  command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS, false);""",
             "UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS, false)",
         ),
         (
@@ -282,23 +281,24 @@ def main():
       features::IsRoundedIconsEnabled() ? kDownloadIcon : kDownloadMenuOldIcon);
   SetElementIdentifierAt(GetIndexOfCommandId(IDC_SHOW_DOWNLOADS).value(),
                          kDownloadsMenuItem);
-  if (!browser_->profile()->IsGuestSession()) {
+  if (!browser_->GetProfile()->IsGuestSession()) {
     bookmark_sub_menu_model_ =
         std::make_unique<BookmarkSubMenuModel>(this, browser_);
 
     AddSubMenuWithStringIdAndVectorIcon(
-        this, IDC_BOOKMARKS_MENU, IDS_BOOKMARKS_AND_LISTS_MENU,
+        this, kBookmarksMenuPlaceholder, IDS_BOOKMARKS_AND_LISTS_MENU,
         bookmark_sub_menu_model_.get(),
         features::IsRoundedIconsEnabled() ? kStarIcon
                                           : kBookmarksListsMenuOldIcon);
-    SetElementIdentifierAt(GetIndexOfCommandId(IDC_BOOKMARKS_MENU).value(),
-                           kBookmarksMenuItem);
+    SetElementIdentifierAt(
+        GetIndexOfCommandId(kBookmarksMenuPlaceholder).value(),
+        kBookmarksMenuItem);
   }
 """,
             "",
             "kHistoryMenuItem);\n"
             "  }\n\n"
-            "  if (browser_->profile()->IsRegularProfile()",
+            "  if (browser_->GetProfile()->IsRegularProfile()",
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
@@ -312,12 +312,15 @@ def main():
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
+            # The profile gateway removes the following builder entry, so the
+            # anchor stops at this entry and the marker is a sentinel line.
             """           &BuildHistoryMenu,
            &BuildBookmarksMenu,
-           &BuildGroupsMenu,""",
+""",
             """           &BuildHistoryMenu,
-           &BuildGroupsMenu,""",
-            "&BuildHistoryMenu,\n           &BuildGroupsMenu",
+           // Tangent omits Chromium's bookmarks main menu.
+""",
+            "// Tangent omits Chromium's bookmarks main menu.",
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
@@ -330,18 +333,21 @@ def main():
     return nil;
   }
 
+  const int bookmarks_manager_string_id =
+      features::IsMenuSimplificationEnabled() ? IDS_BOOKMARK_MANAGER_V2_MAC
+                                              : IDS_BOOKMARK_MANAGER_MAC;
   // clang-format off
   NSMenuItem* item =
       Item(IDS_BOOKMARKS_MENU)
-          .tag(IDC_BOOKMARKS_MENU)
+          .tag(AppMenuModel::kBookmarksMenuPlaceholder)
           .submenu({
-              Item(IDS_BOOKMARK_MANAGER)
+              Item(bookmarks_manager_string_id)
                   .command_id(IDC_SHOW_BOOKMARK_MANAGER),
               Item().is_separator()
                   .tag(IDC_BOOKMARK_THIS_TAB),
-              Item(IDS_BOOKMARK_THIS_TAB)
+              Item(IDS_BOOKMARK_THIS_TAB_MAC)
                   .command_id(IDC_BOOKMARK_THIS_TAB),
-              Item(IDS_BOOKMARK_ALL_TABS)
+              Item(IDS_BOOKMARK_ALL_TABS_MAC)
                   .command_id(IDC_BOOKMARK_ALL_TABS),
               Item().is_separator()
                   .tag(IDC_BOOKMARK_THIS_TAB),
@@ -353,8 +359,9 @@ def main():
 
 """,
             "// Tangent removed the unused bookmarks menu builder.\n",
-            "// Tangent removed the unused bookmarks menu builder.\n"
-            "NSMenuItem* BuildGroupsMenu",
+            "  return item;\n"
+            "}\n\n"
+            "// Tangent removed the unused bookmarks menu builder.\n",
         ),
         (
             "chrome/browser/ui/cocoa/main_menu_builder.mm",
@@ -415,7 +422,8 @@ def main():
             "chrome/browser/app_controller_mac.h",
             "class BookmarkMenuBridge;\n",
             "",
-            "@class ConfirmQuitPanelController;\nclass GURL;",
+            '#include "components/prefs/pref_change_registrar.h"\n\n'
+            "@class ConfirmQuitPanelController;",
         ),
         (
             "chrome/browser/app_controller_mac.h",
@@ -504,7 +512,10 @@ def main():
 
 """,
             "",
-            "_profilePrefRegistrar.reset();\n\n"
+            "keyEquivalentModifierMask = 0;\n"
+            "      }\n"
+            "    }\n"
+            "  }\n\n"
             "  _lastProfile = profile;",
         ),
         (
@@ -533,9 +544,8 @@ def main():
 
 """,
             "",
-            "if (_lastProfile == nullptr) {\n"
-            "    return;\n"
-            "  }\n\n"
+            "if (_lastProfile == nullptr)\n"
+            "    return;\n\n"
             "  _historyMenuBridge",
         ),
 
@@ -690,7 +700,7 @@ bool HandleNewTabPageLocationOverride(
     GURL* url,
     content::BrowserContext* browser_context) {
   if (!url->SchemeIs(content::kChromeUIScheme) ||
-      url->GetHost() != chrome::kChromeUINewTabHost) {
+      url->host() != chrome::kChromeUINewTabHost) {
     return false;
   }
 
@@ -717,9 +727,8 @@ bool HandleNewTabPageLocationOverride(
 }
 
 """,
-            "",
-            "#if !BUILDFLAG(IS_ANDROID)\n"
-            "bool IsFileOrDirectoryPickerWithoutGestureAllowed",
+            "// Tangent has no new tab page location override.\n\n",
+            "// Tangent has no new tab page location override.",
         ),
     ]
 

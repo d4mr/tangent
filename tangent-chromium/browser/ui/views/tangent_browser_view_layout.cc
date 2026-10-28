@@ -311,7 +311,7 @@ void TangentBrowserViewLayout::ApplyContentCornerRadius() {
     // clipping only the ordinary Views layer leaves that transplanted child
     // square (the source of the discoloured corner wedge).
     auto* native_host = static_cast<views::NativeViewHost*>(pane);
-    native_host->SetCornerRadii(corners);
+    native_host->SetNativeViewCornerRadii(corners);
     apply_layer(pane, corners);
   };
   if (transplant && transplant->is_split() && pane1) {

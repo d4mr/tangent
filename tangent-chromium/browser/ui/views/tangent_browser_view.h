@@ -44,6 +44,8 @@
 #include <IOSurface/IOSurfaceRef.h>
 #endif
 
+class Browser;
+class BrowserWindowInterface;
 class GURL;
 class Profile;
 
@@ -106,7 +108,7 @@ class TangentBrowserView : public BrowserView,
   METADATA_HEADER(TangentBrowserView, BrowserView)
 
  public:
-  explicit TangentBrowserView(Browser* browser);
+  explicit TangentBrowserView(BrowserWindowInterface* browser);
   TangentBrowserView(const TangentBrowserView&) = delete;
   TangentBrowserView& operator=(const TangentBrowserView&) = delete;
   ~TangentBrowserView() override;
@@ -510,7 +512,6 @@ class TangentBrowserView : public BrowserView,
 
   // Keep sidebar titles live (BrowserView only syncs on strip mutations).
   void OnTabChangedAt(tabs::TabInterface* tab,
-                      int index,
                       TabChangeType change_type) override;
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
 

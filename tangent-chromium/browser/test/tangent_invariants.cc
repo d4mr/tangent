@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/test/tangent_invariants.h"
 
 #include <array>
@@ -131,7 +132,8 @@ TangentInvariantResult TangentInvariants::Check() {
     if (!host) {
       continue;
     }
-    profiles[host->profile()->GetBaseName().AsUTF8Unsafe()] = host->profile();
+    profiles[host->GetProfile()->GetBaseName().AsUTF8Unsafe()] =
+        host->GetProfile();
     for (int index = 0; index < host->tab_strip_model()->count(); ++index) {
       content::WebContents *contents =
           host->tab_strip_model()->GetWebContentsAt(index);
@@ -140,7 +142,7 @@ TangentInvariantResult TangentInvariants::Check() {
         AddError(&result, "live space-host tab lacks TangentTabId");
         continue;
       }
-      live_by_profile[host->profile()].push_back(
+      live_by_profile[host->GetProfile()].push_back(
           LiveInstance{contents, host, space_id, false});
     }
   }
@@ -327,14 +329,15 @@ TangentInvariantResult TangentInvariants::Check() {
   std::vector<Browser *> live_role_peek_hosts;
   for (BrowserWindowInterface *window : GetAllBrowserWindowInterfaces()) {
     Browser *browser = window && !window->IsDeleteScheduled()
-                           ? window->GetBrowserForMigrationOnly()
+                           ? tangent::BrowserForInterface(window)
                            : nullptr;
     const InternalBrowserInfo *role =
-        browser ? GetInternalBrowserInfo(browser->session_id().id()) : nullptr;
+        browser ? GetInternalBrowserInfo(browser->GetSessionID().id())
+                : nullptr;
     if (role && role->role == InternalBrowserRole::kPeek) {
       live_role_peek_hosts.push_back(browser);
-      profiles[browser->profile()->GetBaseName().AsUTF8Unsafe()] =
-          browser->profile();
+      profiles[browser->GetProfile()->GetBaseName().AsUTF8Unsafe()] =
+          browser->GetProfile();
     }
   }
   std::map<std::string, std::map<std::string, size_t>> peek_id_counts;
@@ -350,13 +353,13 @@ TangentInvariantResult TangentInvariants::Check() {
                  entry.generation == peek.generation;
         });
     if (registry_matches != 1u || !profile || !host ||
-        host->profile() != profile) {
+        host->GetProfile() != profile) {
       AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
                                       " host ownership chain is incomplete"}));
       continue;
     }
     const InternalBrowserInfo *role =
-        GetInternalBrowserInfo(host->session_id().id());
+        GetInternalBrowserInfo(host->GetSessionID().id());
     if (!role || role->role != InternalBrowserRole::kPeek ||
         role->peek_anchor_tab_id != peek.anchor.anchor_tab_id.value() ||
         role->peek_generation != peek.generation ||
@@ -500,7 +503,7 @@ TangentInvariantResult TangentInvariants::Check() {
   }
   for (Browser *role_host : live_role_peek_hosts) {
     const InternalBrowserInfo *role =
-        GetInternalBrowserInfo(role_host->session_id().id());
+        GetInternalBrowserInfo(role_host->GetSessionID().id());
     const size_t registry_entries =
         std::ranges::count_if(peek_hosts, [role_host](const auto &entry) {
           return entry.browser == role_host;
@@ -511,18 +514,19 @@ TangentInvariantResult TangentInvariants::Check() {
       // Anything else is a leaked or half-built host.
       const bool is_spare =
           TangentPresenterManager::GetInstance()->SparePeekHostFor(
-              role_host->profile()) == role_host;
+              role_host->GetProfile()) == role_host;
       if (!is_spare || registry_entries != 0u ||
           role_host->tab_strip_model()->count() != 1) {
-        AddError(&result,
-                 base::StrCat({"unbound kPeek Browser session ",
-                               base::NumberToString(role_host->session_id().id()),
-                               is_spare ? " (the spare)" : " (not a spare)",
-                               " has ", base::NumberToString(registry_entries),
-                               " registry entries and ",
-                               base::NumberToString(
-                                   role_host->tab_strip_model()->count()),
-                               " tabs"}));
+        AddError(
+            &result,
+            base::StrCat(
+                {"unbound kPeek Browser session ",
+                 base::NumberToString(role_host->GetSessionID().id()),
+                 is_spare ? " (the spare)" : " (not a spare)", " has ",
+                 base::NumberToString(registry_entries),
+                 " registry entries and ",
+                 base::NumberToString(role_host->tab_strip_model()->count()),
+                 " tabs"}));
       }
       continue;
     }
@@ -544,13 +548,13 @@ TangentInvariantResult TangentInvariants::Check() {
       continue;
     }
     if (registry_entries != 1u || logical_records != 1u) {
-      AddError(&result,
-               base::StrCat({"live kPeek Browser session ",
-                             base::NumberToString(role_host->session_id().id()),
-                             " has ", base::NumberToString(registry_entries),
-                             " registry entries and ",
-                             base::NumberToString(logical_records),
-                             " logical records"}));
+      AddError(
+          &result,
+          base::StrCat(
+              {"live kPeek Browser session ",
+               base::NumberToString(role_host->GetSessionID().id()), " has ",
+               base::NumberToString(registry_entries), " registry entries and ",
+               base::NumberToString(logical_records), " logical records"}));
     }
   }
   for (const TangentPresenterManager::PeekHostBinding &entry : peek_hosts) {

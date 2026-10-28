@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 #include <algorithm>
@@ -30,9 +31,11 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -220,7 +223,7 @@ void SyncSavedTabsToViewportViews() {
         window->IsDeleteScheduled()) {
       continue;
     }
-    Browser *browser = window->GetBrowserForMigrationOnly();
+    Browser *browser = tangent::BrowserForInterface(window);
     BrowserView *browser_view =
         browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
     if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
@@ -293,10 +296,12 @@ bool UndoTabModelBetweenHosts(Browser *original_source,
                               const workspace::HostTabMoveReceipt &receipt) {
   if (!original_source || !original_target ||
       original_source == original_target ||
-      original_source->profile() != original_target->profile() ||
-      original_source->session_id().id() != receipt.source_browser_session_id ||
-      original_target->session_id().id() != receipt.target_browser_session_id ||
-      ProfileRuntimeKey(original_source->profile()) !=
+      original_source->GetProfile() != original_target->GetProfile() ||
+      original_source->GetSessionID().id() !=
+          receipt.source_browser_session_id ||
+      original_target->GetSessionID().id() !=
+          receipt.target_browser_session_id ||
+      ProfileRuntimeKey(original_source->GetProfile()) !=
           receipt.profile_key.value()) {
     return false;
   }
@@ -348,8 +353,8 @@ std::optional<HostTabMoveAttempt> MoveTabModelBetweenHosts(
     const TabId &tab_id, std::optional<size_t> requested_target_index,
     bool activate_target, bool require_target_selection_unchanged) {
   if (!source || !target || source == target ||
-      source->profile() != target->profile() ||
-      ProfileRuntimeKey(source->profile()) != profile_key.value()) {
+      source->GetProfile() != target->GetProfile() ||
+      ProfileRuntimeKey(source->GetProfile()) != profile_key.value()) {
     return std::nullopt;
   }
   TabStripModel *source_model = source->tab_strip_model();
@@ -374,9 +379,10 @@ std::optional<HostTabMoveAttempt> MoveTabModelBetweenHosts(
   // back forever.
   const bool target_was_empty = target_model->count() == 0;
   HostTabMoveAttempt attempt{workspace::HostTabMoveReceipt{
-      profile_key, tab_id, source->session_id().id(), target->session_id().id(),
-      static_cast<size_t>(source_index), insertion_index,
-      CaptureSelection(source_model), CaptureSelection(target_model)}};
+      profile_key, tab_id, source->GetSessionID().id(),
+      target->GetSessionID().id(), static_cast<size_t>(source_index),
+      insertion_index, CaptureSelection(source_model),
+      CaptureSelection(target_model)}};
   std::unique_ptr<tabs::TabModel> tab =
       source_model->DetachTabAtForInsertion(source_index);
   if (!tab) {
@@ -410,8 +416,8 @@ PhysicalReceiptForFavoriteMove(Browser *source, Browser *target,
                                const FavoriteLiveMoveReceipt &receipt) {
   return receipt.host_move.value_or(workspace::HostTabMoveReceipt{
       receipt.profile_key, receipt.tab_id,
-      source ? source->session_id().id() : -1,
-      target ? target->session_id().id() : -1, receipt.source_index,
+      source ? source->GetSessionID().id() : -1,
+      target ? target->GetSessionID().id() : -1, receipt.source_index,
       receipt.target_index, receipt.source_selection,
       receipt.target_selection});
 }
@@ -758,8 +764,8 @@ private:
           window->IsDeleteScheduled() || IsInternalBrowser(window)) {
         continue;
       }
-      Browser *browser = window->GetBrowserForMigrationOnly();
-      if (!browser || !browser->window()) {
+      Browser *browser = tangent::BrowserForInterface(window);
+      if (!browser || !browser->GetWindow()) {
         continue;
       }
       // ONLY restore-materialized windows are stale shell state. The replay
@@ -768,14 +774,14 @@ private:
       // session — e.g. a fresh profile, or the browser-test harness), and
       // an unfiltered sweep closed that live viewport mid-selection
       //. A live shell is never CreationSource::kSessionRestore.
-      if (browser->creation_source() !=
-          Browser::CreationSource::kSessionRestore) {
+      if (BrowserInitState::From(browser)->creation_source() !=
+          BrowserInitState::CreationSource::kSessionRestore) {
         continue;
       }
       VLOG(1) << "Closing stale restored visible window of lazily restored "
                  "profile "
               << profile->GetBaseName().AsUTF8Unsafe();
-      browser->window()->Close();
+      browser->GetWindow()->Close();
     }
   }
 
@@ -802,11 +808,11 @@ private:
             << (space->host ? base::NumberToString(space->host->value())
                             : std::string("none"))
             << " resolved=" << bound_host << " profile_match="
-            << (bound_host && bound_host->profile() == profile);
+            << (bound_host && bound_host->GetProfile() == profile);
     if (space->profile_key == profile_key && space->host) {
       Browser *host = bound_host;
-      if (!host || host->profile() != profile ||
-          GetInternalBrowserRole(host->session_id().id()) !=
+      if (!host || host->GetProfile() != profile ||
+          GetInternalBrowserRole(host->GetSessionID().id()) !=
               InternalBrowserRole::kSpace) {
         std::move(callback).Run(HostPreparationResult{false, std::nullopt});
         return;
@@ -907,13 +913,13 @@ public:
       created = hosts->CreateSpaceBrowser(space_id.value(), profile);
       target = created ? created->browser : nullptr;
     }
-    if (!target || target->profile() != profile) {
+    if (!target || target->GetProfile() != profile) {
       return {};
     }
     const InternalBrowserRole expected =
         favorite ? InternalBrowserRole::kFavoritesHost
                  : InternalBrowserRole::kSpace;
-    if (GetInternalBrowserRole(target->session_id().id()) != expected) {
+    if (GetInternalBrowserRole(target->GetSessionID().id()) != expected) {
       return {};
     }
     if (favorite) {
@@ -994,15 +1000,15 @@ public:
             : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
                   space_id.value());
     if (!profile && space_host) {
-      profile = space_host->profile();
+      profile = space_host->GetProfile();
     }
     Browser *favorites_host =
         profile ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
                       profile)
                 : nullptr;
     if (!space_host || !favorites_host || !profile ||
-        space_host->profile() != profile ||
-        favorites_host->profile() != profile) {
+        space_host->GetProfile() != profile ||
+        favorites_host->GetProfile() != profile) {
       // Target retirement during a foreign observer callback makes exact
       // restoration impossible. Unload any surviving wrong-host instance;
       // the BookmarkModel row remains the complete durable recovery state.
@@ -1116,7 +1122,7 @@ public:
     Browser *source = service->SpaceHostBrowser(source_space_id.value());
     Browser *target = service->SpaceHostBrowser(target_space_id.value());
     if (!profile || !source || !target || source == target ||
-        source->profile() != profile || target->profile() != profile) {
+        source->GetProfile() != profile || target->GetProfile() != profile) {
       return {};
     }
     Browser *live_host = LiveHostOf(profile, tab_id);
@@ -1448,7 +1454,7 @@ public:
             << " require_target=" << require_target
             << " resolved_contents=" << contents
             << " resolved_favorite=" << resolved_favorite
-            << " target_session=" << (target ? target->session_id().id() : -1)
+            << " target_session=" << (target ? target->GetSessionID().id() : -1)
             << " host_tabs="
             << (target ? target->tab_strip_model()->count() : -1)
             << " host_active="
@@ -1561,7 +1567,7 @@ public:
               const std::vector<TabId> &excluded_tabs) override {
     Browser *browser =
         TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
-    if (!browser || browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+    if (!browser || browser->GetProfile()->GetBaseName().AsUTF8Unsafe() !=
                         profile_key.value()) {
       return {};
     }
@@ -1661,7 +1667,7 @@ public:
     Browser *browser =
         TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
     if (!browser ||
-        browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+        browser->GetProfile()->GetBaseName().AsUTF8Unsafe() !=
             profile_key.value() ||
         (displayed_split.active_pane != 0 &&
          displayed_split.active_pane != 1)) {
@@ -1773,12 +1779,12 @@ ResolvePeekPromotionEndpoints(const workspace::PeekPromotionRequest &request,
   Profile *profile = LoadedProfileForKey(request.target.profile_key.value());
   content::WebContents *contents = ResolveTabInHost(source, target.peek_tab_id);
   const InternalBrowserInfo *source_info =
-      source ? GetInternalBrowserInfo(source->session_id().id()) : nullptr;
+      source ? GetInternalBrowserInfo(source->GetSessionID().id()) : nullptr;
   const InternalBrowserInfo *destination_info =
-      destination ? GetInternalBrowserInfo(destination->session_id().id())
+      destination ? GetInternalBrowserInfo(destination->GetSessionID().id())
                   : nullptr;
   if (!profile || !source || !destination || source == destination ||
-      source->profile() != profile || destination->profile() != profile ||
+      source->GetProfile() != profile || destination->GetProfile() != profile ||
       !source_info || source_info->role != InternalBrowserRole::kPeek ||
       !destination_info ||
       destination_info->role != InternalBrowserRole::kSpace || !contents ||
@@ -1796,7 +1802,8 @@ bool IsUniqueProvisionalPeekIdentity(
     const PeekPromotionEndpoints &endpoints, TangentWorkspaceService *service) {
   size_t live_matches = 1;
   for (const auto &[space_id, host] : service->LiveSpaceHosts()) {
-    if (host != endpoints.destination && host->profile() == endpoints.profile &&
+    if (host != endpoints.destination &&
+        host->GetProfile() == endpoints.profile &&
         ResolveTabInHost(host, target.peek_tab_id)) {
       ++live_matches;
     }
@@ -1957,7 +1964,7 @@ public:
     Browser *host =
         TangentPresenterManager::GetInstance()->ResolvePeekHost(record.peek_host_incarnation);
     const InternalBrowserInfo *role =
-        host ? GetInternalBrowserInfo(host->session_id().id()) : nullptr;
+        host ? GetInternalBrowserInfo(host->GetSessionID().id()) : nullptr;
     const base::Uuid anchor_id =
         base::Uuid::ParseLowercase(record.anchor.anchor_tab_id.value());
     const base::Uuid saved_id =
@@ -1966,7 +1973,7 @@ public:
         role->role != InternalBrowserRole::kPeek ||
         role->peek_anchor_tab_id != record.anchor.anchor_tab_id.value() ||
         role->peek_generation != record.generation || !anchor_id.is_valid() ||
-        !saved_id.is_valid() || host->profile() != profile ||
+        !saved_id.is_valid() || host->GetProfile() != profile ||
         host->tab_strip_model()->count() != 1 ||
         !ResolveTabInHost(host, record.peek_tab_id)) {
       return false;
@@ -1995,7 +2002,7 @@ public:
         host_matches == 1 ? ResolveTabInHost(peek_host, target.peek_tab_id)
                           : nullptr;
     Profile *profile = LoadedProfileForKey(target.profile_key.value());
-    if (!peek_contents || !profile || peek_host->profile() != profile ||
+    if (!peek_contents || !profile || peek_host->GetProfile() != profile ||
         peek_host->tab_strip_model()->count() != 1 ||
         !request.destination.is_valid()) {
       return false;
@@ -2014,9 +2021,9 @@ public:
         TangentPresenterManager::GetInstance()->ResolveHostBrowser(
             *request.destination_host);
     const InternalBrowserInfo *role =
-        destination ? GetInternalBrowserInfo(destination->session_id().id())
+        destination ? GetInternalBrowserInfo(destination->GetSessionID().id())
                     : nullptr;
-    if (!destination || destination->profile() != profile || !role ||
+    if (!destination || destination->GetProfile() != profile || !role ||
         role->role != InternalBrowserRole::kSpace ||
         role->space_id != request.destination_space_id.value()) {
       return false;
@@ -2034,10 +2041,10 @@ public:
         TangentPresenterManager::GetInstance()->ResolveHostBrowser(host_handle);
     const InternalBrowserInfo *role =
         destination_browser
-            ? GetInternalBrowserInfo(destination_browser->session_id().id())
+            ? GetInternalBrowserInfo(destination_browser->GetSessionID().id())
             : nullptr;
     if (!profile || !destination_browser ||
-        destination_browser->profile() != profile || !role ||
+        destination_browser->GetProfile() != profile || !role ||
         role->role != InternalBrowserRole::kSpace || !destination.is_valid()) {
       return false;
     }
@@ -2328,7 +2335,7 @@ private:
       }
       Browser *home =
           TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-              destination->profile());
+              destination->GetProfile());
       content::WebContents *contents = ResolveTabInHost(home, single->tab_id);
       bool previous_restored = true;
       return contents &&
@@ -2387,7 +2394,8 @@ private:
     }
     void DidUpdateFaviconURL(
         content::RenderFrameHost *,
-        const std::vector<blink::mojom::FaviconURLPtr> &) override {
+        const std::vector<blink::mojom::FaviconURLPtr> &,
+        blink::mojom::FaviconUpdateReason) override {
       ScheduleProjection();
     }
     void OnAudioStateChanged(bool) override { ScheduleProjection(); }
@@ -2479,7 +2487,7 @@ private:
         base::Uuid::ParseLowercase(target.peek_tab_id.value()));
     for (BrowserWindowInterface *window : GetAllBrowserWindowInterfaces()) {
       Browser *browser =
-          window ? window->GetBrowserForMigrationOnly() : nullptr;
+          window ? tangent::BrowserForInterface(window) : nullptr;
       BrowserView *browser_view =
           browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
       TangentBrowserView *view =
@@ -2547,7 +2555,7 @@ private:
     // target comparison prevents touching a replacement generation.
     for (BrowserWindowInterface *window : GetAllBrowserWindowInterfaces()) {
       Browser *browser =
-          window ? window->GetBrowserForMigrationOnly() : nullptr;
+          window ? tangent::BrowserForInterface(window) : nullptr;
       BrowserView *browser_view =
           browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
       TangentBrowserView *view =
@@ -2752,7 +2760,7 @@ public:
           continue;
         }
         BrowserView *browser_view = BrowserView::GetBrowserViewForBrowser(
-            window->GetBrowserForMigrationOnly());
+            tangent::BrowserForInterface(window));
         if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
           view->SyncSpaceWindowStateToGpui();
           view->SyncTabsToGpui();
@@ -2814,9 +2822,9 @@ void CloseDiscardedRestoredHost(Browser *browser) {
                        if (!live || live->IsDeleteScheduled()) {
                          return;
                        }
-                       Browser *browser = live->GetBrowserForMigrationOnly();
-                       if (browser && browser->window()) {
-                         browser->window()->Close();
+                       Browser *browser = tangent::BrowserForInterface(live);
+                       if (browser && browser->GetWindow()) {
+                         browser->GetWindow()->Close();
                        }
                      },
                      browser->GetWeakPtr()));
@@ -2828,9 +2836,9 @@ void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser) {
   if (!browser) {
     return;
   }
-  Profile *profile = browser->profile();
+  Profile *profile = browser->GetProfile();
   const InternalBrowserInfo *info =
-      GetInternalBrowserInfo(browser->session_id().id());
+      GetInternalBrowserInfo(browser->GetSessionID().id());
   bool valid = !space_id.empty() && profile && !profile->IsOffTheRecord() &&
                info && info->role == InternalBrowserRole::kSpace &&
                info->space_id == space_id;
@@ -2882,9 +2890,9 @@ void AdoptRestoredFavoritesHost(Browser *browser) {
   // Browser::Create) and the profile must be a live regular profile. There is
   // no catalog record to check: the host's identity IS its profile, and the
   // profile's session store is already per-profile.
-  Profile *profile = browser->profile();
+  Profile *profile = browser->GetProfile();
   const InternalBrowserInfo *info =
-      GetInternalBrowserInfo(browser->session_id().id());
+      GetInternalBrowserInfo(browser->GetSessionID().id());
   const bool valid = profile && !profile->IsOffTheRecord() && info &&
                      info->role == InternalBrowserRole::kFavoritesHost;
   if (valid &&
@@ -3132,15 +3140,15 @@ void TangentWorkspaceService::RegisterViewport(const std::string &viewport_id,
   Browser *viewport =
       DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
   const bool sealed_ephemeral =
-      viewport && viewport->profile() &&
-      viewport->profile()->IsIncognitoProfile() &&
-      !viewport->profile()->IsGuestSession() &&
-      GetInternalBrowserRole(viewport->session_id().id()) ==
+      viewport && viewport->GetProfile() &&
+      viewport->GetProfile()->IsIncognitoProfile() &&
+      !viewport->GetProfile()->IsGuestSession() &&
+      GetInternalBrowserRole(viewport->GetSessionID().id()) ==
           InternalBrowserRole::kEphemeralViewport;
   if (!sealed_ephemeral) {
     EnsureCatalogInitialized(
-        viewport && viewport->profile()
-            ? viewport->profile()->GetBaseName().AsUTF8Unsafe()
+        viewport && viewport->GetProfile()
+            ? viewport->GetProfile()->GetBaseName().AsUTF8Unsafe()
             : chrome::kInitialProfile);
   }
   coordinator_->RegisterViewport(ViewportId(viewport_id), std::move(callback),
@@ -3152,10 +3160,10 @@ void TangentWorkspaceService::OpenEphemeralViewport(
     StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (viewport_id.empty() || !viewport_browser ||
-      !viewport_browser->profile() ||
-      !viewport_browser->profile()->IsIncognitoProfile() ||
-      viewport_browser->profile()->IsGuestSession() ||
-      GetInternalBrowserRole(viewport_browser->session_id().id()) !=
+      !viewport_browser->GetProfile() ||
+      !viewport_browser->GetProfile()->IsIncognitoProfile() ||
+      viewport_browser->GetProfile()->IsGuestSession() ||
+      GetInternalBrowserRole(viewport_browser->GetSessionID().id()) !=
           InternalBrowserRole::kEphemeralViewport) {
     if (callback) {
       std::move(callback).Run(Status::kInvalidArgument);
@@ -3180,8 +3188,8 @@ void TangentWorkspaceService::OpenEphemeralViewport(
   }
   coordinator_->OpenEphemeralViewport(
       ViewportId(viewport_id), SpaceId(space_id),
-      ProfileKey(ProfileRuntimeKey(viewport_browser->profile())), host->handle,
-      std::move(target_tab),
+      ProfileKey(ProfileRuntimeKey(viewport_browser->GetProfile())),
+      host->handle, std::move(target_tab),
       base::BindOnce(
           [](HostHandle host, StatusCallback callback, Status status) {
             if (status != Status::kOk) {
@@ -3452,7 +3460,7 @@ TangentWorkspaceService::Resolve(const TabTarget &target) const {
           : nullptr;
   BrowserWindowInterface *window =
       tab ? tab->GetBrowserWindowInterface() : nullptr;
-  Browser *host = window ? window->GetBrowserForMigrationOnly() : nullptr;
+  Browser *host = window ? tangent::BrowserForInterface(window) : nullptr;
   if (!host || host->IsDeleteScheduled() ||
       host->IsAttemptingToCloseBrowser() ||
       ProfileRuntimeKey(host->profile()) != target.profile_key.value()) {
@@ -3691,7 +3699,7 @@ TangentWorkspaceService::LiveSpaceHosts() const {
   TangentPresenterManager *hosts = TangentPresenterManager::GetInstance();
   const auto is_live = [](Browser *host) {
     return host && !host->IsDeleteScheduled() &&
-           !host->IsAttemptingToCloseBrowser();
+           !host->capabilities()->IsAttemptingToCloseBrowser();
   };
   // The fully hydrated runtime catalog. SpaceRecord::host is the only
   // binding fact; the presenter is consulted solely to resolve that handle.
