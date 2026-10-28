@@ -136,6 +136,15 @@ BoundaryLocation LocationOf(const bookmarks::BookmarkNode* node) {
   return {};
 }
 
+// A space folder or the Favorites folder: Tangent structure, valid only as a
+// direct child of the Tangent root.
+bool IsTaggedStructureFolder(const bookmarks::BookmarkNode* node) {
+  std::string value;
+  return node && node->is_folder() &&
+         ((node->GetMetaInfo(kFavoritesKey, &value) && value == kFlagValue) ||
+          node->GetMetaInfo(kSpaceUuidKey, &value));
+}
+
 std::optional<size_t> DescendantCount(const bookmarks::BookmarkNode* folder) {
   std::vector<TraversedBookmarkNode> nodes;
   if (!CollectSubtreeDepthFirst(folder, /*include_root=*/false,
@@ -397,10 +406,7 @@ bool TangentSavedTabBridge::DemoteFavoriteInstance(const base::Uuid& tab_id) {
   // contract as the external-identity ingress path below — the previous
   // fire-and-forget left the row permanently unbound on any non-committed
   // outcome.
-  if (pending_external_identity_count_++ == 0) {
-    BeginProjectionSuppression();
-  }
-  projection_invalid_ = true;
+  BeginExternalTransaction();
   const std::string old_tab_uuid = tab_id.AsLowercaseString();
   const std::string replacement =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -410,15 +416,7 @@ bool TangentSavedTabBridge::DemoteFavoriteInstance(const base::Uuid& tab_id) {
   }
   std::string rebound;
   if (!node->GetMetaInfo(kTabUuidKey, &rebound) || rebound != replacement) {
-    --pending_external_identity_count_;
-    projection_invalid_ = !root_was_valid_ ||
-                          pending_external_move_count_ > 0 ||
-                          pending_external_removal_count_ > 0 ||
-                          pending_external_identity_count_ > 0;
-    NotifyChanged();
-    if (pending_external_identity_count_ == 0) {
-      EndProjectionSuppression();
-    }
+    EndExternalTransaction();
     return false;
   }
   TangentWorkspaceService::GetInstance()->DemoteFavoriteInstances(
@@ -460,11 +458,30 @@ bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
   if (!target) {
     return false;
   }
+  const bookmarks::BookmarkNode* source_parent = node->parent();
+  const std::optional<size_t> source_index =
+      source_parent ? source_parent->GetIndexOf(node) : std::nullopt;
+  if (!source_index) {
+    return false;
+  }
   // One atomic, observed, synced move. Membership is the only favorite
   // authority; destination child order is the only favorite order.
   base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
   model_->Move(node, target, target->children().size());
-  return true;
+  // The receipt is the node's own placement, read from the model. It must
+  // not go through the published projection (RowForSavedId), which is
+  // withheld while any external bookmark transaction is pending.
+  if (node->parent() == target) {
+    return true;
+  }
+  // A synchronous BookmarkModel observer disturbed the placement: replay the
+  // source receipt so the caller's rollback of live state stays exact.
+  model_->Move(node, source_parent, *source_index);
+  if (node->parent() != source_parent) {
+    LOG(ERROR) << "tangent-diag: favorite membership move and its exact "
+                  "durable rollback both failed";
+  }
+  return false;
 }
 
 bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
@@ -477,7 +494,9 @@ bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
   }
   model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
                  FROM_HERE);
-  return true;
+  return !model_->GetNodeByUuid(
+      saved_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
 }
 
 bool TangentSavedTabBridge::CanRemoveSpaceFolder(
@@ -840,9 +859,7 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
   state_ = State::kReady;
   NormalizeSubtree();
   root_was_valid_ = LookupRoot().state == LookupState::kFound;
-  pending_external_move_count_ = 0;
-  pending_external_removal_count_ = 0;
-  pending_external_identity_count_ = 0;
+  pending_external_transactions_ = 0;
   pending_meta_info_receipts_.clear();
   pending_external_removal_preflights_.clear();
   projection_invalid_ = false;
@@ -856,9 +873,7 @@ void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   weak_factory_.InvalidateWeakPtrs();
   projection_pending_ = false;
   projection_suppression_depth_ = 0;
-  pending_external_move_count_ = 0;
-  pending_external_removal_count_ = 0;
-  pending_external_identity_count_ = 0;
+  pending_external_transactions_ = 0;
   pending_meta_info_receipts_.clear();
   if (favorite_projection_suppressed_) {
     favorite_projection_suppressed_ = false;
@@ -977,10 +992,7 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
     pending_external_removal_preflights_.erase(pending);
   }
   if (preflight && !preflight->favorite_tab_ids.empty()) {
-    if (pending_external_removal_count_++ == 0) {
-      BeginProjectionSuppression();
-    }
-    projection_invalid_ = true;
+    BeginExternalTransaction();
     // Root validity is itself a projection fact. Update it under the same
     // barrier, but do not let the usual early return skip descendant live
     // reconciliation.
@@ -1027,6 +1039,24 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
   const BoundaryLocation new_location = LocationOf(new_parent);
   const bool externally_initiated =
       !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
+  if (externally_initiated && IsTaggedStructureFolder(moved)) {
+    // Space and Favorites folders are found only as direct children of the
+    // Tangent root. An external writer moving one anywhere else would drop
+    // every row under it from the projection while their live tabs keep
+    // their identity, so the move is refused and its receipt replayed.
+    const FolderLookup root = LookupRoot();
+    if (root.state == LookupState::kFound && old_parent == root.node &&
+        new_parent != root.node) {
+      BeginExternalTransaction();
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&TangentSavedTabBridge::CompleteExternalBookmarkMove,
+                         weak_factory_.GetWeakPtr(), moved->uuid(),
+                         old_parent->uuid(), old_index, new_parent->uuid(),
+                         /*committed=*/false));
+      return;
+    }
+  }
   const bool crosses_favorite_boundary =
       old_location.kind != new_location.kind &&
       (old_location.kind == BoundaryLocation::Kind::kFavorites ||
@@ -1046,10 +1076,7 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
     // All overlapping external moves share one observer barrier. A per-move
     // bool lets the first completion expose later transactions' unverified
     // BookmarkModel parents.
-    if (pending_external_move_count_++ == 0) {
-      BeginProjectionSuppression();
-    }
-    projection_invalid_ = true;
+    BeginExternalTransaction();
     const base::Uuid saved_id = moved->uuid();
     const base::Uuid old_parent_id = old_parent->uuid();
     const base::Uuid expected_parent_id = new_parent->uuid();
@@ -1161,7 +1188,6 @@ void TangentSavedTabBridge::CompleteExternalBookmarkMove(
     size_t old_index,
     const base::Uuid& expected_parent_id,
     bool committed) {
-  CHECK_GT(pending_external_move_count_, 0u);
   if (!committed &&
       !RestoreExternalBookmarkMove(saved_id, old_parent_id, old_index,
                                    expected_parent_id)) {
@@ -1174,34 +1200,19 @@ void TangentSavedTabBridge::CompleteExternalBookmarkMove(
                   "BookmarkModel state "
                << saved_id;
   }
-  --pending_external_move_count_;
-  projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
-                        pending_external_removal_count_ > 0 ||
-                        pending_external_identity_count_ > 0;
-  NotifyChanged();
-  if (pending_external_move_count_ == 0) {
-    EndProjectionSuppression();
-  }
+  EndExternalTransaction();
 }
 
 void TangentSavedTabBridge::CompleteExternalFavoriteRemoval(
     RemovedFavoriteSubtreeReceipt receipt,
     bool committed) {
-  CHECK_GT(pending_external_removal_count_, 0u);
   if (!committed && !RestoreExternalFavoriteRemoval(receipt)) {
     LOG(ERROR) << "tangent-diag: external favorite removal rollback failed "
                   "because its receipt is stale "
                << receipt.root.node_id;
   }
   root_was_valid_ = LookupRoot().state == LookupState::kFound;
-  --pending_external_removal_count_;
-  projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
-                        pending_external_removal_count_ > 0 ||
-                        pending_external_identity_count_ > 0;
-  NotifyChanged();
-  if (pending_external_removal_count_ == 0) {
-    EndProjectionSuppression();
-  }
+  EndExternalTransaction();
 }
 
 bool TangentSavedTabBridge::CaptureRemovedSubtree(
@@ -1482,10 +1493,7 @@ void TangentSavedTabBridge::BookmarkMetaInfoChanged(
     return;
   }
 
-  if (pending_external_identity_count_++ == 0) {
-    BeginProjectionSuppression();
-  }
-  projection_invalid_ = true;
+  BeginExternalTransaction();
   base::Uuid old_tab_id = base::Uuid::ParseLowercase(*receipt.old_tab_uuid);
   // A hostile removal/invalid replacement still has to leave a valid unloaded
   // row identity after the old live favorite is demoted. Mint under the same
@@ -1521,21 +1529,13 @@ void TangentSavedTabBridge::CompleteExternalFavoriteIdentityChange(
     std::string old_tab_uuid,
     std::optional<std::string> expected_tab_uuid,
     bool committed) {
-  CHECK_GT(pending_external_identity_count_, 0u);
   if (!committed && !RestoreExternalFavoriteIdentityChange(
           node_id, old_tab_uuid, expected_tab_uuid)) {
     LOG(ERROR) << "tangent-diag: external favorite identity rollback failed "
                   "because its exact metadata receipt is stale "
                << node_id;
   }
-  --pending_external_identity_count_;
-  projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
-                        pending_external_removal_count_ > 0 ||
-                        pending_external_identity_count_ > 0;
-  NotifyChanged();
-  if (pending_external_identity_count_ == 0) {
-    EndProjectionSuppression();
-  }
+  EndExternalTransaction();
 }
 
 bool TangentSavedTabBridge::RestoreExternalFavoriteIdentityChange(
@@ -1606,9 +1606,7 @@ bool TangentSavedTabBridge::RefreshRootValidityAndNotify() {
     return false;
   }
   root_was_valid_ = valid;
-  projection_invalid_ = !valid || pending_external_move_count_ > 0 ||
-                        pending_external_removal_count_ > 0 ||
-                        pending_external_identity_count_ > 0;
+  projection_invalid_ = !valid || pending_external_transactions_ > 0;
   if (!valid) {
     LOG(ERROR) << "tangent-diag: tagged Tangent bookmark root was removed, "
                   "moved, or corrupted; publishing empty saved projection";
@@ -1960,6 +1958,23 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
     }
   }
   EndProjectionSuppression();
+}
+
+void TangentSavedTabBridge::BeginExternalTransaction() {
+  if (pending_external_transactions_++ == 0) {
+    BeginProjectionSuppression();
+  }
+  projection_invalid_ = true;
+}
+
+void TangentSavedTabBridge::EndExternalTransaction() {
+  CHECK_GT(pending_external_transactions_, 0u);
+  --pending_external_transactions_;
+  projection_invalid_ = !root_was_valid_ || pending_external_transactions_ > 0;
+  NotifyChanged();
+  if (pending_external_transactions_ == 0) {
+    EndProjectionSuppression();
+  }
 }
 
 void TangentSavedTabBridge::BeginProjectionSuppression() {

@@ -22,6 +22,7 @@
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -33,6 +34,8 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
 #include "content/public/browser/web_contents.h"
@@ -837,6 +840,62 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return !closing; }));
   EXPECT_EQ(space_entries(), 1u)
       << "closing the host recorded its live tabs as closed tabs";
+}
+
+// A favorite toggle that runs while an external bookmark move is still awaiting
+// its workspace receipt. The bridge withholds its published projection for that
+// whole window, so the favorite backend must not read its receipt back through
+// that projection.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       FavoriteToggleCommitsWhileAnExternalMoveIsPending) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  const std::string live_tab =
+      AddTab(host, embedded_test_server()->GetURL("/favorite/live"),
+             /*foreground=*/true);
+  const std::optional<base::Uuid> live_row =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  embedded_test_server()->GetURL("/favorite/live"),
+                  u"Live row", live_tab);
+  const std::optional<base::Uuid> moved_row =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  GURL("https://saved.example/moved"), u"Moved row",
+                  kSavedTabB);
+  const std::optional<base::Uuid> second_seed =
+      AddSavedRow(kSecondSpaceId, kSecondSpaceName,
+                  GURL("https://saved.example/seed"), u"Second seed",
+                  kSavedTabC);
+  ASSERT_TRUE(live_row);
+  ASSERT_TRUE(moved_row);
+  ASSERT_TRUE(second_seed);
+
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const bookmarks::BookmarkNode* moving = model->GetNodeByUuid(
+      *moved_row,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  const bookmarks::BookmarkNode* second_seed_node = model->GetNodeByUuid(
+      *second_seed,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(moving, nullptr);
+  ASSERT_NE(second_seed_node, nullptr);
+  // An external writer moves a row across spaces. Its completion is posted,
+  // so the bridge projection stays withheld for the rest of this task.
+  model->Move(moving, second_seed_node->parent(), 0);
+  ASSERT_FALSE(saved_->RowForSavedId(
+      base::Uuid::ParseLowercase(kFirstSpaceId), *live_row));
+
+  SetFavorite(kFirstSpaceId, *live_row, live_tab);
+
+  base::RunLoop().RunUntilIdle();
+  const std::optional<TangentSavedTabBridge::Row> favorite =
+      saved_->RowForSavedId(base::Uuid::ParseLowercase(kFirstSpaceId),
+                            *live_row);
+  ASSERT_TRUE(favorite);
+  EXPECT_TRUE(favorite->is_favorite);
+  ExpectCleanInvariants();
 }
 
 }  // namespace

@@ -1073,13 +1073,9 @@ public:
           bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
                               saved_uuid, favorite);
     }
-    if (!moved) {
-      return false;
-    }
-    const std::optional<TangentSavedTabBridge::Row> committed =
-        bridge->RowForSavedId(space_uuid, saved_uuid);
-    CHECK(committed && committed->is_favorite == favorite);
-    return true;
+    // The bridge verifies its own effect against the model and replays it
+    // when a synchronous observer disturbed it; `moved` is that receipt.
+    return moved;
   }
 
   bool RemoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
@@ -1089,12 +1085,8 @@ public:
         TangentSavedTabBridge::GetForProfile(profile);
     const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id.value());
     const base::Uuid saved_uuid = base::Uuid::ParseLowercase(saved_id);
-    if (!bridge || !space_uuid.is_valid() || !saved_uuid.is_valid() ||
-        !bridge->RemoveRow(space_uuid, saved_uuid)) {
-      return false;
-    }
-    CHECK(!bridge->RowForSavedId(space_uuid, saved_uuid).has_value());
-    return true;
+    return bridge && space_uuid.is_valid() && saved_uuid.is_valid() &&
+           bridge->RemoveRow(space_uuid, saved_uuid);
   }
 
   bool CanRemoveSpaceFolder(const SpaceId &space_id,

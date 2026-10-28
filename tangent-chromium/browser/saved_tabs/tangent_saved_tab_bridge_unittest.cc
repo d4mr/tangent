@@ -1110,6 +1110,33 @@ TEST_F(TangentSavedTabBridgeTest,
   EXPECT_EQ(resolved->tab_id, tab_id);
 }
 
+// A space folder is Tangent structure, valid only under the Tangent root. An
+// external writer (an extension, sync) moving it elsewhere must not drop its
+// rows from the projection while their tabs stay live.
+TEST_F(TangentSavedTabBridgeTest, ExternalMoveOfASpaceFolderIsRefused) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://tagged-folder.example/");
+  ASSERT_TRUE(saved);
+  const bookmarks::BookmarkNode* root = FindTangentRoot();
+  const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(folder, nullptr);
+  const std::optional<size_t> index = root->GetIndexOf(folder);
+  ASSERT_TRUE(index);
+
+  model()->Move(folder, model()->bookmark_bar_node(), 0);
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(folder->parent(), root);
+  EXPECT_EQ(root->GetIndexOf(folder), index);
+  const std::optional<TangentSavedTabBridge::Row> row =
+      bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->tab_id, tab_id);
+}
+
 TEST_F(TangentSavedTabBridgeTest,
        BookmarkDeletionCancelsPendingExternalRemovalCompletion) {
   WaitForModelLoad();

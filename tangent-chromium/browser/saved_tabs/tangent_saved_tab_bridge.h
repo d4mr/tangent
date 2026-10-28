@@ -186,6 +186,8 @@ class TangentSavedTabBridge final
                    const base::Uuid& saved_id,
                    bool favorite);
 
+  // Both mutators return true only when the model shows their effect; a
+  // disturbed SetFavorite move is replayed before reporting failure.
   bool RemoveRow(const base::Uuid& space_id, const base::Uuid& saved_id);
 
   // Space deletion owns the space's folder (docs/tab-model.md, invariant 10).
@@ -434,6 +436,8 @@ class TangentSavedTabBridge final
   void NormalizeSubtree();
   void NormalizeNode(const bookmarks::BookmarkNode* node);
 
+  void BeginExternalTransaction();
+  void EndExternalTransaction();
   void BeginProjectionSuppression();
   void EndProjectionSuppression();
   void NotifyChanged();
@@ -463,9 +467,10 @@ class TangentSavedTabBridge final
   bool projection_pending_ = false;
   bool root_was_valid_ = false;
   bool projection_invalid_ = false;
-  size_t pending_external_move_count_ = 0;
-  size_t pending_external_removal_count_ = 0;
-  size_t pending_external_identity_count_ = 0;
+  // External moves, removals and identity changes still awaiting their
+  // workspace receipt. They share one observer barrier: the projection is
+  // withheld while any is pending.
+  size_t pending_external_transactions_ = 0;
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 
