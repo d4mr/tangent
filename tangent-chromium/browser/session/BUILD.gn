@@ -8,11 +8,15 @@
 source_set("unit_tests") {
   testonly = true
 
-  sources = [ "tangent_window_tag_controller_unittest.cc" ]
+  sources = [
+    "tangent_tab_restore_scope_unittest.cc",
+    "tangent_window_tag_controller_unittest.cc",
+  ]
 
   deps = [
     "//base",
     "//chrome/browser/ui",
+    "//components/sessions",
     "//testing/gtest",
   ]
 }

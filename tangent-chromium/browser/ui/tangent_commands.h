@@ -4,8 +4,11 @@
 #ifndef TANGENT_BROWSER_UI_TANGENT_COMMANDS_H_
 #define TANGENT_BROWSER_UI_TANGENT_COMMANDS_H_
 
+#include "base/functional/callback_forward.h"
+
 class Browser;
 class BrowserWindowInterface;
+class Profile;
 
 namespace tangent {
 
@@ -58,6 +61,27 @@ bool ShouldKeepEmptyWindowOpen(Browser* browser);
 // events gives crash-restore data-loss semantics, which stock Chromium
 // accepts. Consulted by UnloadController at every unload-decision seam.
 bool ShouldSkipUnloadEventsOnClose(const Browser* browser);
+
+// The profile macOS's app-level menus act for while `browser` is the main
+// window: History › Recently Closed lists, and the no-window commands open
+// into, the profile of the space the window displays — never the viewport
+// shell's own profile, which shows spaces of every profile.
+Profile* AppMenuProfileForWindow(BrowserWindowInterface* browser);
+
+// AppController registers how the app menus are rebound to a profile
+// (-setLastProfile:). A viewport whose displayed profile changes while it is
+// the main window reports it here; a space switch does not make the window
+// main again, so windowDidBecomeMain alone would leave the menus behind.
+void SetAppMenuProfileFollower(
+    base::RepeatingCallback<void(Profile*)> follower);
+void FollowDisplayedProfileForAppMenus(Profile* profile);
+
+// chrome::RestoreTab: Cmd+Shift+T reaching a Browser, and the restore-tab
+// action. The space-scoped reopen of the viewport `browser` is or presents;
+// otherwise the newest closed entry of its profile. Both go through the
+// closed-entry restore gateway (tangent_tab_restore_scope.h).
+// Returns false only without a Browser.
+bool RestoreClosedEntryForBrowser(BrowserWindowInterface* browser);
 
 }  // namespace tangent
 

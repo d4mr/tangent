@@ -135,6 +135,7 @@
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/tangent_invariants.h"
+#include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/tangent_ui_thread_watch.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
@@ -2212,15 +2213,10 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // Space-scoped reopen. TabRestoreService recency is per-profile and
       // spans every space host, so the stock global pick would reopen another
       // space's tab into this space. Restore the committed space's own most
-      // recent closed tab, and never fall through to the global pick — an
-      // empty scoped list means the command does nothing here.
-      TangentWorkspaceService* workspace =
-          TangentWorkspaceService::GetInstance();
-      const std::string space_id = workspace->CommittedSpaceId(viewport_id_);
-      Browser* host = workspace->CommittedSpaceBrowser(viewport_id_);
-      if (host && !space_id.empty()) {
-        RestoreMostRecentClosedTabForSpace(host->GetProfile(), space_id, host);
-      }
+      // recent closed entry (a tab, split or group) through the restore
+      // gateway, and never fall through to the global pick — an empty
+      // scoped list means the command does nothing here.
+      RestoreMostRecentClosedEntryForSpace(viewport_id_);
       return true;
     }
     case IDC_NEW_TAB:
@@ -5823,6 +5819,13 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   // use-after-free boundary). DisplayContext still resolves the actual
   // displayed tab before the stable viewport fallback is considered.
   browser()->GetFeatures().RebindExtensionKeybindingRegistry(profile);
+
+  // The app-level menus (History › Recently Closed) follow the main
+  // window's displayed profile; windowDidBecomeMain covers a window change,
+  // this covers a space switch inside the main window.
+  if (GetWidget() && GetWidget()->IsActive()) {
+    FollowDisplayedProfileForAppMenus(profile);
+  }
 
   const std::string profile_key =
       profile ? ProfileRuntimeKey(profile) : std::string();

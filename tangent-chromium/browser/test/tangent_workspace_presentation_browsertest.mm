@@ -695,6 +695,27 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(row_after_close && row_after_close->is_favorite);
 }
 
+// The macOS app menus (History › Recently Closed) act for the profile whose
+// space the main window shows. They never follow the viewport shell's own
+// profile.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AppMenusFollowTheDisplayedSpacesProfile) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(primary_space_id), nullptr);
+  Profile *secondary_profile = CreateProfile(u"App Menu Profile");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpaceForProfile(secondary_space_id, secondary_profile),
+            nullptr);
+
+  SelectSpace(primary_space_id);
+  EXPECT_EQ(AppMenuProfileForWindow(browser()), browser()->GetProfile());
+  SelectSpace(secondary_space_id);
+  EXPECT_EQ(AppMenuProfileForWindow(browser()), secondary_profile);
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        DeferredTabRenameNeverFollowsTheViewportAcrossProfiles) {
   const std::string primary_space_id =

@@ -4,13 +4,17 @@
 #include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/tangent_commands.h"
 
+#include "base/functional/callback.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/sessions/core/session_id.h"
+#include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -45,6 +49,11 @@ bool IsVisibleWindowCommand(int command_id) {
   default:
     return false;
   }
+}
+
+base::RepeatingCallback<void(Profile *)> &AppMenuProfileFollower() {
+  static base::NoDestructor<base::RepeatingCallback<void(Profile *)>> follower;
+  return *follower;
 }
 
 } // namespace
@@ -194,6 +203,45 @@ bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
           << " session_id=" << browser->GetSessionID().id() << " role="
           << static_cast<int32_t>(
                  GetInternalBrowserRole(browser->GetSessionID().id()));
+  return true;
+}
+
+Profile *AppMenuProfileForWindow(BrowserWindowInterface *browser) {
+  if (!browser) {
+    return nullptr;
+  }
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForViewport(
+          tangent::BrowserForInterface(browser));
+  return context.profile ? context.profile.get() : browser->GetProfile();
+}
+
+void SetAppMenuProfileFollower(
+    base::RepeatingCallback<void(Profile *)> follower) {
+  AppMenuProfileFollower() = std::move(follower);
+}
+
+void FollowDisplayedProfileForAppMenus(Profile *profile) {
+  if (profile && AppMenuProfileFollower()) {
+    AppMenuProfileFollower().Run(profile);
+  }
+}
+
+bool RestoreClosedEntryForBrowser(BrowserWindowInterface *browser) {
+  Browser *physical = tangent::BrowserForInterface(browser);
+  if (!physical) {
+    return false;
+  }
+  DisplayContextRegistry *registry = DisplayContextRegistry::GetInstance();
+  DisplayContext context = registry->ForViewport(physical);
+  if (context.viewport_id.empty()) {
+    context = registry->ForOwner(physical);
+  }
+  if (!context.viewport_id.empty()) {
+    RestoreMostRecentClosedEntryForSpace(context.viewport_id);
+    return true;
+  }
+  RestoreClosedEntry(physical->GetProfile(), SessionID::InvalidValue());
   return true;
 }
 

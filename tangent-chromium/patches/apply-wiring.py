@@ -32,7 +32,27 @@ PATCHES = []
 #
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
-TRANSITIONS = []
+TRANSITIONS = [
+    # restored identities pass the admission rule, not a bare attach.
+    (
+        "chrome/browser/ui/browser_tabrestore.cc",
+        '#include "ui/gfx/range/range.h"\n'
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
+        '#include "ui/gfx/range/range.h"\n'
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+    ),
+    (
+        "chrome/browser/ui/browser_tabrestore.cc",
+        "  // TabStripModel; reconciliation is validation, never assignment.\n"
+        "  tangent::TangentTabId::RestoreFromExtraData(web_contents.get(),\n"
+        "                                              extra_data);\n",
+        "  // TabStripModel; reconciliation is validation, never assignment.\n"
+        "  // A favorite's identity is admitted only into the favorites host.\n"
+        "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
+        "                                    extra_data);\n",
+    ),
+]
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
@@ -1404,8 +1424,9 @@ EDITS = [
         "chrome/browser/ui/browser_tabrestore.cc",
         '#include "ui/gfx/range/range.h"\n',
         '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        "tangent/browser/tabs/tangent_tab_id.h",
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
     (
         "chrome/browser/ui/browser_tabrestore.cc",
@@ -1418,10 +1439,11 @@ EDITS = [
         "\n"
         "  // Tangent identity must exist before this WebContents enters any\n"
         "  // TabStripModel; reconciliation is validation, never assignment.\n"
-        "  tangent::TangentTabId::RestoreFromExtraData(web_contents.get(),\n"
-        "                                              extra_data);\n"
+        "  // A favorite's identity is admitted only into the favorites host.\n"
+        "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
+        "                                    extra_data);\n"
         "  glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);\n",
-        "Tangent identity must exist before this WebContents",
+        "tangent::AdmitRestoredTabIdentity",
     ),
     # Tangent: profiles are backing stores for spaces, never a user-facing
     # launch choice. If every visible browser window somehow disappears while
@@ -4200,6 +4222,114 @@ EDITS = [
         "  return GoogleUpdateSettings::GetCollectStatsConsent();\n"
         "#endif\n",
         "std::string ChromeCrashReporterClient::GetUploadUrl()",
+    ),
+    # TM-4. Every closed-entry restore goes through the Tangent gateway
+    # (tangent_tab_restore_scope.h), which restores into the entry's own
+    # space host and presents the tab in a viewport.
+    #   - TabRestorer (History › Recently Closed, Cmd+Shift+T with no
+    #     window) used FindTabbedBrowser: a hidden space host or a viewport
+    #     shell.
+    #   - chrome::RestoreTab (IDC_RESTORE_TAB reaching a Browser, the
+    #     restore-tab action) restored into the Browser it was given.
+    #   - A space host's window is never shown by a restore.
+    #   - The History menu follows the displayed space's profile, so other
+    #     profiles' closed tabs are listed while their spaces are shown.
+    (
+        "chrome/browser/app_controller_mac.mm",
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        '#include "tangent/browser/ui/tangent_commands.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {\n"
+        "  DCHECK(profile);\n"
+        "  auto* service = TabRestoreServiceFactory::GetForProfile(profile);\n"
+        "  if (!service)\n"
+        "    return;\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();\n"
+        "  sessions::LiveTabContext* context =\n"
+        "      browser ? BrowserLiveTabContext::From(browser) : nullptr;\n"
+        "  if (session_id.is_valid()) {\n"
+        "    service->RestoreEntryById(context, session_id,\n"
+        "                              WindowOpenDisposition::UNKNOWN);\n"
+        "  } else {\n"
+        "    service->RestoreMostRecentEntry(context);\n"
+        "  }\n"
+        "}\n",
+        "void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {\n"
+        "  DCHECK(profile);\n"
+        "  // Tangent: the closed entry restores into its own space's host and is\n"
+        "  // shown in a viewport.\n"
+        "  tangent::RestoreClosedEntry(profile, session_id);\n"
+        "}\n",
+        "tangent::RestoreClosedEntry(profile, session_id);",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "  Profile* profile = browser->GetProfile();\n"
+        "\n"
+        "  _lastActiveBrowser = browser->GetWeakPtr();\n"
+        "  [self setLastProfile:profile];\n",
+        "  // Tangent: the app menus act for the displayed space's profile.\n"
+        "  Profile* profile = tangent::AppMenuProfileForWindow(browser);\n"
+        "\n"
+        "  _lastActiveBrowser = browser->GetWeakPtr();\n"
+        "  [self setLastProfile:profile];\n",
+        "tangent::AppMenuProfileForWindow(browser)",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "- (void)initMenuState {\n",
+        "- (void)initMenuState {\n"
+        "  // Tangent: a space switch in the main window rebinds the app menus.\n"
+        "  tangent::SetAppMenuProfileFollower(base::BindRepeating(\n"
+        "      [](Profile* profile) {\n"
+        "        [AppController.sharedController setLastProfile:profile];\n"
+        "      }));\n",
+        "tangent::SetAppMenuProfileFollower",
+    ),
+    (
+        "chrome/browser/ui/browser_tab_restorer.cc",
+        '#include "components/sessions/core/tab_restore_service_observer.h"\n',
+        '#include "components/sessions/core/tab_restore_service_observer.h"\n'
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        "tangent/browser/ui/tangent_commands.h",
+    ),
+    (
+        "chrome/browser/ui/browser_tab_restorer.cc",
+        "void RestoreTab(BrowserWindowInterface* browser) {\n"
+        '  base::RecordAction(base::UserMetricsAction("RestoreTab"));\n',
+        "void RestoreTab(BrowserWindowInterface* browser) {\n"
+        '  base::RecordAction(base::UserMetricsAction("RestoreTab"));\n'
+        "  if (tangent::RestoreClosedEntryForBrowser(browser)) {\n"
+        "    return;\n"
+        "  }\n",
+        "tangent::RestoreClosedEntryForBrowser(browser)",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/tangent_headless_registry.h",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        "void BrowserLiveTabContext::ShowBrowserWindow() {\n"
+        "  base_window_->Show();\n"
+        "}\n",
+        "void BrowserLiveTabContext::ShowBrowserWindow() {\n"
+        "  // Tangent: a restore into a hidden host never shows it; the restore\n"
+        "  // gateway presents the tab in a viewport.\n"
+        "  if (tangent::IsInternalBrowser(&*browser_)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  base_window_->Show();\n"
+        "}\n",
+        "tangent::IsInternalBrowser(&*browser_)",
     ),
 ]
 

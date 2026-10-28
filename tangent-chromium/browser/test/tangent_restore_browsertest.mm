@@ -22,6 +22,7 @@
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
@@ -840,6 +841,101 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return !closing; }));
   EXPECT_EQ(space_entries(), 1u)
       << "closing the host recorded its live tabs as closed tabs";
+}
+
+// History › Recently Closed restores the entry it names into that entry's own
+// space host and shows it there, while the window is on another space. The
+// stock path restores into whichever tabbed Browser the profile finds first: a
+// hidden host of another space, or the viewport shell.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RecentlyClosedRestoresIntoItsOwnSpace) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  Browser* first = service_->SpaceHostBrowser(kFirstSpaceId);
+  SelectSpace(kSecondSpaceId);
+  Browser* second = service_->SpaceHostBrowser(kSecondSpaceId);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  AddTab(first, embedded_test_server()->GetURL("/first/open"),
+         /*foreground=*/true);
+  const std::string closed =
+      AddTab(second, embedded_test_server()->GetURL("/second/closed"),
+             /*foreground=*/true);
+  AddTab(second, embedded_test_server()->GetURL("/second/open"),
+         /*foreground=*/false);
+
+  sessions::TabRestoreService* journal =
+      TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(journal, nullptr);
+  journal->ClearEntries();
+  TabStripModel* second_model = second->tab_strip_model();
+  second_model->CloseWebContentsAt(
+      second_model->GetIndexOfWebContents(TangentTabId::FindInModel(
+          second_model, base::Uuid::ParseLowercase(closed))),
+      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  ASSERT_EQ(journal->entries().size(), 1u);
+  const SessionID entry = journal->entries().front()->id;
+
+  SelectSpace(kFirstSpaceId);
+  const int first_count = first->tab_strip_model()->count();
+  const int shell_count = browser()->tab_strip_model()->count();
+
+  app_controller_mac::TabRestorer::RestoreByID(browser()->GetProfile(), entry);
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedTabId(view_->viewport_id()) == closed;
+  })) << "the restored tab was not shown in the window";
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kSecondSpaceId);
+  EXPECT_NE(TangentTabId::FindInModel(second_model,
+                                      base::Uuid::ParseLowercase(closed)),
+            nullptr);
+  EXPECT_EQ(first->tab_strip_model()->count(), first_count);
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_count);
+  EXPECT_FALSE(second->GetWindow()->IsVisible());
+  EXPECT_TRUE(journal->entries().empty());
+  ExpectCleanInvariants();
+}
+
+// A favorite's identity belongs to its Favorites row. Closed-tab and crash
+// restore both admit identities through chrome::AddRestoredTab, which refuses a
+// favorite's identity in a space host and mints the tab afresh. Otherwise the
+// favorite would have a second, space-owned carrier.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RestoreRefusesAFavoritesIdentityInASpaceHost) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  const std::optional<base::Uuid> row = AddSavedRow(
+      kFirstSpaceId, kFirstSpaceName, GURL("https://favorite.example/"),
+      u"Favorite", base::Uuid::GenerateRandomV4().AsLowercaseString());
+  ASSERT_TRUE(row);
+  const std::vector<TangentSavedTabBridge::Row> before =
+      saved_->RowsForSpace(base::Uuid::ParseLowercase(kFirstSpaceId));
+  ASSERT_EQ(before.size(), 1u);
+  SetFavorite(kFirstSpaceId, *row, before.front().tab_id.AsLowercaseString());
+  const std::vector<TangentSavedTabBridge::Row> favorites =
+      saved_->FavoriteRows();
+  ASSERT_EQ(favorites.size(), 1u);
+  const std::string favorite = favorites.front().tab_id.AsLowercaseString();
+
+  const auto restore_into = [&](Browser* destination,
+                                const std::string& persisted) {
+    std::unique_ptr<content::WebContents> contents =
+        content::WebContents::Create(
+            content::WebContents::CreateParams(destination->GetProfile()));
+    const bool admitted = AdmitRestoredTabIdentity(
+        destination, contents.get(),
+        {{std::string(TangentTabId::kExtraDataKey), persisted}});
+    const base::Uuid* attached = TangentTabId::Get(contents.get());
+    return std::make_pair(admitted, attached ? attached->AsLowercaseString()
+                                             : std::string());
+  };
+  EXPECT_EQ(restore_into(host, favorite), std::make_pair(false, std::string()))
+      << "a space host admitted a favorite's identity";
+  const std::string ordinary =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  EXPECT_EQ(restore_into(host, ordinary), std::make_pair(true, ordinary));
 }
 
 // A favorite toggle that runs while an external bookmark move is still awaiting
