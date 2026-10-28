@@ -1675,46 +1675,57 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
     }
   }
   const WorkspaceSnapshot before_close = state_.Snapshot();
-  const bool last_viewport = before_close.viewports.size() == 1 &&
-                             before_close.viewports.front().id == viewport_id;
-  std::vector<PeekRecord> retiring_peeks =
-      last_viewport ? before_close.peeks : std::vector<PeekRecord>{};
-  std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
-      ParkPeekOverlays({viewport_id});
-  if (!parked) {
+  if (!state_.FindViewport(viewport_id)) {
     if (callback) {
-      std::move(callback).Run(Status::kPresentationFailed);
+      std::move(callback).Run(Status::kNotFound);
     }
     return;
   }
+  // A closed window is a fact, not a request: this transaction cannot be
+  // refused, or the dead viewport would keep its tab claims and Peek hosts
+  // forever. Live Peeks placed in the window are parked (they follow their
+  // anchor tab, which another window may display later). The window may
+  // already be gone when this runs behind a busy queue, so a park that cannot
+  // verify retires those Peeks instead of failing the close.
+  const bool last_viewport = before_close.viewports.size() == 1 &&
+                             before_close.viewports.front().id == viewport_id;
+  const bool parked = ParkPeekOverlays({viewport_id}).has_value();
+  std::vector<PeekRecord> retiring_peeks;
+  if (last_viewport) {
+    retiring_peeks = before_close.peeks;
+  } else if (!parked) {
+    for (const PeekRecord &peek : before_close.peeks) {
+      const std::optional<PeekPlacement> placement =
+          state_.PlacementForPeek(peek.anchor);
+      if (peek.phase == PeekPhase::kLive && placement &&
+          placement->viewport_id == viewport_id) {
+        retiring_peeks.push_back(peek);
+      }
+    }
+    LOG(ERROR) << "tangent-diag: closing viewport " << viewport_id.value()
+               << " could not park its Peeks; retiring "
+               << retiring_peeks.size();
+  }
   MarkViewportNativeVerified(viewport_id);
-  WorkspaceState candidate(state_);
   for (const PeekRecord &peek : retiring_peeks) {
-    CHECK_EQ(candidate.ErasePeek(peek.target()), Status::kOk);
+    CHECK_EQ(state_.ErasePeek(peek.target()), Status::kOk);
   }
   std::optional<HostHandle> retired_ephemeral_host;
-  const Status status =
-      candidate.UnregisterViewport(viewport_id, &retired_ephemeral_host);
-  if (status == Status::kOk) {
-    state_ = std::move(candidate);
-  } else {
-    RestoreParkedPeeksOrDegrade(*parked);
-  }
+  CHECK_EQ(state_.UnregisterViewport(viewport_id, &retired_ephemeral_host),
+           Status::kOk);
   PublishIfChanged();
-  if (status == Status::kOk) {
-    for (const PeekRecord &peek : retiring_peeks) {
-      if (!peek_backend_->Retire(peek)) {
-        LOG(ERROR) << "tangent-diag: closing window's Peek retire failed "
-                      "generation="
-                   << peek.generation;
-      }
+  for (const PeekRecord &peek : retiring_peeks) {
+    if (!peek_backend_->Retire(peek)) {
+      LOG(ERROR) << "tangent-diag: closing window's Peek retire failed "
+                    "generation="
+                 << peek.generation;
     }
   }
   if (retired_ephemeral_host) {
     host_backend_->RetireHost(*retired_ephemeral_host);
   }
   if (callback) {
-    std::move(callback).Run(status);
+    std::move(callback).Run(Status::kOk);
   }
 }
 

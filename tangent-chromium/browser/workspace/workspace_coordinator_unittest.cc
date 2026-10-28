@@ -1042,6 +1042,43 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+// A closed window is a fact. When its Live Peek's overlay cannot be parked (the
+// window is already gone behind a busy queue, or its views are mid-teardown),
+// the close still commits: the viewport record, its claims and the Peek all go,
+// and the Peek host is retired.
+TEST_F(WorkspaceCoordinatorTest, ClosingAWindowWithAnUnparkablePeekCommits) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+  coordinator.OpenPeek(EligiblePeekIntent());
+  ASSERT_TRUE(peek.last_creation);
+  const PeekTarget target = peek.last_creation->target();
+  coordinator.CompletePeekOpening(target, PeekResponseDecision::kCommitLive);
+  ASSERT_EQ(coordinator.state().FindPeek(target)->phase, PeekPhase::kLive);
+
+  peek.placement_success = false;
+  std::optional<Status> closed;
+  coordinator.UnregisterViewport(
+      Viewport(1), base::BindOnce([](std::optional<Status> *out,
+                                     Status status) { *out = status; },
+                                  &closed));
+  EXPECT_EQ(closed, Status::kOk);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1)), nullptr);
+  EXPECT_EQ(coordinator.state().FindPeek(target), nullptr);
+  ASSERT_FALSE(peek.retired.empty());
+  EXPECT_EQ(peek.retired.back(), target);
+  // The closed window's claim is gone: the other window can show the tab.
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Profile(1), Tab(7)),
+            nullptr);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        PeekNavigationRequiresCompleteCurrentPlacementAndDestinationHost) {
   Add(Space(1), Profile(1));
