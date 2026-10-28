@@ -444,6 +444,7 @@ enum class GpuiSurfaceKind : uint32_t {
   kDownloadWarning = 5,   // TANGENT_SURFACE_KIND_DOWNLOAD_WARNING
   kInfoBar = 6,           // TANGENT_SURFACE_KIND_INFOBAR
   kFind = 7,              // TANGENT_SURFACE_KIND_FIND
+  kPasswordSave = 8,      // TANGENT_SURFACE_KIND_PASSWORD_SAVE
 };
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
@@ -462,6 +463,8 @@ inline constexpr uint32_t kGpuiSurfaceItemFindText = 12;
 inline constexpr uint32_t kGpuiSurfaceItemFindFocus = 13;
 inline constexpr uint32_t kGpuiSurfaceItemFindMatches = 14;
 inline constexpr uint32_t kGpuiSurfaceItemFindActive = 15;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordUsername = 16;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordAction = 17;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;

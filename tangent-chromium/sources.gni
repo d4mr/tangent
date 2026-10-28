@@ -44,6 +44,8 @@ tangent_ui_sources = [
   "//tangent/browser/surfaces/tangent_infobars.h",
   "//tangent/browser/surfaces/tangent_login_handler.cc",
   "//tangent/browser/surfaces/tangent_login_handler.h",
+  "//tangent/browser/surfaces/tangent_password_save.cc",
+  "//tangent/browser/surfaces/tangent_password_save.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",
   "//tangent/browser/surfaces/tangent_permission_prompt.h",
   "//tangent/browser/surfaces/tangent_surface.cc",

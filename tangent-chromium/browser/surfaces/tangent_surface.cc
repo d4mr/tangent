@@ -69,4 +69,12 @@ FindFacts::FindFacts(FindFacts&&) = default;
 FindFacts& FindFacts::operator=(FindFacts&&) = default;
 FindFacts::~FindFacts() = default;
 
+PasswordSaveFacts::PasswordSaveFacts() = default;
+PasswordSaveFacts::PasswordSaveFacts(const PasswordSaveFacts&) = default;
+PasswordSaveFacts& PasswordSaveFacts::operator=(const PasswordSaveFacts&) =
+    default;
+PasswordSaveFacts::PasswordSaveFacts(PasswordSaveFacts&&) = default;
+PasswordSaveFacts& PasswordSaveFacts::operator=(PasswordSaveFacts&&) = default;
+PasswordSaveFacts::~PasswordSaveFacts() = default;
+
 }  // namespace tangent::surfaces

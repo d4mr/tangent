@@ -263,6 +263,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_DOWNLOAD_WARNING 5u
 #define TANGENT_SURFACE_KIND_INFOBAR 6u
 #define TANGENT_SURFACE_KIND_FIND 7u
+#define TANGENT_SURFACE_KIND_PASSWORD_SAVE 8u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -296,10 +297,16 @@ typedef struct {
                                                * the surface appeared */
 #define TANGENT_SURFACE_ITEM_FIND_MATCHES 14u /* key = match count */
 #define TANGENT_SURFACE_ITEM_FIND_ACTIVE 15u  /* key = active match, 1-based */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_PASSWORD_SAVE. */
+#define TANGENT_SURFACE_ITEM_PASSWORD_USERNAME 16u /* the username to save */
+#define TANGENT_SURFACE_ITEM_PASSWORD_ACTION 17u   /* a button: key = the
+                                                    * answer it runs, text =
+                                                    * its label */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
-/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION. */
+/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION and
+ * TANGENT_SURFACE_ITEM_PASSWORD_ACTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_PROMINENT (1u << 2) /* Chromium's emphasised
                                                        * button */
 /* Bits 8..11: signal strength + 1 (0 = this chooser shows no signal; 1..5 =
@@ -394,6 +401,14 @@ typedef struct {
  *               changes, and focuses it when ITEM_FIND_FOCUS's key rises.
  *               Answers: "find" (with the typed text), "find_next",
  *               "find_previous", "dismiss". flags = TANGENT_SURFACE_FLAG_FIND_*.
+ *   PASSWORD_SAVE
+ *               the password manager's save / update prompt. title =
+ *               Chromium's title; origin = the site, security-formatted;
+ *               secondary_origin = the identity provider of a federated
+ *               credential ("" otherwise); items = at most one
+ *               ITEM_PASSWORD_USERNAME, then Chromium's buttons
+ *               (ITEM_PASSWORD_ACTION, primary first: choosing a key runs
+ *               that answer). The password itself never crosses.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {

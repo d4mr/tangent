@@ -30,7 +30,7 @@ use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
-    Find, HttpAuth, InfoBar, Pane,
+    Find, HttpAuth, InfoBar, Pane, PasswordSave,
     PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
     SurfaceId,
 };
@@ -413,6 +413,9 @@ impl BrowserFrame {
             }
             SurfaceFacts::InfoBar(infobar) => self.render_infobar_card(surface.id, infobar, cx),
             SurfaceFacts::Find(find) => self.render_find_card(surface.id, find, cx),
+            SurfaceFacts::PasswordSave(prompt) => {
+                self.render_password_save_card(surface.id, prompt, cx)
+            }
         }
     }
 
@@ -1253,6 +1256,71 @@ impl BrowserFrame {
             ));
         }
         card.child(buttons)
+    }
+
+    /// The password manager's save / update prompt: Chromium's title, the
+    /// site and the username, and Chromium's own buttons, each choosing the
+    /// answer behind it. The corner X closes it undecided, as the stock
+    /// bubble's does.
+    fn render_password_save_card(
+        &self,
+        id: SurfaceId,
+        prompt: &PasswordSave,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let mut card = self
+            .surface_card_shell(id, "password-save")
+            .child(
+                div()
+                    .pr(px(20.0))
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .child(crate::icons::icon(crate::icons::LOCK, px(ICON), theme.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(prompt.title.clone()),
+                    ),
+            )
+            .child(div().text_color(theme.text_secondary).child(prompt.origin.clone()));
+        let account = match (&prompt.username, &prompt.federation) {
+            (Some(username), Some(federation)) => Some(format!("{username} with {federation}")),
+            (Some(username), None) => Some(username.clone()),
+            (None, Some(federation)) => Some(format!("With {federation}")),
+            (None, None) => None,
+        };
+        if let Some(account) = account {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .text_color(theme.text_primary)
+                    .child(crate::icons::icon(crate::icons::USER_ROUND, px(ICON), theme.text_muted))
+                    .child(account),
+            );
+        }
+        let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
+        for action in &prompt.actions {
+            let key = action.key;
+            let button_id = ElementId::Name(format!("surface-{}-password-{key}", id.0).into());
+            let button = if action.prominent {
+                components::primary_button(button_id, theme, true)
+            } else {
+                secondary_button(button_id, theme)
+            };
+            buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
+                }),
+            ));
+        }
+        card.child(buttons).child(self.surface_dismiss(id, cx))
     }
 
     /// An infobar: Chromium's message, its link, and the buttons it labels.

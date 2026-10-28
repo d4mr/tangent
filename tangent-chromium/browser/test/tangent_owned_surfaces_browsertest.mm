@@ -33,6 +33,8 @@
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/login/login_handler.h"
+#include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -52,6 +54,7 @@
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/common/password_manager_ui.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
@@ -59,6 +62,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
@@ -84,6 +88,7 @@ using surfaces::DownloadWarningFacts;
 using surfaces::FindFacts;
 using surfaces::HttpAuthFacts;
 using surfaces::InfoBarFacts;
+using surfaces::PasswordSaveFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
 using surfaces::Surface;
@@ -481,6 +486,73 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_FALSE(helper->find_ui_active());
 }
 
+class TangentPasswordSaveTest : public TangentOwnedSurfacesTest {
+ protected:
+  // Submits Chromium's test login form, then waits for the save prompt the
+  // password manager raises for it, through the production seam.
+  PasswordSaveFacts SubmitALogin() {
+    EXPECT_TRUE(ui_test_utils::NavigateToURL(
+        browser(),
+        embedded_test_server()->GetURL("/password/password_form.html")));
+    SurfaceWaiter waiter(contents());
+    content::TestNavigationObserver submitted(contents());
+    EXPECT_TRUE(content::ExecJs(
+        contents(),
+        "document.getElementById('username_field').value = 'ada';"
+        "document.getElementById('password_field').value = 'hunter22';"
+        "document.getElementById('input_submit_button').click();"));
+    submitted.Wait();
+    const std::vector<Surface> live = waiter.Wait();
+    EXPECT_EQ(live.size(), 1u);
+    const auto* facts = live.empty()
+                            ? nullptr
+                            : std::get_if<PasswordSaveFacts>(&live[0].facts);
+    EXPECT_NE(facts, nullptr);
+    return facts ? *facts : PasswordSaveFacts();
+  }
+
+  password_manager::ui::State PasswordState() {
+    return ManagePasswordsUIController::FromWebContents(contents())->GetState();
+  }
+
+  bool Answer(SurfaceAnswer answer) {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1u &&
+           TangentTabSurfaces::Dispatch(contents(), live[0].id, answer);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPasswordSaveTest,
+                       SavingALoginIsASurfaceAndSavesIt) {
+  const PasswordSaveFacts facts = SubmitALogin();
+  // Shown as a card, and no stock bubble exists beside it.
+  EXPECT_EQ(PasswordBubbleViewBase::manage_password_bubble(), nullptr);
+  EXPECT_EQ(PasswordState(), password_manager::ui::PENDING_PASSWORD_STATE);
+  EXPECT_FALSE(facts.title.empty());
+  EXPECT_EQ(facts.username, "ada");
+  ASSERT_FALSE(facts.actions.empty());
+  EXPECT_TRUE(facts.actions[0].prominent);
+
+  // The primary button is Chromium's save.
+  ASSERT_TRUE(Answer({SurfaceAction::kChoose, {facts.actions[0].key}}));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return PasswordState() == password_manager::ui::MANAGE_STATE;
+  }));
+
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPasswordSaveTest,
+                       DismissingKeepsThePasswordPending) {
+  SubmitALogin();
+  EXPECT_EQ(PasswordBubbleViewBase::manage_password_bubble(), nullptr);
+  ASSERT_TRUE(Answer(SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  base::RunLoop().RunUntilIdle();
+  // As closing the stock bubble does: nothing is saved or blocked.
+  EXPECT_EQ(PasswordState(), password_manager::ui::PENDING_PASSWORD_STATE);
+}
+
 // A views class nobody in Tangent owns or tolerates.
 class UnownedTestSurfaceView : public views::View {
   METADATA_HEADER(UnownedTestSurfaceView, views::View)
@@ -516,6 +588,10 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   // Find in page is owned (TangentFindBar): a stock find bar is a bug.
   EXPECT_EQ(surfaces::SurfaceAudit::Classify(widget.get(), "FindBarView"),
             surfaces::SurfaceDisposition::kUnowned);
+  // So is the password save / update prompt (tangent_password_save.cc).
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PasswordSaveUpdateView"),
+      surfaces::SurfaceDisposition::kUnowned);
   widget->CloseNow();
 }
 

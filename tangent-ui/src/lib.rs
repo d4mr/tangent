@@ -556,6 +556,8 @@ const SURFACE_KIND_DOWNLOAD_WARNING: u32 = 5;
 const SURFACE_KIND_INFOBAR: u32 = 6;
 /// `TANGENT_SURFACE_KIND_FIND`.
 const SURFACE_KIND_FIND: u32 = 7;
+/// `TANGENT_SURFACE_KIND_PASSWORD_SAVE`.
+const SURFACE_KIND_PASSWORD_SAVE: u32 = 8;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -582,6 +584,9 @@ const SURFACE_ITEM_FIND_TEXT: u32 = 12;
 const SURFACE_ITEM_FIND_FOCUS: u32 = 13;
 const SURFACE_ITEM_FIND_MATCHES: u32 = 14;
 const SURFACE_ITEM_FIND_ACTIVE: u32 = 15;
+/// `TANGENT_SURFACE_ITEM_PASSWORD_*`.
+const SURFACE_ITEM_PASSWORD_USERNAME: u32 = 16;
+const SURFACE_ITEM_PASSWORD_ACTION: u32 = 17;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -772,6 +777,45 @@ unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Down
     })
 }
 
+/// A password save row: at most one username, then Chromium's buttons, in
+/// that order. A row with no button, a repeated or unchoosable key, or a
+/// foreign item is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn password_save_from_ffi(info: &SurfaceInfo) -> Option<surfaces::PasswordSave> {
+    let mut username = None;
+    let mut actions: Vec<surfaces::PasswordAction> = Vec::new();
+    for item in unsafe { surface_items(info) }? {
+        match item.kind {
+            SURFACE_ITEM_PASSWORD_USERNAME if username.is_none() && actions.is_empty() => {
+                username = Some(item.text)
+            }
+            SURFACE_ITEM_PASSWORD_ACTION
+                if item.key != 0 && !actions.iter().any(|action| action.key == item.key) =>
+            {
+                actions.push(surfaces::PasswordAction {
+                    key: item.key,
+                    label: item.text,
+                    prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
+                })
+            }
+            _ => return None,
+        }
+    }
+    if actions.is_empty() {
+        return None;
+    }
+    let federation = unsafe { c_str_to_string(info.secondary_origin) };
+    Some(surfaces::PasswordSave {
+        title: unsafe { c_str_to_string(info.title) },
+        origin: unsafe { c_str_to_string(info.origin) },
+        username,
+        federation: (!federation.is_empty()).then_some(federation),
+        actions,
+    })
+}
+
 /// An infobar row: one message, then at most one link. Anything else is
 /// malformed.
 ///
@@ -908,6 +952,9 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         }
         SURFACE_KIND_INFOBAR => SurfaceFacts::InfoBar(unsafe { infobar_from_ffi(info) }?),
         SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
+        SURFACE_KIND_PASSWORD_SAVE => {
+            SurfaceFacts::PasswordSave(unsafe { password_save_from_ffi(info) }?)
+        }
         _ => return None,
     };
     Some(Surface {
@@ -2901,6 +2948,74 @@ mod surface_ingress_tests {
         };
         assert_eq!(warning.detail, None);
         assert!(!warning.scanning);
+    }
+
+    fn password_row(items: &[SurfaceItemInfo], federation: &std::ffi::CStr) -> SurfaceInfo {
+        let mut info = row(items, items.len(), 0);
+        info.kind = SURFACE_KIND_PASSWORD_SAVE;
+        info.origin = c"example.com".as_ptr();
+        info.secondary_origin = federation.as_ptr();
+        info.title = c"Save password?".as_ptr();
+        info
+    }
+
+    fn password_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_PASSWORD_ACTION, flags, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn a_password_save_row_keeps_chromiums_words_and_order() {
+        let items = [
+            item(SURFACE_ITEM_PASSWORD_USERNAME, c"ada"),
+            password_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Save"),
+            password_action(2, 0, c"Never"),
+        ];
+        let SurfaceFacts::PasswordSave(prompt) =
+            unsafe { surface_from_ffi(&password_row(&items, c"")) }.expect("valid row").facts
+        else {
+            panic!("expected a password prompt");
+        };
+        assert_eq!(prompt.title, "Save password?");
+        assert_eq!(prompt.origin, "example.com");
+        assert_eq!(prompt.username.as_deref(), Some("ada"));
+        assert_eq!(prompt.federation, None);
+        assert_eq!(
+            prompt.actions,
+            [
+                surfaces::PasswordAction { key: 1, label: "Save".into(), prominent: true },
+                surfaces::PasswordAction { key: 2, label: "Never".into(), prominent: false },
+            ]
+        );
+
+        // A form with no username; a federated credential.
+        let items = [password_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Save")];
+        let SurfaceFacts::PasswordSave(prompt) =
+            unsafe { surface_from_ffi(&password_row(&items, c"accounts.example")) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a password prompt");
+        };
+        assert_eq!(prompt.username, None);
+        assert_eq!(prompt.federation.as_deref(), Some("accounts.example"));
+    }
+
+    #[test]
+    fn a_malformed_password_save_row_is_dropped() {
+        let username = || item(SURFACE_ITEM_PASSWORD_USERNAME, c"ada");
+        for items in [
+            // Nothing to choose.
+            vec![username()],
+            // An unchoosable and a repeated key.
+            vec![password_action(0, 0, c"Save")],
+            vec![password_action(1, 0, c"Save"), password_action(1, 0, c"Never")],
+            // Out of order, doubled, or foreign.
+            vec![password_action(1, 0, c"Save"), username()],
+            vec![username(), username(), password_action(1, 0, c"Save")],
+            vec![item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"x"), password_action(1, 0, c"Save")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&password_row(&items, c"")) }.is_none());
+        }
     }
 
     #[test]

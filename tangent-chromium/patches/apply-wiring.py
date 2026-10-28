@@ -1744,6 +1744,37 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_infobars.h"\n',
         "tangent_infobars.h",
     ),
+    # Tangent: the password manager's save / update prompt is an owned
+    # surface. ManagePasswordsUIController shows
+    # and hides every password bubble through this one seam; any other
+    # password bubble stays stock.
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "    PasswordBubbleViewBase::CloseCurrentBubble();\n"
+        "  }\n"
+        "  PasswordBubbleViewBase::ShowBubble(\n",
+        "    PasswordBubbleViewBase::CloseCurrentBubble();\n"
+        "  }\n"
+        "  if (tangent::surfaces::ShowPasswordSave(web_contents_, user_action)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  PasswordBubbleViewBase::ShowBubble(\n",
+        "tangent::surfaces::ShowPasswordSave",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "void TabDialogsViews::HideManagePasswordsBubble() {\n",
+        "void TabDialogsViews::HideManagePasswordsBubble() {\n"
+        "  tangent::surfaces::HidePasswordSave(web_contents_);\n",
+        "tangent::surfaces::HidePasswordSave",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/surfaces/tangent_password_save.h"\n',
+        "tangent_password_save.h",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

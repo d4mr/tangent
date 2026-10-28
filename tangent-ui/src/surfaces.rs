@@ -322,6 +322,31 @@ impl Find {
     }
 }
 
+/// One of Chromium's buttons on the password prompt: choosing `key`
+/// ([`SurfaceAction::Choose`]) runs the answer behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasswordAction {
+    pub key: u64,
+    pub label: String,
+    /// Chromium's emphasised button (save / update).
+    pub prominent: bool,
+}
+
+/// The password manager's save / update prompt. Every word is Chromium's;
+/// the password itself never crosses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasswordSave {
+    pub title: String,
+    /// The site, security-formatted.
+    pub origin: String,
+    /// The username that would be saved, if the form had one.
+    pub username: Option<String>,
+    /// The identity provider of a federated credential.
+    pub federation: Option<String>,
+    /// Chromium's order, primary first. Never empty.
+    pub actions: Vec<PasswordAction>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
@@ -331,6 +356,7 @@ pub enum SurfaceFacts {
     DownloadWarning(DownloadWarning),
     InfoBar(InfoBar),
     Find(Find),
+    PasswordSave(PasswordSave),
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -26,7 +26,7 @@ enum class SurfaceAction {
   kDeny,
   kDismiss,
   // Picks items by the keys the surface's facts published (device chooser,
-  // a saved credential, a download warning's button).
+  // a saved credential, a download warning's or password prompt's button).
   kChoose,
   // Asks the surface's controller to enumerate again (device chooser).
   kRescan,
@@ -317,13 +317,47 @@ struct FindFacts {
   bool final_update = false;
 };
 
+// Facts of one pending password save or update (the password manager's
+// SaveUpdateBubbleController, as the stock bubble shows it). The password
+// never crosses: GPUI shows that there is one, not what it is.
+struct PasswordSaveFacts {
+  PasswordSaveFacts();
+  PasswordSaveFacts(const PasswordSaveFacts&);
+  PasswordSaveFacts& operator=(const PasswordSaveFacts&);
+  PasswordSaveFacts(PasswordSaveFacts&&);
+  PasswordSaveFacts& operator=(PasswordSaveFacts&&);
+  ~PasswordSaveFacts();
+
+  struct Action {
+    // Names one of the stock bubble's answers (save, never, not now, ...);
+    // stable for the card's life.
+    uint64_t key = 0;
+    std::string label;
+    bool prominent = false;
+  };
+
+  // Chromium's title ("Save password?" / "Update password?").
+  std::string title;
+  // The site the password is for, security-formatted by Chromium.
+  std::string origin;
+  // The username that would be saved; empty when the form had none.
+  std::string username;
+  // For a federated credential, the identity provider, security-formatted;
+  // empty otherwise (there is then a password, never published).
+  std::string federation;
+  // Chromium's buttons in its order (primary first). Choosing one's key
+  // (SurfaceAction::kChoose) runs what the stock button runs.
+  std::vector<Action> actions;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
                                   HttpAuthFacts,
                                   DownloadWarningFacts,
                                   InfoBarFacts,
-                                  FindFacts>;
+                                  FindFacts,
+                                  PasswordSaveFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

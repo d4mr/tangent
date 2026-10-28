@@ -158,6 +158,24 @@ void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
   }
   row.flags = facts.final_update ? kGpuiSurfaceFindFinal : 0u;
 }
+
+void Project(const surfaces::PasswordSaveFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kPasswordSave;
+  row.title = facts.title;
+  row.origin = facts.origin;
+  row.secondary_origin = facts.federation;
+  if (!facts.username.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemPasswordUsername, .text = facts.username});
+  }
+  for (const auto& action : facts.actions) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemPasswordAction,
+         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
+         .key = action.key,
+         .text = action.label});
+  }
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
