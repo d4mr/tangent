@@ -1179,6 +1179,64 @@ IN_PROC_BROWSER_TEST_F(
   ExpectSystemInvariants();
 }
 
+// A replace commits on what AppKit shows, not on the attach call's `true`. When
+// the read-back does not show the requested tab, the previous presentation is
+// restored and nothing commits.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SelectionTheIslandDoesNotShowCommitsNothing) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string shown_tab = AddTab(host, /*foreground=*/true);
+  const std::string requested_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(shown_tab);
+  ExpectSingle(space_id, shown_tab, host);
+
+  view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
+  base::test::TestFuture<TabSelectionOutcome> selected;
+  service_->SelectTab(view_->viewport_id(), TabTarget(requested_tab),
+                      selected.GetCallback());
+  EXPECT_EQ(selected.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  ExpectSingle(space_id, shown_tab, host);
+  EXPECT_EQ(view_->transplant_controller()->pane_contents(0),
+            service_->DisplayedContents(view_->viewport_id()));
+  EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
+  ExpectSystemInvariants();
+}
+
+// Creating a split commits the model split only on a read-back that shows both
+// panes; a failed read-back restores the Single from its own receipt rather
+// than re-running a forward command.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SplitTheIslandDoesNotShowIsNeverCreated) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  const std::string other_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  ExpectSingle(space_id, displayed_tab, host);
+
+  view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(other_tab),
+                        created.GetCallback());
+  EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  TabStripModel *model = host->tab_strip_model();
+  for (int index = 0; index < model->count(); ++index) {
+    EXPECT_FALSE(model->GetSplitForTab(index).has_value());
+  }
+  ExpectSingle(space_id, displayed_tab, host);
+  EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,
     FailedSplitCreatePublishesNoNativeObserverOrSessionEvents) {

@@ -1599,8 +1599,7 @@ public:
     if (!transplant) {
       return false;
     }
-    transplant->Detach();
-    return !transplant->has_transplant();
+    return transplant->Detach();
   }
 
   PresentationReplaceResult
@@ -1735,9 +1734,8 @@ public:
       }
       // Detach-only: an empty (or hostless / fully claimed-elsewhere) space
       // presents Landing — the GPUI empty state owns the island.
-      transplant->Detach();
       PresentationReplaceResult landing;
-      landing.success = !transplant->has_transplant();
+      landing.success = transplant->Detach();
       landing.previous_restored = landing.success;
       return landing;
     }
@@ -1863,23 +1861,12 @@ public:
     const int active_pane = panes[0].contents == displayed ? 0 : 1;
     constexpr double kInitialSplitRatio = 0.5;
     bool previous_restored = true;
+    // ReplaceAttachedSplit succeeds only on a read-back receipt showing both
+    // panes; on failure it has already restored (and read back) the Single.
     if (!transplant->ReplaceAttachedSplit(
             panes, active_pane, kInitialSplitRatio, &previous_restored)) {
       PresentationReplaceResult failed;
       failed.previous_restored = previous_restored;
-      return failed;
-    }
-    if (transplant->pane_count() != 2 ||
-        transplant->active_pane() != active_pane ||
-        transplant->pane_contents(0) != panes[0].contents ||
-        transplant->pane_contents(1) != panes[1].contents ||
-        !transplant->pane_is_attached(0) || !transplant->pane_is_attached(1)) {
-      PresentationReplaceResult failed;
-      failed.previous_restored =
-          transplant->ReplaceAttached(displayed, browser) &&
-          transplant->pane_count() == 1 &&
-          transplant->pane_contents(0) == displayed &&
-          transplant->pane_is_attached(0);
       return failed;
     }
 
@@ -1959,27 +1946,12 @@ public:
     if (!transplant || std::exchange(fail_next_replace_for_testing_, false)) {
       return {};
     }
+    // ReplaceAttached succeeds only on a read-back receipt showing the
+    // Single; on failure it has already restored (and read back) the split.
     bool previous_restored = true;
     if (!transplant->ReplaceAttached(active, browser, &previous_restored)) {
       PresentationReplaceResult failed;
       failed.previous_restored = previous_restored;
-      return failed;
-    }
-    if (transplant->pane_count() != 1 || transplant->active_pane() != 0 ||
-        transplant->pane_contents(0) != active ||
-        transplant->pane_contents(1) || !transplant->pane_is_attached(0)) {
-      const std::array<TransplantPane, 2> prior_panes{
-          TransplantPane{first, browser}, TransplantPane{second, browser}};
-      PresentationReplaceResult failed;
-      const bool restored = transplant->ReplaceAttachedSplit(
-          prior_panes, displayed_split.active_pane,
-          split_data->visual_data()->split_ratio());
-      failed.previous_restored =
-          restored && transplant->pane_count() == 2 &&
-          transplant->active_pane() == displayed_split.active_pane &&
-          transplant->pane_contents(0) == first &&
-          transplant->pane_contents(1) == second &&
-          transplant->pane_is_attached(0) && transplant->pane_is_attached(1);
       return failed;
     }
 
@@ -2475,9 +2447,6 @@ public:
     receipt.native_verified = transplant &&
                               transplant->ReplaceAttached(contents, destination,
                                                           &previous_restored) &&
-                              transplant->pane_count() == 1 &&
-                              transplant->pane_contents(0) == contents &&
-                              transplant->pane_is_attached(0) &&
                               !transplant->peek_presenter()->is_attached();
     return receipt;
   }
@@ -2532,9 +2501,6 @@ public:
       if (transplant &&
           transplant->ReplaceAttached(in_destination, destination,
                                       &previous_restored) &&
-          transplant->pane_count() == 1 &&
-          transplant->pane_contents(0) == in_destination &&
-          transplant->pane_is_attached(0) &&
           !transplant->peek_presenter()->is_attached()) {
         return workspace::PeekPromotionRecovery::kPromoted;
       }
@@ -2579,8 +2545,7 @@ private:
       return false;
     }
     if (!receipt.prior_presentation) {
-      transplant->Detach();
-      return !transplant->has_transplant();
+      return transplant->Detach();
     }
     if (const auto *single = std::get_if<workspace::DisplayedTab>(
             &*receipt.prior_presentation)) {
@@ -2593,10 +2558,7 @@ private:
       content::WebContents *contents = ResolveTabInHost(home, single->tab_id);
       bool previous_restored = true;
       return contents &&
-             transplant->ReplaceAttached(contents, home, &previous_restored) &&
-             transplant->pane_count() == 1 &&
-             transplant->pane_contents(0) == contents &&
-             transplant->pane_is_attached(0);
+             transplant->ReplaceAttached(contents, home, &previous_restored);
     }
     return false;
   }

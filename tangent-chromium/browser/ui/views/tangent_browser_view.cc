@@ -4897,12 +4897,22 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     return;
   }
 
+  // A projection of committed facts only. Landing and RemoteActive commit
+  // after the presentation backend's verified detach (or as an unverified
+  // presentation, projected below as content); this method never changes
+  // the native attachment, which has one writer.
   const CommittedSurface surface = ProjectCommittedSurface();
+  if ((surface == CommittedSurface::kLanding ||
+       surface == CommittedSurface::kRemoteActive) &&
+      transplant_controller_ && transplant_controller_->has_transplant()) {
+    // The committed Landing/RemoteActive was verified detached; native panes
+    // here mean another writer attached them. Loud, never repaired here.
+    LOG(DFATAL) << "tangent: native panes attached under a committed "
+                   "pane-less surface viewport="
+                << viewport_id_;
+  }
   if (surface == CommittedSurface::kLanding) {
     empty_state_ = true;
-    if (transplant_controller_ && transplant_controller_->has_transplant()) {
-      transplant_controller_->Detach();
-    }
     if (ContentsWebView* contents_web =
             multi_contents_view()->GetActiveContentsView()) {
       contents_web->SetBackgroundVisible(false);
@@ -4921,9 +4931,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // transparent island as Landing, but it is not the Landing presentation.
   if (surface == CommittedSurface::kRemoteActive) {
     empty_state_ = false;
-    if (transplant_controller_ && transplant_controller_->has_transplant()) {
-      transplant_controller_->Detach();
-    }
     if (ContentsWebView* contents_web =
             multi_contents_view()->GetActiveContentsView()) {
       contents_web->SetBackgroundVisible(false);

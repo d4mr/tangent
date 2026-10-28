@@ -11,6 +11,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/check_is_test.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "chrome/browser/profiles/profile.h"
@@ -123,6 +124,14 @@ void DetachNativeContents(views::NativeViewHost *host,
       modal_manager->SetDelegate(BrowserWindowModalDialogDelegate::From(owner));
     }
   }
+}
+
+// Whether a read-back receipt shows exactly the requested panes, in slot
+// order: `second` is null for a Single.
+bool Shows(const AttachmentReceipt &receipt, content::WebContents *first,
+           content::WebContents *second = nullptr) {
+  return receipt.verified && receipt.pane_count == (second ? 2u : 1u) &&
+         receipt.panes[0] == first && receipt.panes[1] == second;
 }
 
 } // namespace
@@ -664,26 +673,26 @@ bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
       return false;
     }
     EnsureSecondaryHost();
-    if (AttachPane(0, saved.panes[0].contents, saved.panes[0].home)) {
-      if (!AttachPane(1, saved.panes[1].contents, saved.panes[1].home)) {
-        Detach();
-        return false;
-      }
-      active_pane_ = saved.active_pane;
-      return true;
+    if (!AttachPane(0, saved.panes[0].contents, saved.panes[0].home) ||
+        !AttachPane(1, saved.panes[1].contents, saved.panes[1].home)) {
+      Detach();
+      return false;
     }
-    return false;
+    active_pane_ = saved.active_pane;
+    return Shows(ReadAttached(), saved.panes[0].contents,
+                 saved.panes[1].contents);
   }
   if (!saved.panes[0].contents && !saved.panes[1].contents) {
-    return true;
+    // The previous presentation was Landing: restored when nothing remains.
+    return Detach();
   }
   for (const SavedPane &pane : saved.panes) {
     if (valid(pane)) {
-      if (AttachPane(0, pane.contents, pane.home)) {
-        active_pane_ = 0;
-        return true;
+      if (!AttachPane(0, pane.contents, pane.home)) {
+        return false;
       }
-      return false;
+      active_pane_ = 0;
+      return Shows(ReadAttached(), pane.contents);
     }
   }
   return false;
@@ -737,23 +746,20 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   }
   if (!is_split() && panes_[0].contents == new_contents) {
     // Cheap no-op only after the retained native attachment is verified.
-    const AttachmentReceipt receipt = ReassertAttached();
-    if (!receipt.verified || receipt.pane_count != 1) {
+    if (!Shows(ReassertAttached(), new_contents)) {
       if (previous_restored) {
         *previous_restored = false;
       }
       return false;
     }
-    return panes_[0].contents == new_contents;
+    return true;
   }
 
   // Remember the previous presentation (Single OR Split — the split dissolve
   // path replaces through here) so a failed attach can restore it whole
   // (strong guarantee — the coordinator commits only after this succeeds).
   const SavedPresentation previous = CapturePresentation();
-  Detach();
-
-  if (!new_contents->GetNativeView() ||
+  if (!Detach() || !new_contents->GetNativeView() ||
       !AttachPane(0, new_contents, new_home)) {
     const bool restored = RestorePresentation(previous);
     if (previous_restored) {
@@ -762,6 +768,17 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
     return false;
   }
   active_pane_ = 0;
+  // Success is what AppKit shows, not what the attach call returned.
+  if (!Shows(ReadAttached(), new_contents)) {
+    LOG(ERROR) << "tangent-diag: replace attached contents=" << new_contents
+               << " but the island does not show it; restoring";
+    Detach();
+    const bool restored = RestorePresentation(previous);
+    if (previous_restored) {
+      *previous_restored = restored;
+    }
+    return false;
+  }
   host_view_->InvalidateLayout();
   return true;
 }
@@ -789,8 +806,7 @@ bool TransplantController::ReplaceAttachedSplit(
     // same-contents funnel.
     active_pane_ = active_pane;
     split_ratio_ = split_ratio;
-    const AttachmentReceipt receipt = ReassertAttached();
-    if (!receipt.verified || receipt.pane_count != 2) {
+    if (!Shows(ReassertAttached(), first, second)) {
       if (previous_restored) {
         *previous_restored = false;
       }
@@ -807,14 +823,15 @@ bool TransplantController::ReplaceAttachedSplit(
   }
 
   const SavedPresentation previous = CapturePresentation();
-  Detach();
+  const bool detached = Detach();
   EnsureSecondaryHost();
 
   // Checked effect, both-or-nothing: BOTH panes must
-  // attach before success is reported; any failure restores the previous
-  // presentation whole.
-  if (!AttachPane(0, first, request[0].home) ||
-      !AttachPane(1, second, request[1].home)) {
+  // attach, and the read-back must show both, before success is reported;
+  // any failure restores the previous presentation whole.
+  if (!detached || !AttachPane(0, first, request[0].home) ||
+      !AttachPane(1, second, request[1].home) ||
+      !Shows(ReadAttached(), first, second)) {
     Detach();
     const bool restored = RestorePresentation(previous);
     if (previous_restored) {
@@ -828,15 +845,70 @@ bool TransplantController::ReplaceAttachedSplit(
   return true;
 }
 
-void TransplantController::Detach() {
+bool TransplantController::Detach() {
+  const std::array<content::WebContents *, 2> detached{
+      panes_[0].contents.get(), panes_[1].contents.get()};
   DetachPane(1);
   DetachPane(0);
   active_pane_ = 0;
+
+  // The detach receipt is read back, never inferred from cleared pointers.
+  NSWindow *island_window =
+      host_view_ && host_view_->GetWidget()
+          ? host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow()
+          : nil;
+  for (const Pane &pane : panes_) {
+    if (pane.contents || (pane.host && pane.host->native_view())) {
+      return false;
+    }
+  }
+  for (content::WebContents *contents : detached) {
+    NSView *view =
+        contents ? contents->GetNativeView().GetNativeNSView() : nil;
+    if (view && island_window && [view window] == island_window) {
+      LOG(ERROR) << "tangent-diag: detached contents=" << contents
+                 << " is still parented in the island";
+      return false;
+    }
+  }
+  return true;
+}
+
+AttachmentReceipt TransplantController::ReadAttached() const {
+  AttachmentReceipt receipt;
+  receipt.active_pane = active_pane_;
+  NSWindow *island_window =
+      host_view_ && host_view_->GetWidget()
+          ? host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow()
+          : nil;
+  bool verified = island_window != nil;
+  for (size_t i = 0; i < panes_.size(); ++i) {
+    const Pane &pane = panes_[i];
+    receipt.panes[i] = pane.contents;
+    if (!pane.contents) {
+      continue;
+    }
+    ++receipt.pane_count;
+    const gfx::NativeView native_view = pane.contents->GetNativeView();
+    NSView *contents_view = native_view.GetNativeNSView();
+    if (!island_window || !contents_view || !pane.host ||
+        pane.host->native_view() != native_view ||
+        [contents_view window] != island_window) {
+      verified = false;
+    }
+  }
+  receipt.verified = verified && receipt.pane_count > 0 &&
+                     !std::exchange(fail_next_read_back_for_testing_, false);
+  return receipt;
+}
+
+void TransplantController::FailNextAttachmentReadBackForTesting() {
+  CHECK_IS_TEST();
+  fail_next_read_back_for_testing_ = true;
 }
 
 AttachmentReceipt TransplantController::ReassertAttached() {
-  AttachmentReceipt receipt;
-  receipt.active_pane = active_pane_;
+  const AttachmentReceipt receipt = ReadAttached();
   if (!host_view_ || !host_view_->GetWidget()) {
     return receipt;
   }
@@ -845,17 +917,14 @@ AttachmentReceipt TransplantController::ReassertAttached() {
   if (!island_window) {
     return receipt;
   }
-  bool verified = true;
   for (Pane &pane : panes_) {
     if (!pane.contents) {
       continue;
     }
-    ++receipt.pane_count;
     NSView *contents_view = pane.contents->GetNativeView().GetNativeNSView();
     const gfx::NativeView native_view = pane.contents->GetNativeView();
     if (!contents_view || !pane.host ||
         pane.host->native_view() != native_view) {
-      verified = false;
       continue;
     }
     if ([contents_view window] == island_window) {
@@ -882,7 +951,6 @@ AttachmentReceipt TransplantController::ReassertAttached() {
       }
       continue;
     }
-    verified = false;
     // Post-seam invariant: native view attachment has ONE writer — this
     // controller. The hidden-BrowserView steal is prevented at the source
     // (ShouldBindActiveContentsToBrowserView), so a foreign parent here is an
@@ -894,7 +962,6 @@ AttachmentReceipt TransplantController::ReassertAttached() {
                 << " foreign_window=" << (__bridge void *)[contents_view window]
                 << " vis=" << static_cast<int>(pane.contents->GetVisibility());
   }
-  receipt.verified = verified && receipt.pane_count > 0;
   return receipt;
 }
 
