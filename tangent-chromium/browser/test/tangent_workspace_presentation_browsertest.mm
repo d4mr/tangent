@@ -4300,8 +4300,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   // A spare that dies externally leaves the slot empty, so nothing can adopt
   // a dead host; DropSparePeekHost closes a live one on purpose.
+  //
+  // Building `second` scheduled the next spare kSpareArmDelay out. Let that
+  // arm land first: otherwise it fires while the close below is in flight
+  // (a close takes ~0.5 s, longer under parallel test load) and refills the
+  // slot, which is correct product behaviour but not what this checks.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return manager->SparePeekHostFor(profile) != nullptr; }));
   Browser *doomed = manager->ArmSparePeekHost(profile);
   ASSERT_NE(doomed, nullptr);
+  ASSERT_EQ(manager->SparePeekHostFor(profile), doomed);
   doomed->GetWindow()->Close();
   ui_test_utils::WaitForBrowserToClose(doomed);
   EXPECT_EQ(manager->SparePeekHostFor(profile), nullptr);
