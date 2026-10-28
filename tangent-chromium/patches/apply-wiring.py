@@ -1600,13 +1600,6 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_device_chooser.h"\n',
         "tangent_device_chooser.h",
     ),
-    (
-        "chrome/test/BUILD.gn",
-        '    "//tangent/browser/spaces:unit_tests",\n',
-        '    "//tangent/browser/spaces:unit_tests",\n'
-        '    "//tangent/browser/surfaces:unit_tests",\n',
-        "//tangent/browser/surfaces:unit_tests",
-    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in
@@ -3516,6 +3509,7 @@ EDITS = [
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
+        '    "//tangent/browser/surfaces:unit_tests",\n'
         '    "//tangent/browser/ui/views:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
         "//tangent/browser/extensions:unit_tests",

@@ -4225,7 +4225,7 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     }
     tab_uuid = row->tab_id;
     const TangentWorkspaceService::ResolvedTabTarget live =
-        FindProfileLiveTab(owner->profile(), tab_uuid);
+        FindProfileLiveTab(owner->GetProfile(), tab_uuid);
     if (live) {
       if (!live.is_favorite && live.host == owner) {
         HandleTabSelected(TabTargetForContents(live.contents));

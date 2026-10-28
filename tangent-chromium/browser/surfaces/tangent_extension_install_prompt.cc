@@ -22,7 +22,7 @@ namespace tangent::surfaces {
 
 namespace {
 
-using PromptType = ExtensionInstallPrompt::PromptType;
+using PromptType = extensions::InstallPromptData::PromptType;
 using Result = ExtensionInstallPrompt::Result;
 
 // The prompt types whose whole interaction is "read, then accept or cancel".
@@ -45,7 +45,7 @@ bool CardCanStandIn(PromptType type) {
   return false;
 }
 
-ExtensionInstallFacts BuildFacts(const ExtensionInstallPrompt::Prompt& prompt) {
+ExtensionInstallFacts BuildFacts(const extensions::InstallPromptData& prompt) {
   ExtensionInstallFacts facts;
   if (const extensions::Extension* extension = prompt.extension()) {
     facts.extension_name = extension->name();
@@ -89,7 +89,7 @@ class TangentExtensionInstallPrompt : public SurfaceClient,
       content::WebContents* contents,
       std::unique_ptr<ExtensionInstallPromptShowParams> show_params,
       ExtensionInstallPrompt::DoneCallback done_callback,
-      std::unique_ptr<ExtensionInstallPrompt::Prompt> prompt)
+      std::unique_ptr<extensions::InstallPromptData> prompt)
       : content::WebContentsObserver(contents),
         show_params_(std::move(show_params)),
         done_callback_(std::move(done_callback)),
@@ -151,7 +151,7 @@ class TangentExtensionInstallPrompt : public SurfaceClient,
   ScopedSurface surface_;
   std::unique_ptr<ExtensionInstallPromptShowParams> show_params_;
   ExtensionInstallPrompt::DoneCallback done_callback_;
-  std::unique_ptr<ExtensionInstallPrompt::Prompt> prompt_;
+  std::unique_ptr<extensions::InstallPromptData> prompt_;
 };
 
 }  // namespace
@@ -160,7 +160,7 @@ void ShowExtensionInstallPrompt(
     ExtensionInstallPrompt::ShowDialogCallback stock,
     std::unique_ptr<ExtensionInstallPromptShowParams> show_params,
     ExtensionInstallPrompt::DoneCallback done_callback,
-    std::unique_ptr<ExtensionInstallPrompt::Prompt> prompt) {
+    std::unique_ptr<extensions::InstallPromptData> prompt) {
   content::WebContents* contents = show_params->GetParentWebContents();
   if (!contents || !CardCanStandIn(prompt->type())) {
     stock.Run(std::move(show_params), std::move(done_callback),

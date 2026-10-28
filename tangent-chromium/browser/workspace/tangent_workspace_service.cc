@@ -3462,8 +3462,8 @@ TangentWorkspaceService::Resolve(const TabTarget &target) const {
       tab ? tab->GetBrowserWindowInterface() : nullptr;
   Browser *host = window ? tangent::BrowserForInterface(window) : nullptr;
   if (!host || host->IsDeleteScheduled() ||
-      host->IsAttemptingToCloseBrowser() ||
-      ProfileRuntimeKey(host->profile()) != target.profile_key.value()) {
+      host->capabilities()->IsAttemptingToCloseBrowser() ||
+      ProfileRuntimeKey(host->GetProfile()) != target.profile_key.value()) {
     return {};
   }
   if (host == TangentPresenterManager::GetInstance()

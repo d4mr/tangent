@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "chrome/browser/extensions/extension_install_prompt.h"
+#include "extensions/browser/install_prompt_data.h"
 
 class ExtensionInstallPromptShowParams;
 
@@ -28,7 +29,7 @@ void ShowExtensionInstallPrompt(
     ExtensionInstallPrompt::ShowDialogCallback stock,
     std::unique_ptr<ExtensionInstallPromptShowParams> show_params,
     ExtensionInstallPrompt::DoneCallback done_callback,
-    std::unique_ptr<ExtensionInstallPrompt::Prompt> prompt);
+    std::unique_ptr<extensions::InstallPromptData> prompt);
 
 }  // namespace tangent::surfaces
 

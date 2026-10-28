@@ -218,10 +218,6 @@ std::optional<gfx::Rect> TangentPermissionPrompt::GetViewBoundsInScreen()
   return std::nullopt;
 }
 
-bool TangentPermissionPrompt::ShouldFinalizeRequestAfterDecided() const {
-  return true;
-}
-
 std::vector<permissions::ElementAnchoredBubbleVariant>
 TangentPermissionPrompt::GetPromptVariants() const {
   return {};
