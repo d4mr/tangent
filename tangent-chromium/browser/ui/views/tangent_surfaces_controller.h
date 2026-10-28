@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_SURFACES_CONTROLLER_H_
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -42,9 +43,11 @@ class TangentSurfacesController
   // surface on contents this window displays right now: a prompt nobody can
   // see cannot be answered.
   // `choices` are the chosen items' keys; non-empty exactly for "choose".
+  // `credentials` are set exactly for "sign_in"; never logged.
   void HandleSurfaceAction(uint64_t surface_id,
                            std::string_view action,
-                           std::vector<uint64_t> choices);
+                           std::vector<uint64_t> choices,
+                           std::optional<surfaces::Credentials> credentials);
 
   // surfaces::TangentTabSurfaces::Observer:
   void OnTabSurfacesChanged(content::WebContents* contents) override;

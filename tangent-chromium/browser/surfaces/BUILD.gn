@@ -11,16 +11,19 @@ source_set("unit_tests") {
 
   sources = [
     "tangent_device_chooser_unittest.cc",
+    "tangent_login_handler_unittest.cc",
     "tangent_tab_surfaces_unittest.cc",
   ]
 
   deps = [
     "//base",
     "//chrome/browser/ui",
+    "//chrome/browser/ui/login",
     "//chrome/test:test_support",
     "//components/permissions",
     "//components/strings",
     "//content/public/browser",
+    "//net",
     "//testing/gtest",
   ]
 }

@@ -3899,8 +3899,10 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
   // {"type":"surface_action","id":"<u64 decimal>","action":"allow"|...,
-  //  "choices":["<u64 decimal>",...]?}. Ids and keys travel as strings so
-  // they round-trip exactly; anything malformed is hostile input and dropped.
+  //  "choices":["<u64 decimal>",...]?,
+  //  "credentials":{"username":"...","password":"..."}?}. Ids and keys travel
+  // as strings so they round-trip exactly; anything malformed is hostile
+  // input and dropped. Credentials are never logged.
   const std::string* id_text = event.FindString("id");
   const std::string* action = event.FindString("action");
   uint64_t id = 0;
@@ -3925,7 +3927,20 @@ void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
       choices.push_back(key);
     }
   }
-  surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices));
+  std::optional<surfaces::Credentials> credentials;
+  if (const base::Value* raw = event.Find("credentials")) {
+    const base::DictValue* dict = raw->GetIfDict();
+    const std::string* username = dict ? dict->FindString("username") : nullptr;
+    const std::string* password = dict ? dict->FindString("password") : nullptr;
+    if (!username || !password) {
+      VLOG(1) << "surface_action: malformed credentials dropped";
+      return;
+    }
+    credentials = surfaces::Credentials{base::UTF8ToUTF16(*username),
+                                        base::UTF8ToUTF16(*password)};
+  }
+  surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices),
+                                            std::move(credentials));
 }
 
 void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {

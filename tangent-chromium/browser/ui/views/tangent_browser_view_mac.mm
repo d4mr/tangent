@@ -2726,6 +2726,13 @@ static_assert(kGpuiSurfaceChooserAdapterOff ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF);
 static_assert(kGpuiSurfaceChooserAdapterUnauthorized ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kHttpAuth) ==
+              TANGENT_SURFACE_KIND_HTTP_AUTH);
+static_assert(kGpuiSurfaceItemAuthSavedCredential ==
+              TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL);
+static_assert(kGpuiSurfaceAuthProxy == TANGENT_SURFACE_FLAG_AUTH_PROXY);
+static_assert(kGpuiSurfaceAuthNotPrivate ==
+              TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

@@ -11,19 +11,26 @@
 //! Input: the host NSView is click-through over the page, so a card is
 //! clickable only where it is claimed. The shown cards' bounds go out as
 //! [`HostEvent::InputClaims`] on change ([`publish_claims`]).
+//!
+//! Keys: a card never takes the keyboard by itself (no autofocus, no
+//! keyboard default). Only clicking into an auth card's field does; the
+//! claim is derived from whether such a field is focused, and released by
+//! Escape, an outside click, or the card going away.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Div, Pixels, SharedString, Stateful};
+use gpui::{Bounds, Div, Focusable, Pixels, SharedString, Stateful, Subscription};
+use gpui_component::input::Input;
 
 use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
-    ChooserAdapter, ChooserOption, DeviceChooser, ExtensionInstall, Pane, PermissionKind,
-    PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts, SurfaceId,
+    ChooserAdapter, ChooserOption, Credentials, DeviceChooser, ExtensionInstall, HttpAuth, Pane,
+    PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
+    SurfaceId,
 };
 
 /// Card width (logical px); narrower pages shrink it to fit.
@@ -43,6 +50,28 @@ const OPTION_H: f32 = 30.0;
 /// Tallest the device list grows before it scrolls.
 const OPTION_LIST_MAX_H: f32 = 5.5 * OPTION_H;
 
+/// The text fields of one auth card. Their contents are the only copy of what
+/// the user typed until it is sent; they die with the card.
+pub(super) struct AuthFields {
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl AuthFields {
+    fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.username.read(cx).focus_handle(cx).is_focused(window)
+            || self.password.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn credentials(&self, cx: &App) -> Credentials {
+        Credentials {
+            username: self.username.read(cx).value().to_string(),
+            password: self.password.read(cx).value().to_string(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SurfacesUi {
     /// When each displayed surface first rendered. Pruned to the live set
@@ -56,12 +85,24 @@ pub(super) struct SurfacesUi {
     /// Card bounds painted this frame (window space), by the card probes.
     painted: Vec<Bounds<Pixels>>,
     last_sent: Option<Vec<DragZone>>,
+    /// Each live auth card's fields, created on its first render.
+    auth_fields: HashMap<SurfaceId, AuthFields>,
+    /// Whether this layer holds the host's keyboard claim (an auth field is
+    /// focused). Only [`BrowserFrame::sync_surface_keyboard`] writes it.
+    keys_claimed: bool,
 }
 
 impl SurfacesUi {
-    fn reconcile(&mut self, live: &[Surface], now: Instant) {
+    /// Prunes presentation state to the live surfaces. Returns whether an auth
+    /// card's fields went away (focus may have gone with them).
+    fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
         self.shown_at.retain(|id, _| live.iter().any(|s| s.id == *id));
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
+        let fields_before = self.auth_fields.len();
+        self.auth_fields.retain(|id, _| {
+            live.iter()
+                .any(|s| s.id == *id && matches!(s.facts, SurfaceFacts::HttpAuth(_)))
+        });
         self.selected.retain(|id, keys| {
             let Some(SurfaceFacts::DeviceChooser(chooser)) =
                 live.iter().find(|s| s.id == *id).map(|s| &s.facts)
@@ -77,6 +118,7 @@ impl SurfacesUi {
         for surface in live {
             self.shown_at.entry(surface.id).or_insert(now);
         }
+        self.auth_fields.len() != fields_before
     }
 
     /// A click on an option: toggles it in a multi-choice, replaces the
@@ -159,6 +201,16 @@ fn action_label(action: SurfaceAction) -> &'static str {
         SurfaceAction::Choose => "Choose",
         SurfaceAction::Rescan => "Search again",
         SurfaceAction::OpenSettings => "Open settings",
+        SurfaceAction::SignIn => "Sign in",
+    }
+}
+
+/// The auth card's heading. The origin is Chromium's, verbatim.
+fn http_auth_heading(auth: &HttpAuth) -> String {
+    if auth.proxy {
+        format!("Sign in to the proxy {}", auth.origin)
+    } else {
+        format!("Sign in to {}", auth.origin)
     }
 }
 
@@ -224,14 +276,29 @@ impl BrowserFrame {
     /// The owned-surface layer: one column of cards per pane, anchored to the
     /// pane's top edge inside the page. Always mounted, so the claims drop to
     /// empty the frame the last card goes away.
-    pub(super) fn render_surfaces(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_surfaces(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let (surfaces, page) = {
             let state = self.state.borrow();
             (state.surfaces.clone(), state.page_rect())
         };
         let now = Instant::now();
-        self.surfaces_ui.borrow_mut().reconcile(&surfaces, now);
+        let fields_dropped = self.surfaces_ui.borrow_mut().reconcile(&surfaces, now);
+        for surface in &surfaces {
+            if matches!(surface.facts, SurfaceFacts::HttpAuth(_))
+                && !self.surfaces_ui.borrow().auth_fields.contains_key(&surface.id)
+            {
+                let fields = self.new_auth_fields(surface.id, window, cx);
+                self.surfaces_ui.borrow_mut().auth_fields.insert(surface.id, fields);
+            }
+        }
+        if fields_dropped && self.surfaces_ui.borrow().keys_claimed {
+            self.sync_surface_keyboard(window, cx);
+        }
 
         let (page_x, page_y, page_w, _page_h) =
             (page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32);
@@ -284,6 +351,7 @@ impl BrowserFrame {
             SurfaceFacts::DeviceChooser(chooser) => {
                 self.render_device_chooser_card(surface.id, chooser, cx)
             }
+            SurfaceFacts::HttpAuth(auth) => self.render_http_auth_card(surface.id, auth, cx),
         }
     }
 
@@ -315,6 +383,20 @@ impl BrowserFrame {
         choices: Vec<u64>,
         window: &Window,
     ) {
+        self.send_surface_answer(id, action, choices, None, window);
+    }
+
+    /// [`Self::answer_surface`] for every payload: `credentials` exactly for
+    /// [`SurfaceAction::SignIn`].
+    fn send_surface_answer(
+        &mut self,
+        id: SurfaceId,
+        action: SurfaceAction,
+        choices: Vec<u64>,
+        credentials: Option<Credentials>,
+        window: &Window,
+    ) {
+        debug_assert_eq!(action == SurfaceAction::SignIn, credentials.is_some());
         if !window.is_window_active() || !self.surfaces_ui.borrow().armed(id, Instant::now()) {
             return;
         }
@@ -322,6 +404,7 @@ impl BrowserFrame {
             id: id.0.to_string(),
             action,
             choices: choices.iter().map(u64::to_string).collect(),
+            credentials,
         });
     }
 
@@ -694,6 +777,190 @@ impl BrowserFrame {
             );
         }
         row
+    }
+
+    fn new_auth_fields(
+        &self,
+        id: SurfaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AuthFields {
+        let username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let password =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let subscriptions = [&username, &password].map(|input| {
+            cx.subscribe_in(
+                input,
+                window,
+                move |this: &mut BrowserFrame, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Focus | InputEvent::Blur => this.sync_surface_keyboard(window, cx),
+                    InputEvent::PressEnter { .. } => this.submit_credentials(id, window, cx),
+                    _ => {}
+                },
+            )
+        });
+        AuthFields { username, password, _subscriptions: subscriptions }
+    }
+
+    /// Whether an auth card's field holds the keyboard.
+    pub(super) fn surface_keyboard_claimed(&self) -> bool {
+        self.surfaces_ui.borrow().keys_claimed
+    }
+
+    /// Moves focus off an auth card's field (Escape, an outside click); the
+    /// blur releases the keyboard claim.
+    pub(super) fn release_surface_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.focus_handle.clone();
+        window.defer(cx, move |window, cx| root.focus(window, cx));
+    }
+
+    /// Re-derives the keyboard claim from which auth field is focused, after
+    /// the current focus change has fully run (a blur here and a focus in the
+    /// Landing field arrive as separate events, in either order). The claim
+    /// rides the palette's claim events, which the palette and Landing field
+    /// share: releasing never takes the keyboard from either of them.
+    fn sync_surface_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, window, cx| {
+            let focused =
+                this.surfaces_ui.borrow().auth_fields.values().any(|f| f.focused(window, cx));
+            if focused == this.surfaces_ui.borrow().keys_claimed {
+                return;
+            }
+            this.surfaces_ui.borrow_mut().keys_claimed = focused;
+            if focused {
+                this.emit(HostEvent::PaletteOpened);
+            } else if !this.palette.read(cx).is_open()
+                && !this.landing_input.read(cx).is_focused()
+            {
+                this.emit(HostEvent::PaletteClosed);
+            }
+        });
+    }
+
+    fn submit_credentials(&mut self, id: SurfaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let credentials = {
+            let ui = self.surfaces_ui.borrow();
+            let Some(fields) = ui.auth_fields.get(&id) else {
+                return;
+            };
+            fields.credentials(cx)
+        };
+        self.send_surface_answer(id, SurfaceAction::SignIn, Vec::new(), Some(credentials), window);
+    }
+
+    /// An HTTP auth challenge: who asks, the password manager's saved
+    /// credential (by username; its password never leaves the host), and
+    /// fields for typing another. Nothing is focused until the user clicks a
+    /// field.
+    fn render_http_auth_card(
+        &self,
+        id: SurfaceId,
+        auth: &HttpAuth,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let fields = self
+            .surfaces_ui
+            .borrow()
+            .auth_fields
+            .get(&id)
+            .map(|f| (f.username.clone(), f.password.clone()));
+        let mut card = self.surface_card_shell(id, "http-auth").child(
+            div()
+                .pr(px(20.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(http_auth_heading(auth)),
+        );
+        if auth.not_private {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_muted))
+                    .child("Your connection to this site isn't private"),
+            );
+        }
+        let saved = auth.saved.clone();
+        if let Some(saved) = &saved {
+            let key = saved.key;
+            card = card.child(
+                components::primary_button(
+                    ElementId::Name(format!("surface-{}-saved-{key}", id.0).into()),
+                    theme,
+                    true,
+                )
+                .h(px(BUTTON_H))
+                .child(format!("Sign in as {}", saved.username))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
+                    }),
+                ),
+            );
+        }
+        if let Some((username, password)) = fields {
+            let field = |input: Entity<InputState>| {
+                div()
+                    .h(px(BUTTON_H))
+                    .px(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .bg(theme.surface_hover)
+                    .flex()
+                    .items_center()
+                    // A click in the field focuses it; it must not reach the
+                    // root's outside-click release.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Input::new(&input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .w_full(),
+                    )
+            };
+            card = card.child(field(username)).child(field(password));
+        }
+        let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
+        // With a saved credential, its button is the primary answer.
+        let sign_in = if saved.is_some() {
+            div()
+                .id(sign_in_id)
+                .rounded(theme.radius.sm)
+                .bg(theme.surface_hover)
+                .hover(|style| style.bg(theme.surface_active))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+        } else {
+            components::primary_button(sign_in_id, theme, true)
+        };
+        card.child(
+            div()
+                .pt(theme.space.xs)
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .child(
+                    sign_in
+                        .h(px(BUTTON_H))
+                        .child(action_label(SurfaceAction::SignIn))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.submit_credentials(id, window, cx);
+                            }),
+                        ),
+                )
+                .child(self.surface_buttons(id, &[SurfaceAction::Deny], |_| "Cancel".into(), cx)),
+        )
+        .child(self.surface_dismiss(id, cx))
     }
 
     /// Chromium decided this request should not interrupt (abusive or

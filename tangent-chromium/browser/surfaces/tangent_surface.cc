@@ -11,6 +11,8 @@ SurfaceAnswer::SurfaceAnswer(SurfaceAction action) : action(action) {}
 SurfaceAnswer::SurfaceAnswer(SurfaceAction action,
                              std::vector<uint64_t> choices)
     : action(action), choices(std::move(choices)) {}
+SurfaceAnswer::SurfaceAnswer(Credentials credentials)
+    : action(SurfaceAction::kSignIn), credentials(std::move(credentials)) {}
 SurfaceAnswer::SurfaceAnswer(const SurfaceAnswer&) = default;
 SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
 SurfaceAnswer::~SurfaceAnswer() = default;
@@ -33,5 +35,12 @@ DeviceChooserFacts::DeviceChooserFacts(DeviceChooserFacts&&) = default;
 DeviceChooserFacts& DeviceChooserFacts::operator=(DeviceChooserFacts&&) =
     default;
 DeviceChooserFacts::~DeviceChooserFacts() = default;
+
+HttpAuthFacts::HttpAuthFacts() = default;
+HttpAuthFacts::HttpAuthFacts(const HttpAuthFacts&) = default;
+HttpAuthFacts& HttpAuthFacts::operator=(const HttpAuthFacts&) = default;
+HttpAuthFacts::HttpAuthFacts(HttpAuthFacts&&) = default;
+HttpAuthFacts& HttpAuthFacts::operator=(HttpAuthFacts&&) = default;
+HttpAuthFacts::~HttpAuthFacts() = default;
 
 }  // namespace tangent::surfaces

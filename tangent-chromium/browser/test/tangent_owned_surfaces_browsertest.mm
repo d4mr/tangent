@@ -7,6 +7,9 @@
 //     bubble, and answering the surface reaches Chromium's decision path;
 //   - a device chooser opened through chrome::ShowDeviceChooserDialog (the
 //     wired seam) becomes a surface, not the stock bubble;
+//   - an HTTP auth challenge (LoginHandler::Create, the wired seam) becomes a
+//     surface; typed credentials, a saved credential chosen by key, and a
+//     cancel each reach LoginHandler's own decision path;
 //   - the surface audit reports a widget nobody owns (a check proven by
 //     failing on purpose) and stays quiet for a tolerated one.
 
@@ -16,6 +19,10 @@
 #include <vector>
 
 #include "base/run_loop.h"
+#include "base/test/run_until.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/login/login_handler.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -24,8 +31,15 @@
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
+#include "components/keyed_service/core/service_access_type.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
@@ -42,11 +56,15 @@ namespace {
 
 using permissions::MockPermissionRequest;
 using permissions::RequestType;
+using surfaces::Credentials;
 using surfaces::DeviceChooserFacts;
+using surfaces::HttpAuthFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
 using surfaces::Surface;
+using surfaces::SurfaceId;
 using surfaces::SurfaceAction;
+using surfaces::SurfaceAnswer;
 using surfaces::TangentTabSurfaces;
 
 // Runs until `contents` has at least one surface (or the test times out).
@@ -80,6 +98,9 @@ class TangentOwnedSurfacesTest : public TangentBrowserTestBase {
  protected:
   void SetUpOnMainThread() override {
     TangentBrowserTestBase::SetUpOnMainThread();
+    // Named hosts resolve to the test server, so a challenge can come from a
+    // host that is not potentially trustworthy (127.0.0.1 is).
+    host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
     ASSERT_TRUE(ui_test_utils::NavigateToURL(
         browser(), embedded_test_server()->GetURL("/empty.html")));
@@ -187,6 +208,103 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 
   // The requester closing it removes the surface.
   std::move(close).Run();
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// Starts a navigation to `url` without waiting for it (an auth challenge holds
+// it open) and returns the auth surface once it is published.
+Surface AwaitAuthSurface(content::WebContents* contents, const GURL& url) {
+  contents->GetController().LoadURL(url, content::Referrer(),
+                                    ui::PAGE_TRANSITION_TYPED, std::string());
+  const std::vector<Surface> live = SurfaceWaiter(contents).Wait();
+  CHECK_EQ(live.size(), 1u);
+  CHECK(std::holds_alternative<HttpAuthFacts>(live[0].facts));
+  return live[0];
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       HttpAuthIsASurfaceAndTypedCredentialsSignIn) {
+  const GURL url =
+      embedded_test_server()->GetURL("auth.example.test", "/auth-basic");
+  const Surface surface = AwaitAuthSurface(contents(), url);
+  const auto& facts = std::get<HttpAuthFacts>(surface.facts);
+  EXPECT_NE(facts.origin.find("auth.example.test"), std::string::npos)
+      << facts.origin;
+  EXPECT_FALSE(facts.proxy);
+  EXPECT_TRUE(facts.not_private);  // http to a named host.
+  EXPECT_EQ(facts.saved_key, 0u);
+  EXPECT_EQ(LoginHandler::GetAllLoginHandlersForTest().size(), 1u);
+
+  // Answers the kind does not take change nothing.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                            SurfaceAction::kAllow));
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(
+      contents(), surface.id, SurfaceAnswer(SurfaceAction::kChoose, {1})));
+  EXPECT_EQ(LoginHandler::GetAllLoginHandlersForTest().size(), 1u);
+
+  content::TitleWatcher title(contents(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), surface.id,
+      SurfaceAnswer(Credentials{u"basicuser", u"secret"})));
+  EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_TRUE(LoginHandler::GetAllLoginHandlersForTest().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest, HttpAuthCancelEndsTheRequest) {
+  const Surface surface = AwaitAuthSurface(
+      contents(), embedded_test_server()->GetURL("/auth-basic"));
+  EXPECT_FALSE(std::get<HttpAuthFacts>(surface.facts).not_private)
+      << "127.0.0.1 is potentially trustworthy";
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                           SurfaceAction::kDeny));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  ASSERT_TRUE(base::test::RunUntil(
+      [] { return LoginHandler::GetAllLoginHandlersForTest().empty(); }));
+  // The answered id is stale now.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                            SurfaceAction::kDeny));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       HttpAuthSavedCredentialSignsInByKey) {
+  const GURL url = embedded_test_server()->GetURL("/auth-basic");
+  password_manager::PasswordForm saved;
+  saved.scheme = password_manager::PasswordForm::Scheme::kBasic;
+  saved.url = url;
+  saved.signon_realm = embedded_test_server()->base_url().spec() + "testrealm";
+  saved.username_value = u"basicuser";
+  saved.password_value = password_manager::PasswordString(u"secret");
+  base::RunLoop stored;
+  ProfilePasswordStoreFactory::GetForProfile(browser()->GetProfile(),
+                                             ServiceAccessType::EXPLICIT_ACCESS)
+      ->AddLogin(password_manager::FromPasswordForm(saved),
+                 stored.QuitClosure());
+  stored.Run();
+
+  const SurfaceId id = AwaitAuthSurface(contents(), url).id;
+  // The password manager's lookup is asynchronous: the card first appears
+  // without the credential, then is updated with it.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1 &&
+           std::get<HttpAuthFacts>(live[0].facts).saved_key != 0;
+  }));
+  const HttpAuthFacts facts = std::get<HttpAuthFacts>(
+      TangentTabSurfaces::SurfacesOf(contents())[0].facts);
+  EXPECT_EQ(facts.saved_username, "basicuser");
+
+  // A key the card does not list is rejected.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.saved_key + 1})));
+
+  content::TitleWatcher title(contents(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.saved_key})));
+  EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 

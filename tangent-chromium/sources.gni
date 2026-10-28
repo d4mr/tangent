@@ -36,6 +36,8 @@ tangent_ui_sources = [
   "//tangent/browser/surfaces/tangent_device_chooser.h",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.h",
+  "//tangent/browser/surfaces/tangent_login_handler.cc",
+  "//tangent/browser/surfaces/tangent_login_handler.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",
   "//tangent/browser/surfaces/tangent_permission_prompt.h",
   "//tangent/browser/surfaces/tangent_surface.cc",
@@ -103,6 +105,9 @@ tangent_ui_sources = [
 ]
 
 tangent_ui_deps = [
+  # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
+  # lives in :impl, which //chrome/browser/ui already links.
+  "//chrome/browser/ui/login",
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/workspace:workspace_core",
 ]

@@ -259,6 +259,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_PERMISSION 1u
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
+#define TANGENT_SURFACE_KIND_HTTP_AUTH 4u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -270,6 +271,10 @@ typedef struct {
                                                         * listed */
 #define TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK 5u   /* label of the action
                                                         * that fixes it */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_HTTP_AUTH. */
+#define TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL 6u /* key = the credential's
+                                                       * key; text = its
+                                                       * username */
 
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
@@ -297,6 +302,11 @@ typedef struct {
                                                           * running */
 #define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF (1u << 5)
 #define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED (1u << 6)
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_HTTP_AUTH. */
+#define TANGENT_SURFACE_FLAG_AUTH_PROXY (1u << 0)       /* a proxy asks */
+#define TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE (1u << 1) /* credentials would
+                                                         * travel in the
+                                                         * clear */
 
 /* One per-kind entry of a surface row (Rust: SurfaceItemInfo).
  * Layout (64-bit): size 24, align 8. Fields are append-only. */
@@ -331,6 +341,11 @@ typedef struct {
  *               primary_label / secondary_label = Chromium's OK / cancel
  *               labels; items = ITEM_CHOOSER_* (options in Chromium's order);
  *               flags = TANGENT_SURFACE_FLAG_CHOOSER_*.
+ *   HTTP_AUTH   origin = the challenger (server origin, or the proxy with its
+ *               scheme); items = at most one ITEM_AUTH_SAVED_CREDENTIAL (the
+ *               password manager's match, by username: choosing its key signs
+ *               in with it, and the password never crosses);
+ *               flags = TANGENT_SURFACE_FLAG_AUTH_*.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {

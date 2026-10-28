@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_SURFACES_TANGENT_SURFACE_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -31,21 +32,34 @@ enum class SurfaceAction {
   // Opens what fixes the state the facts describe (a radio that is off, an OS
   // permission not granted).
   kOpenSettings,
+  // Answers with credentials the user typed (HTTP auth). The only action that
+  // carries them.
+  kSignIn,
 };
 
-// One answer from GPUI. `choices` is non-empty exactly for kChoose: the wire
-// parser drops anything else, and an adapter that accepts kChoose rejects an
-// empty or unknown choice itself (hostile input, never a crash).
+// What the user typed into an auth card. Never logged, never published.
+struct Credentials {
+  std::u16string username;
+  std::u16string password;
+};
+
+// One answer from GPUI. `choices` is non-empty exactly for kChoose and
+// `credentials` is set exactly for kSignIn: the wire parser drops anything
+// else, and an adapter that accepts kChoose rejects an empty or unknown choice
+// itself (hostile input, never a crash).
 struct SurfaceAnswer {
-  // Implicit: every action but kChoose is a complete answer on its own.
+  // Implicit: every action but kChoose and kSignIn is a complete answer on
+  // its own.
   SurfaceAnswer(SurfaceAction action);  // NOLINT(google-explicit-constructor)
   SurfaceAnswer(SurfaceAction action, std::vector<uint64_t> choices);
+  explicit SurfaceAnswer(Credentials credentials);
   SurfaceAnswer(const SurfaceAnswer&);
   SurfaceAnswer& operator=(const SurfaceAnswer&);
   ~SurfaceAnswer();
 
   SurfaceAction action;
   std::vector<uint64_t> choices;
+  std::optional<Credentials> credentials;
 };
 
 // The permission a prompt asks for, as a fact. Rust derives copy and icons
@@ -175,9 +189,34 @@ struct DeviceChooserFacts {
   std::string adapter_link_label;
 };
 
+// Facts of one HTTP auth challenge (server or proxy). Rust writes the copy;
+// these are only what Chromium alone can know.
+struct HttpAuthFacts {
+  HttpAuthFacts();
+  HttpAuthFacts(const HttpAuthFacts&);
+  HttpAuthFacts& operator=(const HttpAuthFacts&);
+  HttpAuthFacts(HttpAuthFacts&&);
+  HttpAuthFacts& operator=(HttpAuthFacts&&);
+  ~HttpAuthFacts();
+
+  // The challenger, security-formatted by Chromium (url_formatter): the
+  // server's origin, or the proxy with its scheme shown. Shown verbatim.
+  std::string origin;
+  bool proxy = false;
+  // Chromium judged the challenger not potentially trustworthy (credentials
+  // would travel in the clear): the stock dialog's "not private" line.
+  bool not_private = false;
+  // The password manager's saved credential for this realm, by username
+  // only: the password stays in the adapter. Choosing `saved_key`
+  // (SurfaceAction::kChoose) signs in with it. 0 / empty when none.
+  uint64_t saved_key = 0;
+  std::string saved_username;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
-                                  DeviceChooserFacts>;
+                                  DeviceChooserFacts,
+                                  HttpAuthFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

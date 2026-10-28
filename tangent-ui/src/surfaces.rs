@@ -219,11 +219,33 @@ impl DeviceChooser {
     }
 }
 
+/// The password manager's saved credential for an auth challenge, by
+/// username only: the password stays with the host, and choosing `key`
+/// ([`SurfaceAction::Choose`]) signs in with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedCredential {
+    pub key: u64,
+    pub username: String,
+}
+
+/// An HTTP auth challenge from a server or a proxy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpAuth {
+    /// The challenger, security-formatted by Chromium: the server's origin,
+    /// or the proxy with its scheme. Rendered verbatim, wrapped whole.
+    pub origin: String,
+    pub proxy: bool,
+    /// Credentials would travel in the clear (Chromium's judgment).
+    pub not_private: bool,
+    pub saved: Option<SavedCredential>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
     DeviceChooser(DeviceChooser),
+    HttpAuth(HttpAuth),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +268,35 @@ pub enum SurfaceAction {
     Choose,
     Rescan,
     OpenSettings,
+    /// Carries [`Credentials`] the user typed (the only action that does).
+    SignIn,
+}
+
+/// What the user typed into an auth card, on its way to the host. Never
+/// logged: `Debug` withholds the password.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<withheld>")
+            .finish()
+    }
+}
+
+impl HttpAuth {
+    /// The answers this card offers besides typing: the saved credential's
+    /// key when there is one.
+    pub fn saved_choice(&self) -> Option<(SurfaceAction, Vec<u64>)> {
+        self.saved
+            .as_ref()
+            .map(|saved| (SurfaceAction::Choose, vec![saved.key]))
+    }
 }
 
 impl PermissionPrompt {
@@ -271,6 +322,27 @@ mod tests {
         assert_eq!(PermissionKind::from_wire(24), PermissionKind::IdentityProvider);
         assert_eq!(PermissionKind::from_wire(25), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(u32::MAX), PermissionKind::Other);
+    }
+
+    #[test]
+    fn credentials_never_print_their_password() {
+        let credentials = Credentials { username: "ada".into(), password: "hunter2".into() };
+        let printed = format!("{credentials:?}");
+        assert!(printed.contains("ada"));
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn a_saved_credential_is_chosen_by_its_key() {
+        let mut auth = HttpAuth {
+            origin: "http://a.test".into(),
+            proxy: false,
+            not_private: true,
+            saved: None,
+        };
+        assert_eq!(auth.saved_choice(), None);
+        auth.saved = Some(SavedCredential { key: 7, username: "ada".into() });
+        assert_eq!(auth.saved_choice(), Some((SurfaceAction::Choose, vec![7])));
     }
 
     #[test]

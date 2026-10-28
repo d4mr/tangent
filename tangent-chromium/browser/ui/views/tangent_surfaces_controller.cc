@@ -96,6 +96,18 @@ void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
            ? kGpuiSurfaceChooserAdapterUnauthorized
            : 0u);
 }
+
+void Project(const surfaces::HttpAuthFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kHttpAuth;
+  row.origin = facts.origin;
+  if (facts.saved_key != 0) {
+    row.items.push_back({.kind = kGpuiSurfaceItemAuthSavedCredential,
+                         .key = facts.saved_key,
+                         .text = facts.saved_username});
+  }
+  row.flags = (facts.proxy ? kGpuiSurfaceAuthProxy : 0u) |
+              (facts.not_private ? kGpuiSurfaceAuthNotPrivate : 0u);
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
@@ -120,6 +132,9 @@ std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
   }
   if (wire == "open_settings") {
     return surfaces::SurfaceAction::kOpenSettings;
+  }
+  if (wire == "sign_in") {
+    return surfaces::SurfaceAction::kSignIn;
   }
   return std::nullopt;
 }
@@ -179,7 +194,8 @@ void TangentSurfacesController::Refresh() {
 void TangentSurfacesController::HandleSurfaceAction(
     uint64_t surface_id,
     std::string_view action,
-    std::vector<uint64_t> choices) {
+    std::vector<uint64_t> choices,
+    std::optional<surfaces::Credentials> credentials) {
   const std::optional<surfaces::SurfaceAction> parsed =
       SurfaceActionFromWire(action);
   if (!parsed) {
@@ -191,7 +207,14 @@ void TangentSurfacesController::HandleSurfaceAction(
             << choices.size() << " choices dropped";
     return;
   }
-  const surfaces::SurfaceAnswer answer(*parsed, std::move(choices));
+  if ((*parsed == surfaces::SurfaceAction::kSignIn) != credentials.has_value()) {
+    VLOG(1) << "tangent-surfaces: '" << action << "' with"
+            << (credentials ? "" : "out") << " credentials dropped";
+    return;
+  }
+  const surfaces::SurfaceAnswer answer =
+      credentials ? surfaces::SurfaceAnswer(std::move(*credentials))
+                  : surfaces::SurfaceAnswer(*parsed, std::move(choices));
   const surfaces::SurfaceId id(surface_id);
   for (content::WebContents* contents : DisplayedContents()) {
     const std::vector<surfaces::Surface> live =

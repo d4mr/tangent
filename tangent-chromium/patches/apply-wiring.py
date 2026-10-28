@@ -1659,6 +1659,46 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_device_chooser.h"\n',
         "tangent_device_chooser.h",
     ),
+    # Tangent: HTTP auth (server and proxy) is an owned surface
+    #. Every LoginHandler is built by this one
+    # factory, so the adapter is the only prompt; the stock web-modal dialog
+    # stays reachable only for Chrome App windows.
+    (
+        "chrome/browser/ui/views/login_handler_views.cc",
+        "// static\n"
+        "std::unique_ptr<LoginHandler> LoginHandler::Create(\n"
+        "    const net::AuthChallengeInfo& auth_info,\n"
+        "    content::WebContents* web_contents,\n"
+        "    content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {\n"
+        "  return std::make_unique<LoginHandlerViews>(auth_info, web_contents,\n"
+        "                                             std::move(auth_required_callback));\n"
+        "}\n",
+        "// static\n"
+        "std::unique_ptr<LoginHandler> LoginHandler::Create(\n"
+        "    const net::AuthChallengeInfo& auth_info,\n"
+        "    content::WebContents* web_contents,\n"
+        "    content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {\n"
+        "  // Tangent: an owned surface; the stock dialog is only the fallback.\n"
+        "  return tangent::surfaces::CreateLoginHandler(\n"
+        "      base::BindOnce(\n"
+        "          [](const net::AuthChallengeInfo& auth_info,\n"
+        "             content::WebContents* web_contents,\n"
+        "             content::LoginDelegate::LoginAuthRequiredCallback callback)\n"
+        "              -> std::unique_ptr<LoginHandler> {\n"
+        "            return std::make_unique<LoginHandlerViews>(\n"
+        "                auth_info, web_contents, std::move(callback));\n"
+        "          }),\n"
+        "      auth_info, web_contents, std::move(auth_required_callback));\n"
+        "}\n",
+        "tangent::surfaces::CreateLoginHandler",
+    ),
+    (
+        "chrome/browser/ui/views/login_handler_views.cc",
+        '#include "chrome/browser/ui/views/login_view.h"\n',
+        '#include "chrome/browser/ui/views/login_view.h"\n'
+        '#include "tangent/browser/surfaces/tangent_login_handler.h"\n',
+        "tangent_login_handler.h",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

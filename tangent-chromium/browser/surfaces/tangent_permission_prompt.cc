@@ -182,6 +182,7 @@ bool TangentPermissionPrompt::OnSurfaceAction(const SurfaceAnswer& answer) {
     case SurfaceAction::kChoose:
     case SurfaceAction::kRescan:
     case SurfaceAction::kOpenSettings:
+    case SurfaceAction::kSignIn:
       return false;
   }
   return false;

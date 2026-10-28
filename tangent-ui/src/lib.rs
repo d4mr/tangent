@@ -548,6 +548,8 @@ const SURFACE_KIND_PERMISSION: u32 = 1;
 const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
 /// `TANGENT_SURFACE_KIND_DEVICE_CHOOSER`.
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
+/// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
+const SURFACE_KIND_HTTP_AUTH: u32 = 4;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -560,6 +562,8 @@ const SURFACE_ITEM_CHOOSER_EMPTY_TEXT: u32 = 3;
 const SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE: u32 = 4;
 /// `TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK`.
 const SURFACE_ITEM_CHOOSER_ADAPTER_LINK: u32 = 5;
+/// `TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL`.
+const SURFACE_ITEM_AUTH_SAVED_CREDENTIAL: u32 = 6;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -579,6 +583,9 @@ const SURFACE_FLAG_CHOOSER_RESCAN: u32 = 1 << 3;
 const SURFACE_FLAG_CHOOSER_SEARCHING: u32 = 1 << 4;
 const SURFACE_FLAG_CHOOSER_ADAPTER_OFF: u32 = 1 << 5;
 const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
+/// `TANGENT_SURFACE_FLAG_AUTH_*`.
+const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
+const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
 
 /// One owned copy of a [`SurfaceItemInfo`].
 struct SurfaceItem {
@@ -674,6 +681,27 @@ unsafe fn device_chooser_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Device
     })
 }
 
+/// An HTTP auth row's facts, or `None` when malformed (an unknown item, an
+/// unchoosable credential, or more than one).
+///
+/// # Safety
+/// As [`surface_from_ffi`].
+unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
+    let mut saved = None;
+    for item in unsafe { surface_items(info) }? {
+        if item.kind != SURFACE_ITEM_AUTH_SAVED_CREDENTIAL || item.key == 0 || saved.is_some() {
+            return None;
+        }
+        saved = Some(surfaces::SavedCredential { key: item.key, username: item.text });
+    }
+    Some(surfaces::HttpAuth {
+        origin: unsafe { c_str_to_string(info.origin) },
+        proxy: info.flags & SURFACE_FLAG_AUTH_PROXY != 0,
+        not_private: info.flags & SURFACE_FLAG_AUTH_NOT_PRIVATE != 0,
+        saved,
+    })
+}
+
 /// Parse one host row into typed facts. Unknown kinds and malformed rows are
 /// dropped (`None`): a newer host never breaks an older chrome.
 ///
@@ -734,6 +762,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         SURFACE_KIND_DEVICE_CHOOSER => {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
         }
+        SURFACE_KIND_HTTP_AUTH => SurfaceFacts::HttpAuth(unsafe { http_auth_from_ffi(info) }?),
         _ => return None,
     };
     Some(Surface {
@@ -2629,6 +2658,52 @@ mod surface_ingress_tests {
         let mut info = row(&[], 0, 0);
         info.kind = 999;
         assert!(unsafe { surface_from_ffi(&info) }.is_none());
+    }
+
+    fn auth_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_HTTP_AUTH;
+        info.origin = c"http://intranet.test".as_ptr();
+        info
+    }
+
+    fn saved(key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, flags: 0, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn an_auth_row_parses_with_and_without_a_saved_credential() {
+        let info = auth_row(&[], SURFACE_FLAG_AUTH_NOT_PRIVATE);
+        let SurfaceFacts::HttpAuth(auth) = unsafe { surface_from_ffi(&info) }.expect("valid").facts
+        else {
+            panic!("expected an auth challenge");
+        };
+        assert_eq!(auth.origin, "http://intranet.test");
+        assert!(!auth.proxy);
+        assert!(auth.not_private);
+        assert_eq!(auth.saved, None);
+
+        let items = [saved(9, c"ada")];
+        let info = auth_row(&items, SURFACE_FLAG_AUTH_PROXY);
+        let SurfaceFacts::HttpAuth(auth) = unsafe { surface_from_ffi(&info) }.expect("valid").facts
+        else {
+            panic!("expected an auth challenge");
+        };
+        assert!(auth.proxy);
+        assert!(!auth.not_private);
+        assert_eq!(auth.saved, Some(surfaces::SavedCredential { key: 9, username: "ada".into() }));
+    }
+
+    #[test]
+    fn a_malformed_auth_row_is_dropped() {
+        // An unchoosable credential, two credentials, a foreign item.
+        for items in [
+            vec![saved(0, c"ada")],
+            vec![saved(1, c"ada"), saved(2, c"bob")],
+            vec![item(SURFACE_ITEM_CHOOSER_OPTION, c"device")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&auth_row(&items, 0)) }.is_none());
+        }
     }
 
     #[test]

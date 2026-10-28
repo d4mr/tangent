@@ -440,6 +440,7 @@ enum class GpuiSurfaceKind : uint32_t {
   kPermission = 1,        // TANGENT_SURFACE_KIND_PERMISSION
   kExtensionInstall = 2,  // TANGENT_SURFACE_KIND_EXTENSION_INSTALL
   kDeviceChooser = 3,     // TANGENT_SURFACE_KIND_DEVICE_CHOOSER
+  kHttpAuth = 4,          // TANGENT_SURFACE_KIND_HTTP_AUTH
 };
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
@@ -448,6 +449,7 @@ inline constexpr uint32_t kGpuiSurfaceItemChooserOption = 2;
 inline constexpr uint32_t kGpuiSurfaceItemChooserEmptyText = 3;
 inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterMessage = 4;
 inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterLink = 5;
+inline constexpr uint32_t kGpuiSurfaceItemAuthSavedCredential = 6;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
@@ -463,6 +465,9 @@ inline constexpr uint32_t kGpuiSurfaceChooserRescan = 1u << 3;
 inline constexpr uint32_t kGpuiSurfaceChooserSearching = 1u << 4;
 inline constexpr uint32_t kGpuiSurfaceChooserAdapterOff = 1u << 5;
 inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = 1u << 6;
+// GpuiSurfaceInfo::flags for kHttpAuth (TANGENT_SURFACE_FLAG_AUTH_*).
+inline constexpr uint32_t kGpuiSurfaceAuthProxy = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
 struct GpuiSurfaceItem {
   uint32_t kind = 0;
   uint32_t flags = 0;

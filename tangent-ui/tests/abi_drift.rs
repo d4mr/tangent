@@ -212,6 +212,66 @@ fn function_parameter_names_order_and_types_are_frozen() {
     );
 }
 
+/// A surface constant's value: `2u`, `0xFu`, `(1u << 3)`, `1 << 3`, `5`.
+fn surface_constant_value(expr: &str) -> u32 {
+    let expr = expr.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let literal = |text: &str| -> u32 {
+        let text = text.trim().trim_end_matches('u');
+        match text.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => text.parse(),
+        }
+        .unwrap_or_else(|_| panic!("unparsed surface constant literal {text:?}"))
+    };
+    match expr.split_once("<<") {
+        Some((base, shift)) => literal(base) << literal(shift),
+        None => literal(expr),
+    }
+}
+
+/// `TANGENT_SURFACE_*` defines in the header, by name without `TANGENT_`.
+fn header_surface_constants(header: &str) -> std::collections::BTreeMap<String, u32> {
+    strip_c_comments(header)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define TANGENT_SURFACE_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            (format!("SURFACE_{name}"), surface_constant_value(value))
+        })
+        .collect()
+}
+
+/// `const SURFACE_*: u32` items in lib.rs.
+fn rust_surface_constants(src: &str) -> std::collections::BTreeMap<String, u32> {
+    src.lines()
+        .filter_map(|line| line.trim().strip_prefix("const SURFACE_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(": u32 =").expect("surface const is a u32");
+            (format!("SURFACE_{name}"), surface_constant_value(value.trim_end_matches(';')))
+        })
+        .collect()
+}
+
+/// The surface kinds, item kinds and flags have no struct layout to freeze:
+/// a value changed on one side only reads a row as the wrong kind. Every
+/// header define must exist in lib.rs with the same value, and vice versa.
+#[test]
+fn surface_constants_agree_across_the_boundary() {
+    let header = header_surface_constants(HEADER);
+    let rust = rust_surface_constants(LIB_RS);
+    assert!(header.len() >= 20, "parsed only {} header surface constants", header.len());
+    assert_eq!(header, rust);
+}
+
+#[test]
+fn surface_constant_parser_reads_every_spelling() {
+    assert_eq!(surface_constant_value("2u"), 2);
+    assert_eq!(surface_constant_value("0xFu"), 15);
+    assert_eq!(surface_constant_value("(1u << 3)"), 8);
+    assert_eq!(surface_constant_value("1 << 6"), 64);
+    assert_eq!(surface_constant_value("0xF"), 15);
+}
+
 fn cpp_runtime_schema_hashes(src: &str) -> Vec<u64> {
     let marker = "kAbiSourceSchemaHashes[] =";
     let start = src.find(marker).expect("missing C++ ABI source hash array");
