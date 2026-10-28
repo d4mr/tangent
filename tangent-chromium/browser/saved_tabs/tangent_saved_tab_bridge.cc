@@ -915,28 +915,6 @@ bool TangentSavedTabBridge::UndoRowBetweenSpaces(
   return !NodeByUuid(receipt.target_parent_id);
 }
 
-bool TangentSavedTabBridge::BeginUnload(const base::Uuid& space_id,
-                                        const base::Uuid& saved_id,
-                                        const base::Uuid& tab_id) {
-  std::optional<Row> row = RowForSavedId(space_id, saved_id);
-  if (!row || row->tab_id != tab_id) {
-    return false;
-  }
-  pending_unloads_[tab_id] = PendingUnload{space_id, saved_id};
-  return true;
-}
-
-void TangentSavedTabBridge::CommitUnload(const base::Uuid& tab_id) {
-  // The actual TabStripModel removal is the commit point. Folder membership
-  // already encodes favorite state, so there is nothing durable to write —
-  // the row simply unbinds from its dead WebContents.
-  pending_unloads_.erase(tab_id);
-}
-
-void TangentSavedTabBridge::CancelUnload(const base::Uuid& tab_id) {
-  pending_unloads_.erase(tab_id);
-}
-
 bool TangentSavedTabBridge::BeginFavoriteTransactionProjectionSuppression() {
   if (!ready() || favorite_projection_suppressed_) {
     return false;
@@ -994,7 +972,6 @@ void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
     CHECK_GT(g_favorite_projection_suppression_count, 0);
     --g_favorite_projection_suppression_count;
   }
-  pending_unloads_.clear();
   model_observation_.Reset();
   model_ = nullptr;
   state_ = State::kDestroyed;

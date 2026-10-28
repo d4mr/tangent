@@ -1009,6 +1009,14 @@ private:
                          TabSelectionCallback callback);
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
+  // The one split-dissolution effect: verifies the single-pane native
+  // presentation, removes the host-model split, commits and publishes. False
+  // leaves the viewport failed closed (a re-formed split would be a false
+  // receipt). Shared by CloseSplit and the favorite transition that has to
+  // move a split pane out of its host.
+  bool CloseDisplayedSplit(const ViewportId &viewport_id, HostHandle host,
+                           const ProfileKey &profile_key,
+                           DisplayedSplit closing);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
   void ReduceSetFavorite(SavedTarget target, TabId tab_id, bool favorite,

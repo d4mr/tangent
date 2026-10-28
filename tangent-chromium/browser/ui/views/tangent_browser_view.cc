@@ -2079,26 +2079,6 @@ void TangentBrowserView::OnTabStripModelChanged(
     }
   }
   BrowserView::OnTabStripModelChanged(tab_strip_model, change, selection);
-  if (change.type() == TabStripModelChange::kRemoved) {
-    if (const TabStripModelChange::Remove* remove = change.GetRemove()) {
-      for (const TabStripModelChange::RemovedTab& removed : remove->contents) {
-        const base::Uuid* tab_id =
-            removed.contents ? TangentTabId::Get(removed.contents) : nullptr;
-        Profile* profile = removed.contents
-                               ? Profile::FromBrowserContext(
-                                     removed.contents->GetBrowserContext())
-                               : nullptr;
-        TangentSavedTabBridge* bridge =
-            TangentSavedTabBridge::GetForProfile(profile);
-        if (bridge && tab_id) {
-          // This is the unload transaction's commit point. A beforeunload
-          // cancellation never reaches a model removal and therefore cannot
-          // publish unloaded metadata.
-          bridge->CommitUnload(*tab_id);
-        }
-      }
-    }
-  }
   if (!headless_home_browser_ && !startup_initialization_finished_) {
     // Stock restore inserts tabs while the viewport is still a physical shell.
     // Persisting or presenting those intermediate inserts is precisely the
@@ -4150,8 +4130,7 @@ void TangentBrowserView::HandleNavigate(const std::string& target,
 }
 
 void TangentBrowserView::OpenGpuiUrl(const std::string& target,
-                                     const GURL& url,
-                                     const base::Uuid& saved_guid) {
+                                     const GURL& url) {
   const std::string space_id = ActiveSpaceIdString();
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
@@ -4182,7 +4161,7 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
     owner = nullptr;
   }
 
-  if (!saved_guid.is_valid() && target != "new_tab" && owner &&
+  if (target != "new_tab" && owner &&
       owner->tab_strip_model()->GetActiveWebContents()) {
     if (has_transplant) {
       transplant_controller_->LoadInCurrent(url);
@@ -4195,7 +4174,7 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   // New tabs require the committed permanent space host. Missing ownership is
   // an invariant failure; never guess a shell or parking Browser.
   if (owner) {
-    MaterializeGpuiUrlInSpace(owner, space_id, url, saved_guid);
+    MaterializeGpuiUrlInSpace(owner, space_id, url, base::Uuid());
     return;
   }
   LOG(ERROR) << "Cannot materialize URL: committed space has no host "
@@ -4532,7 +4511,8 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
   const base::Uuid tab_uuid = TangentTabId::GetOrCreate(target.contents);
   std::optional<TangentSavedTabBridge::Row> row =
       bridge->RowForTabId(space_id, tab_uuid);
-  if (!row && favorite) {
+  const bool minted = !row && favorite;
+  if (minted) {
     // No durable row yet: record one in the space's folder first
     // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
     // promote it below.
@@ -4542,9 +4522,32 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
   if (!row || row->is_favorite == favorite) {
     return;
   }
+  workspace::SavedTarget saved = SavedTargetForRow(profile, space_id, *row);
+  TangentWorkspaceService::FavoriteMutationCallback compensation;
+  if (minted) {
+    // TM-15. That row exists only for this pin. A pin that does not commit
+    // removes it again through the saved-row gateway; without this, a
+    // failed favourite left the tab saved, which the user never asked for.
+    compensation = base::BindOnce(
+        [](workspace::SavedTarget minted_row, std::string tab_id,
+           workspace::FavoriteMutationOutcome outcome) {
+          if (outcome == workspace::FavoriteMutationOutcome::kCommitted) {
+            return;
+          }
+          TangentWorkspaceService::GetInstance()->RemoveSavedRow(
+              std::move(minted_row), tab_id,
+              base::BindOnce([](workspace::FavoriteMutationOutcome removed) {
+                if (removed != workspace::FavoriteMutationOutcome::kCommitted) {
+                  LOG(ERROR) << "tangent-diag: the row minted for a failed "
+                                "pin could not be removed";
+                }
+              }));
+        },
+        saved, tab_uuid.AsLowercaseString());
+  }
   TangentWorkspaceService::GetInstance()->SetFavorite(
-      SavedTargetForRow(profile, space_id, *row), tab_uuid.AsLowercaseString(),
-      favorite);
+      std::move(saved), tab_uuid.AsLowercaseString(), favorite,
+      std::move(compensation));
 }
 
 void TangentBrowserView::HandleTabMuteToggled(workspace::TabTarget command) {
@@ -6145,7 +6148,10 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
     return;
   }
   const base::Uuid tab_id = row->tab_id;
-  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
+  // The row's own space host, named by the command target. The
+  // ActiveSpaceIdString() comparison above only authorizes the command; it
+  // is never where the tab is looked up or born.
+  Browser* host = service->SpaceHostBrowser(target.space_id.value());
   if (host && FindTabByUuidInModel(host->tab_strip_model(), tab_id)) {
     HandleTabSelected(workspace::TabTarget{target.profile_key,
                                            workspace::TabId(
@@ -6160,8 +6166,16 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
   }
   // Materialization writes the saved GUID into the explicit space entry before
   // mounting, so it can never flash in Today or be attributed by a shell
-  // Browser's active space.
-  OpenGpuiUrl("new_tab", url, guid);
+  // Browser's active space. It goes straight to the target's host: the
+  // address-bar router (OpenGpuiUrl) re-derived the space from the window
+  // and dropped the birth whenever the transplant disagreed with the
+  // displayed tab.
+  if (!host) {
+    LOG(ERROR) << "Cannot materialize saved row: its space has no host "
+               << target.space_id.value();
+    return;
+  }
+  MaterializeGpuiUrlInSpace(host, target.space_id.value(), url, guid);
 }
 
 void TangentBrowserView::MaterializeOrActivateFavorite(
@@ -6297,9 +6311,6 @@ void TangentBrowserView::HandleSavedTabUnloaded(
                           ? favorites_model->GetIndexOfWebContents(instance)
                           : TabStripModel::kNoTab;
     if (instance && index != TabStripModel::kNoTab) {
-      if (!bridge->BeginUnload(space_id, guid, tab_id)) {
-        return;
-      }
       favorites_model->CloseWebContentsAt(
           index, TabCloseTypes::CLOSE_USER_GESTURE |
                      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
@@ -6322,13 +6333,11 @@ void TangentBrowserView::HandleSavedTabUnloaded(
           TabStripModel::kNoTab) {
     return;
   }
-  if (!bridge->BeginUnload(space_id, guid, tab_id)) {
-    return;
-  }
-  // The unload commits only from the actual TabStripModel removal. A canceled
-  // beforeunload leaves the row and host projection untouched. The row itself
-  // persists in its folder either way — folder membership already encodes
-  // favorite state, so there is no bit to write at commit time.
+  // The unload is the TabStripModel removal itself: the row persists in its
+  // folder either way, and "unloaded" is just the absence of a live tab with
+  // its identity, so there is no unload state to record. A canceled
+  // beforeunload leaves the tab, and therefore the projection, as it was.
+  // (A write-only pending-unload map stood here; nothing ever read it.)
   HandleTabClosed(workspace::TabTarget{
       target.profile_key, workspace::TabId(tab_id.AsLowercaseString())});
 }

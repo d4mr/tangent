@@ -2068,6 +2068,77 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+// Favoriting moves the tab out of its space host, which dissolves a host split
+// it is a pane of. The displayed split closes first through the one split
+// gateway (native single pane verified, host split removed, published); the
+// favorite transaction then moves a single tab.
+class FavoriteSplitPaneTest : public WorkspaceCoordinatorTest {
+ protected:
+  void SetUp() override {
+    WorkspaceCoordinatorTest::SetUp();
+    Add(Space(1), Profile(1));
+    AddViewport(Viewport(1));
+    presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+    presentation.host_active[HostHandle(1)] = Tab(1);
+    coordinator.SelectSpace(Viewport(1), Space(1));
+    CompleteSelectionWithHost(HostHandle(1));
+    coordinator.CreateSplit(Viewport(1), Target(2));
+    split = std::get<DisplayedSplit>(
+        *coordinator.state().FindViewport(Viewport(1))->displayed);
+    ASSERT_EQ(presentation.host_splits[HostHandle(1)].size(), 1u);
+    favorites.ResetCalls();
+  }
+
+  std::optional<FavoriteMutationOutcome> Favorite(const TabId &tab) {
+    favorites.row_tab_id = tab;
+    std::optional<FavoriteMutationOutcome> outcome;
+    coordinator.SetFavorite(
+        Saved(1), tab, /*favorite=*/true,
+        base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
+                          FavoriteMutationOutcome value) { *out = value; },
+                       &outcome));
+    return outcome;
+  }
+
+  DisplayedSplit split;
+};
+
+TEST_F(FavoriteSplitPaneTest, TheActivePaneLeavesTheSplitThenBecomesFavorite) {
+  const TabId active = split.panes[split.active_pane].tab_id;
+  EXPECT_EQ(Favorite(active), FavoriteMutationOutcome::kCommitted);
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  const ViewportRecord *viewport = coordinator.state().FindViewport(Viewport(1));
+  ASSERT_TRUE(viewport->displayed);
+  ASSERT_TRUE(std::holds_alternative<DisplayedTab>(*viewport->displayed));
+  EXPECT_EQ(std::get<DisplayedTab>(*viewport->displayed),
+            (DisplayedTab{active, /*is_favorite=*/true}));
+  EXPECT_TRUE(favorites.live_favorite);
+  ExpectValid();
+}
+
+TEST_F(FavoriteSplitPaneTest, TheOtherPaneLeavesTheViewportOnTheActivePane) {
+  const TabId active = split.panes[split.active_pane].tab_id;
+  const TabId other = split.panes[1 - split.active_pane].tab_id;
+  EXPECT_EQ(Favorite(other), FavoriteMutationOutcome::kCommitted);
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  const ViewportRecord *viewport = coordinator.state().FindViewport(Viewport(1));
+  ASSERT_TRUE(viewport->displayed);
+  EXPECT_EQ(std::get<DisplayedTab>(*viewport->displayed),
+            (DisplayedTab{active, /*is_favorite=*/false}));
+  ExpectValid();
+}
+
+TEST_F(FavoriteSplitPaneTest, AFailedSplitCloseMovesNothing) {
+  presentation.fail_next = true;
+  EXPECT_EQ(Favorite(split.panes[split.active_pane].tab_id),
+            FavoriteMutationOutcome::kLiveMoveFailed);
+  EXPECT_FALSE(std::ranges::contains(favorites.calls, "move_live_to_favorites"));
+  EXPECT_FALSE(std::ranges::contains(favorites.calls, "move_row_to_favorites"));
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_FALSE(favorites.row_favorite);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, RemoveFavoriteDemotesThenRemoves) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));

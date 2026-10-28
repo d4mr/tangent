@@ -1127,34 +1127,6 @@ TEST_F(TangentSavedTabBridgeTest, AnchoredSaveNeverMintsAFolder) {
   EXPECT_EQ(nullptr, FindSpaceFolder(space_id_));
 }
 
-TEST_F(TangentSavedTabBridgeTest, UnloadBookkeepingValidatesBinding) {
-  WaitForModelLoad();
-  const base::Uuid tab_id = NewUuid();
-  std::optional<base::Uuid> saved = AddRow(tab_id, "https://a.example/");
-  ASSERT_TRUE(saved.has_value());
-
-  // BeginUnload validates the row/tab binding it is asked to unload.
-  EXPECT_FALSE(bridge()->BeginUnload(space_id_, *saved, NewUuid()));
-  EXPECT_FALSE(bridge()->BeginUnload(space_id_, NewUuid(), tab_id));
-  EXPECT_TRUE(bridge()->BeginUnload(space_id_, *saved, tab_id));
-  // Commit writes nothing durable — membership already encodes favorite
-  // state — and the row survives, still bound to its identity.
-  bridge()->CommitUnload(tab_id);
-  std::optional<TangentSavedTabBridge::Row> row =
-      bridge()->RowForSavedId(space_id_, *saved);
-  ASSERT_TRUE(row.has_value());
-  EXPECT_EQ(tab_id, row->tab_id);
-  EXPECT_FALSE(row->is_favorite);
-
-  // A favorite unloads the same way and stays a favorite.
-  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
-  EXPECT_TRUE(bridge()->BeginUnload(space_id_, *saved, tab_id));
-  bridge()->CommitUnload(tab_id);
-  row = bridge()->RowForSavedId(space_id_, *saved);
-  ASSERT_TRUE(row.has_value());
-  EXPECT_TRUE(row->is_favorite);
-}
-
 TEST_F(TangentSavedTabBridgeTest,
        FailedExternalFavoriteMoveRestoresExactBookmarkReceipt) {
   WaitForModelLoad();

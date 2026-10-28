@@ -421,9 +421,7 @@ class TangentBrowserView : public BrowserView,
   // the current tab), routing through the transplanted foreign-profile
   // browser when a cross-profile space is shown. Shared by the navigate flow
   // and the palette controller's suggestion-chosen path.
-  void OpenGpuiUrl(const std::string& target,
-                   const GURL& url,
-                   const base::Uuid& saved_guid = base::Uuid());
+  void OpenGpuiUrl(const std::string& target, const GURL& url);
 
   // Internal (space-host) Browsers are non-presentable: they must NEVER reach
   // the window server — tiling WMs (AeroSpace) manage every listed window, so

@@ -302,16 +302,6 @@ class TangentSavedTabBridge final
       std::optional<size_t> index);
   bool UndoRowBetweenSpaces(const SpaceMoveReceipt& receipt);
 
-  // Unload transaction bookkeeping. Membership already encodes favorite
-  // state, so CommitUnload writes nothing; the map exists so a canceled
-  // beforeunload and an actual model removal remain distinguishable
-  // transaction outcomes.
-  bool BeginUnload(const base::Uuid& space_id,
-                   const base::Uuid& saved_id,
-                   const base::Uuid& tab_id);
-  void CommitUnload(const base::Uuid& tab_id);
-  void CancelUnload(const base::Uuid& tab_id);
-
   // Phase-4 transaction-internal projection barrier. This coalesces
   // BookmarkModel observer invalidations until the coordinator has moved the
   // live TabModel, committed folder membership, re-recorded displayed host
@@ -489,11 +479,6 @@ class TangentSavedTabBridge final
   size_t traversal_node_limit_ = 1024 * 1024;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
-  struct PendingUnload {
-    base::Uuid space_id;
-    base::Uuid saved_id;
-  };
-  std::map<base::Uuid, PendingUnload> pending_unloads_;
   std::map<base::Uuid, PendingMetaInfoReceipt> pending_meta_info_receipts_;
   // Keyed, not singular: a foreign veto observer may synchronously enter a
   // nested BookmarkModel removal while another preflight is still live.

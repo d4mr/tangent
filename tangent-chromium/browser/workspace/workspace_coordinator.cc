@@ -2367,15 +2367,23 @@ void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
     }
   }
 
-  const DisplayedSplit closing = *split;
+  const bool closed = CloseDisplayedSplit(viewport_id, *space->host,
+                                          space->profile_key, *split);
+  finish(closed ? TabSelectionOutcome::kSelected
+                : TabSelectionOutcome::kPresentationFailed);
+}
+
+bool WorkspaceCoordinator::CloseDisplayedSplit(const ViewportId &viewport_id,
+                                               HostHandle host,
+                                               const ProfileKey &profile_key,
+                                               DisplayedSplit closing) {
   presentation_backend_->BeginModelMutationSuppression();
   const bool closed = RunPresentationTransaction(
       viewport_id,
       base::BindOnce(&PresentationBackend::CloseSplit,
                      base::Unretained(&*presentation_backend_), viewport_id,
-                     *space->host, space->profile_key, closing,
-                     TabsDisplayedByOtherViewports(viewport_id,
-                                                   space->profile_key)),
+                     host, profile_key, std::move(closing),
+                     TabsDisplayedByOtherViewports(viewport_id, profile_key)),
       {},
       // CloseSplit already removed the host-model split identity, and a new
       // split would be a false receipt: fail closed to Landing and keep
@@ -2384,8 +2392,7 @@ void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
       "split-close");
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
-  finish(closed ? TabSelectionOutcome::kSelected
-                : TabSelectionOutcome::kPresentationFailed);
+  return closed;
 }
 
 void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
@@ -2651,6 +2658,30 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     finish(FavoriteMutationOutcome::kCommitted);
     return;
   }
+  // Moving the tab out of its host dissolves any host split it is a pane of. A
+  // displayed split is presentation, so it closes first through the one exact
+  // split gateway, as its own receipted and published transition; the favorite
+  // transaction below then moves a single tab whose undo is exact.
+  if (const ViewportRecord *claimant =
+          state_.DisplayingViewport(profile_key, tab_id)) {
+    const DisplayedSplit *split =
+        claimant->displayed
+            ? std::get_if<DisplayedSplit>(&*claimant->displayed)
+            : nullptr;
+    if (split) {
+      const ViewportId claimant_id = claimant->id;
+      const DisplayedSplit closing = *split;
+      const SpaceRecord *claimant_space = state_.CommittedSpace(claimant_id);
+      if (claimant->pending || !claimant_space || !claimant_space->host ||
+          claimant_space->profile_key != profile_key ||
+          !CloseDisplayedSplit(claimant_id, *claimant_space->host,
+                               profile_key, closing)) {
+        favorite_backend_->SyncSavedTabs(profile_key);
+        finish(FavoriteMutationOutcome::kLiveMoveFailed);
+        return;
+      }
+    }
+  }
   // An unfavorited row and its live instance land in ONE space, chosen by
   // the one demotion policy. A folder in another space than the one the
   // instance is on screen in cannot be honoured atomically, so it is refused
@@ -2786,10 +2817,15 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
                            plan.destination_host->handle) != Status::kOk) {
       return reject(FavoriteMutationOutcome::kTargetPreparationFailed);
     }
-    // A favorite transition detaches the tab from any host split, so the
-    // claimant re-records Single in the destination host's kind.
+    // The claimant shows the tab single; it re-records the destination host's
+    // kind. A displayed split closes through its own gateway before any
+    // favorite transaction and is never edited inside one.
     const ViewportRecord *claimant =
         candidate.DisplayingViewport(profile_key, plan.tab_id);
+    if (claimant && claimant->displayed &&
+        std::holds_alternative<DisplayedSplit>(*claimant->displayed)) {
+      return reject(FavoriteMutationOutcome::kInvalidRequest);
+    }
     if (claimant &&
         candidate.SetDisplayedTab(
             claimant->id, DisplayedTab{plan.tab_id, plan.to_favorites}) !=
