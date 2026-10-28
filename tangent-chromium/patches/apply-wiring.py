@@ -3459,6 +3459,66 @@ EDITS = [
         "                             options);\n",
         "*maybe_browser.value(), /*split=*/true, &error)) {",
     ),
+    # "the active tab" of a Tangent window is its logical window's
+    # (the displayed favorite, else the host's active tab), never a hidden
+    # host's physical active index. Every no-tabId read (tabs.update,
+    # reload, executeScript/insertCSS, detectLanguage, getSelected,
+    # captureVisibleTab) resolves through WindowController::GetActiveTab.
+    (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        "content::WebContents* BrowserExtensionWindowController::GetActiveTab() const {\n",
+        "content::WebContents* BrowserExtensionWindowController::GetActiveTab() const {\n"
+        "  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(\n"
+        "      const_cast<BrowserExtensionWindowController*>(this));\n"
+        "  if (logical_id >= 0) {\n"
+        "    return tangent::TangentExtensionApi::LogicalActiveContents(logical_id);\n"
+        "  }\n",
+        "TangentExtensionApi::LogicalActiveContents(logical_id);",
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "    return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));\n"
+        "  }\n"
+        "  ::tabs::TabInterface* tab = tab_list->GetActiveTab();\n"
+        "  if (!tab) {\n"
+        "    return RespondNow(Error(tabs_constants::kNoSelectedTabError));\n"
+        "  }\n",
+        "    return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));\n"
+        "  }\n"
+        "  // Tangent: the window's logical active tab, not the host's.\n"
+        "  content::WebContents* const active_contents =\n"
+        "      window_controller->GetActiveTab();\n"
+        "  ::tabs::TabInterface* tab =\n"
+        "      active_contents\n"
+        "          ? ::tabs::TabInterface::MaybeGetFromContents(active_contents)\n"
+        "          : nullptr;\n"
+        "  if (!tab) {\n"
+        "    return RespondNow(Error(tabs_constants::kNoSelectedTabError));\n"
+        "  }\n",
+        "  // Tangent: the window's logical active tab, not the host's.\n"
+        "  content::WebContents* const active_contents =\n",
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "  ::tabs::TabInterface* tab = tab_list->GetActiveTab();\n"
+        "  if (!tab) {\n"
+        '    *error = "No active web contents to capture";\n'
+        "    return nullptr;\n"
+        "  }\n",
+        "  // Tangent: capture the logical active tab (what the window shows),\n"
+        "  // not the hidden host's physical active tab.\n"
+        "  content::WebContents* const active_contents =\n"
+        "      window_controller->GetActiveTab();\n"
+        "  ::tabs::TabInterface* tab =\n"
+        "      active_contents\n"
+        "          ? ::tabs::TabInterface::MaybeGetFromContents(active_contents)\n"
+        "          : nullptr;\n"
+        "  if (!tab) {\n"
+        '    *error = "No active web contents to capture";\n'
+        "    return nullptr;\n"
+        "  }\n",
+        "  // Tangent: capture the logical active tab (what the window shows),\n",
+    ),
     # Gate 3/3 — chrome.tabs/windows calls targeting a windowId must never
     # resolve a hidden home browser: tabs.create into the pool is a space-
     # partition corruption vector (Reconcile would sweep the injected tab

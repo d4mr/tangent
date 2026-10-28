@@ -172,6 +172,12 @@ class TangentExtensionApi {
   static int LogicalTabId(content::WebContents* contents);
   static int LogicalWindowId(content::WebContents* contents);
   static int LogicalWindowId(extensions::WindowController* controller);
+  // The active tab of logical window `window_id`: the displayed favorite
+  // while a viewport committed to the space shows one, else the host's
+  // active tab (tab-model.md, Extensions). Null when the window has none.
+  // Every extension read of "the active tab" without a tabId answers from
+  // here, never from a hidden host's physical active index.
+  static content::WebContents* LogicalActiveContents(int window_id);
   static void OverrideTab(content::WebContents* contents,
                           extensions::api::tabs::Tab* tab);
 

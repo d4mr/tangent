@@ -5374,4 +5374,69 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+// with a favorite displayed, the host's physical active tab is a tab
+// the user cannot see. No-tabId calls must act on the displayed favorite.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string favorite_tab = AddTab(host, /*foreground=*/true);
+  const std::string host_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(favorite_tab);
+
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const std::optional<base::Uuid> saved_id = bridge->AddRow(
+      base::Uuid::ParseLowercase(space_id), "Test space",
+      GURL("https://displayed-favorite.example/"), u"Displayed favorite",
+      std::nullopt, base::Uuid::ParseLowercase(favorite_tab));
+  ASSERT_TRUE(saved_id);
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        favorite_tab, /*favorite=*/true,
+                        favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+
+  // The host's active tab is the ordinary tab; the viewport shows the
+  // favorite.
+  SelectTab(host_tab);
+  SelectTab(favorite_tab);
+  ASSERT_TRUE(Record()->active_displayed_tab());
+  ASSERT_TRUE(Record()->active_displayed_tab()->is_favorite);
+  content::WebContents *favorite_contents =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(favorite_contents, nullptr);
+  content::WebContents *host_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(host_tab));
+  ASSERT_NE(host_contents, nullptr);
+  ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(), host_contents);
+  const int favorite_id = TangentExtensionApi::LogicalTabId(favorite_contents);
+  ASSERT_GT(favorite_id, 0);
+  const GURL host_url = host_contents->GetVisibleURL();
+
+  scoped_refptr<extensions::TabsGetSelectedFunction> get_selected =
+      base::MakeRefCounted<extensions::TabsGetSelectedFunction>();
+  std::optional<base::Value> selected =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          get_selected.get(), "[]", browser()->GetProfile());
+  ASSERT_TRUE(selected && selected->is_dict());
+  EXPECT_EQ(selected->GetDict().FindInt("id"), favorite_id);
+
+  scoped_refptr<extensions::TabsUpdateFunction> update =
+      base::MakeRefCounted<extensions::TabsUpdateFunction>();
+  std::optional<base::Value> updated =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          update.get(), "[{\"url\":\"about:blank#ex2\"}]",
+          browser()->GetProfile());
+  ASSERT_TRUE(updated && updated->is_dict());
+  EXPECT_EQ(updated->GetDict().FindInt("id"), favorite_id);
+  EXPECT_EQ(host_contents->GetVisibleURL(), host_url);
+  ExpectSystemInvariants();
+}
+
 } // namespace tangent

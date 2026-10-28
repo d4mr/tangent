@@ -1266,6 +1266,21 @@ int TangentExtensionApi::LogicalWindowId(content::WebContents* contents) {
 }
 
 // static
+content::WebContents* TangentExtensionApi::LogicalActiveContents(
+    int window_id) {
+  EnsureEventBridgeInstalled();
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  const std::optional<LogicalWindowSnapshot> window =
+      topology->WindowById(tangent::LogicalWindowId(window_id));
+  if (!window || !window->active_tab) {
+    return nullptr;
+  }
+  const std::optional<LogicalTabSnapshot> tab =
+      topology->TabByExtensionId(*window->active_tab);
+  return tab ? tab->contents.get() : nullptr;
+}
+
+// static
 int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
   if (!controller) {
     return -1;

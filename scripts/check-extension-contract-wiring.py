@@ -80,6 +80,15 @@ CONTRACTS = {
         "bookmark_manager_private_api.cc",
         {API + "ShouldRejectTabCreation(": 1},
     ),
+    "logical active tab (window controller)": (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        {API + "LogicalActiveContents(logical_id);": 1},
+    ),
+    "logical active tab (getSelected, captureVisibleTab)": (
+        TABS_API,
+        {"      window_controller->GetActiveTab();\n"
+         "  ::tabs::TabInterface* tab =": 2},
+    ),
     "tab resolution": (
         "chrome/browser/extensions/extension_tab_util.cc",
         {API + "ResolveTab(": 1, API + "ResolveWindow(": 1,
