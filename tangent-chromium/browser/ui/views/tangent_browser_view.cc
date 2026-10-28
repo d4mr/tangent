@@ -235,6 +235,40 @@ std::optional<workspace::SavedTarget> ParseSavedTarget(
       workspace::SavedId(*saved_id)};
 }
 
+// An insertion anchor on the wire: the UUID of the sibling the moved
+// item lands in front of, or an explicit null for an append. A missing or
+// malformed field refuses the command; defaulting it to an append would land
+// the item somewhere the user never pointed.
+struct InsertAnchor {
+  std::optional<base::Uuid> before;
+};
+
+std::optional<InsertAnchor> ParseInsertAnchor(const base::DictValue& event,
+                                              std::string_view key) {
+  const base::Value* value = event.Find(key);
+  if (!value) {
+    return std::nullopt;
+  }
+  if (value->is_none()) {
+    return InsertAnchor{};
+  }
+  const std::string* text = value->GetIfString();
+  const base::Uuid uuid =
+      text ? base::Uuid::ParseLowercase(*text) : base::Uuid();
+  if (!uuid.is_valid()) {
+    return std::nullopt;
+  }
+  return InsertAnchor{uuid};
+}
+
+std::optional<TangentSavedTabBridge::InsertBefore> SavedInsertBefore(
+    const InsertAnchor& anchor) {
+  if (!anchor.before) {
+    return std::nullopt;
+  }
+  return TangentSavedTabBridge::InsertBefore(*anchor.before);
+}
+
 // Thin local alias over the shared resolver (tangent_tab_id.h): identity
 // resolves only inside an already-chosen authoritative model. The workspace
 // presentation backend uses the shared helper directly.
@@ -2280,7 +2314,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
     case IDC_BOOKMARK_THIS_TAB:
       if (content::WebContents* active = EffectiveActiveWebContents()) {
         HandleTabSaveRequested(TabTargetForContents(active),
-                               /*index=*/std::nullopt);
+                               /*before=*/std::nullopt);
       }
       return true;
     default:
@@ -3175,8 +3209,11 @@ void TangentBrowserView::OnEventSpaceMenuRequested(
 }
 
 void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
-  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
-    HandleTabSaveRequested(std::move(*target), event.FindInt("index"));
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_saved_id");
+  if (target && anchor) {
+    HandleTabSaveRequested(std::move(*target), SavedInsertBefore(*anchor));
   }
 }
 
@@ -3211,10 +3248,10 @@ void TangentBrowserView::OnEventSavedTabFavoriteChanged(
 void TangentBrowserView::OnEventFavoriteReordered(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
-  const std::optional<int> to_index = event.FindInt("to_index");
-  if (target && to_index.has_value() && *to_index >= 0) {
-    HandleFavoriteReordered(std::move(*target),
-                            static_cast<size_t>(*to_index));
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_saved_id");
+  if (target && anchor) {
+    HandleFavoriteReordered(std::move(*target), SavedInsertBefore(*anchor));
   }
 }
 
@@ -3322,11 +3359,11 @@ void TangentBrowserView::OnEventSavedTabMovedToFolder(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* folder_id = event.FindString("folder_id");
-  if (target && folder_id) {
-    // The u32::MAX append sentinel fails FindInt (out of int range) →
-    // nullopt → append, same convention as tab_save_requested's index.
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_saved_id");
+  if (target && folder_id && anchor) {
     HandleSavedTabMovedToFolder(std::move(*target), *folder_id,
-                                event.FindInt("index"));
+                                SavedInsertBefore(*anchor));
   }
 }
 
@@ -3650,9 +3687,15 @@ void TangentBrowserView::OnEventHaptic(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventTabReordered(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
-  std::optional<int> to_index = event.FindInt("to_index");
-  if (target && to_index) {
-    HandleTabReordered(std::move(*target), *to_index);
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_tab_id");
+  if (target && anchor) {
+    HandleTabReordered(
+        std::move(*target),
+        anchor->before
+            ? std::make_optional(
+                  workspace::TabId(anchor->before->AsLowercaseString()))
+            : std::nullopt);
   }
 }
 
@@ -4493,7 +4536,7 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
     // No durable row yet: record one in the space's folder first
     // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
     // promote it below.
-    HandleTabSaveRequested(command, /*index=*/std::nullopt);
+    HandleTabSaveRequested(command, /*before=*/std::nullopt);
     row = bridge->RowForTabId(space_id, tab_uuid);
   }
   if (!row || row->is_favorite == favorite) {
@@ -4513,19 +4556,41 @@ void TangentBrowserView::HandleTabMuteToggled(workspace::TabTarget command) {
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleTabReordered(workspace::TabTarget command,
-                                            int to_index) {
-  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
+void TangentBrowserView::HandleTabReordered(
+    workspace::TabTarget command,
+    std::optional<workspace::TabId> before) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto target = service->Resolve(command);
   TabStripModel* model = target ? target.host->tab_strip_model() : nullptr;
   content::WebContents* contents = target ? target.contents.get() : nullptr;
   const int from_index =
       model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
-  if (to_index < 0 || !model || from_index == TabStripModel::kNoTab ||
-      to_index >= model->count()) {
+  if (!model || from_index == TabStripModel::kNoTab) {
     return;
   }
-  model->MoveWebContentsAt(from_index, to_index,
-                           /*select_after_move=*/false);
+  // TM-12. The anchor is resolved here, against the model the move mutates.
+  // The old raw index was computed against this window's projection and
+  // meant whatever tab sat there by now; an anchor that has closed or left
+  // this host refuses instead.
+  int to_index = model->count() - 1;
+  if (before) {
+    const auto anchor = service->Resolve(
+        workspace::TabTarget{command.profile_key, std::move(*before)});
+    const int anchor_index =
+        anchor && anchor.host == target.host
+            ? model->GetIndexOfWebContents(anchor.contents.get())
+            : TabStripModel::kNoTab;
+    if (anchor_index == TabStripModel::kNoTab) {
+      return;
+    }
+    // MoveWebContentsAt takes the FINAL index: in front of an anchor that
+    // sits after the tab is one lower once the tab leaves its slot.
+    to_index = anchor_index > from_index ? anchor_index - 1 : anchor_index;
+  }
+  if (to_index != from_index) {
+    model->MoveWebContentsAt(from_index, to_index,
+                             /*select_after_move=*/false);
+  }
   SyncTabsToAllWindows();
 }
 
@@ -6289,8 +6354,9 @@ void TangentBrowserView::HandleSavedTabFavoriteChanged(
       std::move(target), row->tab_id.AsLowercaseString(), favorite);
 }
 
-void TangentBrowserView::HandleFavoriteReordered(workspace::SavedTarget target,
-                                                 size_t to_index) {
+void TangentBrowserView::HandleFavoriteReordered(
+    workspace::SavedTarget target,
+    std::optional<TangentSavedTabBridge::InsertBefore> before) {
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
   if (!resolved) {
     return;
@@ -6298,7 +6364,7 @@ void TangentBrowserView::HandleFavoriteReordered(workspace::SavedTarget target,
   const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   // One observed, synced move within the Favorites folder; child order is
   // the sole favorites order, so the re-push closes the loop.
-  if (resolved.bridge->ReorderFavorite(guid, to_index)) {
+  if (resolved.bridge->ReorderFavorite(guid, before)) {
     SyncSavedTabsToAllWindows();
   }
 }
@@ -6364,8 +6430,9 @@ void TangentBrowserView::HandleSavedRenamed(workspace::SavedTarget target,
 }
 
 void TangentBrowserView::HandleSavedTabMovedToFolder(
-    workspace::SavedTarget target, const std::string &folder_id,
-    std::optional<int> index) {
+    workspace::SavedTarget target,
+    const std::string& folder_id,
+    std::optional<TangentSavedTabBridge::InsertBefore> before) {
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
   if (!resolved) {
     return;
@@ -6383,22 +6450,22 @@ void TangentBrowserView::HandleSavedTabMovedToFolder(
     }
     folder = parsed;
   }
-  std::optional<size_t> position;
-  if (index && *index >= 0) {
-    position = static_cast<size_t>(*index);
-  }
   const std::optional<TangentSavedTabBridge::Row> row =
       bridge->RowForSavedId(space_id, guid);
   if (row && row->is_favorite && !row->is_folder && row->tab_id.is_valid()) {
     // One durable intent crosses the UI boundary. The coordinator holds it
     // behind any profile rebind, moves the live instance with an exact receipt,
-    // then moves the BookmarkModel row directly into this parent/index.
+    // then moves the BookmarkModel row directly into this placement. The
+    // placement stays identities until that commit resolves it.
     TangentWorkspaceService::GetInstance()->MoveFavoriteToFolder(
-        std::move(target), row->tab_id.AsLowercaseString(), folder_id,
-        position);
+        std::move(target), row->tab_id.AsLowercaseString(),
+        workspace::SavedRowPlacement{
+            folder_id,
+            before ? std::make_optional(before->value().AsLowercaseString())
+                   : std::nullopt});
     return;
   }
-  if (bridge->MoveRow(space_id, guid, folder, position)) {
+  if (bridge->MoveRow(space_id, guid, folder, before)) {
     SyncSavedTabsToAllWindows();
   }
 }
@@ -6999,8 +7066,9 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
   }
 }
 
-void TangentBrowserView::HandleTabSaveRequested(workspace::TabTarget target,
-                                                std::optional<int> index) {
+void TangentBrowserView::HandleTabSaveRequested(
+    workspace::TabTarget target,
+    std::optional<TangentSavedTabBridge::InsertBefore> before) {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const auto resolved = service->Resolve(target);
   if (!resolved || !resolved.space_id || resolved.is_favorite) {
@@ -7026,15 +7094,9 @@ void TangentBrowserView::HandleTabSaveRequested(workspace::TabTarget target,
     title = base::UTF8ToUTF16(url_host.empty() ? "Untitled" : url_host);
   }
   const GURL url = contents->GetVisibleURL();
-  // The GPUI Saved-section index maps directly onto the space folder:
-  // favorites live in a separate profile-level folder and no longer
-  // interleave with saved rows, so no favorite-skipping translation exists.
-  // The bridge clamps the index to the folder's child count.
-  std::optional<size_t> position;
-  if (index && *index >= 0) {
-    position = static_cast<size_t>(*index);
-  }
-  if (!bridge->AddRow(space_uuid, space->name, url, title, position,
+  // `before` names a row of the space folder itself; the bridge resolves it
+  // against the model now and refuses an anchor that is gone.
+  if (!bridge->AddRow(space_uuid, space->name, url, title, before,
                       TangentTabId::GetOrCreate(contents))) {
     LOG(ERROR) << "Saved row add rejected by authoritative bridge";
     return;

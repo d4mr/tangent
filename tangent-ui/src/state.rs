@@ -393,14 +393,14 @@ pub struct VisibleSavedRow {
     pub child_count: usize,
 }
 
-/// Where a Saved-section drop lands: a BookmarkModel parent (None = the
-/// space folder itself) and the insert-before index among that parent's
-/// current children (`usize::MAX` = append). Produced by
-/// [`WindowState::saved_slot_target`].
+/// Where a Saved-section drop lands: a BookmarkModel parent (None = the space
+/// folder itself) and the child of that parent it lands in front of (None =
+/// append). Identities, not an index, because the host executes the drop
+/// against its own model later. Produced by [`WindowState::saved_slot_target`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedDropTarget {
     pub parent_folder: Option<SavedKey>,
-    pub index: usize,
+    pub before: Option<SavedKey>,
 }
 
 /// One favorites-grid tile identity, in render order — the merged view of
@@ -1144,20 +1144,16 @@ impl WindowState {
         saved_slot_target(&self.saved_tabs, id, &self.collapsed_saved_folders, slot)
     }
 
-    /// The BookmarkModel position of a saved row within its parent:
-    /// (parent folder id or None = space root, sibling index among the
-    /// parent's children — folders and rows both count, matching
-    /// BookmarkModel child order). None when the row isn't in the space's
-    /// non-favorite tree.
-    pub fn saved_row_position(
+    /// Whether dropping `saved_id` at `target` leaves it where it is: the
+    /// same parent, anchored on the row itself or on its next sibling (or
+    /// appended when it is already last). Such a drop emits nothing.
+    pub fn saved_drop_is_noop(
         &self,
         id: Uuid,
         saved_id: &SavedKey,
-    ) -> Option<(Option<SavedKey>, usize)> {
-        saved_row_positions(&self.saved_tabs, id)
-            .into_iter()
-            .find(|(row_id, _, _)| row_id == saved_id)
-            .map(|(_, parent, sibling_ix)| (parent, sibling_ix))
+        target: &SavedDropTarget,
+    ) -> bool {
+        saved_drop_is_noop(&self.saved_tabs, id, saved_id, target)
     }
 
     /// The favorites grid's tile identities for space `id`, in render order:
@@ -1706,26 +1702,44 @@ fn saved_slot_target(
     collapsed: &std::collections::HashSet<SavedKey>,
     slot: usize,
 ) -> SavedDropTarget {
+    let append = SavedDropTarget {
+        parent_folder: None,
+        before: None,
+    };
     let visible = visible_saved_rows(saved, id, collapsed);
     let Some(next) = visible.get(slot) else {
-        return SavedDropTarget {
-            parent_folder: None,
-            index: usize::MAX,
-        };
+        return append;
     };
     let next_id = saved[next.index].key.clone();
     let positions = saved_row_positions(saved, id);
-    let Some((_, parent, sibling_ix)) = positions.into_iter().find(|(row, _, _)| *row == next_id)
-    else {
-        return SavedDropTarget {
-            parent_folder: None,
-            index: usize::MAX,
-        };
+    let Some((_, parent, _)) = positions.into_iter().find(|(row, _, _)| *row == next_id) else {
+        return append;
     };
     SavedDropTarget {
         parent_folder: parent,
-        index: sibling_ix,
+        before: Some(next_id),
     }
+}
+
+/// Pure core of [`WindowState::saved_drop_is_noop`].
+fn saved_drop_is_noop(
+    saved: &[SavedTab],
+    id: Uuid,
+    row: &SavedKey,
+    target: &SavedDropTarget,
+) -> bool {
+    let positions = saved_row_positions(saved, id);
+    let Some((_, parent, ix)) = positions.iter().find(|(key, _, _)| key == row) else {
+        return false;
+    };
+    if *parent != target.parent_folder {
+        return false;
+    }
+    let next_sibling = positions
+        .iter()
+        .find(|(_, other_parent, other_ix)| other_parent == parent && *other_ix == ix + 1)
+        .map(|(key, _, _)| key);
+    target.before.as_ref() == Some(row) || target.before.as_ref() == next_sibling
 }
 
 #[cfg(test)]
@@ -1818,31 +1832,30 @@ mod saved_tree_tests {
         let space = Uuid::from_u128(99);
         let saved = fixture(space);
         let none = std::collections::HashSet::new();
-        // Slot 0: before url 1 — root index 0.
+        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
+        // Slot 0: in front of url 1, at the root.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 0),
             SavedDropTarget {
                 parent_folder: None,
-                index: 0
+                before: Some(key(1)),
             }
         );
-        // Slot 2: directly under folder 2's header — its first child.
+        // Slot 2: directly under folder 2's header — in front of its first
+        // child.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 2),
             SavedDropTarget {
-                parent_folder: Some(SavedKey::new(
-                    ProfileKey::new("tree-profile"),
-                    Uuid::from_u128(2),
-                )),
-                index: 0
+                parent_folder: Some(key(2)),
+                before: Some(key(3)),
             }
         );
-        // Slot 5: before url 6 — root, after folder 2.
+        // Slot 5: in front of url 6 — root, after folder 2.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 5),
             SavedDropTarget {
                 parent_folder: None,
-                index: 2
+                before: Some(key(6)),
             }
         );
         // Slot past the end: append at the space root.
@@ -1850,22 +1863,43 @@ mod saved_tree_tests {
             saved_slot_target(&saved, space, &none, 6),
             SavedDropTarget {
                 parent_folder: None,
-                index: usize::MAX
+                before: None,
             }
         );
-        // With folder 2 collapsed, slot 2 anchors on url 6 (root ix 2).
+        // With folder 2 collapsed, slot 2 anchors on url 6.
         let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(SavedKey::new(
-            ProfileKey::new("tree-profile"),
-            Uuid::from_u128(2),
-        ));
+        collapsed.insert(key(2));
         assert_eq!(
             saved_slot_target(&saved, space, &collapsed, 2),
             SavedDropTarget {
                 parent_folder: None,
-                index: 2
+                before: Some(key(6)),
             }
         );
+    }
+
+    #[test]
+    fn a_drop_beside_itself_is_a_noop() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
+        let noop = |row: u128, parent: Option<u128>, before: Option<u128>| {
+            let target = SavedDropTarget {
+                parent_folder: parent.map(key),
+                before: before.map(key),
+            };
+            saved_drop_is_noop(&saved, space, &key(row), &target)
+        };
+        // In front of itself, or of its next sibling.
+        assert!(noop(1, None, Some(1)));
+        assert!(noop(1, None, Some(2)));
+        assert!(noop(5, Some(4), None));
+        // The last root row appended at the root stays put; url 1 does not.
+        assert!(noop(6, None, None));
+        assert!(!noop(1, None, None));
+        // A different parent or a farther sibling is a real move.
+        assert!(!noop(3, None, Some(6)));
+        assert!(!noop(1, None, Some(6)));
     }
 }
 

@@ -274,11 +274,10 @@ public:
       std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
 
   // Durable BookmarkModel commit points.
-  virtual bool
-  MoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
-                  const std::string &saved_id, bool favorite,
-                  std::optional<std::string> target_folder_id = std::nullopt,
-                  std::optional<size_t> target_index = std::nullopt) = 0;
+  virtual bool MoveBookmarkRow(
+      const SpaceId &space_id, const ProfileKey &profile_key,
+      const std::string &saved_id, bool favorite,
+      std::optional<SavedRowPlacement> placement = std::nullopt) = 0;
   virtual bool RemoveBookmarkRow(const SpaceId &space_id,
                                  const ProfileKey &profile_key,
                                  const std::string &saved_id) = 0;
@@ -860,9 +859,9 @@ public:
                    FavoriteMutationCallback callback = {});
   // Favorite → saved folder is one serialized intent. It shares SetFavorite's
   // live-host receipt but commits the durable row directly at the requested
-  // parent/index rather than emitting a second command.
+  // placement rather than emitting a second command.
   void MoveFavoriteToFolder(SavedTarget target, TabId tab_id,
-                            std::string folder_id, std::optional<size_t> index,
+                            SavedRowPlacement placement,
                             FavoriteMutationCallback callback = {});
   // Saved-row deletion uses the same discipline. A favorite live instance is
   // demoted to `space_id` first, then the row is removed.
@@ -1013,8 +1012,7 @@ private:
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
   void ReduceSetFavorite(SavedTarget target, TabId tab_id, bool favorite,
-                         std::optional<std::string> target_folder_id,
-                         std::optional<size_t> target_index,
+                         std::optional<SavedRowPlacement> placement,
                          FavoriteMutationCallback callback);
   void ReduceRemoveSavedRow(SavedTarget target, TabId tab_id,
                             FavoriteMutationCallback callback);

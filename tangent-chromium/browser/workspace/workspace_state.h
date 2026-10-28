@@ -54,6 +54,20 @@ struct SavedTarget {
   friend auto operator<=>(const SavedTarget&, const SavedTarget&) = default;
 };
 
+// Where a durable row lands in a space tree: the folder it moves into (empty =
+// the space root) and the sibling it lands in front of (nullopt = append). Both
+// are identities, resolved by the bridge when the move runs. An index composed
+// against the window's projection meant whatever row sat there at execution,
+// which an intent held behind a profile rebind or an extension's bookmark write
+// had already changed.
+struct SavedRowPlacement {
+  std::string folder_id;
+  std::optional<std::string> before_saved_id;
+
+  friend bool operator==(const SavedRowPlacement&,
+                         const SavedRowPlacement&) = default;
+};
+
 // Peek identity is profile-scoped because favourite identity is
 // profile-scoped. Space and viewport are deliberately absent: placement is
 // derived from the ordinary display claims below.

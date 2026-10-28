@@ -541,16 +541,14 @@ public:
 
   bool MoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
                        const std::string &saved_id, bool favorite,
-                       std::optional<std::string> target_folder_id,
-                       std::optional<size_t> requested_index) override {
+                       std::optional<SavedRowPlacement> placement) override {
     calls.push_back(favorite ? "move_row_to_favorites" : "move_row_to_space");
     last_row_space = space_id;
     if (!durable_success) {
       return false;
     }
     row_favorite = favorite;
-    last_target_folder = std::move(target_folder_id);
-    last_target_index = requested_index;
+    last_target_placement = std::move(placement);
     return true;
   }
 
@@ -662,8 +660,7 @@ public:
   bool live = true;
   bool live_favorite = false;
   bool row_removed = false;
-  std::optional<std::string> last_target_folder;
-  std::optional<size_t> last_target_index;
+  std::optional<SavedRowPlacement> last_target_placement;
   bool resolve_success = true;
   bool prepare_success = true;
   bool suppression_success = true;
@@ -3153,7 +3150,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> dropped;
   coordinator.MoveFavoriteToFolder(
-      Saved(1), Tab(1), "folder-7", 3u,
+      Saved(1), Tab(1), SavedRowPlacement{"folder-7", "saved-9"},
       base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &dropped));
@@ -3170,9 +3167,10 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(dropped, FavoriteMutationOutcome::kCommitted);
   EXPECT_FALSE(favorites.row_favorite);
   EXPECT_FALSE(favorites.live_favorite);
-  EXPECT_EQ(favorites.last_target_folder,
-            std::optional<std::string>("folder-7"));
-  EXPECT_EQ(favorites.last_target_index, std::optional<size_t>(3u));
+  // The placement reaches the durable commit as identities, resolved only
+  // there: three rebind loads later, "index 3" would name another row.
+  EXPECT_EQ(favorites.last_target_placement,
+            std::make_optional(SavedRowPlacement{"folder-7", "saved-9"}));
   EXPECT_EQ(favorites.calls,
             (std::vector<std::string>{"resolve", "prepare_space",
                                       "begin_suppression", "move_live_to_space",
@@ -3197,7 +3195,7 @@ TEST_F(WorkspaceCoordinatorTest,
           &rebound));
   std::optional<FavoriteMutationOutcome> dropped;
   coordinator.MoveFavoriteToFolder(
-      Saved(1), Tab(1), "folder-7", 3u,
+      Saved(1), Tab(1), SavedRowPlacement{"folder-7", "saved-9"},
       base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &dropped));
@@ -4368,7 +4366,7 @@ TEST_F(FavoriteDemotionPolicyTest,
   const WorkspaceSnapshot before = coordinator.state().Snapshot();
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.MoveFavoriteToFolder(
-      Saved(1), Tab(1), "folder-1", std::nullopt,
+      Saved(1), Tab(1), SavedRowPlacement{"folder-1", std::nullopt},
       base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));

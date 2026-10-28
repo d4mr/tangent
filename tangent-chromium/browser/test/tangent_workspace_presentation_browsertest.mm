@@ -4981,4 +4981,77 @@ IN_PROC_BROWSER_TEST_F(
   ExpectSystemInvariants();
 }
 
+// TM-12. A Today reorder names the tab it lands in front of and the host
+// resolves it in its own model when the event runs. The old event carried a
+// raw model index computed against the window's projection, so a tab an
+// extension inserted in between moved the drop onto another tab, and a
+// closed neighbour's slot still "succeeded".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TabReorderResolvesItsAnchorWhenItRuns) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string a = AddTab(host, /*foreground=*/true);
+  const std::string b = AddTab(host, /*foreground=*/false);
+  const std::string c = AddTab(host, /*foreground=*/false);
+  const std::string d = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+
+  TabStripModel *model = host->tab_strip_model();
+  std::set<std::string> ours = {a, b, c, d};
+  const auto order = [&]() {
+    std::vector<std::string> ids;
+    for (int i = 0; i < model->count(); ++i) {
+      const std::string id =
+          TangentTabId::GetOrCreate(model->GetWebContentsAt(i))
+              .AsLowercaseString();
+      if (ours.contains(id)) {
+        ids.push_back(id);
+      }
+    }
+    return ids;
+  };
+  const auto reorder = [&](const std::string &tab, base::Value before) {
+    base::DictValue event;
+    event.Set("type", "tab_reordered");
+    event.Set("target", TabTargetJson(tab));
+    event.Set("before_tab_id", std::move(before));
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+
+  // Forward: a in front of d.
+  reorder(a, base::Value(d));
+  EXPECT_EQ(order(), (std::vector<std::string>{b, c, a, d}));
+
+  // Another writer inserts a tab at the front before the next drop runs. The
+  // drop asked for "d in front of b", and that is where d lands.
+  const std::string e = AddTab(host, /*foreground=*/false);
+  model->MoveWebContentsAt(model->count() - 1, 0, /*select_after_move=*/false);
+  ours.insert(e);
+  reorder(d, base::Value(b));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, c, a}));
+
+  // The anchor closes before the drop runs: refused, nothing moves.
+  const int c_index = model->GetIndexOfWebContents(TangentTabId::FindInModel(
+      model, base::Uuid::ParseLowercase(c)));
+  ASSERT_NE(c_index, TabStripModel::kNoTab);
+  model->CloseWebContentsAt(c_index, CLOSE_NONE);
+  ours.erase(c);
+  reorder(a, base::Value(c));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, a}));
+
+  // A missing anchor field is malformed, not an append.
+  base::DictValue missing;
+  missing.Set("type", "tab_reordered");
+  missing.Set("target", TabTargetJson(e));
+  view_->OnGpuiEvent(EventJson(std::move(missing)));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, a}));
+
+  // An explicit null appends.
+  reorder(e, base::Value());
+  EXPECT_EQ(order(), (std::vector<std::string>{d, b, a, e}));
+  ExpectSystemInvariants();
+}
+
 } // namespace tangent

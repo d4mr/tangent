@@ -282,10 +282,10 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
       const std::string& space_name,
       const GURL& url,
       const std::u16string& title,
-      const std::string& tab_id,
-      std::optional<size_t> position = std::nullopt) {
+      const std::string& tab_id) {
     return saved_->AddRow(base::Uuid::ParseLowercase(space_id), space_name, url,
-                          title, position, base::Uuid::ParseLowercase(tab_id));
+                          title, /*before=*/std::nullopt,
+                          base::Uuid::ParseLowercase(tab_id));
   }
 
   void SetFavorite(const std::string& space_id,
@@ -470,7 +470,8 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(favorite_d);
   ASSERT_TRUE(second_e);
   SetFavorite(kSecondSpaceId, *favorite_d, kSavedTabD);
-  ASSERT_TRUE(saved_->ReorderFavorite(*favorite_d, 0));
+  ASSERT_TRUE(saved_->ReorderFavorite(
+      *favorite_d, TangentSavedTabBridge::InsertBefore(*favorite_a)));
 
   WriteOracle("TangentSavedRestartOracle.txt",
               {outer->AsLowercaseString(), inner->AsLowercaseString(),

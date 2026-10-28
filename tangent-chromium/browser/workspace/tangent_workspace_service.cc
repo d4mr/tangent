@@ -165,6 +165,7 @@ using workspace::NativePresentationVerification;
 using workspace::PreparedHost;
 using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
+using workspace::SavedRowPlacement;
 using workspace::SavedRowSpaceMoveReceipt;
 using workspace::SavedSpaceLiveMoveReceipt;
 using workspace::SavedSpaceLiveResolution;
@@ -1272,8 +1273,7 @@ public:
 
   bool MoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
                        const std::string &saved_id, bool favorite,
-                       std::optional<std::string> target_folder_id,
-                       std::optional<size_t> target_index) override {
+                       std::optional<SavedRowPlacement> placement) override {
     Profile *profile = LoadedProfileForKey(profile_key.value());
     TangentSavedTabBridge *bridge =
         TangentSavedTabBridge::GetForProfile(profile);
@@ -1285,17 +1285,26 @@ public:
     const std::optional<SpaceRecord> space =
         TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
     bool moved = false;
-    if (target_folder_id && !favorite) {
+    if (placement && !favorite) {
       std::optional<base::Uuid> folder_uuid;
-      if (!target_folder_id->empty()) {
-        base::Uuid parsed = base::Uuid::ParseLowercase(*target_folder_id);
+      if (!placement->folder_id.empty()) {
+        base::Uuid parsed = base::Uuid::ParseLowercase(placement->folder_id);
         if (!parsed.is_valid()) {
           return false;
         }
         folder_uuid = parsed;
       }
+      std::optional<TangentSavedTabBridge::InsertBefore> before;
+      if (placement->before_saved_id) {
+        base::Uuid parsed =
+            base::Uuid::ParseLowercase(*placement->before_saved_id);
+        if (!parsed.is_valid()) {
+          return false;
+        }
+        before = TangentSavedTabBridge::InsertBefore(parsed);
+      }
       moved = bridge->MoveFavoriteToFolder(space_uuid, saved_uuid, folder_uuid,
-                                           target_index);
+                                           before);
     } else {
       moved =
           bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
@@ -3615,11 +3624,11 @@ void TangentWorkspaceService::SetFavorite(SavedTarget target,
 }
 
 void TangentWorkspaceService::MoveFavoriteToFolder(
-    SavedTarget target, const std::string &tab_id, const std::string &folder_id,
-    std::optional<size_t> index, FavoriteMutationCallback callback) {
+    SavedTarget target, const std::string &tab_id,
+    SavedRowPlacement placement, FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->MoveFavoriteToFolder(std::move(target), TabId(tab_id),
-                                     folder_id, index, std::move(callback));
+                                     std::move(placement), std::move(callback));
 }
 
 void TangentWorkspaceService::RemoveSavedRow(

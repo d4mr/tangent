@@ -601,7 +601,10 @@ class TangentBrowserView : public BrowserView,
   void HandleTabClosed(workspace::TabTarget target);
   void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
   void HandleTabMuteToggled(workspace::TabTarget target);
-  void HandleTabReordered(workspace::TabTarget target, int to_index);
+  // Moves the tab in front of `before` (a tab of the same host), or to the
+  // end of the host's model when `before` is nullopt.
+  void HandleTabReordered(workspace::TabTarget target,
+                          std::optional<workspace::TabId> before);
   // Split View (Approach A: native MultiContentsView). GPUI emits
   // `split_create`
   // (`other` = the tab uuid to split the ACTIVE tab with) and `split_close`.
@@ -661,33 +664,37 @@ class TangentBrowserView : public BrowserView,
                                  const std::string& space_id,
                                  const GURL& url,
                                  const base::Uuid& saved_guid = base::Uuid());
-  // `index` (optional) positions the new saved row within the space's
-  // BookmarkModel folder.
-  void HandleTabSaveRequested(workspace::TabTarget target,
-                              std::optional<int> index);
+  // `before` (optional) names the space-folder row the new saved row lands
+  // in front of; nullopt appends.
+  void HandleTabSaveRequested(
+      workspace::TabTarget target,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   void HandleSavedTabRemoved(workspace::SavedTarget target);
   void HandleSavedTabActivated(workspace::SavedTarget target);
   void HandleSavedTabUnloaded(workspace::SavedTarget target);
   void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
                                      bool favorite);
   // Favorites drag-reorder: one BookmarkModel::Move within the profile's
-  // Favorites folder (child order is THE favorites order); `to_index` is the
-  // row's final position among the favorites.
-  void HandleFavoriteReordered(workspace::SavedTarget target, size_t to_index);
+  // Favorites folder (child order is THE favorites order), in front of the
+  // favorite `before` names or last.
+  void HandleFavoriteReordered(
+      workspace::SavedTarget target,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // Saved-tab folders. Create mints a "New Folder" at the end of the space's
   // folder and immediately opens the GPUI inline rename for it (when the
   // space is this window's active space). Renamed commits the inline rename.
   // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
-  // at the optional insert-before index — folder drops and folder-aware
-  // sibling reorders both land here.
+  // in front of the optional `before` sibling — folder drops and
+  // folder-aware sibling reorders both land here.
   void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
                                const std::string& space_id);
   void HandleSavedRenamed(workspace::SavedTarget target,
                           const std::string& name,
                           bool expect_folder);
-  void HandleSavedTabMovedToFolder(workspace::SavedTarget target,
-                                   const std::string& folder_id,
-                                   std::optional<int> index);
+  void HandleSavedTabMovedToFolder(
+      workspace::SavedTarget target,
+      const std::string& folder_id,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   void HandleReadingListAdd();
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);

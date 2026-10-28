@@ -334,7 +334,7 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
     const std::string& space_name,
     const GURL& url,
     const std::u16string& title,
-    std::optional<size_t> position,
+    std::optional<InsertBefore> before,
     const base::Uuid& tab_id) {
   if (!ready() || !space_id.is_valid() || !tab_id.is_valid() ||
       !url.is_valid() || !model_) {
@@ -363,17 +363,22 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
                     : std::nullopt;
     }
   }
-  const bookmarks::BookmarkNode* folder =
-      EnsureSpaceFolder(space_id, space_name);
-  if (!folder) {
+  // An anchored insert needs the folder its anchor lives in; a folder minted
+  // now could never hold it, so refuse before minting one.
+  if (before && LookupSpaceFolder(space_id).state != LookupState::kFound) {
     return std::nullopt;
   }
-  const size_t index = std::min(position.value_or(folder->children().size()),
-                                folder->children().size());
+  const bookmarks::BookmarkNode* folder =
+      EnsureSpaceFolder(space_id, space_name);
+  const std::optional<size_t> index =
+      folder ? InsertionIndex(folder, before) : std::nullopt;
+  if (!index) {
+    return std::nullopt;
+  }
   bookmarks::BookmarkNode::MetaInfoMap meta_info;
   meta_info[kTabUuidKey] = tab_id.AsLowercaseString();
   const bookmarks::BookmarkNode* node =
-      model_->AddURL(folder, index, title, url, &meta_info);
+      model_->AddURL(folder, *index, title, url, &meta_info);
   return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
 }
 
@@ -597,8 +602,9 @@ TangentSavedTabBridge::CopySpaceFolderTo(TangentSavedTabBridge& target,
   return counts;
 }
 
-bool TangentSavedTabBridge::ReorderFavorite(const base::Uuid& saved_id,
-                                            size_t to_index) {
+bool TangentSavedTabBridge::ReorderFavorite(
+    const base::Uuid& saved_id,
+    std::optional<InsertBefore> before) {
   if (!ready() || !saved_id.is_valid() || !model_) {
     return false;
   }
@@ -612,18 +618,23 @@ bool TangentSavedTabBridge::ReorderFavorite(const base::Uuid& saved_id,
   }
   const bookmarks::BookmarkNode* favorites = node->parent();
   const std::optional<size_t> current = favorites->GetIndexOf(node);
-  if (!current) {
+  const std::optional<size_t> insertion = InsertionIndex(favorites, before);
+  if (!current || !insertion) {
     return false;
   }
-  const size_t last = favorites->children().size() - 1;
-  const size_t target = std::min(to_index, last);
-  if (target == *current) {
+  // BookmarkModel::Move takes the pre-move insert-before index, so a forward
+  // move within one parent lands one lower. An anchor naming the row itself
+  // or its next sibling is therefore already satisfied.
+  const size_t expected = *insertion > *current ? *insertion - 1 : *insertion;
+  if (expected == *current) {
     return true;
   }
-  // `to_index` is the FINAL position; BookmarkModel::Move takes an
-  // insert-before index and subtracts one when moving forward within the
-  // same parent — compensate so the row lands exactly at `target`.
-  model_->Move(node, favorites, target > *current ? target + 1 : target);
+  model_->Move(node, favorites, *insertion);
+  if (node->parent() != favorites ||
+      favorites->GetIndexOf(node) != std::make_optional(expected)) {
+    LOG(ERROR) << "tangent-diag: favorite reorder did not read back";
+    return false;
+  }
   return true;
 }
 
@@ -735,10 +746,26 @@ bool TangentSavedTabBridge::DeleteFolderWithContents(
   return true;
 }
 
+// static
+std::optional<size_t> TangentSavedTabBridge::InsertionIndex(
+    const bookmarks::BookmarkNode* parent,
+    const std::optional<InsertBefore>& before) {
+  const auto& children = parent->children();
+  if (!before) {
+    return children.size();
+  }
+  for (size_t index = 0; index < children.size(); ++index) {
+    if (children[index]->uuid() == before->value()) {
+      return index;
+    }
+  }
+  return std::nullopt;
+}
+
 bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
                                     const base::Uuid& saved_id,
                                     const std::optional<base::Uuid>& folder_id,
-                                    std::optional<size_t> index) {
+                                    std::optional<InsertBefore> before) {
   const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, saved_id);
   if (!node || !model_) {
     return false;
@@ -766,9 +793,11 @@ bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
       return false;
     }
   }
-  const size_t child_count = target->children().size();
-  model_->Move(node, target,
-               std::min(index.value_or(child_count), child_count));
+  const std::optional<size_t> index = InsertionIndex(target, before);
+  if (!index) {
+    return false;
+  }
+  model_->Move(node, target, *index);
   return true;
 }
 
@@ -776,7 +805,7 @@ bool TangentSavedTabBridge::MoveFavoriteToFolder(
     const base::Uuid& space_id,
     const base::Uuid& saved_id,
     const std::optional<base::Uuid>& folder_id,
-    std::optional<size_t> index) {
+    std::optional<InsertBefore> before) {
   if (!ready() || !model_ || !space_id.is_valid() || !saved_id.is_valid()) {
     return false;
   }
@@ -800,8 +829,13 @@ bool TangentSavedTabBridge::MoveFavoriteToFolder(
       return false;
     }
   }
-  const size_t target_index = std::min(
-      index.value_or(target->children().size()), target->children().size());
+  // The source is a favorite, so `target` is never its parent and the
+  // insert-before index is also the final one.
+  const std::optional<size_t> insertion = InsertionIndex(target, before);
+  if (!insertion) {
+    return false;
+  }
+  const size_t target_index = *insertion;
   base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
   model_->Move(source, target, target_index);
   if (source->parent() == target &&

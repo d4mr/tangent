@@ -15,6 +15,7 @@
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
 #include "base/time/time.h"
+#include "base/types/strong_alias.h"
 #include "base/uuid.h"
 #include "components/bookmarks/browser/base_bookmark_model_observer.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -84,6 +85,14 @@ class TangentSavedTabBridge final
     std::string icon;
   };
 
+  // Where a row lands among its destination parent's children: in front of the
+  // sibling this names; a nullopt anchor appends. Every positional mutator
+  // below takes one and resolves it against the model when it runs, failing
+  // closed when the anchor is not a child of that parent. A raw index came from
+  // the window's projection and meant whatever row occupied it by execution
+  // time, so a stale drop landed somewhere the user never pointed.
+  using InsertBefore = base::StrongAlias<class InsertBeforeTag, base::Uuid>;
+
   struct FolderInfo {
     std::u16string title;
     std::string icon;
@@ -149,8 +158,9 @@ class TangentSavedTabBridge final
   std::optional<Row> RowForTabId(const base::Uuid& space_id,
                                  const base::Uuid& tab_id) const;
 
-  // Appends (or inserts at `position`) a row in the space's folder, minting
-  // the root/space folders on first write. An existing binding of `tab_id`
+  // Appends (or inserts in front of `before`, a direct child of the space
+  // folder) a row in the space's folder, minting the root/space folders on
+  // first write. An existing binding of `tab_id`
   // in this space or in Favorites is returned idempotently; a binding in
   // another space fails (identity is never rewritten). Returns the new
   // row's durable saved id.
@@ -158,7 +168,7 @@ class TangentSavedTabBridge final
                                    const std::string& space_name,
                                    const GURL& url,
                                    const std::u16string& title,
-                                   std::optional<size_t> position,
+                                   std::optional<InsertBefore> before,
                                    const base::Uuid& tab_id);
 
   // DEMOTE a loaded favorite: mint a fresh `tangent.tab_uuid` on the row so it
@@ -220,11 +230,12 @@ class TangentSavedTabBridge final
       const base::Uuid& space_id) const;
 
   // Reorder within the profile's Favorites folder — the ONE favorites-order
-  // authority. `to_index` is the row's FINAL 0-based position among the
-  // folder's children after the move (this adjusts for BookmarkModel::Move's
-  // same-parent insert-before semantics). No-op success when the row is
-  // already there; false when the row isn't a favorite.
-  bool ReorderFavorite(const base::Uuid& saved_id, size_t to_index);
+  // authority. The row lands in front of `before` (another favorite), or
+  // last. No-op success when the row is already there; false when the row
+  // or the anchor isn't a favorite, or the model does not read back the
+  // requested order.
+  bool ReorderFavorite(const base::Uuid& saved_id,
+                       std::optional<InsertBefore> before);
 
   // Creates a user folder at the END of the space's folder (minting the
   // root/space folders on first write). Returns the new folder node's uuid —
@@ -262,22 +273,22 @@ class TangentSavedTabBridge final
                                 const base::Uuid& folder_id);
 
   // Moves a row (or user folder) within the space's tree: into `folder_id`
-  // (nullopt/invalid = the space folder root) at insert-before position
-  // `index` among the target's current children (nullopt = append;
-  // BookmarkModel::Move handles the same-parent index adjustment, so a
-  // slot equal to the current position is a clean no-op). Fails closed on
-  // cycles (a folder into its own subtree) and on rows outside the space
-  // tree — favorites move through SetFavorite, never through this.
+  // (nullopt/invalid = the space folder root), in front of `before` among
+  // the target's children (nullopt = append; an anchor that is the row
+  // itself or its next sibling is a clean no-op). Fails closed on cycles (a
+  // folder into its own subtree), on an anchor outside the target, and on
+  // rows outside the space tree — favorites move through SetFavorite, never
+  // through this.
   bool MoveRow(const base::Uuid& space_id,
                const base::Uuid& saved_id,
                const std::optional<base::Uuid>& folder_id,
-               std::optional<size_t> index);
+               std::optional<InsertBefore> before);
   // One BookmarkModel effect for favorite → saved folder. Both the favorite
   // source and requested destination are validated before the node moves.
   bool MoveFavoriteToFolder(const base::Uuid& space_id,
                             const base::Uuid& saved_id,
                             const std::optional<base::Uuid>& folder_id,
-                            std::optional<size_t> index);
+                            std::optional<InsertBefore> before);
 
   // Extension tabs.move is a Tangent-authored cross-authority transaction,
   // unlike BookmarkNodeMoved reconciliation where the durable move happened
@@ -372,6 +383,12 @@ class TangentSavedTabBridge final
   const bookmarks::BookmarkNode* NodeForSavedId(const base::Uuid& space_id,
                                                 const base::Uuid& saved_id,
                                                 bool* is_favorite) const;
+  // The insert-before index `before` names among `parent`'s children right
+  // now: the child count for an append, nullopt when the anchor is not a
+  // direct child of `parent`.
+  static std::optional<size_t> InsertionIndex(
+      const bookmarks::BookmarkNode* parent,
+      const std::optional<InsertBefore>& before);
   // Resolves `uuid` to a node (URL row or user folder) inside the space's
   // folder subtree — the space folder itself never resolves. Null otherwise.
   const bookmarks::BookmarkNode* NodeInSpaceTree(const base::Uuid& space_id,

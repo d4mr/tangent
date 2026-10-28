@@ -245,8 +245,7 @@ public:
                    bool favorite, FavoriteMutationCallback callback = {});
   void MoveFavoriteToFolder(workspace::SavedTarget target,
                             const std::string &tab_id,
-                            const std::string &folder_id,
-                            std::optional<size_t> index,
+                            workspace::SavedRowPlacement placement,
                             FavoriteMutationCallback callback = {});
   void RemoveSavedRow(workspace::SavedTarget target, const std::string &tab_id,
                       FavoriteMutationCallback callback = {});

@@ -458,21 +458,21 @@ void WorkspaceCoordinator::SetFavorite(SavedTarget target, TabId tab_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
                          weak_factory_.GetWeakPtr(), std::move(target),
                          std::move(tab_id), favorite, std::nullopt,
-                         std::nullopt, std::move(callback)),
+                         std::move(callback)),
           scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
           profile_scope);
 }
 
 void WorkspaceCoordinator::MoveFavoriteToFolder(
-    SavedTarget target, TabId tab_id, std::string folder_id,
-    std::optional<size_t> index, FavoriteMutationCallback callback) {
+    SavedTarget target, TabId tab_id, SavedRowPlacement placement,
+    FavoriteMutationCallback callback) {
   const SpaceId scope = target.space_id;
   const ProfileKey profile_scope = target.profile_key;
   Enqueue(base::BindOnce(
               &WorkspaceCoordinator::ReduceSetFavorite,
               weak_factory_.GetWeakPtr(), std::move(target), std::move(tab_id),
-              /*favorite=*/false, std::make_optional(std::move(folder_id)),
-              index, std::move(callback)),
+              /*favorite=*/false, std::make_optional(std::move(placement)),
+              std::move(callback)),
           scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
           profile_scope);
 }
@@ -2610,8 +2610,8 @@ bool WorkspaceCoordinator::RestorePresentationReceipt(
 
 void WorkspaceCoordinator::ReduceSetFavorite(
     SavedTarget target, TabId tab_id, bool favorite,
-    std::optional<std::string> target_folder_id,
-    std::optional<size_t> target_index, FavoriteMutationCallback callback) {
+    std::optional<SavedRowPlacement> placement,
+    FavoriteMutationCallback callback) {
   const auto finish = [&callback](FavoriteMutationOutcome outcome) {
     if (callback) {
       std::move(callback).Run(outcome);
@@ -2637,7 +2637,7 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   }
   const bool live_needs_move =
       resolved.live_is_favorite && *resolved.live_is_favorite != favorite;
-  const bool placement_requested = target_folder_id.has_value();
+  const bool placement_requested = placement.has_value();
   if (placement_requested && favorite) {
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kInvalidRequest);
@@ -2686,12 +2686,12 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     transaction.durable_effect = base::BindOnce(
         [](FavoriteBackend *backend, SpaceId space_id, ProfileKey profile_key,
            std::string saved_id, bool favorite,
-           std::optional<std::string> folder, std::optional<size_t> index) {
+           std::optional<SavedRowPlacement> placement) {
           return backend->MoveBookmarkRow(space_id, profile_key, saved_id,
-                                          favorite, std::move(folder), index);
+                                          favorite, std::move(placement));
         },
         base::Unretained(&*favorite_backend_), row_space_id, profile_key,
-        saved_id, favorite, std::move(target_folder_id), target_index);
+        saved_id, favorite, std::move(placement));
   }
   finish(RunFavoriteTransaction(std::move(transaction)));
 }
