@@ -54,6 +54,10 @@ constexpr std::array<base::TimeDelta, 4> kProfileDeletionRetryDelays = {
     base::Seconds(10),
     base::Minutes(1),
 };
+// Retryable failures per space before it ends terminal: one per delay, then
+// the attempt after the last delay.
+constexpr size_t kProfileDeletionMaxFailures =
+    kProfileDeletionRetryDelays.size() + 1;
 
 std::string UuidToString(const std::array<uint8_t, 16>& id) {
   char buffer[37];
@@ -257,9 +261,9 @@ void ProfileDeletionRebindQueue::Start(std::vector<std::string> space_ids,
                                        std::string profile_key) {
   for (const std::string& space_id : space_ids) {
     auto [it, inserted] =
-        pending_.try_emplace(space_id, Pending{profile_key, 0});
+        pending_.try_emplace(space_id, Pending{profile_key});
     if (!inserted && it->second.profile_key != profile_key) {
-      it->second = Pending{profile_key, 0};
+      it->second = Pending{profile_key};
     }
   }
   SchedulePump(base::TimeDelta());
@@ -269,13 +273,27 @@ void ProfileDeletionRebindQueue::Pump() {
   if (in_flight_ || pending_.empty()) {
     return;
   }
-  const auto& [space_id, pending] = *pending_.begin();
+  // The due space that has waited longest; a space in backoff is skipped,
+  // so one failing space never holds the rest behind it.
+  const base::TimeTicks now = base::TimeTicks::Now();
+  auto next = pending_.end();
+  for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+    if (next == pending_.end() ||
+        it->second.not_before < next->second.not_before) {
+      next = it;
+    }
+  }
+  if (next->second.not_before > now) {
+    SchedulePump(next->second.not_before - now);
+    return;
+  }
+  const std::string space_id = next->first;
+  const std::string profile_key = next->second.profile_key;
   in_flight_ = true;
-  operation_.Run(
-      space_id, pending.profile_key,
-      base::BindOnce(&ProfileDeletionRebindQueue::OnComplete,
-                     weak_factory_.GetWeakPtr(), space_id,
-                     pending.profile_key));
+  operation_.Run(space_id, profile_key,
+                 base::BindOnce(&ProfileDeletionRebindQueue::OnComplete,
+                                weak_factory_.GetWeakPtr(), space_id,
+                                profile_key));
 }
 
 void ProfileDeletionRebindQueue::OnComplete(std::string space_id,
@@ -287,24 +305,36 @@ void ProfileDeletionRebindQueue::OnComplete(std::string space_id,
     SchedulePump(base::TimeDelta());
     return;
   }
+  if (result == Result::kRetryableFailure &&
+      ++found->second.failures >= kProfileDeletionMaxFailures) {
+    result = Result::kTerminalFailure;
+  }
   if (result == Result::kCommitted ||
       result == Result::kTerminalFailure) {
     if (result == Result::kTerminalFailure) {
       LOG(ERROR) << "Tangent spaces: terminal profile-deletion rebind "
                     "failure for space "
-                 << space_id << "; continuing queued recovery";
+                 << space_id << " after " << found->second.failures
+                 << " retryable failures; continuing queued recovery";
     }
     pending_.erase(found);
     SchedulePump(base::TimeDelta());
     return;
   }
-  const size_t failure = found->second.failures++;
-  SchedulePump(kProfileDeletionRetryDelays[std::min(
-      failure, kProfileDeletionRetryDelays.size() - 1)]);
+  found->second.not_before =
+      base::TimeTicks::Now() +
+      kProfileDeletionRetryDelays[found->second.failures - 1];
+  SchedulePump(base::TimeDelta());
 }
 
 void ProfileDeletionRebindQueue::SchedulePump(base::TimeDelta delay) {
-  if (in_flight_ || retry_timer_.IsRunning()) {
+  if (in_flight_) {
+    return;
+  }
+  // A sooner pump replaces a later one: a new or due space must not wait
+  // out another space's backoff.
+  if (retry_timer_.IsRunning() &&
+      retry_timer_.desired_run_time() <= base::TimeTicks::Now() + delay) {
     return;
   }
   retry_timer_.Start(FROM_HERE, delay,

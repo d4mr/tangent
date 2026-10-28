@@ -20,6 +20,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "tangent/browser/workspace/profile_key.h"
@@ -59,9 +60,12 @@ class ProfileDeletionRebindQueue {
   void Start(std::vector<std::string> space_ids, std::string profile_key);
 
  private:
+  // Each space keeps its own backoff. A retrying space never blocks the others,
+  // and after kProfileDeletionMaxFailures it ends terminal.
   struct Pending {
     std::string profile_key;
     size_t failures = 0;
+    base::TimeTicks not_before;
   };
 
   void Pump();
