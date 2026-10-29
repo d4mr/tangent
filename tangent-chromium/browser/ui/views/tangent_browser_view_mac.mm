@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 #include "base/apple/bundle_locations.h"
@@ -648,6 +647,11 @@ base::NoDestructor<base::RepeatingCallback<
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
 
+TangentGpuiHostView* HostViewFor(uintptr_t handle) {
+  return g_host_views[
+      [NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+}
+
 uint32_t GpuiModifiersFromNSFlags(NSEventModifierFlags flags) {
   uint32_t modifiers = 0;
   if (flags & NSEventModifierFlagControl) {
@@ -875,6 +879,13 @@ bool LoadGpuiBridgeDylib() {
   };
 #undef TANGENT_GPUI_SYMBOL
 
+  // Every failed check below leaves the browser as if no dylib existed.
+  const auto fail = [] {
+    g_api = TangentGpuiApi();
+    dlclose(g_dylib_handle);
+    g_dylib_handle = nullptr;
+    return false;
+  };
   bool all_symbols_resolved = true;
   for (const ApiSymbol& symbol : kApiSymbols) {
     void* fn = dlsym(g_dylib_handle, symbol.name);
@@ -887,10 +898,7 @@ bool LoadGpuiBridgeDylib() {
   }
 
   if (!all_symbols_resolved) {
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
 
   // The version is part of the fail-closed handshake, not diagnostics: a
@@ -903,10 +911,7 @@ bool LoadGpuiBridgeDylib() {
                << (dylib_version ? dylib_version : "(null)")
                << ", browser expects " << kExpectedVersion
                << " (stale libtangent_ui.dylib?); refusing to bridge.";
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
   VLOG(1) << "GPUI bridge version " << dylib_version;
 
@@ -1066,20 +1071,14 @@ bool LoadGpuiBridgeDylib() {
                  << std::hex << actual << ", browser expects 0x" << expected
                  << " — struct layouts disagree (stale libtangent_ui.dylib or "
                     "stale browser build); refusing to bridge.";
-      g_api = TangentGpuiApi();
-      dlclose(g_dylib_handle);
-      g_dylib_handle = nullptr;
-      return false;
+      return fail();
     }
     VLOG(1) << "GPUI bridge ABI fingerprint OK";
   }
 
   if (int32_t result = g_api.init(); result != 0) {
     LOG(ERROR) << "GPUI init failed: " << result;
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
   // The agent endpoint lives in the dylib, so it starts with the bridge;
   // posted, so a window's creation never runs it re-entrantly.
@@ -1401,14 +1400,6 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
 }
 
-void RemoveTrafficLightPositioner(void* handle) {
-  NSValue* key = [NSValue valueWithPointer:handle];
-  for (id token in g_traffic_light_observers[key]) {
-    [NSNotificationCenter.defaultCenter removeObserver:token];
-  }
-  [g_traffic_light_observers removeObjectForKey:key];
-}
-
 }  // namespace
 
 uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
@@ -1623,7 +1614,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     return;
   }
   NSValue* key = [NSValue valueWithPointer:reinterpret_cast<void*>(handle)];
-  RemoveTrafficLightPositioner(reinterpret_cast<void*>(handle));
+  for (id token in g_traffic_light_observers[key]) {
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+  }
+  [g_traffic_light_observers removeObjectForKey:key];
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
     [host_view.overlayGlassPanel removeFromSuperview];
@@ -1681,8 +1675,7 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   if (handle) {
     g_api.window_set_empty(reinterpret_cast<void*>(handle), empty);
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.tangentEmpty = empty;
   UpdateBackdropVisibility(host_view);
 }
@@ -1691,8 +1684,7 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
   if (!handle) {
     return;
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1708,8 +1700,7 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1774,8 +1765,7 @@ void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface) {
 }
 
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSWindow* window = host_view.window;
   if (!window) {
     return;
@@ -1792,8 +1782,7 @@ void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
 
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                                  const gfx::Rect& zone_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1806,8 +1795,7 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
 
 void SetInputClaimsGpuiMac(uintptr_t handle,
                           const std::vector<gfx::RectF>& claims_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1823,8 +1811,7 @@ void SetInputClaimsGpuiMac(uintptr_t handle,
 
 void SetPeekInputClaimGpuiMac(uintptr_t handle,
                               const gfx::Rect& outer_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1918,8 +1905,7 @@ CATransform3D LayerTransformFor(CALayer* layer, const RecedeAffine& affine) {
 void SetIslandRecedeGpuiMac(uintptr_t handle,
                             const gfx::Rect& island_top_down,
                             float inset) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
   CALayer* layer = [superview layer];
   if (!layer) {
@@ -1940,8 +1926,7 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
                                const gfx::Rect& island_top_down,
                                float inset,
                                std::string* mismatch) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
   CALayer* layer = [superview layer];
   if (!layer) {
@@ -1971,8 +1956,7 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
 }
 
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.interceptEvents = intercept;
 }
 
@@ -2806,14 +2790,9 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
   if (!handle) {
     return gfx::NativeViewAccessible();
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.tangentAccessibilityParent = parent.Get();
   return gfx::NativeViewAccessible(host_view);
-}
-
-void WindowClosePaletteGpuiMac(uintptr_t handle) {
-  CallWindow(handle, &TangentGpuiApi::window_close_palette);
 }
 
 void WindowCloseTransientUiGpuiMac(uintptr_t handle) {

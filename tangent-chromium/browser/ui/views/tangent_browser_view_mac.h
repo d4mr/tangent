@@ -665,7 +665,6 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& profile_key,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
-void WindowClosePaletteGpuiMac(uintptr_t handle);
 // Views focus moved onto (`held`) or off the window's TangentChromePane;
 // GPUI enters or leaves its controls.
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
