@@ -794,6 +794,31 @@ impl BrowserFrame {
             .child(card_probe(self.surfaces_ui.clone()))
     }
 
+    /// An accent text link answering `action` with `choices`; its element id
+    /// is `surface-<id>-<name>`.
+    fn surface_link(
+        &self,
+        id: SurfaceId,
+        name: &str,
+        action: SurfaceAction,
+        choices: Vec<u64>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.key_ring(id, &KeyStop::Answer(action, choices.clone()), div())
+            .id(ElementId::Name(format!("surface-{}-{name}", id.0).into()))
+            .text_color(self.theme.accent)
+            .cursor_pointer()
+            .child(text)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_surface(id, action, choices.clone(), window);
+                }),
+            )
+    }
+
     /// An answer from a card. Dropped (silently: the user just clicks again)
     /// until the card is armed and the window is active.
     fn answer_surface(
@@ -1054,26 +1079,14 @@ impl BrowserFrame {
                     .text_color(theme.text_secondary)
                     .child(note.message.clone());
                 if !note.link.is_empty() {
-                    let settings = KeyStop::Answer(SurfaceAction::OpenSettings, Vec::new());
-                    body = body.child(
-                        self.key_ring(id, &settings, div())
-                            .id(ElementId::Name(format!("surface-{}-settings", id.0).into()))
-                            .text_color(theme.accent)
-                            .cursor_pointer()
-                            .child(note.link.clone())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.answer_surface(
-                                        id,
-                                        SurfaceAction::OpenSettings,
-                                        Vec::new(),
-                                        window,
-                                    );
-                                }),
-                            ),
-                    );
+                    body = body.child(self.surface_link(
+                        id,
+                        "settings",
+                        SurfaceAction::OpenSettings,
+                        Vec::new(),
+                        note.link.clone(),
+                        cx,
+                    ));
                 }
                 card.child(body)
             }
@@ -1896,23 +1909,9 @@ impl BrowserFrame {
         for line in &sad.advice {
             text = text.child(div().flex().gap(theme.space.xs).child("•").child(line.clone()));
         }
-        let follow = KeyStop::Answer(SurfaceAction::FollowLink, Vec::new());
         text = text
             .child(div().text_xs().text_color(theme.text_muted).child(sad.error_code.clone()))
-            .child(
-                self.key_ring(id, &follow, div())
-                    .id(ElementId::Name(format!("surface-{}-link", id.0).into()))
-                    .text_color(theme.accent)
-                    .cursor_pointer()
-                    .child(sad.link.clone())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.answer_surface(id, SurfaceAction::FollowLink, Vec::new(), window);
-                        }),
-                    ),
-            );
+            .child(self.surface_link(id, "link", SurfaceAction::FollowLink, Vec::new(), sad.link.clone(), cx));
         let label = SharedString::from(sad.button_label.clone());
         self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(
             id,
@@ -1955,23 +1954,6 @@ impl BrowserFrame {
         let Some(bubble) = &chip.bubble else {
             return card;
         };
-        let link = |stop: KeyStop, name: String, text: String| {
-            let KeyStop::Answer(action, keys) = stop.clone() else {
-                unreachable!("a chip link is an answer");
-            };
-            self.key_ring(id, &stop, div())
-                .id(ElementId::Name(name.into()))
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .child(text)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.answer_surface(id, action, keys.clone(), window);
-                    }),
-                )
-        };
         let mut card = card.child(
             div()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1982,10 +1964,13 @@ impl BrowserFrame {
             card = card.child(div().text_color(theme.text_secondary).child(message.clone()));
         }
         for entry in &bubble.entries {
-            card = card.child(link(
-                KeyStop::Answer(SurfaceAction::Choose, vec![entry.key]),
-                format!("surface-{}-entry-{}", id.0, entry.key),
+            card = card.child(self.surface_link(
+                id,
+                &format!("entry-{}", entry.key),
+                SurfaceAction::Choose,
+                vec![entry.key],
                 entry.title.clone(),
+                cx,
             ));
         }
         if let Some(choice) = &bubble.choice {
@@ -2023,10 +2008,13 @@ impl BrowserFrame {
             }
         }
         if let Some(manage) = &bubble.manage {
-            card = card.child(link(
-                KeyStop::Answer(SurfaceAction::OpenSettings, Vec::new()),
-                format!("surface-{}-manage", id.0),
+            card = card.child(self.surface_link(
+                id,
+                "manage",
+                SurfaceAction::OpenSettings,
+                Vec::new(),
                 manage.clone(),
+                cx,
             ));
         }
         if let Some(done) = &bubble.done {
@@ -2063,21 +2051,7 @@ impl BrowserFrame {
         }
         text = text.child(infobar.message.clone());
         if let Some(link) = &infobar.link {
-            let follow = KeyStop::Answer(SurfaceAction::FollowLink, Vec::new());
-            text = text.child(
-                self.key_ring(id, &follow, div())
-                    .id(ElementId::Name(format!("surface-{}-link", id.0).into()))
-                    .text_color(theme.accent)
-                    .cursor_pointer()
-                    .child(link.clone())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.answer_surface(id, SurfaceAction::FollowLink, Vec::new(), window);
-                        }),
-                    ),
-            );
+            text = text.child(self.surface_link(id, "link", SurfaceAction::FollowLink, Vec::new(), link.clone(), cx));
         }
         card = card.child(text);
         let buttons = infobar.buttons();
