@@ -38,13 +38,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from chromium_tree import shared_chromium_dir  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRING_PATH = ROOT / "tangent-chromium/patches/apply-wiring.py"
 GATEWAY = ROOT / "tangent-chromium/browser/extensions/tangent_tab_list_gateway"
 MUTATIONS_H = ROOT / "tangent-chromium/browser/extensions/tab_list_mutation.h"
 TAB_LIST_INTERFACE = "chrome/browser/tab_list/tab_list_interface.h"
-CHROMIUM_SRC = ROOT / "chromium/src"
+CHROMIUM_SRC = shared_chromium_dir(ROOT) / "src"
 
 TABS_API = "chrome/browser/extensions/api/tabs/tabs_api.cc"
 API = "tangent::TangentExtensionApi::"
