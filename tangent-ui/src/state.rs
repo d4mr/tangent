@@ -332,8 +332,6 @@ pub struct Tab {
     /// Non-zero split group id shared by the two tabs of a side-by-side split
     /// (0 = not split). The sidebar draws same-group rows as a bracketed pair.
     pub split_group: u32,
-    /// True when the tab shows the distilled reader view (chrome-distiller://).
-    pub is_reader: bool,
     /// The space this tab belongs to. `WindowState::tabs` holds the union of
     /// the displayed profile's spaces' tabs; renders filter by this (see
     /// [`WindowState::tabs_for_space`]).
@@ -2030,7 +2028,6 @@ mod sealed_window_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id: Uuid::from_u128(0xB1),
         });
         // A durable saved row -- the surface a sealed window must never show.
@@ -2736,7 +2733,6 @@ mod today_section_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id,
         }
     }
@@ -3410,7 +3406,6 @@ mod incognito_seal_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id,
         }
     }

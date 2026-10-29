@@ -2636,7 +2636,6 @@ mod row_title_role_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id: uuid::Uuid::nil(),
         });
         let loaded = crate::state::SavedTab {

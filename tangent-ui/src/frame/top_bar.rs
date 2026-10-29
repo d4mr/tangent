@@ -5,12 +5,12 @@
 //! The bar is its own child entity ([`TopBar`], E4 of the entity split): it
 //! owns the loading-pill clock/fade state that used to live on
 //! [`BrowserFrame`] and renders the gutter, nav cluster, stealth URL, zoom
-//! chip, reader toggle, and site-menu button. Everything it displays
+//! chip, and site-menu button. Everything it displays
 //! (url_text, can_go_back/forward, zoom, the displayed
-//! contents' loading flag, the active tab's reader flag, empty_state) normally
+//! contents' loading flag, empty_state) normally
 //! comes from host-pushed [`WindowState`] data read through the shared state
 //! Rc. While the root-owned space draft is open, one pure projection replaces
-//! those page facts with blank/disabled draft chrome. Nav/zoom/reader clicks
+//! those page facts with blank/disabled draft chrome. Nav/zoom clicks
 //! go straight to the host via the bridge; the palette and the root-owned
 //! site-menu overlay are reached through [`TopBarEvent`]s the parent routes.
 //! The parent positions the bar (the absolute wrapper in the root render) and
@@ -127,7 +127,6 @@ struct TopBarProjection {
     active_is_loading: bool,
     loading_generation: u64,
     reload_generation: u64,
-    reader_active: bool,
     sidebar_collapsed: bool,
     pinned_actions: Vec<crate::state::ExtensionAction>,
     page_actions_visible: bool,
@@ -148,7 +147,6 @@ impl TopBarProjection {
             active_is_loading: false,
             loading_generation: 0,
             reload_generation: 0,
-            reader_active: false,
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
@@ -197,7 +195,7 @@ fn reload_tail_angle(from: f32, elapsed_s: f32) -> f32 {
 
 /// Produce only the chrome facts that the currently presented viewport may
 /// expose. While a draft is open none of the committed page's URL, history,
-/// load/reload, reader, zoom, extension, or collapse state crosses this seam.
+/// load/reload, zoom, extension, or collapse state crosses this seam.
 fn project_top_bar(
     state: &WindowState,
     draft_open: bool,
@@ -206,7 +204,7 @@ fn project_top_bar(
     if source == TopBarSource::Peek {
         // A Peek's bar shows the Peek's OWN facts (its zoom included) and
         // offers only the verbs that make sense against its own history.
-        // Page actions, reader and the extension row belong to the
+        // Page actions and the extension row belong to the
         // viewport's displayed tab; a
         // Peek is not that tab, and projecting them here would let a click in
         // the preview act on the page behind it.
@@ -230,10 +228,6 @@ fn project_top_bar(
         return TopBarProjection::blank();
     }
 
-    let active_tab = state
-        .active_tab_id
-        .as_ref()
-        .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
     TopBarProjection {
         page: if state.empty_state {
             PageIdentity::EMPTY
@@ -259,7 +253,6 @@ fn project_top_bar(
             || state.peek.as_ref().is_some_and(|peek| peek.is_loading),
         loading_generation: state.displayed_loading_generation,
         reload_generation: state.displayed_reload_generation,
-        reader_active: active_tab.map(|tab| tab.is_reader).unwrap_or(false),
         sidebar_collapsed: state.sidebar_collapsed,
         pinned_actions: state
             .extension_actions
@@ -709,7 +702,6 @@ impl Render for TopBar {
             active_is_loading,
             loading_generation,
             reload_generation,
-            reader_active,
             sidebar_collapsed,
             pinned_actions,
             page_actions_visible,
@@ -1275,7 +1267,7 @@ impl Render for TopBar {
                     }))
             }))
             // Page controls are absent while the viewport presents a draft:
-            // no zoom, reader, extension, or site-menu affordance may imply
+            // no zoom, extension, or site-menu affordance may imply
             // that the committed page is still live underneath.
             .children(page_actions_visible.then(|| {
                 div()
@@ -1283,47 +1275,13 @@ impl Render for TopBar {
                     .items_center()
                     .gap(theme.space.xs)
                     // Drag-zone probe: the right control cluster (zoom chip /
-                    // reader / site menu) is cut out of the strip's zones.
+                    // site menu) is cut out of the strip's zones.
                     .relative()
                     .child(drag_regions::drag_region_probe(
                         self.drag_regions.clone(),
                         drag_regions::DragProbe::RightCluster,
                     ))
                     .children((zoom != 100).then(|| zoom_indicator(zoom, &theme, ink, cx)))
-                    .child({
-                        let btn = components::chrome_control(
-                            components::icon_button_ink(
-                                "reader-toggle",
-                                "Reader mode",
-                                crate::icons::BOOK_OPEN,
-                                &theme,
-                                true,
-                                ink,
-                            )
-                            .aria_toggled(if reader_active {
-                                gpui::Toggled::True
-                            } else {
-                                gpui::Toggled::False
-                            }),
-                            components::activation(cx, |this, _, _| {
-                                this.bridge.emit(HostEvent::ReaderToggle)
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
-                                this.bridge.emit(HostEvent::ReaderToggle);
-                            }),
-                        );
-                        if reader_active {
-                            // Held fill from strip ink; the glyph's own
-                            // group-hover ink stays correct (P0-1: was
-                            // white-based space ink on the page strip).
-                            btn.bg(ink.active_fill)
-                        } else {
-                            btn
-                        }
-                    })
                     // Chromium-pinned extension actions sit immediately left
                     // of the page-controls menu. The click rect uses the same
                     // top-down window coordinates as menu-invoked actions, so
@@ -1536,7 +1494,6 @@ mod tests {
             is_audible: true,
             is_muted: false,
             split_group: 0,
-            is_reader: true,
             space_id: uuid::Uuid::new_v4(),
         });
         state.url_text = "https://tangent.place/private/path".into();
@@ -1560,7 +1517,6 @@ mod tests {
         assert!(page.can_go_back && page.can_go_forward);
         assert_eq!(page.zoom, 175);
         assert!(page.active_is_loading);
-        assert!(page.reader_active);
         assert_eq!(page.pinned_actions.len(), 1);
 
         let draft = project_top_bar(&state, true, TopBarSource::Window);
@@ -1572,7 +1528,6 @@ mod tests {
         assert!(!draft.active_is_loading);
         assert_eq!(draft.loading_generation, 0);
         assert_eq!(draft.reload_generation, 0);
-        assert!(!draft.reader_active);
         assert!(!draft.sidebar_collapsed);
         assert!(draft.pinned_actions.is_empty());
         assert!(!draft.page_actions_visible);

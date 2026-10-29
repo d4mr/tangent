@@ -167,7 +167,6 @@ pub enum HostEvent {
         target: TabTarget,
     },
     PipToggle,
-    ReaderToggle,
     ZoomReset,
 
     // --- History ---

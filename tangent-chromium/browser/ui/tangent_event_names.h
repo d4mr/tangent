@@ -54,7 +54,6 @@ inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
 inline constexpr std::string_view kProfileCreationSheetClosed = "profile_creation_sheet_closed";
 inline constexpr std::string_view kProfileCreationSheetOpened = "profile_creation_sheet_opened";
-inline constexpr std::string_view kReaderToggle = "reader_toggle";
 inline constexpr std::string_view kReadingListAdd = "reading_list_add";
 inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
 inline constexpr std::string_view kReadingListOpen = "reading_list_open";
@@ -98,7 +97,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 81> kAll = {
+inline constexpr std::array<std::string_view, 80> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
@@ -137,7 +136,6 @@ inline constexpr std::array<std::string_view, 81> kAll = {
     kProfileCreateRequested,
     kProfileCreationSheetClosed,
     kProfileCreationSheetOpened,
-    kReaderToggle,
     kReadingListAdd,
     kReadingListMarkRead,
     kReadingListOpen,

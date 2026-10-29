@@ -894,7 +894,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x6d35d535ce6e10f6ull, 0x90f50577fd9f85baull,
+        0xe477f34b35193f29ull, 0x258a17d7d130015bull,
         0xe1138181593be94full, 0xce423834a806b4d2ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -922,7 +922,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentTabInfo, is_audible);
     TANGENT_ABI_FIELD(TangentTabInfo, is_muted);
     TANGENT_ABI_FIELD(TangentTabInfo, split_group);
-    TANGENT_ABI_FIELD(TangentTabInfo, is_reader);
     TANGENT_ABI_FIELD(TangentTabInfo, space_id);
     TANGENT_ABI_FIELD(TangentTabInfo, profile_key);
     TANGENT_ABI_STRUCT(TangentSpaceInfo);
@@ -2131,7 +2130,6 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.is_audible = tab.is_audible;
     ffi_tab.is_muted = tab.is_muted;
     ffi_tab.split_group = tab.split_group;
-    ffi_tab.is_reader = tab.is_reader;
     std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
     ffi_tab.profile_key = tab.profile_key.c_str();
     ffi_tabs.push_back(ffi_tab);

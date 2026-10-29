@@ -2083,7 +2083,7 @@ pub struct BrowserFrame {
     /// The top bar (gutter + URL strip), a child entity (E4 of the view
     /// decomposition): owns the loading-pill clock and a display mirror of
     /// the site menu's held state, and renders the nav cluster / stealth URL
-    /// / zoom chip / reader toggle / site-menu button. The root keeps the
+    /// / zoom chip / site-menu button. The root keeps the
     /// positioned wrapper, routes its `OpenPalette` event to the palette
     /// sibling, and toggles the root-owned site-menu overlay on
     /// `ToggleSiteMenu` via `_subscriptions`.

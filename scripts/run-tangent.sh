@@ -114,7 +114,6 @@ LAUNCH_ARGS=(
     # the Default home profile; SPACES manage which profile content uses.
     --profile-directory=Default
     --disable-features=MediaRouter
-    --enable-dom-distiller
     --load-extension="$PROJECT_ROOT/test-extension"
     --enable-logging=stderr
 )

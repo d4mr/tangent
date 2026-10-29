@@ -64,7 +64,7 @@ pub(super) struct DragRegionUi {
     /// render it does not build the button (empty URL), so it can never go
     /// stale the way a paint-only probe would.
     pub copy_button: Option<Bounds<Pixels>>,
-    /// The right control cluster (zoom chip / reader / site menu).
+    /// The right control cluster (zoom chip / site menu).
     pub right_cluster: Option<Bounds<Pixels>>,
     /// The URL strip itself (the island's top row).
     pub strip: Option<Bounds<Pixels>>,

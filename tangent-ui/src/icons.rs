@@ -120,9 +120,6 @@ pub const SEARCH: &str = "search";
 /// ⇤ — toggle sidebar auto-hide (panel-left).
 pub const PANEL_LEFT: &str = "panel-left";
 
-/// 📖 — reader mode toggle (book-open).
-pub const BOOK_OPEN: &str = "book-open";
-
 /// 🧩 — extension action fallback (puzzle).
 pub const PUZZLE: &str = "puzzle";
 
@@ -200,9 +197,6 @@ fn markup(name: &str) -> Option<&'static str> {
             r#"<path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/>"#
         ),
         PLUS => lucide!(r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#),
-        BOOK_OPEN => lucide!(
-            r#"<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>"#
-        ),
         PIP => lucide!(
             r#"<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>"#
         ),
