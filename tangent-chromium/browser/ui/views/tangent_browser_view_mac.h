@@ -54,7 +54,6 @@ struct GpuiTabInfo {
   // Favicon PNG bytes (empty when the host has none yet). Passed as a bitmap
   // because the embedded GPUI app has a NullHttpClient and can't fetch URLs.
   std::vector<uint8_t> favicon_png;
-  bool is_pinned = false;
   bool is_loading = false;
   bool is_audible = false;
   bool is_muted = false;
@@ -407,7 +406,7 @@ struct GpuiReadingListEntryInfo {
 
 // One extension toolbar action to surface in the GPUI URL strip (puzzle-piece
 // row). `icon_png` is the action's rasterized icon (empty -> GPUI draws a
-// fallback glyph). `badge`/`has_popup` reflect the window's active-tab state.
+// fallback glyph). `badge` reflects the window's active-tab state.
 struct GpuiExtensionActionInfo {
   GpuiExtensionActionInfo();
   ~GpuiExtensionActionInfo();
@@ -420,7 +419,6 @@ struct GpuiExtensionActionInfo {
   std::string title;  // action title (tooltip) or extension name fallback
   std::vector<uint8_t> icon_png;  // empty when none
   std::string badge;              // display badge text ("" when none)
-  bool has_popup = false;
   bool pinned = false;  // ToolbarActionsModel pin state
 };
 

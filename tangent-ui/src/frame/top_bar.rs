@@ -135,6 +135,29 @@ struct TopBarProjection {
     reload_enabled: bool,
 }
 
+impl TopBarProjection {
+    /// A bar with no page: nothing to name and no verbs.
+    fn blank() -> Self {
+        Self {
+            page: PageIdentity::EMPTY,
+            marker_interactive: false,
+            address: String::new(),
+            can_go_back: false,
+            can_go_forward: false,
+            zoom: 100,
+            active_is_loading: false,
+            loading_generation: 0,
+            reload_generation: 0,
+            reader_active: false,
+            sidebar_collapsed: false,
+            pinned_actions: Vec::new(),
+            page_actions_visible: false,
+            url_interactive: false,
+            reload_enabled: false,
+        }
+    }
+}
+
 /// The URL pill's size caps. Between them it is sized by its content.
 const URL_PILL_MIN: gpui::Pixels = px(104.0);
 const URL_PILL_MAX: gpui::Pixels = px(520.0);
@@ -188,27 +211,10 @@ fn project_top_bar(
         // Peek is not that tab, and projecting them here would let a click in
         // the preview act on the page behind it.
         let Some(peek) = state.peek.as_ref() else {
-            return TopBarProjection {
-                page: PageIdentity::EMPTY,
-                marker_interactive: false,
-                address: String::new(),
-                can_go_back: false,
-                can_go_forward: false,
-                zoom: 100,
-                active_is_loading: false,
-                loading_generation: 0,
-                reload_generation: 0,
-                reader_active: false,
-                sidebar_collapsed: false,
-                pinned_actions: Vec::new(),
-                page_actions_visible: false,
-                url_interactive: false,
-                reload_enabled: false,
-            };
+            return TopBarProjection::blank();
         };
         return TopBarProjection {
             page: project_page_identity(&peek.url, peek.security_level),
-            marker_interactive: false,
             address: peek.url.clone(),
             can_go_back: peek.can_go_back,
             can_go_forward: peek.can_go_forward,
@@ -216,34 +222,12 @@ fn project_top_bar(
             // while the host says so (the Peek is attached).
             zoom: if state.zoom_on_peek { state.zoom_percent } else { 100 },
             active_is_loading: peek.is_loading,
-            loading_generation: 0,
-            reload_generation: 0,
-            reader_active: false,
-            sidebar_collapsed: false,
-            pinned_actions: Vec::new(),
-            page_actions_visible: false,
-            url_interactive: false,
             reload_enabled: true,
+            ..TopBarProjection::blank()
         };
     }
     if draft_open {
-        return TopBarProjection {
-            page: PageIdentity::EMPTY,
-            marker_interactive: false,
-            address: String::new(),
-            can_go_back: false,
-            can_go_forward: false,
-            zoom: 100,
-            active_is_loading: false,
-            loading_generation: 0,
-            reload_generation: 0,
-            reader_active: false,
-            sidebar_collapsed: false,
-            pinned_actions: Vec::new(),
-            page_actions_visible: false,
-            url_interactive: false,
-            reload_enabled: false,
-        };
+        return TopBarProjection::blank();
     }
 
     let active_tab = state
@@ -1455,10 +1439,14 @@ impl Render for TopBar {
         // for a 1.9s toast costs more than it shows, so its GPUI blur samples
         // only GPUI pixels and otherwise lands on the luma-clamped scrim
         // fallback; menu_glass's tint/grade keeps it legible over any page.
-        let toast = copy_toast.map(|(opacity, rise)| {
+        let toast_pill = |top: gpui::Pixels,
+                          opacity: f32,
+                          glyph: &'static str,
+                          ink: gpui::Hsla,
+                          label: gpui::SharedString| {
             div()
                 .absolute()
-                .top(edge + bar_height + px(10.0 - rise))
+                .top(top)
                 .right(px(12.0))
                 .opacity(opacity)
                 .child(
@@ -1471,13 +1459,19 @@ impl Render for TopBar {
                         .gap(theme.space.sm)
                         .text_size(px(components::MENU_ROW_TEXT))
                         .text_color(theme.text_primary)
-                        .child(crate::icons::icon(
-                            crate::icons::CHECK,
-                            px(15.0),
-                            theme.accent,
-                        ))
-                        .child("Link copied"),
+                        .child(crate::icons::icon(glyph, px(15.0), ink))
+                        .child(label),
                 )
+        };
+        let toast = copy_toast.map(|(opacity, rise)| {
+            let top = edge + bar_height + px(10.0 - rise);
+            toast_pill(
+                top,
+                opacity,
+                crate::icons::CHECK,
+                theme.accent,
+                "Link copied".into(),
+            )
         });
 
         // Host notice: the same pill grammar, one row under the copy toast
@@ -1491,28 +1485,14 @@ impl Render for TopBar {
                 px(0.0)
             };
         let notice = notice.map(|(text, opacity, rise)| {
-            div()
-                .absolute()
-                .top(notice_top - px(rise))
-                .right(px(12.0))
-                .opacity(opacity)
-                .child(
-                    components::menu_surface(&theme)
-                        .rounded(theme.radius.full)
-                        .h(px(components::MENU_ROW_HEIGHT))
-                        .px(px(14.0))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .text_size(px(components::MENU_ROW_TEXT))
-                        .text_color(theme.text_primary)
-                        .child(crate::icons::icon(
-                            crate::icons::INFO,
-                            px(15.0),
-                            theme.text_secondary,
-                        ))
-                        .child(text),
-                )
+            let top = notice_top - px(rise);
+            toast_pill(
+                top,
+                opacity,
+                crate::icons::INFO,
+                theme.text_secondary,
+                text.into(),
+            )
         });
 
         // The Peek bar has NO gutter: the Peek card's top edge IS its nav
@@ -1552,7 +1532,6 @@ mod tests {
             title: "Previous page".into(),
             url: "https://tangent.place/private/path".into(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: true,
             is_audible: true,
             is_muted: false,
@@ -1573,7 +1552,6 @@ mod tests {
             title: "Previous page action".into(),
             icon_png: None,
             badge: "1".into(),
-            has_popup: true,
             pinned: true,
         });
 

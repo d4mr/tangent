@@ -33,7 +33,6 @@ pub(super) fn tab(n: usize) -> Tab {
         title: format!("Tab {n}"),
         url: format!("https://site-{n}.example/"),
         favicon_png: None,
-        is_pinned: false,
         is_loading: false,
         is_audible: false,
         is_muted: false,

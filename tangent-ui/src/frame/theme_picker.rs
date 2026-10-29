@@ -215,13 +215,13 @@ fn knob_display_angle(g: f32) -> f32 {
     }
 }
 
-/// The active space's theme (a clone), or `None` when no space is active.
-/// Free function because both the picker and the frame (sidebar accent) need
-/// it without reaching into each other.
-fn active_space_theme_in(state: &RefCell<WindowState>) -> Option<SpaceTheme> {
-    let state = state.borrow();
-    let active = state.active_space_id?;
-    state.presented_space(active).map(|space| space.theme)
+/// A picker section's label ("Colors", "Saturation", "Presets").
+fn picker_label(theme: &Theme, label: impl Into<gpui::SharedString>) -> gpui::Div {
+    div()
+        .text_size(theme.text.section_header)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text_secondary)
+        .child(label.into())
 }
 
 impl BrowserFrame {
@@ -242,16 +242,12 @@ impl BrowserFrame {
             .update(cx, |picker, cx| picker.open_for_draft(cx));
     }
 
-    /// The active space's theme (a clone), or `None` when no space is active.
-    pub(super) fn active_space_theme(&self) -> Option<SpaceTheme> {
-        active_space_theme_in(&self.state)
-    }
-
     /// The active space's identity accent (split grouping etc.) — the same
     /// OKLCH accent derivation the resolved theme uses, so ad-hoc accents
     /// match `theme.accent` for the active space.
     pub(super) fn active_space_accent(&self) -> Option<gpui::Hsla> {
-        let theme = self.active_space_theme()?;
+        let state = self.state.borrow();
+        let theme = state.presented_space(state.active_space_id?)?.theme;
         let (seed, _s) = theme.manifold_seed();
         Some(oklch::accent(seed, theme.appearance.is_dark()).to_hsla())
     }
@@ -399,26 +395,21 @@ impl ThemePickerView {
     }
 
     pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid, cx: &mut Context<Self>) {
-        if self.state.borrow().presented_space(space_id).is_none() {
-            return;
+        if self.state.borrow().presented_space(space_id).is_some() {
+            self.open_on(ThemePickerTarget::Space(space_id), cx);
         }
-        self.drop_preview();
-        self.open = true;
-        self.target = Some(ThemePickerTarget::Space(space_id));
-        self.appearance_overridden = false;
-        self.reset_transients();
-        self.sync_working();
-        cx.emit(ThemePickerEvent::VisibilityChanged);
-        cx.notify();
     }
 
     pub(super) fn open_for_draft(&mut self, cx: &mut Context<Self>) {
-        if !self.space_draft.borrow().is_open() {
-            return;
+        if self.space_draft.borrow().is_open() {
+            self.open_on(ThemePickerTarget::Draft, cx);
         }
+    }
+
+    fn open_on(&mut self, target: ThemePickerTarget, cx: &mut Context<Self>) {
         self.drop_preview();
         self.open = true;
-        self.target = Some(ThemePickerTarget::Draft);
+        self.target = Some(target);
         self.appearance_overridden = false;
         self.reset_transients();
         self.sync_working();
@@ -1121,16 +1112,31 @@ impl ThemePickerView {
                                     .child("Space theme"),
                             )
                             .child(
-                                components::icon_button(
-                                    "theme-picker-close",
-                                    crate::icons::X,
-                                    theme,
-                                    true,
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.close(cx)),
-                                ),
+                                div()
+                                    .id("theme-picker-close")
+                                    .group("icon-btn")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.0))
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .active(|style| style.bg(theme.surface_active))
+                                    .child(
+                                        crate::icons::icon(
+                                            crate::icons::X,
+                                            px(16.0),
+                                            theme.text_secondary,
+                                        )
+                                        .group_hover("icon-btn", |style| {
+                                            style.text_color(theme.text_primary)
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.close(cx)),
+                                    ),
                             ),
                     )
                     .child(self.render_picker_appearance(space_theme, theme, cx))
@@ -1273,13 +1279,7 @@ impl ThemePickerView {
                     .flex()
                     .items_center()
                     .gap(theme.space.sm)
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Colors"),
-                    )
+                    .child(picker_label(theme, "Colors"))
                     .child(
                         div()
                             .text_size(theme.text.section_header)
@@ -1555,13 +1555,7 @@ impl ThemePickerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Saturation"),
-                    )
+                    .child(picker_label(theme, "Saturation"))
                     .child(
                         div()
                             .text_size(theme.text.section_header)
@@ -1672,13 +1666,7 @@ impl ThemePickerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Presets"),
-                    )
+                    .child(picker_label(theme, "Presets"))
                     .child(
                         div()
                             .text_size(theme.text.section_header)
@@ -1836,13 +1824,7 @@ impl ThemePickerView {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Texture"),
-                    )
+                    .child(picker_label(theme, "Texture"))
                     .child(
                         div()
                             .text_size(theme.text.section_header)
@@ -1875,13 +1857,7 @@ impl ThemePickerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child(label),
-                    )
+                    .child(picker_label(theme, label))
                     .child(
                         div()
                             .text_size(theme.text.section_header)

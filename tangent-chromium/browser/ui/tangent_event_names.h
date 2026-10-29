@@ -60,7 +60,6 @@ inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read
 inline constexpr std::string_view kReadingListOpen = "reading_list_open";
 inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
 inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_context_requested";
-inline constexpr std::string_view kSavedFolderCreate = "saved_folder_create";
 inline constexpr std::string_view kSavedFolderDeleteConfirmed = "saved_folder_delete_confirmed";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
@@ -81,18 +80,15 @@ inline constexpr std::string_view kSpaceDraftClosed = "space_draft_closed";
 inline constexpr std::string_view kSpaceDraftOpened = "space_draft_opened";
 inline constexpr std::string_view kSpaceIconChanged = "space_icon_changed";
 inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
-inline constexpr std::string_view kSpaceRenameRequested = "space_rename_requested";
 inline constexpr std::string_view kSpaceRenamed = "space_renamed";
 inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
 inline constexpr std::string_view kSplitClose = "split_close";
-inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
 inline constexpr std::string_view kTabFavoriteSet = "tab_favorite_set";
 inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
-inline constexpr std::string_view kTabRenameRequested = "tab_rename_requested";
 inline constexpr std::string_view kTabRenamed = "tab_renamed";
 inline constexpr std::string_view kTabReordered = "tab_reordered";
 inline constexpr std::string_view kTabSaveRequested = "tab_save_requested";
@@ -102,7 +98,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 85> kAll = {
+inline constexpr std::array<std::string_view, 81> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
@@ -147,7 +143,6 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kReadingListOpen,
     kReadingListRemove,
     kSavedFolderContextRequested,
-    kSavedFolderCreate,
     kSavedFolderDeleteConfirmed,
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
@@ -168,18 +163,15 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kSpaceDraftOpened,
     kSpaceIconChanged,
     kSpaceMenuRequested,
-    kSpaceRenameRequested,
     kSpaceRenamed,
     kSpaceSelected,
     kSpaceThemeChanged,
     kSplitClose,
-    kSplitCreate,
     kSurfaceAction,
     kTabClosed,
     kTabContextRequested,
     kTabFavoriteSet,
     kTabMuteToggled,
-    kTabRenameRequested,
     kTabRenamed,
     kTabReordered,
     kTabSaveRequested,

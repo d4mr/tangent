@@ -252,59 +252,45 @@ impl SidebarView {
                     .invisible()
                     .group_hover("rl-row", |s| s.visible())
                     .child(
-                        div()
-                            .id("rl-read")
-                            .group("rl-read-ctl")
-                            .size(px(18.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius.sm)
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .child(crate::icons::icon(
-                                crate::icons::CHECK,
-                                px(13.0),
-                                if is_read {
-                                    theme.accent
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.bridge.emit(HostEvent::ReadingListMarkRead {
-                                        url: url_read.clone(),
-                                        read: !is_read,
-                                    });
-                                }),
-                            ),
+                        components::row_control(
+                            theme,
+                            "rl-read",
+                            crate::icons::CHECK,
+                            if is_read {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            },
+                        )
+                        .group("rl-read-ctl")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.bridge.emit(HostEvent::ReadingListMarkRead {
+                                    url: url_read.clone(),
+                                    read: !is_read,
+                                });
+                            }),
+                        ),
                     )
                     .child(
-                        div()
-                            .id("rl-remove")
-                            .group("rl-remove-ctl")
-                            .size(px(18.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius.sm)
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .child(crate::icons::icon(
-                                crate::icons::X,
-                                px(13.0),
-                                theme.text_muted,
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.bridge.emit(HostEvent::ReadingListRemove {
-                                        url: url_remove.clone(),
-                                    });
-                                }),
-                            ),
+                        components::row_control(
+                            theme,
+                            "rl-remove",
+                            crate::icons::X,
+                            theme.text_muted,
+                        )
+                        .group("rl-remove-ctl")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.bridge.emit(HostEvent::ReadingListRemove {
+                                    url: url_remove.clone(),
+                                });
+                            }),
+                        ),
                     ),
             )
     }

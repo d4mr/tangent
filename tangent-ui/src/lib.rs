@@ -260,7 +260,6 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             title: c_str_to_string(tab.title),
             url: c_str_to_string(tab.url),
             favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
-            is_pinned: tab.is_pinned,
             is_loading: tab.is_loading,
             is_audible: tab.is_audible,
             is_muted: tab.is_muted,
@@ -448,8 +447,6 @@ pub struct TabInfo {
     pub favicon_png: *const u8,
     /// Length of `favicon_png` in bytes (0 when null).
     pub favicon_png_len: usize,
-    /// Whether the tab is pinned
-    pub is_pinned: bool,
     /// Whether the tab's WebContents is currently loading.
     pub is_loading: bool,
     /// Whether the tab is currently producing audible sound.
@@ -489,8 +486,6 @@ pub struct SpaceInfo {
     pub icon: *const c_char,
     /// Chrome profile directory key (null-terminated UTF-8, e.g. "Profile 1")
     pub profile_id: *const c_char,
-    /// ABI-reserved. Profile names arrive through `set_profiles`.
-    pub profile_name: *const c_char,
     /// Up to 3 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
     /// a leading unset) falls back to `SpaceTheme::default_dark`.
     pub seed_colors: [u32; 3],
@@ -604,7 +599,6 @@ pub struct ReadingListEntryInfo {
     pub url: *const c_char,
     pub title: *const c_char,
     pub is_read: bool,
-    pub added_time_unix_sec: i64,
 }
 
 /// A History entry from the host. Matches `TangentHistoryEntryInfo`: three
@@ -625,7 +619,6 @@ pub struct DownloadRowInfo {
     pub filename: *const c_char,
     pub kind: *const c_char,
     pub host: *const c_char,
-    pub path: *const c_char,
     pub time_unix_sec: i64,
     pub id: u32,
     /// 32px PNG of the file-type icon (null/0 when the host has none).
@@ -644,7 +637,6 @@ pub struct ExtensionActionInfo {
     pub icon_png: *const u8,
     pub icon_png_len: usize,
     pub badge: *const c_char,
-    pub has_popup: bool,
     pub pinned: bool,
 }
 
@@ -1705,7 +1697,6 @@ ffi_window_list_setter! {
             url: c_str_to_string(e.url),
             title: c_str_to_string(e.title),
             is_read: e.is_read,
-            added_time_unix_sec: e.added_time_unix_sec,
         }),
         assign |state, list| {
             state.reading_list = state.durable_only_rows(list);
@@ -1759,7 +1750,6 @@ ffi_window_list_setter! {
             filename: c_str_to_string(row.filename),
             kind: c_str_to_string(row.kind),
             host: c_str_to_string(row.host),
-            path: c_str_to_string(row.path),
             time_unix_sec: row.time_unix_sec,
             id: row.id,
             icon_png: copy_png(row.icon_png, row.icon_png_len),
@@ -1779,7 +1769,6 @@ ffi_window_list_setter! {
             title: c_str_to_string(a.title),
             icon_png: copy_png(a.icon_png, a.icon_png_len),
             badge: c_str_to_string(a.badge),
-            has_popup: a.has_popup,
             pinned: a.pinned,
         }),
         assign |state, list| {
@@ -3175,8 +3164,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xf65a_af18_cf88_f87e,
-    0x8134_a170_71dd_31a5,
+    0x6d35_d535_ce6e_10f6,
+    0x90f5_0577_fd9f_85ba,
     0xe113_8181_593b_e94f,
     0xce42_3834_a806_b4d2,
 ];
@@ -3904,7 +3893,6 @@ mod scoped_identity_ingress_tests {
             url: std::ptr::null(),
             favicon_png: std::ptr::null(),
             favicon_png_len: 0,
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,
@@ -4091,7 +4079,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 url,
                 favicon_png,
                 favicon_png_len,
-                is_pinned,
                 is_loading,
                 is_audible,
                 is_muted,
@@ -4105,7 +4092,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 name,
                 icon,
                 profile_id,
-                profile_name,
                 seed_colors,
                 grain,
                 appearance,
@@ -4159,7 +4145,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 url,
                 title,
                 is_read,
-                added_time_unix_sec,
             });
             abi_struct!(PaletteSuggestionInfo { title, url, kind });
             abi_struct!(ExtensionActionInfo {
@@ -4168,7 +4153,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 icon_png,
                 icon_png_len,
                 badge,
-                has_popup,
                 pinned,
             });
             abi_struct!(HistoryEntryInfo {
@@ -4181,7 +4165,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 filename,
                 kind,
                 host,
-                path,
                 time_unix_sec,
                 id,
                 icon_png,

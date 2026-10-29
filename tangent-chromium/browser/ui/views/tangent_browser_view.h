@@ -162,10 +162,10 @@ class TangentBrowserView : public BrowserView,
   // execute the exact shared viewport registration/layout/transplant init.
   void InitializeWorkspaceViewportForTesting();
 
-  // Production-path harness entries for the split lifecycle: the same
-  // private handlers the GPUI `split_create`/`split_close` events dispatch
-  // to, exposed like InitializeWorkspaceViewportForTesting above (the test
-  // classes live in anonymous namespaces, so friendship cannot name them).
+  // Production-path harness entries for the split lifecycle: the private
+  // split handlers, exposed like InitializeWorkspaceViewportForTesting above
+  // (the test classes live in anonymous namespaces, so friendship cannot name
+  // them).
   void HandleSplitCreateForTesting(workspace::TabTarget target) {
     HandleSplitCreate(std::move(target));
   }
@@ -347,7 +347,7 @@ class TangentBrowserView : public BrowserView,
   void SyncReadingListToGpui();
 
   // Push the DISPLAYED SPACE profile's extension toolbar actions
-  // (id/title/icon/badge/has_popup) to GPUI, keyed to the effective active
+  // (id/title/icon/badge/pinned) to GPUI, keyed to the effective active
   // tab (the transplanted foreign tab when a cross-profile space is shown).
   // Called at InitGpuiBridge, on active-tab change (OnTabStripModelChanged),
   // on ToolbarActionsModel observer changes, and on space switch (via
@@ -664,10 +664,8 @@ class TangentBrowserView : public BrowserView,
   // end of the host's model when `before` is nullopt.
   void HandleTabReordered(workspace::TabTarget target,
                           std::optional<workspace::TabId> before);
-  // Split View (Approach A: native MultiContentsView). GPUI emits
-  // `split_create`
-  // (`other` = the tab uuid to split the ACTIVE tab with) and `split_close`.
-  // Same profile + same window only.
+  // Split View (Approach A: native MultiContentsView): `target` splits with
+  // the ACTIVE tab; GPUI emits `split_close`. Same profile + same window only.
   void HandleSplitCreate(workspace::TabTarget target);
   void HandleSplitClose(workspace::TabTarget target);
   void ScheduleTabStripProjectionSync();
@@ -803,7 +801,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventProfileCreateRequested(const base::DictValue& event);
   void OnEventProfileCreationSheetOpened(const base::DictValue& event);
   void OnEventProfileCreationSheetClosed(const base::DictValue& event);
-  void OnEventSpaceRenameRequested(const base::DictValue& event);
   void OnEventSpaceMenuRequested(const base::DictValue& event);
   void OnEventTabSaveRequested(const base::DictValue& event);
   void OnEventSavedTabActivated(const base::DictValue& event);
@@ -811,7 +808,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedTabRemoved(const base::DictValue& event);
   void OnEventSavedTabFavoriteChanged(const base::DictValue& event);
   void OnEventFavoriteReordered(const base::DictValue& event);
-  void OnEventSavedFolderCreate(const base::DictValue& event);
   void OnEventSavedFolderContextRequested(const base::DictValue& event);
   void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
@@ -824,7 +820,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventReadingListRemove(const base::DictValue& event);
   void OnEventReadingListMarkRead(const base::DictValue& event);
   void OnEventSpaceRenamed(const base::DictValue& event);
-  void OnEventTabRenameRequested(const base::DictValue& event);
   void OnEventTabRenamed(const base::DictValue& event);
   void OnEventSpaceIconChanged(const base::DictValue& event);
   void OnEventSidebarResizeStarted(const base::DictValue& event);
@@ -857,7 +852,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
-  void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);

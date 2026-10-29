@@ -67,7 +67,6 @@ fn mount(cx: &mut TestAppContext) -> &mut VisualTestContext {
                 title: (*title).into(),
                 url: format!("https://{}.example/", title.to_lowercase()),
                 favicon_png: None,
-                is_pinned: false,
                 is_loading: false,
                 is_audible: false,
                 is_muted: false,

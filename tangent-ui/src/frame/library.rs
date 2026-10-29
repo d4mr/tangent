@@ -1019,28 +1019,21 @@ impl SidebarView {
                         .invisible()
                         .group_hover("dl-row", |s| s.visible())
                         .child(
-                            div()
-                                .id("lib-dl-del")
-                                .size(px(18.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme.radius.sm)
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .child(crate::icons::icon(
-                                    crate::icons::X,
-                                    px(13.0),
-                                    theme.text_muted,
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.bridge
-                                            .emit(HostEvent::DownloadsRemove { id: id_remove });
-                                        cx.notify();
-                                    }),
-                                ),
+                            components::row_control(
+                                theme,
+                                "lib-dl-del",
+                                crate::icons::X,
+                                theme.text_muted,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.bridge
+                                        .emit(HostEvent::DownloadsRemove { id: id_remove });
+                                    cx.notify();
+                                }),
+                            ),
                         ),
                 );
             if armed {
@@ -1298,7 +1291,6 @@ mod visible_download_tests {
             filename: format!("f{id}"),
             kind: kind.into(),
             host: String::new(),
-            path: String::new(),
             time_unix_sec: 0,
             id,
             icon_png: None,

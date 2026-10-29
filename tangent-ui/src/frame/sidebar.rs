@@ -647,6 +647,25 @@ impl SidebarView {
             .into_any_element()
     }
 
+    /// A row's title, or the inline editor while that row's rename is open.
+    fn row_title(
+        &self,
+        renaming: bool,
+        editor_ink: gpui::Hsla,
+        title_ink: gpui::Hsla,
+        title: impl IntoElement,
+    ) -> gpui::AnyElement {
+        if renaming {
+            return self.rename_editor(editor_ink);
+        }
+        div()
+            .flex_1()
+            .truncate()
+            .text_color(title_ink)
+            .child(title)
+            .into_any_element()
+    }
+
     /// Tear down the inline rename. On commit, emit the target's typed rename
     /// event with the editor's text (the host applies it). Key routing
     /// follows the window's keyboard claim.
@@ -832,32 +851,6 @@ impl SidebarView {
                 },
             ))
             .child("New Tab")
-    }
-
-    /// A tab's leading favicon slot — thin adapter over
-    /// [`components::FaviconSlot`]: resolves the host-pushed PNG through the
-    /// shared decode cache and derives the per-tab loader-animation id; the
-    /// component owns the rendering.
-    pub(super) fn render_favicon_slot(
-        &self,
-        tab: &crate::state::Tab,
-        gutter: bool,
-    ) -> gpui::AnyElement {
-        let image = if tab.is_loading {
-            // Loading wins over a cached favicon; skip the cache lookup.
-            None
-        } else {
-            tab.favicon_png.as_ref().map(|png| png.clone())
-        };
-        let theme = self.theme_tokens();
-        components::FaviconSlot::new(
-            &theme,
-            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
-        )
-        .image(image)
-        .loading(tab.is_loading)
-        .gutter(gutter)
-        .into_any_element()
     }
 
     /// The leading slot shows the SPACE'S ICON, becoming a chevron only while
@@ -1822,7 +1815,7 @@ impl SidebarView {
                                 .px(theme.space.md)
                                 .text_size(theme.text.sidebar_row)
                                 .text_color(theme.ink(InkRole::RowTitleInactive))
-                                .child(self.render_favicon_slot(tab, true))
+                                .child(components::FaviconSlot::for_tab(&theme, tab))
                                 .child(
                                     div()
                                         .flex_1()
@@ -2639,7 +2632,6 @@ mod row_title_role_tests {
             title: "Anchor".into(),
             url: "https://anchor.example".into(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,

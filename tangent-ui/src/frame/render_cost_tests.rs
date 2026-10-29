@@ -37,7 +37,6 @@ fn seed(state: &mut WindowState) {
             title: format!("Tab {n} - a page title long enough to elide"),
             url: format!("https://site-{n}.example/path/to/page"),
             favicon_png: Some(favicon.clone()),
-            is_pinned: n < 4,
             ..test_window::tab(n)
         })
         .collect();

@@ -1113,112 +1113,80 @@ impl BrowserFrame {
         let panel_left = (anchor_x - panel_width / 2.0).max(12.0);
         let pointer_left = (anchor_x - panel_left - 10.0).clamp(20.0, panel_width - 40.0);
 
-        let icon_results =
-            (tab == crate::state::IconPickerTab::Icons).then(|| filtered_phosphor_icons(&query));
-        let emoji_results = (tab == crate::state::IconPickerTab::Emoji)
-            .then(|| filtered_emojis(&query, emoji_group));
-
-        let grid = match tab {
-            crate::state::IconPickerTab::Icons => {
-                let choices = icon_results.unwrap_or_default();
-                if choices.is_empty() {
+        // Both tabs share one cell: the stored value, its element id, and the
+        // glyph. The 20px text size only reaches emoji; an icon's svg is
+        // sized explicitly.
+        let (cells, empty_label): (Vec<(String, String, gpui::AnyElement)>, _) = match tab {
+            crate::state::IconPickerTab::Icons => (
+                filtered_phosphor_icons(&query)
+                    .into_iter()
+                    .map(|icon| {
+                        let value = format!("phosphor:{}", icon.name);
+                        let ink = if value == selected {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        };
+                        let glyph = crate::icons::space_icon(icon.name, px(19.0), ink);
+                        (format!("space-icon-{}", icon.name), value, glyph.into_any_element())
+                    })
+                    .collect(),
+                "No icons found",
+            ),
+            crate::state::IconPickerTab::Emoji => (
+                filtered_emojis(&query, emoji_group)
+                    .into_iter()
+                    .map(|emoji| {
+                        (
+                            format!("space-emoji-{}", emoji.name),
+                            emoji.value.to_string(),
+                            emoji.value.into_any_element(),
+                        )
+                    })
+                    .collect(),
+                "No emoji found",
+            ),
+        };
+        let grid = if cells.is_empty() {
+            div()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_muted)
+                .child(empty_label)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .gap(px(4.0))
+                .children(cells.into_iter().map(|(id, value, glyph)| {
+                    let is_selected = value == selected;
                     div()
-                        .h_full()
+                        .id(ElementId::Name(id.into()))
+                        .size(px(34.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(theme.text.sidebar_row)
-                        .text_color(theme.text_muted)
-                        .child("No icons found")
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .content_start()
-                        .gap(px(4.0))
-                        .children(choices.into_iter().map(|icon| {
-                            let stored_value = format!("phosphor:{}", icon.name);
-                            let is_selected = stored_value == selected;
-                            let name = icon.name;
-                            div()
-                                .id(ElementId::Name(format!("space-icon-{name}").into()))
-                                .size(px(34.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme.radius.md)
-                                .cursor_pointer()
-                                .when(is_selected, |cell| cell.bg(theme.surface_active))
-                                .hover(|cell| cell.bg(theme.surface_hover))
-                                .active(|cell| cell.bg(theme.surface_active))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.choose_icon(&stored_value, cx);
-                                    }),
-                                )
-                                .child(crate::icons::space_icon(
-                                    name,
-                                    px(19.0),
-                                    if is_selected {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_secondary
-                                    },
-                                ))
-                        }))
-                        .into_any_element()
-                }
-            }
-            crate::state::IconPickerTab::Emoji => {
-                let choices = emoji_results.unwrap_or_default();
-                if choices.is_empty() {
-                    div()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.text.sidebar_row)
-                        .text_color(theme.text_muted)
-                        .child("No emoji found")
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .content_start()
-                        .gap(px(4.0))
-                        .children(choices.into_iter().map(|emoji| {
-                            let value = emoji.value;
-                            let is_selected = value == selected;
-                            div()
-                                .id(ElementId::Name(
-                                    format!("space-emoji-{}", emoji.name).into(),
-                                ))
-                                .size(px(34.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme.radius.md)
-                                .cursor_pointer()
-                                .when(is_selected, |cell| cell.bg(theme.surface_active))
-                                .hover(|cell| cell.bg(theme.surface_hover))
-                                .active(|cell| cell.bg(theme.surface_active))
-                                .text_size(px(20.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.choose_icon(value, cx);
-                                    }),
-                                )
-                                .child(value)
-                        }))
-                        .into_any_element()
-                }
-            }
+                        .rounded(theme.radius.md)
+                        .cursor_pointer()
+                        .when(is_selected, |cell| cell.bg(theme.surface_active))
+                        .hover(|cell| cell.bg(theme.surface_hover))
+                        .active(|cell| cell.bg(theme.surface_active))
+                        .text_size(px(20.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.choose_icon(&value, cx);
+                            }),
+                        )
+                        .child(glyph)
+                }))
+                .into_any_element()
         };
 
         let categories: [(&str, u8); 9] = [

@@ -906,7 +906,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
+        0x6d35d535ce6e10f6ull, 0x90f50577fd9f85baull,
         0xe1138181593be94full, 0xce423834a806b4d2ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -930,7 +930,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentTabInfo, url);
     TANGENT_ABI_FIELD(TangentTabInfo, favicon_png);
     TANGENT_ABI_FIELD(TangentTabInfo, favicon_png_len);
-    TANGENT_ABI_FIELD(TangentTabInfo, is_pinned);
     TANGENT_ABI_FIELD(TangentTabInfo, is_loading);
     TANGENT_ABI_FIELD(TangentTabInfo, is_audible);
     TANGENT_ABI_FIELD(TangentTabInfo, is_muted);
@@ -943,7 +942,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSpaceInfo, name);
     TANGENT_ABI_FIELD(TangentSpaceInfo, icon);
     TANGENT_ABI_FIELD(TangentSpaceInfo, profile_id);
-    TANGENT_ABI_FIELD(TangentSpaceInfo, profile_name);
     TANGENT_ABI_FIELD(TangentSpaceInfo, seed_colors);
     TANGENT_ABI_FIELD(TangentSpaceInfo, grain);
     TANGENT_ABI_FIELD(TangentSpaceInfo, appearance);
@@ -994,7 +992,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, url);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, title);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, is_read);
-    TANGENT_ABI_FIELD(TangentReadingListEntryInfo, added_time_unix_sec);
     TANGENT_ABI_STRUCT(TangentPaletteSuggestion);
     TANGENT_ABI_FIELD(TangentPaletteSuggestion, title);
     TANGENT_ABI_FIELD(TangentPaletteSuggestion, url);
@@ -1005,7 +1002,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, icon_png);
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, icon_png_len);
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, badge);
-    TANGENT_ABI_FIELD(TangentExtensionActionInfo, has_popup);
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, pinned);
     TANGENT_ABI_STRUCT(TangentHistoryEntryInfo);
     TANGENT_ABI_FIELD(TangentHistoryEntryInfo, url);
@@ -1016,7 +1012,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, filename);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, kind);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, host);
-    TANGENT_ABI_FIELD(TangentDownloadRowInfo, path);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, time_unix_sec);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, id);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png);
@@ -2204,7 +2199,6 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.favicon_png =
         tabs[i].favicon_png.empty() ? nullptr : tabs[i].favicon_png.data();
     ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
-    ffi_tab.is_pinned = tabs[i].is_pinned;
     ffi_tab.is_loading = tabs[i].is_loading;
     ffi_tab.is_audible = tabs[i].is_audible;
     ffi_tab.is_muted = tabs[i].is_muted;
@@ -2238,9 +2232,6 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     ffi_space.name = space.name.c_str();
     ffi_space.icon = space.icon.c_str();
     ffi_space.profile_id = space.profile_id.c_str();
-    // ABI-reserved. A profile's display name belongs to the profiles
-    // projection and must never be copied into a space boundary.
-    ffi_space.profile_name = nullptr;
     std::copy(space.seed_colors.begin(), space.seed_colors.end(),
               ffi_space.seed_colors);
     ffi_space.grain = space.grain;
@@ -2471,7 +2462,6 @@ void SetReadingListGpuiMac(
     ffi_entry.url = urls[i].c_str();
     ffi_entry.title = titles[i].c_str();
     ffi_entry.is_read = entries[i].is_read;
-    ffi_entry.added_time_unix_sec = entries[i].added_time_unix_sec;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_reading_list(
@@ -3030,16 +3020,13 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
   std::vector<std::string> filenames;
   std::vector<std::string> kinds;
   std::vector<std::string> hosts;
-  std::vector<std::string> paths;
   filenames.reserve(rows.size());
   kinds.reserve(rows.size());
   hosts.reserve(rows.size());
-  paths.reserve(rows.size());
   for (const auto& row : rows) {
     filenames.push_back(row.filename);
     kinds.push_back(row.kind);
     hosts.push_back(row.host);
-    paths.push_back(row.path);
   }
   // Resolve each row's file-type icon to 32x32 PNG bytes host-side (NSWorkspace
   // is AppKit-only). Kept in a parallel backing vector so the FFI structs point
@@ -3058,7 +3045,6 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
     ffi_row.filename = filenames[i].c_str();
     ffi_row.kind = kinds[i].c_str();
     ffi_row.host = hosts[i].c_str();
-    ffi_row.path = paths[i].c_str();
     ffi_row.time_unix_sec = rows[i].time_unix_sec;
     ffi_row.id = rows[i].id;
     ffi_row.icon_png = icon_pngs[i].empty() ? nullptr : icon_pngs[i].data();
@@ -3253,7 +3239,6 @@ void SetExtensionActionsGpuiMac(
         actions[i].icon_png.empty() ? nullptr : actions[i].icon_png.data();
     ffi_action.icon_png_len = actions[i].icon_png.size();
     ffi_action.badge = badges[i].c_str();
-    ffi_action.has_popup = actions[i].has_popup;
     ffi_action.pinned = actions[i].pinned;
     ffi_actions.push_back(ffi_action);
   }

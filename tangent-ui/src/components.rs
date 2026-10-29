@@ -339,6 +339,49 @@ pub fn caret_follows_text() -> impl IntoElement {
     .size_0()
 }
 
+/// The search glyph and a borderless input: the palette's location field and
+/// the landing's new-tab field.
+pub fn search_field(
+    theme: &Theme,
+    id: &'static str,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .items_center()
+        .h(px(48.0))
+        .px(px(14.0))
+        .text_size(theme.text.palette_input)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .mr(theme.space.md)
+                .child(crate::icons::icon(
+                    crate::icons::SEARCH,
+                    px(15.0),
+                    theme.text_muted,
+                )),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.text_primary)
+                .child(caret_follows_text())
+                .child(
+                    gpui_component::input::Input::new(input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .w_full(),
+                ),
+        )
+}
+
 pub fn menu_surface(theme: &Theme) -> Div {
     let glass = menu_glass(theme);
     let mut shadows = theme.panel_shadow();
@@ -732,6 +775,17 @@ impl FaviconSlot {
         self.gutter = gutter;
         self
     }
+
+    /// A live tab's row slot.
+    pub fn for_tab(theme: &Theme, tab: &crate::state::Tab) -> Self {
+        Self::new(
+            theme,
+            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
+        )
+        .image(tab.favicon_png.clone())
+        .loading(tab.is_loading)
+        .gutter(true)
+    }
 }
 
 impl RenderOnce for FaviconSlot {
@@ -778,46 +832,6 @@ impl RenderOnce for FaviconSlot {
     }
 }
 
-/// Square icon button (nav arrows, reload, row close). `enabled == false`
-/// renders inert: disabled ink, no hover, default cursor — callers should
-/// also skip attaching a listener.
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    icon_name: &'static str,
-    theme: &Theme,
-    enabled: bool,
-) -> Stateful<Div> {
-    // One shared group name is safe: groups push/pop on a paint-time stack, so
-    // each button's icon resolves group_hover to its own button.
-    let group = "icon-btn";
-    let color = if enabled {
-        theme.text_secondary
-    } else {
-        theme.text_disabled
-    };
-    let mut glyph = crate::icons::icon(icon_name, px(16.0), color);
-    if enabled {
-        glyph = glyph.group_hover(group, |style| style.text_color(theme.text_primary));
-    }
-    let button = div()
-        .id(id)
-        .group(group)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(28.0))
-        .rounded(theme.radius.sm)
-        .child(glyph);
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.surface_hover))
-            .active(|style| style.bg(theme.surface_active))
-    } else {
-        button
-    }
-}
-
 /// A quieter 20px icon button (P1-6) for annotations that shouldn't out-weigh
 /// the text they sit beside (e.g. the space-header hover affordances).
 pub fn icon_button_small(
@@ -841,7 +855,26 @@ pub fn icon_button_small(
         .child(glyph)
 }
 
-/// Like [`icon_button`] but inked from the URL strip's resolved contrast colors
+/// An 18px control on a list row (mark read, remove): one glyph over a hover
+/// wash.
+pub fn row_control(
+    theme: &Theme,
+    id: &'static str,
+    icon_name: &'static str,
+    ink: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius.sm)
+        .hover(|s| s.bg(theme.surface_hover))
+        .child(crate::icons::icon(icon_name, px(13.0), ink))
+}
+
+/// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
@@ -851,6 +884,8 @@ pub fn icon_button_ink(
     enabled: bool,
     ink: crate::theme::StripInk,
 ) -> Stateful<Div> {
+    // One shared group name is safe: groups push/pop on a paint-time stack, so
+    // each button's icon resolves group_hover to its own button.
     let group = "icon-btn";
     // Available navigation is deliberately stronger than surrounding strip
     // furniture; unavailable navigation recedes enough to read inert at a

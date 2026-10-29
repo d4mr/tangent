@@ -652,6 +652,24 @@ fn try_with_app(work: AppWork) -> Result<(), AppWork> {
     })
 }
 
+/// The options both embedded windows (chrome and underlay) open with: a
+/// hidden-titlebar child of the host's view that never takes focus itself.
+fn embedded_window_options(width: f64, height: f64) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            gpui::Point::default(),
+            gpui::Size {
+                width: px(width as f32),
+                height: px(height as f32),
+            },
+        ))),
+        titlebar: None,
+        focus: false,
+        show: true,
+        ..Default::default()
+    }
+}
+
 /// Attach the window's paint-only UNDERLAY: a second gpui
 /// window on `parent_view` — the host's NSView sorted BELOW the views
 /// compositor — sharing this window's `WindowState` and resolved theme, whose
@@ -689,22 +707,9 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
     // setup, outside any GPUI dispatch. `with_app` holds the dispatch guard
     // so a host push re-entered from inside the open defers.
     let opened = with_app(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    gpui::Point::default(),
-                    gpui::Size {
-                        width: px(width as f32),
-                        height: px(height as f32),
-                    },
-                ))),
-                titlebar: None,
-                focus: false,
-                show: true,
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|_| underlay::UnderlayFrame::new(state, theme)),
-        )
+        cx.open_window(embedded_window_options(width, height), move |_, cx| {
+            cx.new(|_| underlay::UnderlayFrame::new(state, theme))
+        })
     });
     let gpui_window = match opened {
         Some(Ok(window)) => window,
@@ -1819,24 +1824,9 @@ pub fn create_window(
 
         let state_for_view = state.clone();
         let opened = app.try_update(|cx: &mut App| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        gpui::Point::default(),
-                        gpui::Size {
-                            width: px(width as f32),
-                            height: px(height as f32),
-                        },
-                    ))),
-                    titlebar: None,
-                    focus: false,
-                    show: true,
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    BrowserFrame::build(state_for_view, theme_shared, initial_theme, window, cx)
-                },
-            )
+            cx.open_window(embedded_window_options(width, height), move |window, cx| {
+                BrowserFrame::build(state_for_view, theme_shared, initial_theme, window, cx)
+            })
             .map_err(|e| format!("failed to open embedded window: {e:?}"))
         });
         // A host that creates a window from inside GPUI's own work (a nested
@@ -4131,13 +4121,7 @@ impl BrowserFrame {
         // History browse panel (palette's bigger sibling): a child entity
         // that renders Empty while closed, mounted unconditionally at the
         // panel's z-position; its open bloom rides the entity's own clock.
-        // (The old render-side reconcile for `open_library`'s silent mirror
-        // clear is gone: the `open_library` delegate force-closes the panel
-        // through the entity directly — library.rs.)
         root = root.child(self.history_panel.clone());
-
-        // (The library slide clock and the account popover moved into the
-        // sidebar view — both are sidebar-scoped surfaces now.)
 
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never

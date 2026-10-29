@@ -1797,17 +1797,6 @@ fn black() -> Hsla {
     hsla(0.0, 0.0, 0.0, 1.0)
 }
 
-trait HslaExt {
-    fn alpha(self, a: f32) -> Hsla;
-}
-
-impl HslaExt for Hsla {
-    fn alpha(mut self, a: f32) -> Hsla {
-        self.a = a.clamp(0.0, 1.0);
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
