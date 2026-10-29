@@ -13,6 +13,7 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 
+pub mod agent;
 pub mod components;
 pub mod embedded_platform;
 pub mod embedded_window;
