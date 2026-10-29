@@ -3,34 +3,11 @@
 
 #include "tangent/browser/extensions/extension_refusal.h"
 
-#include "base/json/json_reader.h"
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent {
 namespace {
-
-base::ListValue Arguments(std::string_view json) {
-  return base::JSONReader::Read(json, base::JSON_PARSE_RFC).value().TakeList();
-}
-
-TEST(ExtensionRefusalTest, ArgumentsKeepOnlyTheOriginOfEachUrl) {
-  EXPECT_EQ(ArgumentsWithOrigins(Arguments(
-                R"([{"url":["https://example.com/a/b?q=secret#frag",)"
-                R"("http://user:pw@host.test:8080/path"],"focused":true,)"
-                R"("tabId":7,"type":"normal"}])")),
-            R"([{"focused":true,"tabId":7,"type":"normal",)"
-            R"("url":["https://example.com","http://host.test:8080"]}])");
-}
-
-TEST(ExtensionRefusalTest, StringsThatAreNotHostUrlsStay) {
-  // A relative extension page, about:blank and plain words have no host, so
-  // they carry no path to strip.
-  EXPECT_EQ(ArgumentsWithOrigins(
-                Arguments(R"(["vault.html","about:blank","popup"])")),
-            R"(["vault.html","about:blank","popup"])");
-  EXPECT_EQ(ArgumentsWithOrigins(base::ListValue()), "[]");
-}
 
 TEST(ExtensionRefusalTest, EveryRefusedVerdictNamesItsKind) {
   using enum TabListMutation;

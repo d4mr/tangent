@@ -754,10 +754,11 @@ void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
 /* Tangent refused an extension call. The host carries the fact: which
- * refusal, which extension, which API, and its arguments as JSON with every
- * URL reduced to its origin, plus the Tangent version and the user data dir a
+ * refusal, which extension, which API, and its arguments as JSON exactly as
+ * the extension sent them, plus the Tangent version and the user data dir a
  * saved report goes under. The chrome decides whether the user hears about it (on
- * macOS a native alert, once per extension per API per session). An unknown
+ * macOS a native alert, once per extension per API per session) and reduces
+ * the arguments before anything is shown or saved. An unknown
  * kind or a NULL/empty extension id or API is dropped. */
 #define TANGENT_EXTENSION_REFUSED_NEW_WINDOW 1u
 #define TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW 2u
