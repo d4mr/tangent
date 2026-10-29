@@ -58,9 +58,11 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "net/http/http_response_headers.h"
+#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -3721,6 +3723,22 @@ void TangentWorkspaceService::SelectTab(const std::string &viewport_id,
 
 namespace {
 
+// Only a beforeunload handler can ask the user anything. Unload, pagehide and
+// visibilitychange handlers make Chromium fire the close events too, but they
+// run in the hidden host with no window and no question.
+bool HasBeforeUnloadHandler(content::WebContents *contents) {
+  bool found = false;
+  contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+      [&found](content::RenderFrameHost *frame) {
+        found = found ||
+                (frame->IsRenderFrameLive() &&
+                 frame->GetSuddenTerminationDisablerState(
+                     blink::mojom::SuddenTerminationDisablerType::
+                         kBeforeUnloadHandler));
+      });
+  return found;
+}
+
 // The window a quit move may use: a durable viewport's live, shown (or
 // minimized) window.
 TangentBrowserView *QuitPresentableView(const ViewportRecord &viewport) {
@@ -3783,6 +3801,10 @@ TangentWorkspaceService::PresentHiddenTabForBeforeUnload(
                           !info->space_id.empty();
   const bool favorites_host =
       info && info->role == InternalBrowserRole::kFavoritesHost;
+  if (!contents || !HasBeforeUnloadHandler(contents)) {
+    // Nothing to ask: its close events run where it is.
+    return BeforeUnloadPresentation::kDispatch;
+  }
   if ((!space_host && !favorites_host) || !tab_uuid || !host->GetProfile()) {
     // A Peek host's tab has no window of its own to show it in.
     return BeforeUnloadPresentation::kSkip;
@@ -3826,7 +3848,9 @@ TangentWorkspaceService::PresentHiddenTabForBeforeUnload(
 
   // The space the window must show first: the host's own space, or for a
   // favorite, the window's committed space when it is the favorite's
-  // profile's, else any space of that profile.
+  // profile's, else any space of that profile. Only a space whose host is
+  // already bound: quit never prepares a host (its lazy session restore
+  // cannot finish once quitting has begun).
   std::optional<SpaceId> target_space;
   if (space_host) {
     target_space = SpaceId(info->space_id);
@@ -3836,7 +3860,7 @@ TangentWorkspaceService::PresentHiddenTabForBeforeUnload(
                                                    &SpaceRecord::id)
                                : snapshot.spaces.end();
       return it != snapshot.spaces.end() &&
-             it->profile_key == target.profile_key;
+             it->profile_key == target.profile_key && it->host;
     };
     if (profile_space(viewport->committed_space_id)) {
       target_space = viewport->committed_space_id;
@@ -3844,7 +3868,7 @@ TangentWorkspaceService::PresentHiddenTabForBeforeUnload(
       const auto it = std::ranges::find_if(
           snapshot.spaces, [&](const SpaceRecord &space) {
             return space.profile_key == target.profile_key &&
-                   !space.ephemeral_owner;
+                   !space.ephemeral_owner && space.host;
           });
       if (it == snapshot.spaces.end()) {
         return BeforeUnloadPresentation::kSkip;

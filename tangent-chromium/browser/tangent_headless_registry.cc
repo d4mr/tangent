@@ -9,6 +9,7 @@
 #include "base/check.h"
 #include "base/no_destructor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "components/sessions/core/session_id.h"
 
 namespace tangent {
@@ -96,6 +97,14 @@ bool IsEphemeralViewportBrowser(const BrowserWindowInterface* browser) {
 bool IsTangentLogicalBrowser(const BrowserWindowInterface* browser) {
   return browser &&
          IsTangentLogicalBrowserWindowId(browser->GetSessionID().id());
+}
+
+bool IsCloseCommitted(const BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) {
+    return true;
+  }
+  const UnloadController* unload = UnloadController::From(browser);
+  return unload && unload->is_close_committed();
 }
 
 }  // namespace tangent

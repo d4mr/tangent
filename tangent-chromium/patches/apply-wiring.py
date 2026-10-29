@@ -5047,6 +5047,23 @@ EDITS = [
         "      // If there's a devtools window attached to |web_contents|,\n",
         "tangent::PresentHiddenTabForBeforeUnload(",
     ),
+    # A browser still asking beforeunload can cancel and keeps every tab, so
+    # Tangent may still present them. Only a committed close
+    # (unload running or done) makes a host unpresentable. Chromium's own
+    # fact, read where it lives (tangent::IsCloseCommitted).
+    (
+        "chrome/browser/ui/unload_controller.h",
+        "  bool is_attempting_to_close_browser() const { return state_ != State::kIdle; }\n",
+        "  bool is_attempting_to_close_browser() const { return state_ != State::kIdle; }\n"
+        "\n"
+        "  // Tangent: the close can no longer be cancelled (unload handlers are\n"
+        "  // running or done). Until then every tab survives a cancel.\n"
+        "  bool is_close_committed() const {\n"
+        "    return state_ == State::kRunningUnload ||\n"
+        "           state_ == State::kUnloadCompleted;\n"
+        "  }\n",
+        "bool is_close_committed() const {",
+    ),
 ]
 
 
