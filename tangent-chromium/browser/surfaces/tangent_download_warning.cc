@@ -163,7 +163,6 @@ class DownloadWarning : public SurfaceClient,
 
   DownloadWarning(const DownloadWarning&) = delete;
   DownloadWarning& operator=(const DownloadWarning&) = delete;
-  ~DownloadWarning() override = default;
 
   // SurfaceClient:
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {

@@ -35,22 +35,21 @@ namespace tangent::surfaces {
 
 namespace {
 
+// A kTolerated surface.
 struct Rule {
   std::string_view surface_name;
-  SurfaceDisposition disposition;
-  // Why this surface is allowed to appear at all. Every kTolerated entry is
-  // debt with an owner in docs/owned-surfaces.md §6, or a native panel kept on
-  // purpose.
+  // Why this surface is allowed to appear at all: debt with an owner in
+  // docs/surfaces.md, or a native panel kept on purpose.
   std::string_view reason;
 };
 
 // Seeded from what Tangent knowingly still shows. Everything not listed is
 // kUnowned: the point of the audit is that an unknown surface is loud.
 constexpr std::array<Rule, 2> kRules = {{
-    {"PageInfoBubbleView", SurfaceDisposition::kTolerated,
+    {"PageInfoBubbleView",
      "stock site-info bubble anchored under the GPUI site button; replace "
      "(owned-surfaces)"},
-    {"JavaScriptTabModalDialogViewViews", SurfaceDisposition::kTolerated,
+    {"JavaScriptTabModalDialogViewViews",
      "stock JS alert/confirm/prompt, redirected into the visible window; "
      "replace"},
 }};
@@ -69,20 +68,17 @@ bool StrictFor(const std::string& surface_name) {
          !ExpectedUnowned().contains(surface_name);
 }
 
-// The browser whose window `widget` shows in: its own, for a frame, else the
-// frame its parent chain ends in (a bubble or dialog anchored there).
-BrowserWindowInterface* BrowserOfWidget(views::Widget* widget) {
+// Whether the browser whose window `widget` shows in is a hidden host: its
+// own, for a frame, else the frame its parent chain ends in (a bubble or
+// dialog anchored there).
+bool OnHiddenHost(views::Widget* widget) {
   for (views::Widget* w = widget; w; w = w->parent()) {
     if (BrowserView* view =
             BrowserView::GetBrowserViewForNativeWindow(w->GetNativeWindow())) {
-      return view->browser();
+      return IsInternalBrowser(view->browser());
     }
   }
-  return nullptr;
-}
-
-bool OnHiddenHost(views::Widget* widget) {
-  return IsInternalBrowser(BrowserOfWidget(widget));
+  return false;
 }
 
 std::string_view KindName(const SurfaceFacts& facts) {
@@ -100,6 +96,23 @@ std::string_view KindName(const SurfaceFacts& facts) {
           [](const ContentChipFacts&) { return "content-chip"; },
       },
       facts);
+}
+
+// The surface name the audit uses for `widget`: the class of its contents
+// view, refined past generic containers.
+std::string SurfaceNameOf(views::Widget* widget) {
+  // Dialogs and bubbles put the interesting class behind generic containers
+  // (NonClientView -> ClientView -> ...); the delegate's own contents view is
+  // the innermost one, e.g. PageInfoBubbleView.
+  if (views::WidgetDelegate* delegate = widget->widget_delegate()) {
+    if (views::View* inner = delegate->GetContentsView()) {
+      return std::string(inner->GetClassName());
+    }
+  }
+  if (views::View* contents = widget->GetContentsView()) {
+    return std::string(contents->GetClassName());
+  }
+  return "<no contents>:" + widget->GetName();
 }
 
 }  // namespace
@@ -122,22 +135,6 @@ SurfaceAudit::~SurfaceAudit() {
 }
 
 // static
-std::string SurfaceAudit::SurfaceNameOf(views::Widget* widget) {
-  // Dialogs and bubbles put the interesting class behind generic containers
-  // (NonClientView -> ClientView -> ...); the delegate's own contents view is
-  // the innermost one, e.g. PageInfoBubbleView.
-  if (views::WidgetDelegate* delegate = widget->widget_delegate()) {
-    if (views::View* inner = delegate->GetContentsView()) {
-      return std::string(inner->GetClassName());
-    }
-  }
-  if (views::View* contents = widget->GetContentsView()) {
-    return std::string(contents->GetClassName());
-  }
-  return "<no contents>:" + widget->GetName();
-}
-
-// static
 SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
                                           std::string_view surface_name) {
   if (widget->is_top_level() &&
@@ -151,7 +148,7 @@ SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
   }
   for (const Rule& rule : kRules) {
     if (rule.surface_name == surface_name) {
-      return rule.disposition;
+      return SurfaceDisposition::kTolerated;
     }
   }
   return SurfaceDisposition::kUnowned;
@@ -161,11 +158,9 @@ void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
   const std::string name = SurfaceNameOf(widget);
   switch (Classify(widget, name)) {
     case SurfaceDisposition::kFrame:
-    case SurfaceDisposition::kOwned:
       return;
     case SurfaceDisposition::kTolerated:
-      if (!tolerated_reported_[name]) {
-        tolerated_reported_[name] = true;
+      if (tolerated_reported_.insert(name).second) {
         LOG(WARNING) << "tangent-tolerated-surface: " << name;
       }
       return;

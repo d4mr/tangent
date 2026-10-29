@@ -322,10 +322,6 @@ void PeekNativeLayer::Remove() {
   }
 }
 
-bool PeekNativeLayer::is_inserted() const {
-  return impl_->view && [impl_->view superview] != nil;
-}
-
 void PeekNativeLayer::SetPageView(gfx::NativeView page_view) {
   NSView* page = page_view.GetNativeNSView();
   if (!page) {
@@ -418,10 +414,6 @@ void PeekNativeLayer::SetPageVisible(bool visible) {
     ScopedNoImplicitAnimation no_actions;
     impl_->cover.hidden = visible;
   }
-}
-
-bool PeekNativeLayer::page_visible() const {
-  return impl_->page_visible;
 }
 
 void PeekNativeLayer::SetPresentation(const gfx::Rect& presented,

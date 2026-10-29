@@ -22,12 +22,6 @@ base::ObserverList<TangentTabSurfaces::Observer>& Observers() {
   return *observers;
 }
 
-SurfaceId MintSurfaceId() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  static uint64_t next = 0;
-  return SurfaceId(++next);
-}
-
 }  // namespace
 
 // ---- ScopedSurface ---------------------------------------------------------
@@ -92,7 +86,9 @@ ScopedSurface TangentTabSurfaces::Register(content::WebContents* contents,
   CHECK(contents);
   CHECK(client);
   TangentTabSurfaces* self = GetOrCreateForWebContents(contents);
-  const SurfaceId id = MintSurfaceId();
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  static uint64_t next = 0;
+  const SurfaceId id(++next);
   self->entries_.emplace(id, Entry{client, std::move(facts)});
   self->NotifyChanged();
   return ScopedSurface(self->weak_factory_.GetWeakPtr(), id);

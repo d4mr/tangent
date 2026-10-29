@@ -907,7 +907,7 @@ unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
 unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::DownloadWarning> {
     let mut summary = None;
     let mut detail = None;
-    let mut actions: Vec<surfaces::DownloadAction> = Vec::new();
+    let mut actions: Vec<surfaces::SurfaceButton> = Vec::new();
     for item in unsafe { surface_items(info) }? {
         match item.kind {
             SURFACE_ITEM_DOWNLOAD_SUMMARY if summary.is_none() => summary = Some(item.text),
@@ -921,7 +921,7 @@ unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Down
                     && item.key != 0
                     && !actions.iter().any(|action| action.key == item.key) =>
             {
-                actions.push(surfaces::DownloadAction {
+                actions.push(surfaces::SurfaceButton {
                     key: item.key,
                     label: item.text,
                     prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
@@ -949,7 +949,7 @@ unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Down
 /// `info`'s pointers are valid for the duration of the call (host contract).
 unsafe fn password_save_from_ffi(info: &SurfaceInfo) -> Option<surfaces::PasswordSave> {
     let mut username = None;
-    let mut actions: Vec<surfaces::PasswordAction> = Vec::new();
+    let mut actions: Vec<surfaces::SurfaceButton> = Vec::new();
     for item in unsafe { surface_items(info) }? {
         match item.kind {
             SURFACE_ITEM_PASSWORD_USERNAME if username.is_none() && actions.is_empty() => {
@@ -958,7 +958,7 @@ unsafe fn password_save_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Passwor
             SURFACE_ITEM_PASSWORD_ACTION
                 if item.key != 0 && !actions.iter().any(|action| action.key == item.key) =>
             {
-                actions.push(surfaces::PasswordAction {
+                actions.push(surfaces::SurfaceButton {
                     key: item.key,
                     label: item.text,
                     prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
@@ -3330,8 +3330,8 @@ mod surface_ingress_tests {
         assert_eq!(
             warning.actions,
             [
-                surfaces::DownloadAction { key: 1, label: "Delete from history".into(), prominent: true },
-                surfaces::DownloadAction { key: 2, label: "Download dangerous file".into(), prominent: false },
+                surfaces::SurfaceButton { key: 1, label: "Delete from history".into(), prominent: true },
+                surfaces::SurfaceButton { key: 2, label: "Download dangerous file".into(), prominent: false },
             ]
         );
 
@@ -3380,8 +3380,8 @@ mod surface_ingress_tests {
         assert_eq!(
             prompt.actions,
             [
-                surfaces::PasswordAction { key: 1, label: "Save".into(), prominent: true },
-                surfaces::PasswordAction { key: 2, label: "Never".into(), prominent: false },
+                surfaces::SurfaceButton { key: 1, label: "Save".into(), prominent: true },
+                surfaces::SurfaceButton { key: 2, label: "Never".into(), prominent: false },
             ]
         );
 

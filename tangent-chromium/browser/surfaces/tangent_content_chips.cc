@@ -127,7 +127,6 @@ class ContentChip : public SurfaceClient,
 
   ContentChip(const ContentChip&) = delete;
   ContentChip& operator=(const ContentChip&) = delete;
-  ~ContentChip() override = default;
 
   // Re-reads Chromium's state. Runs posted, never inside the notification
   // that asked for it: the pop-up blocker refreshes the location bar before
@@ -350,7 +349,6 @@ class ContentChips : public content::WebContentsUserData<ContentChips>,
  public:
   ContentChips(const ContentChips&) = delete;
   ContentChips& operator=(const ContentChips&) = delete;
-  ~ContentChips() override = default;
 
   void ScheduleRefresh() {
     if (refresh_pending_) {

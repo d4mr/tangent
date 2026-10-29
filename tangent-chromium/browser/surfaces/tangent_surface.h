@@ -72,8 +72,9 @@ struct FindQuery {
 struct SurfaceAnswer {
   // Implicit: every action but kChoose, kSignIn and kFind is a complete answer
   // on its own.
-  SurfaceAnswer(SurfaceAction action);  // NOLINT(google-explicit-constructor)
-  SurfaceAnswer(SurfaceAction action, std::vector<uint64_t> choices);
+  SurfaceAnswer(  // NOLINT(google-explicit-constructor)
+      SurfaceAction action,
+      std::vector<uint64_t> choices = {});
   explicit SurfaceAnswer(Credentials credentials);
   explicit SurfaceAnswer(FindQuery query);
   SurfaceAnswer(const SurfaceAnswer&);
@@ -148,13 +149,6 @@ struct PermissionPromptFacts {
 // The strings are Chromium's own: it alone computes the permission messages
 // and the per-prompt-type title and button labels.
 struct ExtensionInstallFacts {
-  ExtensionInstallFacts();
-  ExtensionInstallFacts(const ExtensionInstallFacts&);
-  ExtensionInstallFacts& operator=(const ExtensionInstallFacts&);
-  ExtensionInstallFacts(ExtensionInstallFacts&&);
-  ExtensionInstallFacts& operator=(ExtensionInstallFacts&&);
-  ~ExtensionInstallFacts();
-
   std::string extension_name;
   std::string title;
   struct Permission {
@@ -173,13 +167,6 @@ struct ExtensionInstallFacts {
 // strings are Chromium's; the title already embeds the security-formatted
 // requesting origin (CreateExtensionAwareChooserTitle).
 struct DeviceChooserFacts {
-  DeviceChooserFacts();
-  DeviceChooserFacts(const DeviceChooserFacts&);
-  DeviceChooserFacts& operator=(const DeviceChooserFacts&);
-  DeviceChooserFacts(DeviceChooserFacts&&);
-  DeviceChooserFacts& operator=(DeviceChooserFacts&&);
-  ~DeviceChooserFacts();
-
   struct Option {
     // Stable while the option is listed and never reused by this chooser, so
     // a choice made against a list that changed since is rejected rather
@@ -216,13 +203,6 @@ struct DeviceChooserFacts {
 // Facts of one HTTP auth challenge (server or proxy). Rust writes the copy;
 // these are only what Chromium alone can know.
 struct HttpAuthFacts {
-  HttpAuthFacts();
-  HttpAuthFacts(const HttpAuthFacts&);
-  HttpAuthFacts& operator=(const HttpAuthFacts&);
-  HttpAuthFacts(HttpAuthFacts&&);
-  HttpAuthFacts& operator=(HttpAuthFacts&&);
-  ~HttpAuthFacts();
-
   // The challenger, security-formatted by Chromium (url_formatter): the
   // server's origin, or the proxy with its scheme shown. Shown verbatim.
   std::string origin;
@@ -237,24 +217,20 @@ struct HttpAuthFacts {
   std::string saved_username;
 };
 
+// One of Chromium's buttons on a card. `key` names its command and is stable
+// for the card's life, so a choice made against buttons that changed since is
+// rejected.
+struct SurfaceButton {
+  uint64_t key = 0;
+  std::string label;
+  bool prominent = false;
+};
+
 // Facts of one download held for the user's decision: dangerous, suspicious
 // or insecure. The strings are Chromium's own (DownloadBubbleSecurityViewInfo,
 // the stock bubble's warning page): it alone knows the verdict and words it.
 struct DownloadWarningFacts {
-  DownloadWarningFacts();
-  DownloadWarningFacts(const DownloadWarningFacts&);
-  DownloadWarningFacts& operator=(const DownloadWarningFacts&);
-  DownloadWarningFacts(DownloadWarningFacts&&);
-  DownloadWarningFacts& operator=(DownloadWarningFacts&&);
-  ~DownloadWarningFacts();
-
-  struct Action {
-    // Names one Chromium download command; stable for the warning's life, so
-    // a choice made against buttons that changed since is rejected.
-    uint64_t key = 0;
-    std::string label;
-    bool prominent = false;
-  };
+  using Action = SurfaceButton;
 
   std::string file_name;
   // The verdict sentence, and Chromium's optional second line.
@@ -269,13 +245,6 @@ struct DownloadWarningFacts {
 // its optional link, and the buttons it offers, by Chromium's labels. An empty
 // label means that button is not offered.
 struct InfoBarFacts {
-  InfoBarFacts();
-  InfoBarFacts(const InfoBarFacts&);
-  InfoBarFacts& operator=(const InfoBarFacts&);
-  InfoBarFacts(InfoBarFacts&&);
-  InfoBarFacts& operator=(InfoBarFacts&&);
-  ~InfoBarFacts();
-
   std::string title;
   std::string message;
   // SurfaceAction::kFollowLink.
@@ -293,13 +262,6 @@ struct InfoBarFacts {
 // (prepopulation, the global find pasteboard, when the session ends); these
 // are what the stock find bar would show.
 struct FindFacts {
-  FindFacts();
-  FindFacts(const FindFacts&);
-  FindFacts& operator=(const FindFacts&);
-  FindFacts(FindFacts&&);
-  FindFacts& operator=(FindFacts&&);
-  ~FindFacts();
-
   // The find text as Chromium last set it. While the card is open the field
   // is the user's own: Rust adopts `text` when the surface appears and then
   // only when `text_serial` changes,
@@ -326,20 +288,7 @@ struct FindFacts {
 // SaveUpdateBubbleController, as the stock bubble shows it). The password
 // never crosses: GPUI shows that there is one, not what it is.
 struct PasswordSaveFacts {
-  PasswordSaveFacts();
-  PasswordSaveFacts(const PasswordSaveFacts&);
-  PasswordSaveFacts& operator=(const PasswordSaveFacts&);
-  PasswordSaveFacts(PasswordSaveFacts&&);
-  PasswordSaveFacts& operator=(PasswordSaveFacts&&);
-  ~PasswordSaveFacts();
-
-  struct Action {
-    // Names one of the stock bubble's answers (save, never, not now, ...);
-    // stable for the card's life.
-    uint64_t key = 0;
-    std::string label;
-    bool prominent = false;
-  };
+  using Action = SurfaceButton;
 
   // Chromium's title ("Save password?" / "Update password?").
   std::string title;
@@ -358,13 +307,6 @@ struct PasswordSaveFacts {
 // Facts of a tab whose renderer is gone (Chromium's SadTab, as the stock
 // SadTabView shows it). Every word is Chromium's, chosen for this crash.
 struct SadTabFacts {
-  SadTabFacts();
-  SadTabFacts(const SadTabFacts&);
-  SadTabFacts& operator=(const SadTabFacts&);
-  SadTabFacts(SadTabFacts&&);
-  SadTabFacts& operator=(SadTabFacts&&);
-  ~SadTabFacts();
-
   std::string title;
   std::string message;
   // Chromium's advice for a repeated crash, one line each; empty otherwise.
@@ -381,13 +323,6 @@ struct SadTabFacts {
 // pop-ups): Chromium's image model's words for the chip and, while the chip
 // is open, the bubble model's contents behind it. Every word is Chromium's.
 struct ContentChipFacts {
-  ContentChipFacts();
-  ContentChipFacts(const ContentChipFacts&);
-  ContentChipFacts& operator=(const ContentChipFacts&);
-  ContentChipFacts(ContentChipFacts&&);
-  ContentChipFacts& operator=(ContentChipFacts&&);
-  ~ContentChipFacts();
-
   struct Entry {
     // SurfaceAction::kChoose runs the stock bubble's click on this entry
     // (opens that blocked pop-up).

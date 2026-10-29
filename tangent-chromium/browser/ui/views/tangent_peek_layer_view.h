@@ -42,7 +42,6 @@ class PeekNativeLayer {
   // Remove it from its superview (the page view, if hosted, goes with it;
   // callers detach the page first so the WebContents sees the removal).
   void Remove();
-  bool is_inserted() const;
 
   // Host `page_view` (the Peek WebContents' NSView) as the layer's page,
   // filling it. Clear detaches it from the layer (removeFromSuperview).
@@ -70,7 +69,6 @@ class PeekNativeLayer {
   // document), so the plate behind it could never cover it; the cover in front
   // of it does.
   void SetPageVisible(bool visible);
-  bool page_visible() const;
   // GPUI's per-tick presentation: the page's PRESENTED rect (widget top-down
   // DIP; empty or equal to the frame = identity — the clip view takes this
   // rect, the settled page scale-to-fills into it, the overflow is clipped)

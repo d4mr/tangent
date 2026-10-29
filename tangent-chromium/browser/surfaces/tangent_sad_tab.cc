@@ -30,7 +30,6 @@ class TangentSadTab : public SadTab, public SurfaceClient {
 
   TangentSadTab(const TangentSadTab&) = delete;
   TangentSadTab& operator=(const TangentSadTab&) = delete;
-  ~TangentSadTab() override = default;
 
   // SurfaceClient:
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {

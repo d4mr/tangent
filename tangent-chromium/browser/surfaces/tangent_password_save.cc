@@ -85,7 +85,6 @@ class PasswordSaveSurface : public SurfaceClient {
 
   PasswordSaveSurface(const PasswordSaveSurface&) = delete;
   PasswordSaveSurface& operator=(const PasswordSaveSurface&) = delete;
-  ~PasswordSaveSurface() override = default;
 
   // The stock bubble's close (PasswordBubbleViewBase::CloseCurrentBubble):
   // the controller reports the bubble closing now, so the UI controller sees
@@ -241,7 +240,6 @@ class TangentPasswordSaves
  public:
   TangentPasswordSaves(const TangentPasswordSaves&) = delete;
   TangentPasswordSaves& operator=(const TangentPasswordSaves&) = delete;
-  ~TangentPasswordSaves() override = default;
 
   void Show(base::WeakPtr<PasswordsModelDelegate> delegate, bool user_action) {
     if (card_ && card_->answering()) {
