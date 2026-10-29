@@ -24,8 +24,6 @@ impl BrowserFrame {
         let actions = state.extension_actions.clone();
         drop(state);
         let menu_row = components::menu_row;
-        let tile_w = components::MENU_TILE_W;
-        let tile_h = components::MENU_TILE_H;
 
         let extension_tiles: Vec<gpui::AnyElement> = actions
             .into_iter()
@@ -45,19 +43,9 @@ impl BrowserFrame {
                 .relative()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        let bx = f32::from(event.position.x) - tile_w / 2.0;
-                        let by = f32::from(event.position.y) - tile_h / 2.0;
-                        this.extension_pending_id = Some(id.clone());
-                        cx.notify();
-                        this.emit(HostEvent::ExtensionActionClicked {
-                            id: id.clone(),
-                            x: bx.round(),
-                            y: by.round(),
-                            w: tile_w,
-                            h: tile_h,
-                        });
+                        this.run_extension_action(id.clone(), None, cx);
                     }),
                 )
                 .on_mouse_down(
