@@ -579,17 +579,35 @@ pub fn worst_case_lc(surface_l: f32, alpha: f32, ink_l: f32) -> f32 {
 /// The space's identity color for focus rings / active dot / Save button: the
 /// seed's hue lifted to a legible lightness, chroma boosted 1.6× with a 0.10
 /// floor and a 0.9·gamut ceiling.
+///
+/// A near-neutral seed has no hue worth lifting: the floor would turn Linen's
+/// cream into a dull ochre on every primary button. Below [`ACCENT_NEUTRAL_C`]
+/// the accent is the theme's own ink instead (near-black on a light frame,
+/// near-white on a dark one), blended continuously across that band so dragging
+/// saturation never snaps the accent.
 pub fn accent(seed: Oklch, dark: bool) -> Oklch {
     let l = if dark { 0.72 } else { 0.46 };
     let c = (1.6 * seed.c)
         .max(0.10)
         .min(0.9 * gamut_max_chroma(l, seed.h_deg));
-    Oklch {
+    let colored = Oklch {
         l,
         c,
         h_deg: seed.h_deg,
-    }
+    };
+    let ink = Oklch {
+        l: if dark { 0.92 } else { 0.22 },
+        c: 0.0,
+        h_deg: seed.h_deg,
+    };
+    let (lo, hi) = ACCENT_NEUTRAL_C;
+    let t = ((seed.c - lo) / (hi - lo)).clamp(0.0, 1.0);
+    lerp(ink, colored, t * t * (3.0 - 2.0 * t))
 }
+
+/// The seed-chroma band across which [`accent`] moves from the theme's ink
+/// (at or below the low end) to the lifted seed hue (at or above the high).
+pub const ACCENT_NEUTRAL_C: (f32, f32) = (0.015, 0.035);
 
 // --- The identity ramp -------------------------------------------------------
 
@@ -786,6 +804,26 @@ mod tests {
                 "unstable at L={l} s={s} H={h}: {hex} -> {}",
                 projected.to_hex()
             );
+        }
+    }
+
+    /// A near-neutral seed's accent is the theme's ink, and the move to the
+    /// lifted hue is continuous: no saturation step snaps the accent.
+    #[test]
+    fn neutral_seeds_take_the_ink_as_accent() {
+        for dark in [false, true] {
+            let at = |c: f32| accent(Oklch { l: 0.5, c, h_deg: 80.0 }, dark);
+            let ink = at(ACCENT_NEUTRAL_C.0);
+            assert!(ink.c < 1e-4, "neutral accent kept chroma {}", ink.c);
+            assert!((ink.l - if dark { 0.92 } else { 0.22 }).abs() < 1e-4);
+            assert!(at(ACCENT_NEUTRAL_C.1).c > 0.08, "the band's top is the lifted hue");
+            let mut prev = at(0.0);
+            for step in 1..=60 {
+                let next = at(step as f32 * 0.001);
+                let jump = (next.l - prev.l).abs() + (next.c - prev.c).abs();
+                assert!(jump < 0.06, "accent snapped by {jump} at c={}", step as f32 * 0.001);
+                prev = next;
+            }
         }
     }
 
