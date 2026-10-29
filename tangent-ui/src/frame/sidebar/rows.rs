@@ -447,22 +447,24 @@ impl SidebarView {
             theme.ink(row_title_role(is_active, false, viewed_elsewhere)),
             title,
         ));
+        // Compact marks after the title (no wrapping text).
+        let mark = |icon, color| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .ml(theme.space.sm)
+                .child(crate::icons::icon(icon, px(13.0), color))
+        };
         if viewed_elsewhere && !is_active {
-            // Compact icon indicator (no wrapping text): this tab is the active
-            // tab of another window.
-            tab_element = tab_element.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .ml(theme.space.sm)
-                    .child(crate::icons::icon(
-                        crate::icons::EXTERNAL,
-                        px(13.0),
-                        theme.text_muted,
-                    )),
-            );
+            // This tab is the active tab of another window.
+            tab_element = tab_element.child(mark(crate::icons::EXTERNAL, theme.text_muted));
+        }
+        if crate::frame::agent_overlay::is_driven(&tab.key) {
+            // An agent session is attached: how the user finds a background
+            // tab an agent is driving.
+            tab_element = tab_element.child(mark(crate::icons::AGENT, theme.accent));
         }
         // Audio indicator: persistent (not hover-gated) speaker for an audible
         // tab, slashed speaker for a muted one. Click toggles mute; it must

@@ -412,10 +412,17 @@ macro_rules! ffi_window_list_setter {
                     );
                 }
                 let $list: Vec<_> = parsed.into_iter().flatten().collect();
-                let changed: bool = {
+                let (changed, report_content_bounds): (bool, bool) = {
                     let mut state_guard = handle.state.borrow_mut();
-                    (move |$state: &mut WindowState| -> bool { $assign })(&mut state_guard)
+                    let changed =
+                        (move |$state: &mut WindowState| -> bool { $assign })(&mut state_guard);
+                    let report = state_guard.content_bounds_report_pending;
+                    state_guard.content_bounds_report_pending = false;
+                    (changed, report)
                 };
+                if report_content_bounds {
+                    WindowState::report_viewport_geometry(&handle.state);
+                }
                 if changed {
                     frame::notify_window(&handle);
                 }
@@ -477,6 +484,8 @@ pub struct SpaceInfo {
     pub name: *const c_char,
     /// Space identity: emoji or namespaced vector id such as `phosphor:house`.
     pub icon: *const c_char,
+    /// Chrome profile directory key (null-terminated UTF-8, e.g. "Profile 1")
+    pub profile_id: *const c_char,
     /// Up to 3 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
     /// a leading unset) falls back to `SpaceTheme::default_dark`.
     pub seed_colors: [u32; 3],
@@ -675,6 +684,12 @@ pub struct SurfaceInfo {
     pub icon_png_len: usize,
 }
 
+/// `TANGENT_SURFACE_PANE_LEADING`.
+const SURFACE_PANE_LEADING: u32 = 0;
+/// `TANGENT_SURFACE_PANE_TRAILING`.
+const SURFACE_PANE_TRAILING: u32 = 1;
+/// `TANGENT_SURFACE_PANE_PEEK`.
+const SURFACE_PANE_PEEK: u32 = 2;
 /// `TANGENT_SURFACE_KIND_PERMISSION`.
 const SURFACE_KIND_PERMISSION: u32 = 1;
 /// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
@@ -1207,7 +1222,14 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
     };
     Some(Surface {
         id: SurfaceId(info.id),
-        pane: Pane::from_wire(info.pane),
+        // A pane this chrome does not know drops the row rather than drawing
+        // it in some other pane.
+        pane: match info.pane {
+            SURFACE_PANE_LEADING => Pane::Leading,
+            SURFACE_PANE_TRAILING => Pane::Trailing,
+            SURFACE_PANE_PEEK => Pane::Peek,
+            _ => return None,
+        },
         facts,
     })
 }
@@ -1337,6 +1359,7 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                         id: bytes_to_uuid(space.id),
                         name: c_str_to_string(space.name),
                         icon: c_str_to_string(space.icon),
+                        profile_id: c_str_to_string(space.profile_id),
                         theme: space_theme_from_ffi(
                             &space.seed_colors,
                             space.grain,
@@ -1762,7 +1785,13 @@ ffi_window_list_setter! {
         => parse |s| surface_from_ffi(s),
         assign |state, list| {
             let changed = state.surfaces != list;
+            // A find bar over the Peek is part of the Peek card's chrome, so
+            // its arrival or departure moves the Peek page's top edge.
+            let peek_chrome = state.peek_chrome_height();
             state.surfaces = list;
+            if state.peek_chrome_height() != peek_chrome {
+                state.content_bounds_report_pending = true;
+            }
             changed
         }
 }
@@ -1778,11 +1807,13 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Set the active tab's zoom percent for ONE window (100 = default; the URL
-    /// strip shows a reset indicator only when != 100).
-    fn tangent_gpui_window_set_zoom(percent: i32) => |state| {
-        let changed = state.zoom_percent != percent;
+    /// Set the zoom percent of the page ONE window shows (100 = default; an
+    /// indicator shows only when != 100), and whether that page is the
+    /// attached Peek's: then the Peek bar shows it and the window bar none.
+    fn tangent_gpui_window_set_zoom(percent: i32, on_peek: bool) => |state| {
+        let changed = state.zoom_percent != percent || state.zoom_on_peek != on_peek;
         state.zoom_percent = percent;
+        state.zoom_on_peek = on_peek;
         changed
     }
 }
@@ -2269,6 +2300,7 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
             let Some(handle) = window_from(handle) else {
                 return false;
             };
+            frame::agent_overlay::follow_endpoint();
             // A host frame can arrive through a nested native run loop while
             // GPUI foreground work owns the AppCell. Skip that tick instead of
             // re-entering (which would panic and poison this window). This also
@@ -3132,10 +3164,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x8b1a_d3ed_3a31_5297,
-    0x1534_b93c_bee8_64b5,
-    0xbb28_8f04_2bfc_bb28,
-    0x1165_e8c5_bd26_cbe6,
+    0x6d35_d535_ce6e_10f6,
+    0x90f5_0577_fd9f_85ba,
+    0xe113_8181_593b_e94f,
+    0xce42_3834_a806_b4d2,
 ];
 
 #[cfg(test)]
@@ -4059,6 +4091,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 id,
                 name,
                 icon,
+                profile_id,
                 seed_colors,
                 grain,
                 appearance,
@@ -4352,6 +4385,56 @@ pub unsafe extern "C" fn tangent_gpui_agent_answer_pairing(
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_pending_prompt() -> u64 {
     ffi_guard("tangent_gpui_agent_pending_prompt", || 0, agent::bridge::pending_prompt)
+}
+
+/// The selection bounds of the widget of `target_id`'s contents, in view
+/// DIPs, or none (`has_bounds` false). A fact C++ reads from Chromium.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_selection(
+    target_id: *const c_char,
+    has_bounds: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    ffi_guard("tangent_gpui_agent_selection", || (), || {
+        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+            return;
+        };
+        let finite = [x, y, width, height].iter().all(|v| v.is_finite());
+        let rect = (has_bounds && finite).then_some(agent::indicators::Rect { x, y, width, height });
+        agent::bridge::selection(target_id, rect);
+    })
+}
+
+/// What the agent overlay draws for the tab whose contents is `target_id`:
+/// JSON `{tab_id, target_id, cursor, element, selection}`, written to `out`
+/// NUL-terminated when it fits in `capacity`. Returns the JSON's length, or
+/// 0 while no agent drives that tab.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_indicators(
+    target_id: *const c_char,
+    out: *mut c_char,
+    capacity: usize,
+) -> usize {
+    ffi_guard("tangent_gpui_agent_indicators", || 0, || {
+        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+            return 0;
+        };
+        let Some(json) = agent::bridge::indicators_json(&target_id) else {
+            return 0;
+        };
+        if !out.is_null() && json.len() < capacity {
+            // SAFETY: the caller owns `capacity` writable bytes at `out`, and
+            // the JSON plus its NUL fits in them.
+            unsafe {
+                std::ptr::copy_nonoverlapping(json.as_ptr(), out.cast::<u8>(), json.len());
+                *out.add(json.len()) = 0;
+            }
+        }
+        json.len()
+    })
 }
 
 /// The host's keyboard focus moved onto (`held`) or off the window's chrome:

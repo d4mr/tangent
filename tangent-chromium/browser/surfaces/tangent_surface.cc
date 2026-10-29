@@ -92,4 +92,8 @@ ContentChipFacts::ContentChipFacts(ContentChipFacts&&) = default;
 ContentChipFacts& ContentChipFacts::operator=(ContentChipFacts&&) = default;
 ContentChipFacts::~ContentChipFacts() = default;
 
+bool RendersOverPeek(const SurfaceFacts& facts) {
+  return std::holds_alternative<FindFacts>(facts);
+}
+
 }  // namespace tangent::surfaces

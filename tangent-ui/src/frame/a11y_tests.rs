@@ -44,6 +44,7 @@ fn mount(cx: &mut TestAppContext) -> &mut VisualTestContext {
             id: SPACE,
             name: "Work".into(),
             icon: String::new(),
+            profile_id: "Default".into(),
             theme: SpaceTheme::default_dark(),
         }];
     });

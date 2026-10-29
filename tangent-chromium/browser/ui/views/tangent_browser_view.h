@@ -248,6 +248,10 @@ class TangentBrowserView : public BrowserView,
   // recompute point, same rationale as UpdateGpuiMouseIntercept; called on
   // every geometry report and by PeekOverlayPresenter on attach/park.
   void UpdatePeekInputClaim();
+  // PeekOverlayPresenter attached, re-laid or parked/detached the Peek
+  // page: the input claim and every projection that follows the attached
+  // Peek (its surfaces, its zoom) re-derive.
+  void OnPeekAttachmentChanged();
 
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
@@ -428,6 +432,11 @@ class TangentBrowserView : public BrowserView,
     raw_ptr<content::WebContents> contents = nullptr;
   };
   std::optional<AttachedPeek> AttachedPeekPage() const;
+  // The viewport that shows the Peek `peek_host` holds, attached, or null.
+  // The placement comes from WorkspaceState (the Peek's binding, its record
+  // and the display map), and the viewport must agree that this Browser
+  // hosts the Peek it shows; a parked or stale Peek host has no viewport.
+  static TangentBrowserView* ShowingPeekHost(Browser* peek_host);
 
   // Page chrome follows an attached Peek in the active pane, while tab
   // membership commands continue to use EffectiveActiveWebContents(). This
@@ -515,6 +524,10 @@ class TangentBrowserView : public BrowserView,
   // contents into their contents views; the suppressed hook runs the
   // claims-aware hider instead.
   bool ShouldBindActiveContentsToBrowserView() override;
+  // Chromium's zoom icon and ZoomBubbleView are not Tangent's: the GPUI zoom
+  // indicator follows the page's ZoomController itself (SyncZoomToGpui), so
+  // nothing here raises Chromium's.
+  void ZoomChangedForActiveTab(bool can_show_bubble) override;
   void OnActiveContentsBindSuppressed(
       content::WebContents* new_contents) override;
 

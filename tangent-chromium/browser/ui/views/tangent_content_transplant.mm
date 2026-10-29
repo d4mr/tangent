@@ -323,7 +323,7 @@ PeekAttachmentReceipt PeekOverlayPresenter::AttachPrepared() {
   }
   ApplyLayout();
   target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  tangent_view_->UpdatePeekInputClaim();
+  tangent_view_->OnPeekAttachmentChanged();
   tangent_view_->InvalidateLayout();
   return Receipt();
 }
@@ -368,7 +368,7 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->UpdatePeekInputClaim();
+    tangent_view_->OnPeekAttachmentChanged();
   }
 }
 
@@ -437,7 +437,7 @@ void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->UpdatePeekInputClaim();
+    tangent_view_->OnPeekAttachmentChanged();
     tangent_view_->InvalidateLayout();
   }
 }

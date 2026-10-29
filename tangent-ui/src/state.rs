@@ -84,11 +84,11 @@ impl ProfileKey {
 
 /// The only key by which a live tab may be indexed or compared.
 ///
-/// Choice (a): profile is a primitive fact of the live Chromium tab instance.
-/// Chromium's identity authority is `(Profile, TangentTabId)`, and a tab in
-/// the per-profile FAVORITES host has no space at all. A space's profile is a
-/// separate WorkspaceState binding; reconstructing a live tab's profile from
-/// it would both infer across authorities and fail for those favorites.
+/// The profile is a primitive fact of the live Chromium tab instance.
+/// Chromium's identity authority is `(Profile, TangentTabId)`, and a tab in the
+/// per-profile FAVORITES host has no space at all. `Space.profile_id` is a
+/// separate WorkspaceState binding; using it to reconstruct a live tab's
+/// profile would both infer across authorities and fail for those favorites.
 /// Consequently the host pushes the primitive profile fact on `TabInfo`, and
 /// this field is Rust's sole path to a live tab's profile.
 ///
@@ -345,6 +345,10 @@ pub struct Space {
     pub id: Uuid,
     pub name: String,
     pub icon: String,
+    /// The Chrome profile this space's tabs live in. Profiles are fully
+    /// isolated (storage, cookies, extensions, sync) at the Chrome layer;
+    /// a space is pinned to exactly one profile at a time.
+    pub profile_id: String,
     /// The space's look: 1-3 seed colors + grain + appearance. The window
     /// chrome re-derives its whole [`crate::theme::Theme`] from the ACTIVE
     /// space's `theme` at render time, so switching spaces retints the frame.
@@ -959,8 +963,13 @@ pub struct WindowState {
     /// Written only by [`WindowState::hold_extension_alert`] and
     /// [`WindowState::settle_extension_alert`].
     extension_alerts: Vec<crate::extension_refusals::AlertId>,
-    /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
+    /// Zoom percent of the page this viewport shows (host-pushed). 100 =
+    /// default (no indicator).
     pub zoom_percent: i32,
+    /// Whether that page is the attached Peek's (host-pushed with the
+    /// percent): its indicator is then the Peek bar's, and the window bar,
+    /// whose page is behind the Peek, shows none.
+    pub zoom_on_peek: bool,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
@@ -1194,6 +1203,7 @@ impl WindowState {
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),
             zoom_percent: 100,
+            zoom_on_peek: false,
             local_hour: 255,
             reading_list: Vec::new(),
             history: Vec::new(),
@@ -1277,6 +1287,7 @@ impl WindowState {
             id,
             name: "Incognito".to_string(),
             icon: "phosphor:detective".to_string(),
+            profile_id: String::new(),
             theme: INCOGNITO_PRESET.space_theme(),
         });
         self.active_space_id = Some(id);
@@ -1949,9 +1960,31 @@ impl WindowState {
     /// would resize a live `WebContents` view on every frame of the open
     /// animation. The growth is paint over this rect instead.
     pub fn peek_overlay_rect(&self) -> ViewportRect {
-        let bar_box = PEEK_BAR_HEIGHT as i32;
+        let chrome = self.peek_chrome_height();
         let (x, y, width, height, radius) = self.peek_card_rect();
-        (x, y + bar_box, width, (height - bar_box).max(0), radius)
+        (x, y + chrome, width, (height - chrome).max(0), radius)
+    }
+
+    /// The settled Peek card's chrome above its page: the bar, and under it the
+    /// Peek page's find bar while one is live ([`PEEK_FIND_ROW_HEIGHT`]). The
+    /// page is a native layer above the overlay, so nothing the chrome paints
+    /// can lie over it; a surface of the Peek's renders in this chrome and the
+    /// page starts below it.
+    pub fn peek_chrome_height(&self) -> i32 {
+        let find_row = if self.peek_find().is_some() { PEEK_FIND_ROW_HEIGHT } else { 0.0 };
+        (PEEK_BAR_HEIGHT + find_row) as i32
+    }
+
+    /// The attached Peek page's find surface, while it has one.
+    pub fn peek_find(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::Find)> {
+        self.surfaces.iter().find_map(|surface| match &surface.facts {
+            crate::surfaces::SurfaceFacts::Find(find)
+                if surface.pane == crate::surfaces::Pane::Peek =>
+            {
+                Some((surface.id, find))
+            }
+            _ => None,
+        })
     }
 
     /// True when a window-space point falls inside this viewport's Peek
@@ -2470,6 +2503,11 @@ pub(crate) const TOP_BAR_HEIGHT: f32 = 36.0;
 /// drift here skews the Peek's page placement, presentation and paint together.
 pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
 
+/// The row under the Peek bar that holds the Peek page's find bar while one
+/// is live ([`WindowState::peek_chrome_height`]): a find card's controls
+/// (30px) with 5px above and below.
+pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
+
 pub(crate) const EDGE_PADDING: f32 = 8.0;
 
 /// How far each island edge moves in at full Peek recede, in logical px.
@@ -2738,24 +2776,28 @@ mod today_section_tests {
                     id: space(),
                     name: "A".into(),
                     icon: String::new(),
+                    profile_id: "Profile A".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: third_space(),
                     name: "C".into(),
                     icon: String::new(),
+                    profile_id: "Profile C".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: other_space(),
                     name: "B".into(),
                     icon: String::new(),
+                    profile_id: "Profile B".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: same_profile_space(),
                     name: "A2".into(),
                     icon: String::new(),
+                    profile_id: "Profile A".into(),
                     theme: SpaceTheme::default_dark(),
                 },
             ];
@@ -3288,6 +3330,15 @@ mod today_section_tests {
             ],
             vec![row_in_profile(9, space(), Some(1), false, profile_a())],
         );
+        BROWSER.with(|browser| {
+            browser
+                .borrow_mut()
+                .spaces
+                .iter_mut()
+                .find(|candidate| candidate.id == space())
+                .unwrap()
+                .profile_id = "Profile B".into();
+        });
         assert!(state.saved_is_loaded(&state.saved_tabs[0]));
         state.tabs.remove(0);
         assert!(!state.saved_is_loaded(&state.saved_tabs[0]));
@@ -3442,7 +3493,7 @@ mod incognito_seal_tests {
 }
 
 #[cfg(test)]
-mod peek_geometry_tests {
+pub(crate) mod peek_geometry_tests {
     use super::*;
 
     thread_local! {
@@ -3490,6 +3541,45 @@ mod peek_geometry_tests {
         REPORTS.with(|reports| {
             assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 14)]);
         });
+    }
+
+    /// A find surface on the attached Peek's page.
+    pub(crate) fn peek_find_surface() -> crate::surfaces::Surface {
+        crate::surfaces::Surface {
+            id: crate::surfaces::SurfaceId(7),
+            pane: crate::surfaces::Pane::Peek,
+            facts: crate::surfaces::SurfaceFacts::Find(crate::surfaces::Find {
+                text: String::new(),
+                text_serial: 0,
+                focus_serial: 1,
+                result: None,
+                final_update: false,
+            }),
+        }
+    }
+
+    /// The Peek page is a native layer above everything the chrome paints, so
+    /// the Peek's find bar is a row of the card's own chrome under its bar, and
+    /// the page starts below it. A find on a pane of the window behind the Peek
+    /// moves nothing.
+    #[test]
+    fn a_peek_find_bar_is_card_chrome_the_page_starts_below() {
+        let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        let (_, card_y, _, card_h, _) = state.peek_card_rect();
+        let (_, bare_y, _, bare_h, _) = state.peek_overlay_rect();
+
+        let mut window_find = peek_find_surface();
+        window_find.pane = crate::surfaces::Pane::Leading;
+        state.surfaces = vec![window_find];
+        assert_eq!(state.peek_overlay_rect().1, bare_y);
+        assert!(state.peek_find().is_none());
+
+        state.surfaces = vec![peek_find_surface()];
+        let (_, page_y, _, page_h, _) = state.peek_overlay_rect();
+        assert_eq!(page_y - card_y, (PEEK_BAR_HEIGHT + PEEK_FIND_ROW_HEIGHT) as i32);
+        assert_eq!(page_y + page_h, card_y + card_h);
+        assert_eq!(bare_h - page_h, PEEK_FIND_ROW_HEIGHT as i32);
+        assert_eq!(state.peek_find().map(|(id, _)| id), Some(crate::surfaces::SurfaceId(7)));
     }
 
     #[test]
@@ -3672,6 +3762,7 @@ mod space_theme_preview_tests {
             id: Uuid::from_u128(id),
             name: format!("space {id}"),
             icon: String::new(),
+            profile_id: "Default".into(),
             theme,
         }
     }

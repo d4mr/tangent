@@ -804,7 +804,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   ASSERT_TRUE(host);
   chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1, /*foreground=*/true);
   content::WebContents* waiting = host->tab_strip_model()->GetActiveWebContents();
-  EXPECT_EQ(SurfaceAudit::ReachOf(waiting), SurfaceReach::kWaiting);
+  EXPECT_EQ(SurfaceAudit::ReachOf(waiting, FindFacts()),
+            SurfaceReach::kWaiting);
   RecordingClient waiting_client;
   surfaces::ScopedSurface waiting_surface = TangentTabSurfaces::Register(
       waiting, &waiting_client, PermissionPromptFacts());
@@ -812,7 +813,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   // Contents in no tab strip: no window ever projects it.
   std::unique_ptr<content::WebContents> loose = content::WebContents::Create(
       content::WebContents::CreateParams(browser()->GetProfile()));
-  EXPECT_EQ(SurfaceAudit::ReachOf(loose.get()), SurfaceReach::kNever);
+  EXPECT_EQ(SurfaceAudit::ReachOf(loose.get(), FindFacts()),
+            SurfaceReach::kNever);
   const std::string name = "undisplayable:permission";
   SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
   const auto& counts = SurfaceAudit::UnownedCountsForTesting();

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
@@ -35,6 +36,8 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
 #include "tangent/browser/agent/tangent_agent_bridge.h"
@@ -42,6 +45,7 @@
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/url_constants.h"
 #include "v8/include/v8-version-string.h"
@@ -286,6 +290,11 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
           R"("params":{"enabled":true}})";
       host_->DispatchProtocolMessage(this, base::as_byte_span(kFocus));
     }
+    // The selection indicator's fact: Chromium reports every change of the
+    // focused widget's selection bounds. A contents without a text input
+    // manager yet reports nothing, which the overlay shows as no selection.
+    selection_ = contents->RegisterFocusSelectionBoundsChanged(
+        base::BindRepeating(&Hold::SelectionChanged, base::Unretained(this)));
   }
 
   ~Hold() override {
@@ -313,10 +322,42 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
   std::string GetTypeForMetrics() override { return "TangentAgentHold"; }
 
  private:
+  // The focused frame's text selection, else its caret, in the DIPs of the
+  // tab's view. Both getters answer in screen DIPs offset by the outermost
+  // view's origin.
+  void SelectionChanged(content::RenderWidgetHostView*) {
+    if (!contents_) {
+      return;
+    }
+    content::RenderFrameHost* frame = contents_->GetFocusedFrame();
+    if (!frame) {
+      frame = contents_->GetPrimaryMainFrame();
+    }
+    content::RenderWidgetHostView* root =
+        frame->GetOutermostMainFrame()->GetView();
+    if (!frame->GetView() || !root) {
+      AgentSelectionGpuiMac(host_->GetId(), std::nullopt);
+      return;
+    }
+    std::optional<gfx::Rect> bounds = contents_->GetTextSelectionBounds(frame);
+    if (!bounds) {
+      bounds = contents_->GetFocusSelectionBounds(frame);
+    }
+    if (!bounds) {
+      AgentSelectionGpuiMac(host_->GetId(), std::nullopt);
+      return;
+    }
+    gfx::RectF view_relative(*bounds);
+    view_relative.Offset(-root->GetViewBounds().OffsetFromOrigin());
+    AgentSelectionGpuiMac(host_->GetId(), view_relative);
+  }
+
   const scoped_refptr<content::DevToolsAgentHost> host_;
   const base::WeakPtr<content::WebContents> contents_;
   base::ScopedClosureRunner capturer_;
   bool attached_ = false;
+  // Last, so the callback is gone before anything it reads.
+  base::CallbackListSubscription selection_;
 };
 
 // static

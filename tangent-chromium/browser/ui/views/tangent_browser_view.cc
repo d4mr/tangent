@@ -2600,6 +2600,14 @@ void TangentBrowserView::UpdatePeekInputClaim() {
 #endif
 }
 
+void TangentBrowserView::OnPeekAttachmentChanged() {
+  UpdatePeekInputClaim();
+  SyncZoomToGpui();
+  if (surfaces_controller_) {
+    surfaces_controller_->Refresh();
+  }
+}
+
 void TangentBrowserView::EnsureIslandLayerOrder() {
   // Two strata inside this view's child list, bottom to top:
   //   island content (contents_container, pane hosts, dock web views and
@@ -2691,6 +2699,33 @@ TangentBrowserView::AttachedPeekPage() const {
     return std::nullopt;
   }
   return AttachedPeek{record->target(), host, contents};
+}
+
+// static
+TangentBrowserView* TangentBrowserView::ShowingPeekHost(Browser* peek_host) {
+  const std::optional<TangentPresenterManager::PeekHostBinding> binding =
+      TangentPresenterManager::GetInstance()->PeekHostFor(peek_host);
+  if (!binding) {
+    return nullptr;
+  }
+  const workspace::WorkspaceState& state =
+      TangentWorkspaceService::GetInstance()->state();
+  const workspace::PeekRecord* record = state.FindPeek(binding->anchor);
+  const std::optional<workspace::PeekPlacement> placement =
+      record && record->generation == binding->generation
+          ? state.PlacementForPeek(record->anchor)
+          : std::nullopt;
+  Browser* viewport =
+      placement ? DisplayContextRegistry::GetInstance()->ViewportBrowserById(
+                      placement->viewport_id.value())
+                : nullptr;
+  BrowserView* view =
+      viewport ? BrowserView::GetBrowserViewForBrowser(viewport) : nullptr;
+  TangentBrowserView* viewport_view =
+      view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+  const std::optional<AttachedPeek> attached =
+      viewport_view ? viewport_view->AttachedPeekPage() : std::nullopt;
+  return attached && attached->host == peek_host ? viewport_view : nullptr;
 }
 
 content::WebContents* TangentBrowserView::EffectivePageWebContents() {
@@ -5185,6 +5220,7 @@ void TangentBrowserView::SyncGlobalSpacesToGpui() {
     info.id = UuidBytesFromString(space.id.value());
     info.name = space.name;
     info.icon = space.icon;
+    info.profile_id = space.profile_key.value();
     for (size_t i = 0; i < info.seed_colors.size(); i++) {
       info.seed_colors[i] = i < space.theme_colors.size()
                                 ? PackRgbaHex(space.theme_colors[i])
@@ -5885,13 +5921,16 @@ void TangentBrowserView::SyncZoomToGpui() {
   if (!gpui_handle_) {
     return;
   }
-  // Chromium persists per-host zoom via HostZoomMap; reflect the EFFECTIVE
-  // active tab's current percent (the transplanted foreign tab when a
-  // cross-profile space is shown, else this window's active tab — mirrors the
-  // URL/nav-state push above). Re-point the zoom observer to that tab's
-  // ZoomController so OnZoomChanged re-pushes on Cmd+= / Cmd+- / Cmd+0, which
-  // fire NO tab-strip change.
-  content::WebContents* active = EffectivePageWebContents();
+  // Chromium persists per-host zoom via HostZoomMap; reflect the current
+  // percent of the page this viewport shows: the attached Peek's (its
+  // indicator is the Peek bar's), else the EFFECTIVE active tab (the
+  // transplanted foreign tab when a cross-profile space is shown, else this
+  // window's active tab — mirrors the URL/nav-state push above). Re-point the
+  // zoom observer to that tab's ZoomController so OnZoomChanged re-pushes on
+  // Cmd+= / Cmd+- / Cmd+0, which fire NO tab-strip change.
+  const std::optional<AttachedPeek> peek = AttachedPeekPage();
+  content::WebContents* active =
+      peek ? peek->contents.get() : EffectiveActiveWebContents();
   zoom::ZoomController* controller =
       active ? zoom::ZoomController::FromWebContents(active) : nullptr;
   if (controller != zoom_controller_observation_.GetSource()) {
@@ -5900,9 +5939,12 @@ void TangentBrowserView::SyncZoomToGpui() {
       zoom_controller_observation_.Observe(controller);
     }
   }
-  SetZoomGpuiMac(gpui_handle_, controller ? controller->GetZoomPercent() : 100);
+  SetZoomGpuiMac(gpui_handle_, controller ? controller->GetZoomPercent() : 100,
+                 /*on_peek=*/peek.has_value());
 #endif
 }
+
+void TangentBrowserView::ZoomChangedForActiveTab(bool can_show_bubble) {}
 
 void TangentBrowserView::OnZoomChanged(
     const zoom::ZoomController::ZoomChangedEventData& data) {

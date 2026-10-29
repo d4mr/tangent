@@ -13,6 +13,7 @@
 pub mod bridge;
 pub mod classify;
 pub mod endpoint;
+pub mod indicators;
 pub mod pairing;
 pub mod peer;
 pub mod scrub;

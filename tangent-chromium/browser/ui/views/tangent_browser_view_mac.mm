@@ -583,6 +583,8 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(agent_closed);
   TANGENT_GPUI_API_MEMBER(agent_answer_pairing);
   TANGENT_GPUI_API_MEMBER(agent_pending_prompt);
+  TANGENT_GPUI_API_MEMBER(agent_selection);
+  TANGENT_GPUI_API_MEMBER(agent_indicators);
   TANGENT_GPUI_API_MEMBER(window_set_chrome_keyboard);
 #undef TANGENT_GPUI_API_MEMBER
 };
@@ -628,6 +630,11 @@ base::NoDestructor<
     g_page_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
     g_run_command_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
+    g_zoom_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<
+    void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>>
+    g_surfaces_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -853,6 +860,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(agent_closed),
       TANGENT_GPUI_SYMBOL(agent_answer_pairing),
       TANGENT_GPUI_SYMBOL(agent_pending_prompt),
+      TANGENT_GPUI_SYMBOL(agent_selection),
+      TANGENT_GPUI_SYMBOL(agent_indicators),
       TANGENT_GPUI_SYMBOL(window_set_chrome_keyboard),
   };
 #undef TANGENT_GPUI_SYMBOL
@@ -897,8 +906,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x8b1ad3ed3a315297ull, 0x1534b93cbee864b5ull,
-        0xbb288f042bfcbb28ull, 0x1165e8c5bd26cbe6ull,
+        0x6d35d535ce6e10f6ull, 0x90f50577fd9f85baull,
+        0xe1138181593be94full, 0xce423834a806b4d2ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -932,6 +941,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSpaceInfo, id);
     TANGENT_ABI_FIELD(TangentSpaceInfo, name);
     TANGENT_ABI_FIELD(TangentSpaceInfo, icon);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, profile_id);
     TANGENT_ABI_FIELD(TangentSpaceInfo, seed_colors);
     TANGENT_ABI_FIELD(TangentSpaceInfo, grain);
     TANGENT_ABI_FIELD(TangentSpaceInfo, appearance);
@@ -2136,6 +2146,20 @@ void SetPagePushCallbackForTesting(
   *g_page_push_callback_for_testing = std::move(callback);
 }
 
+void SetZoomPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
+  CHECK_IS_TEST();
+  *g_zoom_push_callback_for_testing = std::move(callback);
+}
+
+void SetSurfacesPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t,
+                                 const std::vector<GpuiSurfaceInfo>&)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_surfaces_push_callback_for_testing = std::move(callback);
+}
+
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
   CHECK_IS_TEST();
@@ -2207,6 +2231,7 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     std::copy(space.id.begin(), space.id.end(), ffi_space.id);
     ffi_space.name = space.name.c_str();
     ffi_space.icon = space.icon.c_str();
+    ffi_space.profile_id = space.profile_id.c_str();
     std::copy(space.seed_colors.begin(), space.seed_colors.end(),
               ffi_space.seed_colors);
     ffi_space.grain = space.grain;
@@ -2495,11 +2520,15 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
   }
 }
 
-void SetZoomGpuiMac(uintptr_t handle, int percent) {
-  if (handle) {
-    g_api.window_set_zoom(reinterpret_cast<void*>(handle),
-                          static_cast<int32_t>(percent));
+void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
+  if (!handle) {
+    return;
   }
+  if (*g_zoom_push_callback_for_testing) {
+    g_zoom_push_callback_for_testing->Run(handle, percent, on_peek);
+  }
+  g_api.window_set_zoom(reinterpret_cast<void*>(handle),
+                        static_cast<int32_t>(percent), on_peek);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
@@ -3031,6 +3060,9 @@ static_assert(kGpuiSurfacePermissionAllowOnce ==
               TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE);
 static_assert(kGpuiSurfacePermissionQuiet ==
               TANGENT_SURFACE_FLAG_PERMISSION_QUIET);
+static_assert(kGpuiSurfacePaneLeading == TANGENT_SURFACE_PANE_LEADING);
+static_assert(kGpuiSurfacePaneTrailing == TANGENT_SURFACE_PANE_TRAILING);
+static_assert(kGpuiSurfacePanePeek == TANGENT_SURFACE_PANE_PEEK);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kPermission) ==
               TANGENT_SURFACE_KIND_PERMISSION);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kExtensionInstall) ==
@@ -3166,6 +3198,9 @@ void SetSurfacesGpuiMac(uintptr_t handle,
     row.icon_png = surface.icon_png.empty() ? nullptr : surface.icon_png.data();
     row.icon_png_len = surface.icon_png.size();
     rows.push_back(row);
+  }
+  if (*g_surfaces_push_callback_for_testing) {
+    g_surfaces_push_callback_for_testing->Run(handle, surfaces);
   }
   g_api.window_set_surfaces(reinterpret_cast<void*>(handle),
                             rows.empty() ? nullptr : rows.data(), rows.size());
@@ -3314,6 +3349,38 @@ uint64_t AgentPendingPromptGpuiMac() {
     return 0;
   }
   return g_api.agent_pending_prompt();
+}
+
+void AgentSelectionGpuiMac(std::string_view target_id,
+                           std::optional<gfx::RectF> bounds) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::string target(target_id);
+  const gfx::RectF rect = bounds.value_or(gfx::RectF());
+  g_api.agent_selection(target.c_str(), bounds.has_value(), rect.x(), rect.y(),
+                        rect.width(), rect.height());
+}
+
+std::string AgentIndicatorsGpuiMac(std::string_view target_id) {
+  if (!GpuiBridgeReady()) {
+    return std::string();
+  }
+  const std::string target(target_id);
+  const size_t length = g_api.agent_indicators(target.c_str(), nullptr, 0);
+  if (length == 0) {
+    return std::string();
+  }
+  // The indicators can change between the two calls; a longer answer the
+  // second time is read again rather than truncated.
+  std::string json(length + 1, '\0');
+  const size_t written =
+      g_api.agent_indicators(target.c_str(), json.data(), json.size());
+  if (written != length) {
+    return AgentIndicatorsGpuiMac(target_id);
+  }
+  json.resize(written);
+  return json;
 }
 
 }  // namespace tangent

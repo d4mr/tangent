@@ -40,20 +40,6 @@ namespace tangent {
 // hosts. Persistent workspace identity remains TangentTabUuid/SpaceUuid.
 using LogicalWindowId = base::StrongAlias<class LogicalWindowIdTag, int32_t>;
 using ExtensionTabId = base::StrongAlias<class ExtensionTabIdTag, int32_t>;
-// Workspace viewport identity, used only at the adapter's viewport seams
-// (Present/UnmountViewport); viewports are not logical windows.
-// Tag deliberately NOT named ViewportIdTag: an elaborated-type-specifier in
-// a template argument REUSES a visible prior declaration instead of
-// declaring anew, so a tangent-level ViewportIdTag makes
-// workspace_state.h's `class ViewportIdTag` (namespace tangent::workspace)
-// silently bind to THIS tag in any TU that includes this header first —
-// an ODR/link mismatch against workspace_state.o.
-// The ALIAS is likewise not named ViewportId: TUs that see both this header
-// and a `using workspace::ViewportId` (e.g. tangent_workspace_service.cc via
-// the transaction-barrier wiring) would make every unqualified ViewportId
-// ambiguous at tangent-namespace scope.
-using TopologyViewportId =
-    base::StrongAlias<class TopologyViewportIdTag, base::Uuid>;
 using TangentTabUuid = base::StrongAlias<class TangentTabUuidTag, base::Uuid>;
 using SpaceUuid = base::StrongAlias<class SpaceUuidTag, base::Uuid>;
 

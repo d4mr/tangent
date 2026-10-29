@@ -350,14 +350,14 @@ mod tests {
         assert_eq!(all_ours, Err(PeerError::NoHost));
         let unsigned_parent = resolve_with(
             Subject::Pid(30),
-            |id| id.executable == PathBuf::from("30"),
+            |id| id.executable == std::path::Path::new("30"),
             |s| (s.pid() == 30).then(|| fake("30")),
             chain,
         );
         assert_eq!(unsigned_parent, Err(PeerError::Unidentified(20)));
         let host = resolve_with(
             Subject::Pid(30),
-            |id| id.executable == PathBuf::from("30"),
+            |id| id.executable == std::path::Path::new("30"),
             |s| Some(fake(&s.pid().to_string())),
             chain,
         );

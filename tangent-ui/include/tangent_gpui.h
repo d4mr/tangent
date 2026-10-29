@@ -91,12 +91,13 @@ typedef struct {
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation
  * that re-pushes the space list.
- * Layout (64-bit): size 56, align 8. */
+ * Layout (64-bit): size 64, align 8. */
 typedef struct {
     uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
     const char* icon;          /* null-terminated UTF-8: emoji or namespaced
                                 * vector id, e.g. "phosphor:house" */
+    const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
     uint32_t seed_colors[3];   /* per-space theme: up to 3 seed colors packed
                                 * 0xRRGGBBAA; 0 = unset (all-unset falls back
                                 * to the default dark theme) */
@@ -253,7 +254,15 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
-/* Owned surfaces (docs/owned-surfaces.md). Surface kinds; append-only. */
+/* Owned surfaces. Which presentation of the window
+ * holds the surface's tab (TangentSurfaceInfo::pane); append-only. PEEK is
+ * the attached Peek's page, a native layer above the overlay: its surfaces
+ * render in the Peek card, not over the page. */
+#define TANGENT_SURFACE_PANE_LEADING 0u  /* the only pane, or a split's left */
+#define TANGENT_SURFACE_PANE_TRAILING 1u /* a split's right pane */
+#define TANGENT_SURFACE_PANE_PEEK 2u
+
+/* Surface kinds; append-only. */
 #define TANGENT_SURFACE_KIND_PERMISSION 1u
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
@@ -459,7 +468,7 @@ typedef struct {
 typedef struct {
     uint64_t id;                  /* process-unique surface id; echoed back in
                                    * the surface_action event */
-    uint32_t pane;                /* 0 = single/left pane, 1 = right split pane */
+    uint32_t pane;                /* TANGENT_SURFACE_PANE_* */
     uint32_t kind;                /* TANGENT_SURFACE_KIND_* */
     uint32_t flags;               /* per-kind TANGENT_SURFACE_FLAG_* bits */
     const char* origin;           /* security-formatted origin or authority;
@@ -856,9 +865,11 @@ void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
  * the space-switch handoff so the target window keeps the source's layout. */
 void tangent_gpui_window_set_sidebar_width(void* window, double width);
 
-/* Set the active tab's zoom percent (100 = default; the URL strip shows a
- * reset indicator only when != 100). */
-void tangent_gpui_window_set_zoom(void* window, int32_t percent);
+/* Set the zoom percent of the page this viewport shows (100 = default; an
+ * indicator shows only when != 100). `on_peek`: that page is the attached
+ * Peek's, so the Peek bar shows the indicator and the window bar shows none;
+ * otherwise it is the window's displayed page. */
+void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
 
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */
@@ -1118,6 +1129,23 @@ void tangent_gpui_agent_answer_pairing(uint64_t prompt,
 
 /* The oldest pairing prompt waiting for an answer, or 0. */
 uint64_t tangent_gpui_agent_pending_prompt(void);
+
+/* The selection bounds (caret or text selection) of the widget of
+ * target_id's contents, in view DIPs; has_bounds false clears them. */
+void tangent_gpui_agent_selection(const char* target_id,
+                                  bool has_bounds,
+                                  double x,
+                                  double y,
+                                  double width,
+                                  double height);
+
+/* What the agent overlay draws for the tab whose contents is target_id:
+ * JSON {tab_id, target_id, cursor, element, selection}, written to out
+ * NUL-terminated when it fits in capacity. Returns the JSON's length, or 0
+ * while no agent drives that tab. */
+size_t tangent_gpui_agent_indicators(const char* target_id,
+                                     char* out,
+                                     size_t capacity);
 
 /* The host's keyboard focus moved onto (held) or off the window's chrome: its
  * pane cycling reached the chrome, or the page or another pane took the

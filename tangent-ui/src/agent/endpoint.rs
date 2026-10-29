@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::classify::{self, Disposition, Refusal, Scope, TargetOp, UploadOp, VirtualOp};
+use super::indicators::{Rect, TabIndicators};
 use super::pairing::{Grant, GrantRefusal, HostIdentity, PairingStore};
 use super::peer::PeerError;
 use super::scrub::Scrubber;
@@ -92,6 +93,11 @@ pub enum Input {
     Revoke {
         token: String,
     },
+    /// The selection bounds of a tab's widget, in view DIPs (C++'s fact).
+    Selection {
+        target_id: String,
+        rect: Option<Rect>,
+    },
 }
 
 /// Calls into Chromium, executed by C++ on the UI thread.
@@ -143,6 +149,9 @@ pub enum Output {
     PromptDone(PromptId),
     /// A store write failed or the store changed; settings re-reads it.
     Grants,
+    /// Every agent-driven tab and what its indicators show, keyed by tab
+    /// id. Sent whole whenever any of it changes.
+    Indicators(BTreeMap<String, TabIndicators>),
     Log(String),
 }
 
@@ -217,6 +226,10 @@ pub struct Endpoint {
     children: HashMap<String, (ConnId, String)>,
     pending: HashMap<RequestId, Pending>,
     prompts: BTreeMap<PromptId, String>,
+    observers: BTreeMap<String, observe::Observer>,
+    observer_attaches: HashMap<AttachId, String>,
+    facts: BTreeMap<String, observe::TabFacts>,
+    shown: BTreeMap<String, TabIndicators>,
     next_id: u64,
     out: Vec<Output>,
 }
@@ -240,6 +253,10 @@ impl Endpoint {
             children: HashMap::new(),
             pending: HashMap::new(),
             prompts: BTreeMap::new(),
+            observers: BTreeMap::new(),
+            observer_attaches: HashMap::new(),
+            facts: BTreeMap::new(),
+            shown: BTreeMap::new(),
             next_id: 1,
             out: Vec::new(),
         }
@@ -252,7 +269,7 @@ impl Endpoint {
     /// Every attach the endpoint believes is live, for a reset after a
     /// panic: C++ detaches them all.
     pub fn attach_ids(&self) -> Vec<AttachId> {
-        self.attaches.keys().copied().collect()
+        self.attaches.keys().chain(self.observer_attaches.keys()).copied().collect()
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
@@ -261,8 +278,11 @@ impl Endpoint {
             Input::Frame { conn, bytes } => self.frame(conn, bytes),
             Input::Disconnected { conn } => self.disconnected(conn),
             Input::Tabs(tabs) => self.tabs_changed(tabs),
+            Input::Attached { attach, ok } if self.is_observer(attach) => self.observer_attached(attach, ok),
             Input::Attached { attach, ok } => self.attached(attach, ok),
+            Input::HostMessage { attach, json } if self.is_observer(attach) => self.observer_message(attach, &json),
             Input::HostMessage { attach, json } => self.host_message(attach, &json),
+            Input::HostDetached { attach } if self.is_observer(attach) => self.observer_detached(attach),
             Input::HostDetached { attach } => self.host_detached(attach),
             Input::Opened { request, result } => self.opened(request, result),
             Input::Closed { request, ok } => self.closed(request, ok),
@@ -272,7 +292,9 @@ impl Endpoint {
                 sealed,
             } => self.decided(prompt, profile, sealed),
             Input::Revoke { token } => self.revoke(&token),
+            Input::Selection { target_id, rect } => self.selection_changed(&target_id, rect),
         }
+        self.sync_observers();
         std::mem::take(&mut self.out)
     }
 
@@ -581,16 +603,19 @@ impl Endpoint {
         else {
             return;
         };
-        let mut message = json!({ "id": id, "method": wire_method, "params": params });
+        let mut message = json!({ "id": id, "method": wire_method, "params": &params });
         if let Some(child) = &child {
             message["sessionId"] = Value::String(child.clone());
         }
+        let root_session = child.is_none();
         session.inflight.insert((child, id), method.to_string());
         let attach = session.attach;
+        let tab = session.tab_id.clone();
         self.effect(Effect::Dispatch {
             attach,
             message: message.to_string(),
         });
+        self.observe_command(&tab, root_session, wire_method, &params);
     }
 
     fn virtual_op(&mut self, conn: ConnId, root: &str, child: Option<String>, command: Command, op: VirtualOp) {
@@ -1120,6 +1145,8 @@ fn inside(dir: &Path, path: &Path) -> bool {
         _ => false,
     }
 }
+
+mod observe;
 
 #[cfg(test)]
 mod tests;

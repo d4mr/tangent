@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8b1a_d3ed_3a31_5297;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x1534_b93c_bee8_64b5;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbb28_8f04_2bfc_bb28;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x1165_e8c5_bd26_cbe6;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x6d35_d535_ce6e_10f6;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x90f5_0577_fd9f_85ba;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xe113_8181_593b_e94f;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xce42_3834_a806_b4d2;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -640,10 +640,10 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSpaceInfo
     assert_layout!(SpaceInfo {
-        size: 56, align: 8,
+        size: 64, align: 8,
         offsets: {
-            id: 0, name: 16, icon: 24,
-            seed_colors: 32, grain: 44, appearance: 48, translucency: 52,
+            id: 0, name: 16, icon: 24, profile_id: 32,
+            seed_colors: 40, grain: 52, appearance: 56, translucency: 60,
         }
     });
 

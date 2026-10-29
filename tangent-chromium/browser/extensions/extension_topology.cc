@@ -3,7 +3,6 @@
 
 #include "tangent/browser/extensions/extension_topology.h"
 
-#include <algorithm>
 #include <set>
 #include <utility>
 
@@ -28,10 +27,6 @@ bool IsValid(const SpaceUuid& id) {
 
 bool IsValid(LogicalWindowId id) {
   return SessionID::IsValidValue(id.value());
-}
-
-std::string ProfileKeyFor(Profile* profile) {
-  return ProfileRuntimeKey(profile);
 }
 
 }  // namespace
@@ -226,7 +221,7 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByUuid(
   if (!profile || !tab_id.value().is_valid()) {
     return std::nullopt;
   }
-  return TabByKey(ProfileScopedTabId{ProfileKeyFor(profile), tab_id});
+  return TabByKey(ProfileScopedTabId{ProfileRuntimeKey(profile), tab_id});
 }
 
 std::optional<LogicalTabSnapshot> ExtensionTopology::TabByKey(
@@ -242,7 +237,7 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByKey(
     }
     for (LogicalTabSnapshot& tab : projection->tabs) {
       if (tab.profile &&
-          ProfileKeyFor(tab.profile.get()) == tab_id.profile_key &&
+          ProfileRuntimeKey(tab.profile.get()) == tab_id.profile_key &&
           tab.tangent_tab_id == tab_id.tab_id) {
         return std::move(tab);
       }
@@ -327,7 +322,7 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
     if (facts.contents) {
       EnsureTabIndexed(
           ProfileScopedTabId{
-              ProfileKeyFor(profile),
+              ProfileRuntimeKey(profile),
               TangentTabUuid(TangentTabId::GetOrCreate(facts.contents))},
           facts.contents, profile);
       window_contents.insert(reinterpret_cast<uintptr_t>(facts.contents.get()));
@@ -347,7 +342,8 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
       continue;
     }
     const TangentTabUuid tab_uuid(TangentTabId::GetOrCreate(contents));
-    const ProfileScopedTabId scoped_tab_id{ProfileKeyFor(profile), tab_uuid};
+    const ProfileScopedTabId scoped_tab_id{ProfileRuntimeKey(profile),
+                                           tab_uuid};
     const TabIndexRecord& tab_record =
         EnsureTabIndexed(scoped_tab_id, contents, profile);
 
@@ -390,7 +386,7 @@ ExtensionTopology::TabIndexRecord& ExtensionTopology::EnsureTabIndexed(
     Profile* profile) {
   CHECK(contents);
   CHECK(profile);
-  CHECK_EQ(tab_id.profile_key, ProfileKeyFor(profile));
+  CHECK_EQ(tab_id.profile_key, ProfileRuntimeKey(profile));
   CHECK_EQ(Profile::FromBrowserContext(contents->GetBrowserContext()), profile);
   const uintptr_t contents_key = reinterpret_cast<uintptr_t>(contents);
   auto it = tab_index_.find(tab_id);
@@ -624,30 +620,20 @@ ExtensionTopology::EventBatch ExtensionTopology::DiffProjections(
 
   // 9. Focus changes: losses before gains so the visible sequence ends on
   // the newly focused window.
-  std::vector<const EmittedProjectionCache*> focus_gained;
-  for (const auto& [window_id, projection] : current) {
-    auto previous_it = previous.find(window_id);
-    const bool was_focused =
-        previous_it != previous.end() && previous_it->second.window.focused;
-    if (was_focused == projection.window.focused) {
-      continue;
-    }
-    if (!projection.window.focused) {
+  for (const bool gained : {false, true}) {
+    for (const auto& [window_id, projection] : current) {
+      auto previous_it = previous.find(window_id);
+      const bool was_focused =
+          previous_it != previous.end() && previous_it->second.window.focused;
+      if (projection.window.focused != gained || was_focused == gained) {
+        continue;
+      }
       ExtensionTopologyEvent changed;
       changed.kind = ExtensionTopologyEvent::Kind::kWindowPresentationChanged;
       changed.window = projection.window;
       changed.window_changes = {LogicalWindowChange::kFocused};
       batch.push_back(std::move(changed));
-    } else {
-      focus_gained.push_back(&projection);
     }
-  }
-  for (const EmittedProjectionCache* projection : focus_gained) {
-    ExtensionTopologyEvent changed;
-    changed.kind = ExtensionTopologyEvent::Kind::kWindowPresentationChanged;
-    changed.window = projection->window;
-    changed.window_changes = {LogicalWindowChange::kFocused};
-    batch.push_back(std::move(changed));
   }
 
   return batch;

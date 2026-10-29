@@ -102,7 +102,9 @@ TANGENT_PROFILE_DIR="${TANGENT_PROFILE_DIR-$PROJECT_ROOT/.dev-profile}"
 
 LAUNCH_ARGS=(
     --user-data-dir="$TANGENT_PROFILE_DIR"
-    --remote-debugging-port=9222
+    # No --remote-debugging-port: an open CDP port hands every local process the
+    # whole browser, cookies included. Agents connect through the paired
+    # endpoint (docs/agent-endpoint.md).
     --hide-crash-restore-bubble
     --use-mock-keychain
     --no-first-run

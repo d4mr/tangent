@@ -114,6 +114,11 @@ impl Harness {
     fn attach_id(&self, conn: ConnId, session: &str) -> AttachId {
         self.endpoint.clients[&conn].sessions[session].attach
     }
+
+    /// The endpoint's own observer attach on `tab`, if it has one.
+    fn observer(&self, tab: &str) -> Option<AttachId> {
+        self.endpoint.observer_attaches.iter().find(|(_, t)| t.as_str() == tab).map(|(a, _)| *a)
+    }
 }
 
 impl Drop for Harness {
@@ -318,8 +323,10 @@ fn a_rebind_into_an_ungranted_profile_detaches_and_does_not_reattach() {
     h.input(Input::Tabs(vec![tab("a", "T-a", "work", "s", TabKind::Ordinary)]));
     let session = h.attach(1, 1, "T-a");
     let attach = h.attach_id(1, &session);
+    let observer = h.observer("a").expect("a driven tab is observed");
     let out = h.input(Input::Tabs(vec![tab("a", "T-a2", "home", "s", TabKind::Ordinary)]));
-    assert_eq!(Harness::effects(&out), vec![Effect::Detach { attach }]);
+    assert_eq!(Harness::effects(&out), vec![Effect::Detach { attach }, Effect::Detach { attach: observer }]);
+    assert_eq!(h.observer("a"), None);
     let sent = Harness::sent(&out, 1);
     assert_eq!(sent[0]["method"], "Target.detachedFromTarget");
     assert_eq!(sent[0]["params"]["sessionId"], session.as_str());
@@ -499,11 +506,232 @@ fn disconnect_detaches_every_session() {
     let a = h.attach(1, 1, "T-a");
     let b = h.attach(1, 2, "T-b");
     let (aa, ab) = (h.attach_id(1, &a), h.attach_id(1, &b));
+    let (oa, ob) = (h.observer("a").unwrap(), h.observer("b").unwrap());
     let out = h.input(Input::Disconnected { conn: 1 });
     let mut detached: Vec<_> = Harness::effects(&out);
     detached.sort_by_key(|e| format!("{e:?}"));
-    let mut expected = vec![Effect::Detach { attach: aa }, Effect::Detach { attach: ab }];
+    let mut expected = vec![
+        Effect::Detach { attach: aa },
+        Effect::Detach { attach: ab },
+        Effect::Detach { attach: oa },
+        Effect::Detach { attach: ob },
+    ];
     expected.sort_by_key(|e| format!("{e:?}"));
     assert_eq!(detached, expected);
     assert!(h.endpoint.attach_ids().is_empty());
+}
+
+// ---- indicators ---------------------------------------------------------
+
+use crate::agent::indicators::{Point, Rect as IRect};
+
+/// Pair a client, attach it to tab "a", and complete the observer's attach
+/// and its first layout read at `zoom`. Returns (session, observer).
+fn driven(h: &mut Harness, zoom: f64) -> (String, AttachId) {
+    h.paired(1, "Claude", "work");
+    h.input(Input::Tabs(vec![tab("a", "T-a", "work", "s", TabKind::Ordinary)]));
+    let session = h.attach(1, 1, "T-a");
+    let observer = h.observer("a").expect("the first live session starts the observer");
+    let out = h.input(Input::Attached { attach: observer, ok: true });
+    let id = observer_query(&out, observer, "Page.getLayoutMetrics");
+    h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": id, "result": {"cssVisualViewport": {"zoom": zoom}}}).to_string(),
+    });
+    (session, observer)
+}
+
+/// The id of the observer's `method` query in `out`.
+fn observer_query(out: &[Output], observer: AttachId, method: &str) -> u64 {
+    Harness::effects(out)
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Dispatch { attach, message } if attach == observer => {
+                let m: Value = serde_json::from_str(&message).unwrap();
+                (m["method"] == method).then(|| m["id"].as_u64().unwrap())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {method} on the observer in {out:#?}"))
+}
+
+fn mouse(session: &str, id: u64, kind: &str, x: f64, y: f64) -> Value {
+    json!({"id": id, "method": "Input.dispatchMouseEvent", "sessionId": session,
+           "params": {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}})
+}
+
+#[test]
+fn one_observer_per_driven_tab_lives_exactly_as_long_as_its_sessions() {
+    let mut h = Harness::new();
+    h.paired(1, "Claude", "work");
+    h.paired(2, "Cursor", "work");
+    h.input(Input::Tabs(vec![tab("a", "T-a", "work", "s", TabKind::Ordinary)]));
+    let first = h.attach(1, 1, "T-a");
+    let observer = h.observer("a").unwrap();
+    let out = h.send(2, json!({"id": 1, "method": "Target.attachToTarget",
+                               "params": {"targetId": "T-a", "flatten": true}}));
+    let attach = match Harness::effects(&out).as_slice() {
+        [Effect::Attach { attach, .. }] => *attach,
+        other => panic!("a second session starts no second observer: {other:?}"),
+    };
+    h.input(Input::Attached { attach, ok: true });
+    assert!(h.endpoint.shown.contains_key("a"), "the tab is marked while driven");
+
+    let out = h.send(1, json!({"id": 2, "method": "Target.detachFromTarget", "params": {"sessionId": first}}));
+    assert!(!Harness::effects(&out).contains(&Effect::Detach { attach: observer }));
+    let out = h.input(Input::Disconnected { conn: 2 });
+    assert!(Harness::effects(&out).contains(&Effect::Detach { attach: observer }));
+    assert_eq!(h.observer("a"), None);
+    assert!(
+        out.iter().any(|o| matches!(o, Output::Indicators(i) if i.is_empty())),
+        "the mark clears with the last session"
+    );
+}
+
+#[test]
+fn the_cursor_follows_the_clients_root_session_mouse_input_at_page_zoom() {
+    let mut h = Harness::new();
+    let (session, _) = driven(&mut h, 2.0);
+    h.send(1, mouse(&session, 2, "mouseMoved", 30.0, 40.0));
+    assert_eq!(h.endpoint.shown["a"].cursor, Some(Point { x: 60.0, y: 80.0 }));
+
+    // Keys and child-frame coordinates say nothing about the main-frame
+    // cursor.
+    h.send(1, json!({"id": 3, "method": "Input.dispatchKeyEvent", "sessionId": session,
+                     "params": {"type": "keyDown", "key": "x"}}));
+    let host = h.endpoint.clients[&1].sessions[&session].attach;
+    h.input(Input::HostMessage {
+        attach: host,
+        json: json!({"method": "Target.attachedToTarget", "params": {"sessionId": "CHILD",
+            "targetInfo": {"targetId": "F", "type": "iframe"}, "waitingForDebugger": false}}).to_string(),
+    });
+    h.send(1, mouse("CHILD", 4, "mouseMoved", 5.0, 5.0));
+    assert_eq!(h.endpoint.shown["a"].cursor, Some(Point { x: 60.0, y: 80.0 }));
+}
+
+#[test]
+fn a_device_metrics_override_scale_moves_the_cursor_mapping() {
+    let mut h = Harness::new();
+    let (session, _) = driven(&mut h, 1.0);
+    h.send(1, json!({"id": 2, "method": "Emulation.setDeviceMetricsOverride", "sessionId": session,
+                     "params": {"width": 800, "height": 600, "deviceScaleFactor": 1, "mobile": false, "scale": 0.5}}));
+    h.send(1, mouse(&session, 3, "mouseMoved", 100.0, 100.0));
+    assert_eq!(h.endpoint.shown["a"].cursor, Some(Point { x: 50.0, y: 50.0 }));
+    // Clearing the override re-applies the floor, which carries no scale.
+    h.send(1, json!({"id": 4, "method": "Emulation.clearDeviceMetricsOverride", "sessionId": session}));
+    h.send(1, mouse(&session, 5, "mouseMoved", 100.0, 100.0));
+    assert_eq!(h.endpoint.shown["a"].cursor, Some(Point { x: 100.0, y: 100.0 }));
+}
+
+#[test]
+fn a_press_reads_the_targeted_elements_box_through_the_observer() {
+    let mut h = Harness::new();
+    let (session, observer) = driven(&mut h, 1.0);
+    let out = h.send(1, mouse(&session, 2, "mousePressed", 15.0, 25.0));
+    let at = observer_query(&out, observer, "DOM.getNodeForLocation");
+    let out = h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": at, "result": {"backendNodeId": 77, "frameId": "F"}}).to_string(),
+    });
+    let boxed = observer_query(&out, observer, "DOM.getBoxModel");
+    let out = h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": boxed, "result": {"model": {"border": [10, 20, 110, 20, 110, 70, 10, 70],
+            "content": [], "padding": [], "margin": [], "width": 100, "height": 50}}}).to_string(),
+    });
+    assert_eq!(
+        h.endpoint.shown["a"].element,
+        Some(IRect { x: 10.0, y: 20.0, width: 100.0, height: 50.0 })
+    );
+    assert!(Harness::sent(&out, 1).is_empty(), "observer traffic never reaches a client");
+}
+
+#[test]
+fn a_late_answer_about_an_older_press_is_dropped() {
+    let mut h = Harness::new();
+    let (session, observer) = driven(&mut h, 1.0);
+    let out = h.send(1, mouse(&session, 2, "mousePressed", 1.0, 1.0));
+    let old = observer_query(&out, observer, "DOM.getNodeForLocation");
+    let out = h.send(1, mouse(&session, 3, "mousePressed", 50.0, 50.0));
+    let new = observer_query(&out, observer, "DOM.getNodeForLocation");
+    let out = h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": old, "result": {"backendNodeId": 1}}).to_string(),
+    });
+    assert!(Harness::effects(&out).is_empty(), "no box is read for a superseded press");
+    let out = h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": new, "error": {"code": -32000, "message": "No node found"}}).to_string(),
+    });
+    assert!(Harness::effects(&out).is_empty());
+    assert_eq!(h.endpoint.shown["a"].element, None);
+}
+
+#[test]
+fn a_late_box_about_an_older_press_is_dropped() {
+    let mut h = Harness::new();
+    let (session, observer) = driven(&mut h, 1.0);
+    let out = h.send(1, mouse(&session, 2, "mousePressed", 1.0, 1.0));
+    let at = observer_query(&out, observer, "DOM.getNodeForLocation");
+    let out = h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": at, "result": {"backendNodeId": 1}}).to_string(),
+    });
+    let old_box = observer_query(&out, observer, "DOM.getBoxModel");
+    // A second press supersedes the first while its box is still asked for.
+    h.send(1, mouse(&session, 3, "mousePressed", 50.0, 50.0));
+    h.input(Input::HostMessage {
+        attach: observer,
+        json: json!({"id": old_box, "result": {"model": {"border": [0, 0, 5, 0, 5, 5, 0, 5],
+            "content": [], "padding": [], "margin": [], "width": 5, "height": 5}}}).to_string(),
+    });
+    assert_eq!(h.endpoint.shown["a"].element, None, "the first press's box is not shown");
+}
+
+#[test]
+fn a_backend_node_command_targets_that_node() {
+    let mut h = Harness::new();
+    let (session, observer) = driven(&mut h, 1.0);
+    let out = h.send(1, json!({"id": 2, "method": "DOM.focus", "sessionId": session,
+                               "params": {"backendNodeId": 9}}));
+    let boxed = observer_query(&out, observer, "DOM.getBoxModel");
+    let effects = Harness::effects(&out);
+    let asked = effects.iter().find_map(|e| match e {
+        Effect::Dispatch { attach, message } if *attach == observer => {
+            let m: Value = serde_json::from_str(message).unwrap();
+            (m["id"] == boxed).then(|| m["params"].clone())
+        }
+        _ => None,
+    });
+    assert_eq!(asked, Some(json!({"backendNodeId": 9})));
+}
+
+#[test]
+fn selection_bounds_land_on_the_tab_of_their_contents() {
+    let mut h = Harness::new();
+    driven(&mut h, 2.0);
+    let rect = IRect { x: 4.0, y: 5.0, width: 1.0, height: 18.0 };
+    h.input(Input::Selection { target_id: "T-a".into(), rect: Some(rect) });
+    // Already view DIPs: no zoom applied.
+    assert_eq!(h.endpoint.shown["a"].selection, Some(rect));
+    h.input(Input::Selection { target_id: "T-unknown".into(), rect: None });
+    assert_eq!(h.endpoint.shown["a"].selection, Some(rect));
+    h.input(Input::Selection { target_id: "T-a".into(), rect: None });
+    assert_eq!(h.endpoint.shown["a"].selection, None);
+}
+
+#[test]
+fn a_refused_observer_is_not_retried_until_the_contents_changes() {
+    let mut h = Harness::new();
+    h.paired(1, "Claude", "work");
+    h.input(Input::Tabs(vec![tab("a", "T-a", "work", "s", TabKind::Ordinary)]));
+    let session = h.attach(1, 1, "T-a");
+    let observer = h.observer("a").unwrap();
+    let out = h.input(Input::Attached { attach: observer, ok: false });
+    assert!(Harness::effects(&out).is_empty());
+    let out = h.send(1, mouse(&session, 2, "mousePressed", 1.0, 1.0));
+    let effects = Harness::effects(&out);
+    assert_eq!(effects.len(), 1, "only the client's own input is forwarded: {effects:?}");
+    // The cursor still follows: it needs no observer.
+    assert_eq!(h.endpoint.shown["a"].cursor, Some(Point { x: 1.0, y: 1.0 }));
 }
