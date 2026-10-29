@@ -75,8 +75,8 @@ pub struct Fixture {
     pub sidebar_width: Option<f32>,
     /// No tabs: Landing.
     pub empty: bool,
-    /// The active space's favorites, in order (Landing's tiles and the
-    /// sidebar grid). None by default: a first run has none.
+    /// The active space's favorites, in order (the sidebar grid). None by
+    /// default: a first run has none.
     pub favorites: Vec<FixtureTab>,
     /// The host-pushed local hour Landing's greeting reads (255 = unset).
     pub local_hour: u8,
