@@ -44,6 +44,7 @@ class Browser;
 class BrowserWindowInterface;
 class GURL;
 class Profile;
+class ReadingListModel;
 
 namespace content {
 class WebContents;
@@ -628,7 +629,6 @@ class TangentBrowserView : public BrowserView,
   void HandleTabSelected(workspace::TabTarget target);
   void HandleTabClosed(workspace::TabTarget target);
   void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
-  void HandleTabMuteToggled(workspace::TabTarget target);
   // Moves the tab in front of `before` (a tab of the same host), or to the
   // end of the host's model when `before` is nullopt.
   void HandleTabReordered(workspace::TabTarget target,
@@ -692,17 +692,10 @@ class TangentBrowserView : public BrowserView,
   void HandleTabSaveRequested(
       workspace::TabTarget target,
       std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleSavedTabRemoved(workspace::SavedTarget target);
   void HandleSavedTabActivated(workspace::SavedTarget target);
   void HandleSavedTabUnloaded(workspace::SavedTarget target);
   void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
                                      bool favorite);
-  // Favorites drag-reorder: one BookmarkModel::Move within the profile's
-  // Favorites folder (child order is THE favorites order), in front of the
-  // favorite `before` names or last.
-  void HandleFavoriteReordered(
-      workspace::SavedTarget target,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // Saved-tab folders. Create mints a "New Folder" at the end of the space's
   // folder and immediately opens the GPUI inline rename for it (when the
   // space is this window's active space). Renamed commits the inline rename.
@@ -718,10 +711,11 @@ class TangentBrowserView : public BrowserView,
       workspace::SavedTarget target,
       const std::string& folder_id,
       std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleReadingListAdd();
-  void HandleReadingListOpen(const std::string& url);
-  void HandleReadingListRemove(const std::string& url);
-  void HandleReadingListMarkRead(const std::string& url, bool read);
+  // The displayed profile's loaded ReadingListModel (regular profiles only),
+  // else null. Reading-list mutations go through it; the ReadingListBridge
+  // observer re-pushes on the resulting change (writes may be async, so no
+  // manual re-push).
+  ReadingListModel* DisplayedReadingListModel();
   // Favorite activation resolves/materializes only in the profile's
   // FAVORITES host, then presents via the workspace SelectTab op.
   void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
@@ -738,9 +732,6 @@ class TangentBrowserView : public BrowserView,
   // Persists a space theme edit ({space_id, colors[], grain, appearance})
   // into the registry and fans the rail refresh out to every window.
   void HandleSpaceThemeChanged(const base::DictValue& event);
-  // Reader mode: distill the EFFECTIVE active tab into the
-  // chrome-distiller:// reading view, or exit back to the article.
-  void HandleReaderToggle();
   // OnGpuiEvent dispatch-table targets, one per GPUI event type (uniform
   // `const base::DictValue&` signature). Thin: extract fields, then
   // delegate to the Handle* methods above (one-liners stay inline).
@@ -819,7 +810,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
-  void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);

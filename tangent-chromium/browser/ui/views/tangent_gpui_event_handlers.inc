@@ -82,7 +82,7 @@ TANGENT_GPUI_EVENT_HANDLER(kSplitCreate, OnEventSplitCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSplitClose, OnEventSplitClose)
 TANGENT_GPUI_EVENT_HANDLER(kBrowserCommand, OnEventBrowserCommand)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionsManage, OnEventExtensionsManage)
-TANGENT_GPUI_EVENT_HANDLER(kSiteSettingsRequested, OnEventSiteSettingsRequested)
+TANGENT_GPUI_EVENT_HANDLER(kSiteSettingsRequested, HandleSiteSettingsRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
                            HandleExtensionActionClicked)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,

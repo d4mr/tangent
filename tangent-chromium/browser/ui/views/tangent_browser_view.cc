@@ -3295,9 +3295,29 @@ void TangentBrowserView::OnEventSavedTabUnloaded(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventSavedTabRemoved(const base::DictValue& event) {
-  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
-    HandleSavedTabRemoved(std::move(*target));
+  std::optional<workspace::SavedTarget> parsed = ParseSavedTarget(event);
+  if (!parsed) {
+    return;
   }
+  workspace::SavedTarget& target = *parsed;
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
+    return;
+  }
+  const base::Uuid saved_guid =
+      base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  const std::optional<TangentSavedTabBridge::Row> row =
+      resolved.bridge->RowForSavedId(space_id, saved_guid);
+  if (!row || row->is_folder || !row->tab_id.is_valid()) {
+    return;
+  }
+  // Favorite rows use demote-then-remove inside the serialized coordinator
+  // transaction. Ordinary rows use the same durable-removal path without a
+  // live move, so deletion cannot race a favorite toggle.
+  TangentWorkspaceService::GetInstance()->RemoveSavedRow(
+      std::move(target), row->tab_id.AsLowercaseString());
 }
 
 void TangentBrowserView::OnEventSavedTabFavoriteChanged(
@@ -3314,8 +3334,21 @@ void TangentBrowserView::OnEventFavoriteReordered(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
-  if (target && anchor) {
-    HandleFavoriteReordered(std::move(*target), SavedInsertBefore(*anchor));
+  if (!target || !anchor) {
+    return;
+  }
+  const std::optional<TangentSavedTabBridge::InsertBefore> before =
+      SavedInsertBefore(*anchor);
+  const auto resolved =
+      TangentWorkspaceService::GetInstance()->Resolve(*target);
+  if (!resolved) {
+    return;
+  }
+  const base::Uuid guid = base::Uuid::ParseLowercase(target->saved_id.value());
+  // One observed, synced move within the Favorites folder; child order is
+  // the sole favorites order, so the re-push closes the loop.
+  if (resolved.bridge->ReorderFavorite(guid, before)) {
+    SyncSavedTabsToAllWindows();
   }
 }
 
@@ -3448,21 +3481,54 @@ void TangentBrowserView::OnEventSavedTabMovedToFolder(
   }
 }
 
+ReadingListModel* TangentBrowserView::DisplayedReadingListModel() {
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return nullptr;
+  }
+  ReadingListModel* model =
+      ReadingListModelFactory::GetForBrowserContext(profile);
+  return model && model->loaded() ? model : nullptr;
+}
+
 void TangentBrowserView::OnEventReadingListAdd(const base::DictValue&) {
   // Save the window's active tab (its own profile) to the reading list.
-  HandleReadingListAdd();
+  content::WebContents* contents = EffectiveActiveWebContents();
+  if (!contents) {
+    return;
+  }
+  ReadingListModel* model = DisplayedReadingListModel();
+  if (!model) {
+    return;
+  }
+  GURL url = contents->GetVisibleURL();
+  if (!url.is_valid() || !model->IsUrlSupported(url)) {
+    return;
+  }
+  // The write fires ReadingListDidApplyChanges, which the per-window
+  // ReadingListBridge turns into a re-push. The add may also be asynchronous,
+  // so the observer is the only correct refresh signal (no manual sync here).
+  model->AddOrReplaceEntry(url, base::UTF16ToUTF8(contents->GetTitle()),
+                           reading_list::ADDED_VIA_CURRENT_APP,
+                           /*estimated_read_time=*/std::nullopt,
+                           /*creation_time=*/std::nullopt);
 }
 
 void TangentBrowserView::OnEventReadingListOpen(const base::DictValue& event) {
-  if (const std::string* url = event.FindString("url")) {
-    HandleReadingListOpen(*url);
+  const std::string* url = event.FindString("url");
+  if (url && GURL(*url).is_valid()) {
+    OpenGpuiUrl("new_tab", GURL(*url));
   }
 }
 
 void TangentBrowserView::OnEventReadingListRemove(
     const base::DictValue& event) {
-  if (const std::string* url = event.FindString("url")) {
-    HandleReadingListRemove(*url);
+  const std::string* url = event.FindString("url");
+  if (!url || !GURL(*url).is_valid()) {
+    return;
+  }
+  if (ReadingListModel* model = DisplayedReadingListModel()) {
+    model->RemoveEntryByURL(GURL(*url), FROM_HERE);
   }
 }
 
@@ -3470,8 +3536,11 @@ void TangentBrowserView::OnEventReadingListMarkRead(
     const base::DictValue& event) {
   const std::string* url = event.FindString("url");
   std::optional<bool> read = event.FindBool("read");
-  if (url && read) {
-    HandleReadingListMarkRead(*url, *read);
+  if (!url || !read || !GURL(*url).is_valid()) {
+    return;
+  }
+  if (ReadingListModel* model = DisplayedReadingListModel()) {
+    model->SetReadStatusIfExists(GURL(*url), *read);
   }
 }
 
@@ -3707,10 +3776,6 @@ void TangentBrowserView::OnEventZoomReset(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventReaderToggle(const base::DictValue&) {
-  HandleReaderToggle();
-}
-
-void TangentBrowserView::HandleReaderToggle() {
   // Reader mode: distill the active tab into the chrome-distiller:// reading
   // view, or exit back to the article. Operates on the EFFECTIVE active
   // contents so a transplanted cross-profile tab toggles correctly (mirror
@@ -3784,9 +3849,16 @@ void TangentBrowserView::OnEventTabContextRequested(
 }
 
 void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
-  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
-    HandleTabMuteToggled(std::move(*target));
+  const std::optional<workspace::TabTarget> command = ParseTabTarget(event);
+  if (!command) {
+    return;
   }
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
+  if (!target) {
+    return;
+  }
+  target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
+  SyncTabsToAllWindows();
 }
 
 void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
@@ -3825,11 +3897,6 @@ void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventExtensionsManage(const base::DictValue&) {
   HandleNavigate("new_tab", "chrome://extensions");
-}
-
-void TangentBrowserView::OnEventSiteSettingsRequested(
-    const base::DictValue& event) {
-  HandleSiteSettingsRequested(event);
 }
 
 void TangentBrowserView::OnEventExtensionContextRequested(
@@ -4595,15 +4662,6 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
   TangentWorkspaceService::GetInstance()->SetFavorite(
       std::move(saved), tab_uuid.AsLowercaseString(), favorite,
       std::move(compensation));
-}
-
-void TangentBrowserView::HandleTabMuteToggled(workspace::TabTarget command) {
-  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
-  if (!target) {
-    return;
-  }
-  target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
-  SyncTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleTabReordered(
@@ -6370,21 +6428,6 @@ void TangentBrowserView::HandleSavedTabFavoriteChanged(
       std::move(target), row->tab_id.AsLowercaseString(), favorite);
 }
 
-void TangentBrowserView::HandleFavoriteReordered(
-    workspace::SavedTarget target,
-    std::optional<TangentSavedTabBridge::InsertBefore> before) {
-  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
-  if (!resolved) {
-    return;
-  }
-  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
-  // One observed, synced move within the Favorites folder; child order is
-  // the sole favorites order, so the re-push closes the loop.
-  if (resolved.bridge->ReorderFavorite(guid, before)) {
-    SyncSavedTabsToAllWindows();
-  }
-}
-
 void TangentBrowserView::HandleSavedFolderCreate(
     workspace::ProfileKey profile_key,
     const std::string& space_id) {
@@ -6565,78 +6608,6 @@ void TangentBrowserView::SyncReadingListToGpui() {
               });
   }
   SetReadingListGpuiMac(gpui_handle_, entries);
-}
-
-void TangentBrowserView::HandleReadingListAdd() {
-  content::WebContents* contents = EffectiveActiveWebContents();
-  if (!contents) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  ReadingListModel* model =
-      ReadingListModelFactory::GetForBrowserContext(profile);
-  if (!model || !model->loaded()) {
-    return;
-  }
-  GURL url = contents->GetVisibleURL();
-  if (!url.is_valid() || !model->IsUrlSupported(url)) {
-    return;
-  }
-  // The write fires ReadingListDidApplyChanges, which the per-window
-  // ReadingListBridge turns into a re-push. The add may also be asynchronous,
-  // so the observer is the only correct refresh signal (no manual sync here).
-  model->AddOrReplaceEntry(url, base::UTF16ToUTF8(contents->GetTitle()),
-                           reading_list::ADDED_VIA_CURRENT_APP,
-                           /*estimated_read_time=*/std::nullopt,
-                           /*creation_time=*/std::nullopt);
-}
-
-void TangentBrowserView::HandleReadingListOpen(const std::string& url_string) {
-  GURL url(url_string);
-  if (!url.is_valid()) {
-    return;
-  }
-  OpenGpuiUrl("new_tab", url);
-}
-
-void TangentBrowserView::HandleReadingListRemove(
-    const std::string& url_string) {
-  GURL url(url_string);
-  if (!url.is_valid()) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  ReadingListModel* model =
-      ReadingListModelFactory::GetForBrowserContext(profile);
-  if (!model || !model->loaded()) {
-    return;
-  }
-  model->RemoveEntryByURL(url, FROM_HERE);
-}
-
-void TangentBrowserView::HandleReadingListMarkRead(
-    const std::string& url_string,
-    bool read) {
-  GURL url(url_string);
-  if (!url.is_valid()) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  ReadingListModel* model =
-      ReadingListModelFactory::GetForBrowserContext(profile);
-  if (!model || !model->loaded()) {
-    return;
-  }
-  model->SetReadStatusIfExists(url, read);
 }
 
 void TangentBrowserView::RunContextMenu(
@@ -7242,28 +7213,6 @@ void TangentBrowserView::CloseExtensionPopup() {
   }
   extension_popup_tracker_.SetView(nullptr);
   extension_popup_action_id_.clear();
-}
-
-void TangentBrowserView::HandleSavedTabRemoved(
-    workspace::SavedTarget target) {
-  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
-  if (!resolved) {
-    return;
-  }
-  const base::Uuid saved_guid =
-      base::Uuid::ParseLowercase(target.saved_id.value());
-  const base::Uuid space_id =
-      base::Uuid::ParseLowercase(target.space_id.value());
-  const std::optional<TangentSavedTabBridge::Row> row =
-      resolved.bridge->RowForSavedId(space_id, saved_guid);
-  if (!row || row->is_folder || !row->tab_id.is_valid()) {
-    return;
-  }
-  // Favorite rows use demote-then-remove inside the serialized coordinator
-  // transaction. Ordinary rows use the same durable-removal path without a
-  // live move, so deletion cannot race a favorite toggle.
-  TangentWorkspaceService::GetInstance()->RemoveSavedRow(
-      std::move(target), row->tab_id.AsLowercaseString());
 }
 
 void TangentBrowserView::StartFrameClock() {

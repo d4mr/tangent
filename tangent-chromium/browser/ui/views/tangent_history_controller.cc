@@ -115,6 +115,8 @@ void TangentHistoryController::HandleHistoryOpen(
   if (!url.is_valid()) {
     return;
   }
+  // Retrieval means "bring it back" in a new tab of the active space; never
+  // lose the current tab. Mirrors OnEventReadingListOpen.
   if (Browser* owner = view_->EffectiveCommandBrowser()) {
     chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
   }
