@@ -799,7 +799,6 @@ class TangentBrowserView : public BrowserView,
   content::NavigationController* AttachedPeekController(
       const base::DictValue& event);
   void OnEventZoomReset(const base::DictValue& event);
-  void OnEventReaderToggle(const base::DictValue& event);
   void OnEventHaptic(const base::DictValue& event);
   void OnEventMediaControl(const base::DictValue& event);
   void OnEventMediaTabSelected(const base::DictValue& event);

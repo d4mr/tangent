@@ -848,7 +848,10 @@ impl SidebarView {
                             )
                             // Hover tip: the space's name floating above the
                             // rail, centred on its own icon (a wide lane over
-                            // the entry, the tip centred in it).
+                            // the entry, the tip centred in it). Opaque, not
+                            // glass: it is always laid out (hidden until
+                            // hover), and a hidden glass panel would still
+                            // record its probe and raise native glass.
                             .child(
                                 div()
                                     .absolute()
@@ -860,10 +863,9 @@ impl SidebarView {
                                     .invisible()
                                     .group_hover(space_group.clone(), |s| s.visible())
                                     .child(
-                                        components::menu_surface(theme)
+                                        components::card_surface(theme, theme.radius.sm)
                                             .px(theme.space.md)
                                             .py(px(3.0))
-                                            .rounded(theme.radius.sm)
                                             .max_w(px(RAIL_TIP_LANE))
                                             .truncate()
                                             .text_size(theme.text.section_header)
@@ -1235,7 +1237,7 @@ impl BrowserFrame {
             // sidebar's space-swipe listener underneath.
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
-                components::menu_surface(theme)
+                components::menu_surface(theme, &self.overlay_glass, px(20.0))
                     .absolute()
                     .left(px(panel_left))
                     .bottom(px(40.0))

@@ -38,9 +38,8 @@ pub(super) struct HistoryPanelView {
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
     /// Where the host puts the backdrop blur under the panel: over a native
-    /// page GPUI's own blur has nothing to sample. It follows `is_open`, so
-    /// the native blur leaves at the close instant, not after the fade.
-    overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
+    /// page GPUI's own blur has nothing to sample.
+    overlay_glass: super::overlay_glass::OverlayGlass,
     /// The panel's live state, kept through the exit so the leaving panel
     /// still shows its rows; reset on every open. `None` = never opened.
     panel: Option<HistoryPanel>,
@@ -66,7 +65,7 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
-        overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -324,18 +323,13 @@ impl HistoryPanelView {
                 )
             })
             .child(components::presented(
-                components::list_panel(theme)
+                components::list_panel(theme, &self.overlay_glass)
                     .id("history-panel")
                     .max_h(px(480.0))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(super::overlay_glass::panel_probe(
-                        self.overlay_glass.clone(),
-                        super::overlay_glass::OverlayGlassSurface::History,
-                        theme.radius.lg,
-                    ))
                     .child(components::search_field(theme, "history-search", &self.search))
                     .child(
                         div()

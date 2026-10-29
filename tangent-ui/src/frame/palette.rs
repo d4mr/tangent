@@ -519,7 +519,7 @@ impl PaletteView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(components::list_row_title(theme, &label, input, armed)),
+                                .child(components::list_row_title(theme, label, input, armed)),
                         )
                         // The same key the menu bar shows: both read the
                         // command table.
@@ -564,25 +564,24 @@ impl PaletteView {
                 }),
             );
         overlay = overlay.child(components::presented(
-            components::list_panel(theme)
+            components::list_panel(theme, &self.overlay_glass)
                 .id("palette")
                 // The panel is the SHARED menu glass exactly as menu_surface
-                // built it: dual-kawase 40px backdrop blur + saturation +
+                // built it: dual-kawase backdrop blur + saturation +
                 // the luminance clamp (the contrast-tested recipe). The old
                 // flat `palette_bg` tint + 20px blur overrides predated that
                 // recipe and let content behind the panel peer through.
-                .rounded(theme.radius.lg)
+                //
+                // The panel is application state, not animation state. A
+                // cold embedded timer may deliver its next tick late; keep
+                // the palette visible on its first valid frame and reserve
+                // the bloom clock for decorative rise/scrim motion.
                 .overflow_hidden()
                 // Clicks inside the palette must not reach the overlay's
                 // close-on-click handler.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
-                .child(overlay_glass::panel_probe(
-                    self.overlay_glass.clone(),
-                    overlay_glass::OverlayGlassSurface::Palette,
-                    theme.radius.lg,
-                ))
                 .child(components::search_field(
                     theme,
                     "palette-production-input",

@@ -20,6 +20,7 @@ impl gpui::EventEmitter<LandingInputEvent> for LandingInputView {}
 pub(super) struct LandingInputView {
     theme: Rc<RefCell<Theme>>,
     bridge: HostBridge,
+    overlay_glass: super::overlay_glass::OverlayGlass,
     release_focus: FocusHandle,
     input: String,
     focused: bool,
@@ -31,6 +32,7 @@ impl LandingInputView {
     pub(super) fn new(
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         release_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -64,6 +66,7 @@ impl LandingInputView {
         Self {
             theme,
             bridge,
+            overlay_glass,
             release_focus,
             input: String::new(),
             focused: false,
@@ -118,11 +121,10 @@ impl LandingInputView {
 impl Render for LandingInputView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        components::menu_surface(&theme)
+        components::menu_surface(&theme, &self.overlay_glass, theme.radius.lg * 1.5)
             .id("landing-new-tab")
             .w(px(LANDING_FIELD_W))
             .h(theme.space.xl * 3.5)
-            .rounded(theme.radius.lg * 1.5)
             .when(self.focused, |field| field.border_color(theme.accent.alpha(0.55)))
             .flex()
             .items_center()

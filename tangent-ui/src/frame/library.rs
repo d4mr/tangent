@@ -859,7 +859,7 @@ impl SidebarView {
                 }
                 if filter_open {
                     chip = chip.child(
-                        components::menu_surface(theme)
+                        components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
                             .absolute()
                             .top(px(34.0))
                             .right_0()

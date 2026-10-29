@@ -75,8 +75,8 @@ impl Default for SpaceTheme {
 }
 
 impl SpaceTheme {
-    /// The default space look: **Midnight** — velvet indigo, seed `#12092e`,
-    /// no grain, dark ink.
+    /// The default space look: **Midnight**, indigo-black lacquer, seed
+    /// `#0f0f21`, no grain, dark ink.
     pub fn default_dark() -> Self {
         PRESETS[0].space_theme()
     }
@@ -214,13 +214,14 @@ impl ThemePreset {
 /// keeps them out of mud.
 pub const PRESETS: [ThemePreset; 12] = [
     // Midnight is the default, so its depth sets the impression of the whole
-    // product. It used to sit at L 0.22 taking only 70% of its chroma budget,
-    // which is a mid-dark violet reading closer to slate than to velvet.
+    // product: L 0.18, deep. It carries about half the chroma budget there and
+    // turns from violet toward indigo ink: black lacquer with colour in it, not
+    // a violet panel.
     ThemePreset {
         name: "Midnight",
         l: 0.18,
-        s: 1.00,
-        h_deg: 288.0,
+        s: 0.52,
+        h_deg: 280.0,
         grain: 0.00,
         appearance: Appearance::Dark,
     },
@@ -911,13 +912,7 @@ impl Theme {
         // one from the seed. The soft accent is the first of the roles.
         let identity = IdentityRamp::resolve(seed, seed_s);
         let accent_soft = identity.mark(Oklch::from_hsla(frame_base).l);
-        // Ink that sits ON the accent: pick by the accent's own luminance so
-        // the Save label / filled chips stay legible on any space color.
-        let on_accent = if relative_luminance(accent) > 0.5 {
-            hsla(0.0, 0.0, 0.10, 1.0)
-        } else {
-            hsla(0.0, 0.0, 0.97, 1.0)
-        };
+        let on_accent = on_accent(accent);
 
         Self {
             appearance: input.appearance,
@@ -1065,11 +1060,7 @@ impl Theme {
         out.accent_hover = lerp_hsla(from.accent_hover, to.accent_hover, t);
         out.accent_soft = lerp_hsla(from.accent_soft, to.accent_soft, t);
         // Keep the Save-button label legible against the traveling accent.
-        out.on_accent = if relative_luminance(out.accent) > 0.5 {
-            hsla(0.0, 0.0, 0.10, 1.0)
-        } else {
-            hsla(0.0, 0.0, 0.97, 1.0)
-        };
+        out.on_accent = on_accent(out.accent);
         out
     }
 
@@ -1253,6 +1244,28 @@ impl Theme {
         }]
     }
 
+    /// Elevation for the Peek card over its scrim: a tight centred edge, gone
+    /// by ~8pt, under a soft, deep, low-opacity drop, so the card reads as
+    /// lifted off the receded window rather than cut out of it.
+    pub fn peek_card_shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: black().alpha(0.26),
+                offset: point(px(0.0), px(28.0)),
+                blur_radius: px(72.0),
+                spread_radius: px(-10.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: black().alpha(0.24),
+                offset: point(Pixels::default(), Pixels::default()),
+                blur_radius: px(8.0),
+                spread_radius: Pixels::default(),
+                inset: false,
+            },
+        ]
+    }
+
     /// The visible boundary between the sidebar and the page card: the frame's
     /// colour with 10% white in display sRGB, so its perceptual step shrinks as
     /// the theme gets lighter.
@@ -1271,20 +1284,48 @@ impl Theme {
         let dark = relative_luminance(self.palette_bg) < 0.5;
         vec![
             BoxShadow {
-                color: black().alpha(if dark { 0.42 } else { 0.18 }),
+                color: black().alpha(if dark { 0.28 } else { 0.12 }),
                 offset: point(px(0.0), px(14.0)),
                 blur_radius: px(36.0),
                 spread_radius: px(-8.0),
                 inset: false,
             },
             BoxShadow {
-                color: black().alpha(if dark { 0.24 } else { 0.08 }),
+                color: black().alpha(if dark { 0.14 } else { 0.06 }),
                 offset: point(px(0.0), px(2.0)),
                 blur_radius: px(6.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
         ]
+    }
+
+    /// The Peek scrim's colour before its recede alpha: the frame's own hue,
+    /// with chroma and lightness capped so a saturated frame does not tint the
+    /// page behind a Peek, and dark on a light space too.
+    pub fn scrim_base(&self) -> Hsla {
+        let frame = Oklch::from_hsla(self.frame_color_at(0.5));
+        Oklch {
+            l: frame.l.min(0.24),
+            c: frame.c.min(0.024),
+            h_deg: frame.h_deg,
+        }
+        .to_hsla()
+    }
+
+    /// The Peek's margin controls: (pill, hovered button plate, ink). Solid and
+    /// dark, so they read on any scrim.
+    pub fn peek_control(&self) -> (Hsla, Hsla, Hsla) {
+        let hue = Oklch::from_hsla(self.frame_base).h_deg;
+        let disc = |l: f32| {
+            Oklch {
+                l,
+                c: 0.012,
+                h_deg: hue,
+            }
+            .to_hsla()
+        };
+        (disc(0.17), disc(0.26), hsla(0.0, 0.0, 0.96, 1.0))
     }
 }
 
@@ -1546,9 +1587,20 @@ fn resolved_grain(g: f32) -> f32 {
     (GRAIN_LAYER_MAX / COMPONENTS_GRAIN_SCALE) * g.clamp(0.0, 1.0).powf(1.4)
 }
 
-/// WCAG-ish relative luminance of an HSL color (0 = black, 1 = white).
-/// Exposed for host-side contrast checks (e.g. picking icon tint over a
-/// user-chosen accent).
+/// Label ink for a fill of `accent`: black or white, whichever contrasts more.
+/// The WCAG crossover sits near luminance 0.18, not 0.5. Pure inks are what
+/// make the better of the two at least 4.58:1 on any fill; near-black and
+/// near-white bottom out near 4:1.
+fn on_accent(accent: Hsla) -> Hsla {
+    let (dark, light) = (hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0));
+    let y = relative_luminance(accent);
+    let contrast = |ink: Hsla| {
+        let i = relative_luminance(ink);
+        (i.max(y) + 0.05) / (i.min(y) + 0.05)
+    };
+    if contrast(dark) >= contrast(light) { dark } else { light }
+}
+
 pub fn relative_luminance(color: Hsla) -> f32 {
     let (r, g, b) = hsl_to_rgb(color.h, color.s, color.l);
     fn linearize(c: f32) -> f32 {
@@ -1819,6 +1871,34 @@ fn black() -> Hsla {
 mod tests {
     use super::*;
 
+    /// Every preset's primary-button label clears WCAG AA on its accent, at
+    /// rest and midway through a space switch to every other preset.
+    #[test]
+    fn on_accent_is_legible_on_every_accent() {
+        let contrast = |a: Hsla, b: Hsla| {
+            let (a, b) = (relative_luminance(a), relative_luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let themes: Vec<Theme> = PRESETS
+            .iter()
+            .map(|p| Theme::resolve(&p.space_theme()))
+            .collect();
+        for (i, from) in themes.iter().enumerate() {
+            let ratio = contrast(from.on_accent, from.accent);
+            assert!(ratio >= 4.5, "{}: {ratio:.2}:1", PRESETS[i].name);
+            for (j, to) in themes.iter().enumerate() {
+                let mid = Theme::lerp(from, to, 0.5);
+                let ratio = contrast(mid.on_accent, mid.accent);
+                assert!(
+                    ratio >= 4.5,
+                    "{} -> {} midway: {ratio:.2}:1",
+                    PRESETS[i].name,
+                    PRESETS[j].name,
+                );
+            }
+        }
+    }
+
     #[test]
     fn semantic_ink_roles_have_one_closed_mapping() {
         let theme = Theme::default_dark();
@@ -2025,17 +2105,16 @@ mod tests {
         }
     }
 
-    /// §4 (corrected model): the default theme is Midnight — ONE seed, so the
-    /// frame is FLAT `#12092e` everywhere (no derived top/bottom stops),
-    /// accent `#a199e7`.
+    /// The default theme is Midnight: ONE seed, so the frame is FLAT `#0f0f21`
+    /// everywhere, accent `#989ee2`.
     #[test]
     fn default_dark_is_flat_midnight() {
         let theme = Theme::default_dark();
-        assert_hexish(theme.frame_base, "#12092e");
+        assert_hexish(theme.frame_base, "#0f0f21");
         assert_eq!(theme.frame_stops.len(), 1);
-        assert_hexish(theme.frame_stops[0], "#12092e");
+        assert_hexish(theme.frame_stops[0], "#0f0f21");
         assert_eq!(theme.frame_offsets, vec![0.0]);
-        assert_hexish(theme.accent, "#a199e7");
+        assert_hexish(theme.accent, "#989ee2");
         assert_eq!(theme.grain, 0.0);
         // Interaction overlays are CONSTRAINED, not neutral: a white plate
         // desaturates a saturated frame toward grey, and with the sidebar
@@ -2113,7 +2192,7 @@ mod tests {
     #[test]
     fn presets_keep_their_hexes() {
         let expected: [(&str, &str); 12] = [
-            ("Midnight", "#12092e"),
+            ("Midnight", "#0f0f21"),
             ("Deep Sea", "#082a3b"),
             ("Pine", "#0c3119"),
             ("Merlot", "#3f1319"),
@@ -2241,7 +2320,7 @@ mod tests {
         let mut midnight = SpaceTheme::default_dark();
         midnight.appearance = Appearance::Light;
         let theme = Theme::resolve(&midnight);
-        assert_hexish(theme.frame_base, "#e4e2fd");
+        assert_hexish(theme.frame_base, "#e2e4f2");
         assert_eq!(theme.frame_stops.len(), 1, "still flat under Light");
         assert!(relative_luminance(theme.frame_base) > 0.5);
         // Overlays flip to the dark end of the manifold; text ink darkens.

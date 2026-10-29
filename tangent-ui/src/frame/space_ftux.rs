@@ -765,7 +765,11 @@ impl SidebarView {
                             // sidebar width, never a fixed width spilling
                             // past it.
                             .when(info_open, |row| row.child(
-                                components::menu_surface(&resolved)
+                                components::menu_surface(
+                                    &resolved,
+                                    &self.overlay_glass,
+                                    resolved.radius.lg,
+                                )
                                     .absolute()
                                     .left_0()
                                     .right_0()
@@ -779,7 +783,11 @@ impl SidebarView {
                             ))
                             .children((profile_menu_open && !submitting).then(|| {
                                 gpui::deferred(
-                                    components::menu_surface(&resolved)
+                                    components::menu_surface(
+                                        &resolved,
+                                        &self.overlay_glass,
+                                        resolved.radius.lg,
+                                    )
                                         .absolute()
                                         .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
                                         .left_0()
