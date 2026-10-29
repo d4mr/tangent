@@ -437,9 +437,10 @@ impl BrowserFrame {
             let spaces = self.state.borrow().presented_spaces();
             match spaces.iter().position(|space| space.id == anchor) {
                 Some(pos) => (
-                    pos.checked_sub(1)
-                        .map(|i| Theme::resolve(&spaces[i].theme)),
-                    spaces.get(pos + 1).map(|space| Theme::resolve(&space.theme)),
+                    pos.checked_sub(1).map(|i| Theme::resolve(&spaces[i].theme)),
+                    spaces
+                        .get(pos + 1)
+                        .map(|space| Theme::resolve(&space.theme)),
                 ),
                 None => (None, None),
             }
@@ -615,7 +616,9 @@ impl BrowserFrame {
         }
         {
             let mut cell = self.swipe_ui.borrow_mut();
-            let Some(swipe) = cell.as_mut().filter(|swipe| swipe.committed == Some(target))
+            let Some(swipe) = cell
+                .as_mut()
+                .filter(|swipe| swipe.committed == Some(target))
             else {
                 return;
             };

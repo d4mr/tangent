@@ -92,11 +92,7 @@ impl BrowserFrame {
                             ),
                     );
                 } else if let Some(png) = &action.icon_png {
-                    tile = tile.child(
-                        img(png.clone())
-                            .size(px(22.0))
-                            .rounded(theme.radius.xs),
-                    );
+                    tile = tile.child(img(png.clone()).size(px(22.0)).rounded(theme.radius.xs));
                 } else {
                     tile = tile.child(crate::icons::icon(
                         crate::icons::PUZZLE,

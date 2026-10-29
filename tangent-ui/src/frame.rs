@@ -40,9 +40,9 @@ use crate::theme::{Appearance, SpaceTheme, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, App, AppContext, Application, ApplicationHandle, Bounds, Context,
-    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Transformation, Window, WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
+    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Transformation, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -257,7 +257,8 @@ fn drain_deferred() {
         match item {
             Deferred::App(work) => {
                 if let Err(work) = try_with_app(work) {
-                    DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_front(Deferred::App(work)));
+                    DEFERRED_HOST_WORK
+                        .with(|queue| queue.borrow_mut().push_front(Deferred::App(work)));
                     return;
                 }
             }
@@ -278,7 +279,9 @@ fn discard_host_calls_of_current_dispatch() {
         before - queue.len()
     });
     if discarded > 0 {
-        log::error!("dispatch panicked: discarded {discarded} undelivered host call(s) it produced");
+        log::error!(
+            "dispatch panicked: discarded {discarded} undelivered host call(s) it produced"
+        );
     }
 }
 
@@ -314,7 +317,8 @@ pub(crate) fn call_host(call: HostCall) {
         call.deliver();
     } else {
         let epoch = DISPATCH_EPOCH.with(|epoch| epoch.get());
-        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::Host { epoch, call }));
+        DEFERRED_HOST_WORK
+            .with(|queue| queue.borrow_mut().push_back(Deferred::Host { epoch, call }));
     }
 }
 
@@ -568,9 +572,7 @@ pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// `with_app` for queued work: hands the work back when the app is busy so it
 /// can stay queued.
-fn try_with_app(
-    work: AppWork,
-) -> Result<(), AppWork> {
+fn try_with_app(work: AppWork) -> Result<(), AppWork> {
     let _guard = DispatchGuard::enter();
     GPUI_APP.with(|slot| {
         let Ok(slot) = slot.try_borrow() else {
@@ -822,10 +824,16 @@ mod keyboard_claim_tests {
         let palette_opened = claim.update(true);
         let landing_blurred = claim.update(true);
         let palette_closed = claim.update(false);
-        assert!(matches!(landing_focused, Some(HostEvent::KeyboardClaimChanged { claimed: true })));
+        assert!(matches!(
+            landing_focused,
+            Some(HostEvent::KeyboardClaimChanged { claimed: true })
+        ));
         assert!(palette_opened.is_none());
         assert!(landing_blurred.is_none());
-        assert!(matches!(palette_closed, Some(HostEvent::KeyboardClaimChanged { claimed: false })));
+        assert!(matches!(
+            palette_closed,
+            Some(HostEvent::KeyboardClaimChanged { claimed: false })
+        ));
     }
 }
 
@@ -895,11 +903,16 @@ pub fn prepare_window_frame(entry: &WindowEntry) -> FrameGate {
     // before this guard drops and drains any re-entrant host work.
     let gate = {
         let _guard = DispatchGuard::enter();
-        FrameGate::from_probe(probe_window(entry.gpui_window, pending_repaint.is_pending()))
+        FrameGate::from_probe(probe_window(
+            entry.gpui_window,
+            pending_repaint.is_pending(),
+        ))
     };
     match gate {
         FrameGate::Draw => pending_repaint.finish_attempt(true),
-        FrameGate::Dead => entry.window.poison("prepare_window_frame: overlay gpui window gone"),
+        FrameGate::Dead => entry
+            .window
+            .poison("prepare_window_frame: overlay gpui window gone"),
         FrameGate::Skip => {}
     }
     gate
@@ -920,13 +933,11 @@ impl BrowserFrame {
         let bridge = HostBridge {
             state: state.clone(),
         };
-        let overlay_glass =
-            Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
+        let overlay_glass = Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
         // BrowserFrame owns the ephemeral create-space command
         // controller. Children receive only a shared view/edit
         // reference; it never enters WindowState/BROWSER.
-        let space_draft =
-            Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
+        let space_draft = Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
         let profile_creation = Rc::new(RefCell::new(
             space_ftux::ProfileCreationController::default(),
         ));
@@ -979,11 +990,9 @@ impl BrowserFrame {
         // Space identity search uses the same production input
         // component as the command palette: native caret,
         // selection, clipboard, cursor movement, and IME.
-        let icon_picker_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search 1,500+ icons…")
-        });
-        let space_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+        let icon_picker_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search 1,500+ icons…"));
+        let space_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
         let profile_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
         // The window-drag dead-zone probe cell (frame/
@@ -1193,9 +1202,7 @@ impl BrowserFrame {
             }
             // The collapsed strip's inline expand button:
             // same animated path as the chrome button.
-            top_bar::TopBarEvent::ToggleSidebar => {
-                self.toggle_sidebar_animated(cx)
-            }
+            top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
         }
     }
 
@@ -1207,15 +1214,11 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SidebarEvent::OpenPalette(mode) => {
-                self.open_palette(*mode, window, cx)
-            }
+            SidebarEvent::OpenPalette(mode) => self.open_palette(*mode, window, cx),
             // The library displaces the history panel (a
             // sibling entity) — the root delegate closes
             // it first, then opens the library in the view.
-            SidebarEvent::OpenLibrary(section) => {
-                self.open_library(*section, window, cx)
-            }
+            SidebarEvent::OpenLibrary(section) => self.open_library(*section, window, cx),
             // Root-owned menus close BEFORE the host event
             // is queued — same relative order as when the
             // row lived on the root.
@@ -1251,21 +1254,15 @@ impl BrowserFrame {
                 self.discard_space_draft(cx);
             }
             SidebarEvent::SubmitSpaceDraft => self.submit_space_draft(cx),
-            SidebarEvent::OpenDraftIconPicker => self.open_icon_picker(
-                crate::state::IconPickerTarget::Draft,
-                window,
-                cx,
-            ),
-            SidebarEvent::OpenDraftThemePicker => {
-                self.open_theme_picker_for_draft(cx)
+            SidebarEvent::OpenDraftIconPicker => {
+                self.open_icon_picker(crate::state::IconPickerTarget::Draft, window, cx)
             }
+            SidebarEvent::OpenDraftThemePicker => self.open_theme_picker_for_draft(cx),
             SidebarEvent::OpenNewProfile => {
                 let draft_generation = self.space_draft.borrow().generation();
                 if let Some(draft_generation) = draft_generation {
                     self.open_profile_creation(
-                        space_ftux::ProfileCreationTarget::Draft {
-                            draft_generation,
-                        },
+                        space_ftux::ProfileCreationTarget::Draft { draft_generation },
                         window,
                         cx,
                     );
@@ -1301,7 +1298,9 @@ impl BrowserFrame {
         match event {
             InputEvent::Change => {
                 let value = input.read(cx).value().to_string();
-                self.space_draft.borrow_mut().edit(|draft| draft.name = value);
+                self.space_draft
+                    .borrow_mut()
+                    .edit(|draft| draft.name = value);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
@@ -1432,7 +1431,8 @@ pub fn create_window(
         });
         // A host that creates a window from inside GPUI's own work (a nested
         // native run loop) gets a recoverable error, not a re-entrant borrow.
-        let gpui_window = opened.map_err(|_| "GPUI app is busy; window not created".to_string())??;
+        let gpui_window =
+            opened.map_err(|_| "GPUI app is busy; window not created".to_string())??;
 
         let window = platform
             .take_last_window()
@@ -2039,8 +2039,7 @@ impl BrowserFrame {
         let bar_height = peek_bar_height(width, settled_w);
         let bar_box = px(bar_height as f32);
         let card_settled = (width, height) == (settled_w, settled_h);
-        let strip_surface =
-            page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
+        let strip_surface = page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
         let placeholder_visible = peek.is_opening;
         let placeholder = motion.plate;
         // The link snapshot (item 3): the clicked element's own pixels, darkened,
@@ -2206,7 +2205,12 @@ impl BrowserFrame {
         // A live tab drag owns Escape before everything: it cancels the drag
         // and nothing else.
         if event.keystroke.key.as_str() == "escape"
-            && self.drag_ui.borrow().tab_drag.as_ref().is_some_and(|drag| drag.active)
+            && self
+                .drag_ui
+                .borrow()
+                .tab_drag
+                .as_ref()
+                .is_some_and(|drag| drag.active)
         {
             self.cancel_tab_drag(cx);
             return;
@@ -2362,7 +2366,11 @@ pub(crate) fn peek_start_rect(
     } else {
         min_width
     };
-    let scale = if settled.2 > 0 { width / settled.2 as f32 } else { 1.0 };
+    let scale = if settled.2 > 0 {
+        width / settled.2 as f32
+    } else {
+        1.0
+    };
     let height = if has_element {
         let bar = peek_bar_height(width.round() as i32, settled.2) as f32;
         let snapshot_h =
@@ -2384,8 +2392,7 @@ pub(crate) fn peek_bar_height(card_width: i32, settled_width: i32) -> i32 {
     if settled_width <= 0 || card_width == settled_width {
         return crate::state::PEEK_BAR_HEIGHT as i32;
     }
-    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round()
-        as i32
+    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round() as i32
 }
 
 pub(crate) const PEEK_START_FRACTION: f32 = 1.0 / 3.0;
@@ -2508,7 +2515,9 @@ pub(crate) fn peek_snapshot_width(card_width: f32, link_width: f32) -> f32 {
     if link_width <= 0.0 {
         return card_width.max(0.0);
     }
-    card_width.max(0.0).min(link_width * PEEK_SNAPSHOT_MAX_SCALE)
+    card_width
+        .max(0.0)
+        .min(link_width * PEEK_SNAPSHOT_MAX_SCALE)
 }
 
 /// How much the link snapshot is darkened (black at this alpha over it) —
@@ -2789,9 +2798,10 @@ impl BrowserFrame {
                 if self.peek_open_generation != peek.generation {
                     self.peek_open_generation = peek.generation;
                     self.peek_open_clock.start(cx, |frame| {
-                        frame.peek_open_clock.progress(
-                            BrowserFrame::PEEK_CARD_LEAD_MS + BrowserFrame::PEEK_OPEN_MS,
-                        ) < 1.0
+                        frame
+                            .peek_open_clock
+                            .progress(BrowserFrame::PEEK_CARD_LEAD_MS + BrowserFrame::PEEK_OPEN_MS)
+                            < 1.0
                     });
                 }
                 // The open timeline: the recede starts at
@@ -2835,7 +2845,11 @@ impl BrowserFrame {
                          link snapshot {}, opening {}",
                         peek.generation,
                         peek.origin,
-                        if origin_image.is_some() { "PRESENT" } else { "ABSENT" },
+                        if origin_image.is_some() {
+                            "PRESENT"
+                        } else {
+                            "ABSENT"
+                        },
                         peek.is_opening
                     );
                 }
@@ -2956,8 +2970,7 @@ impl BrowserFrame {
             && crate::embedded_window::frame_stats::enabled()
         {
             let settled = self.state.borrow().peek_card_rect();
-            let card = peeks
-                .map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
+            let card = peeks.map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
             log::info!(
                 "peek melt frame: progress {peek_progress:.3} card {card:?} presented {presented:?}"
             );
@@ -2999,8 +3012,7 @@ impl BrowserFrame {
         let (state_terms_ok, resizing) = {
             let s = self.state.borrow();
             (
-                s.tab_menu.is_none()
-                    && s.editor.is_none(),
+                s.tab_menu.is_none() && s.editor.is_none(),
                 s.sidebar_resizing,
             )
         };
@@ -3067,7 +3079,11 @@ impl BrowserFrame {
     }
 
     /// The sidebar's positioned clip, or `None` while it is hidden.
-    fn render_sidebar_column(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn render_sidebar_column(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         if layout.hidden {
             return None;
         }
@@ -3110,13 +3126,13 @@ impl BrowserFrame {
                 // anchor flip is invisible.
                 .child({
                     let inner = div().absolute().top_0().h_full();
-                    let inner =
-                        if layout.library_open {
-                            inner.left_0().w(px(f32::from(layout.real_width)
-                                .max(crate::state::LIBRARY_MIN_WIDTH)))
-                        } else {
-                            inner.right_0().w(layout.real_width)
-                        };
+                    let inner = if layout.library_open {
+                        inner.left_0().w(px(
+                            f32::from(layout.real_width).max(crate::state::LIBRARY_MIN_WIDTH)
+                        ))
+                    } else {
+                        inner.right_0().w(layout.real_width)
+                    };
                     inner.child(self.sidebar.clone())
                 }),
         )
@@ -3847,13 +3863,20 @@ impl Render for BrowserFrame {
         // clear rides a skippable event is a review rejection — one such
         // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
         // every window-drag zone empty for a whole session.
-            // A Peek makes the probed strip geometry a lie twice over: the
-            // recede slides the very chrome the probes measured (in-flight
-            // both ways), and while attached/scrimmed a press there must
-            // dismiss the Peek, not drag the window. Both terms are live
-            // per-frame facts (host-pushed snapshot; tick-written recede).
+        // A Peek makes the probed strip geometry a lie twice over: the
+        // recede slides the very chrome the probes measured (in-flight
+        // both ways), and while attached/scrimmed a press there must
+        // dismiss the Peek, not drag the window. Both terms are live
+        // per-frame facts (host-pushed snapshot; tick-written recede).
         let peek_inert = peeks.is_none() && peek_recede == 0.0;
-        self.write_drag_zone_gate(layout, slide_live, draft_open, peek_inert, viewport_size, cx);
+        self.write_drag_zone_gate(
+            layout,
+            slide_live,
+            draft_open,
+            peek_inert,
+            viewport_size,
+            cx,
+        );
 
         let root = self.frame_root(cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
@@ -3923,21 +3946,28 @@ impl Render for BrowserFrame {
             // presented rect are the same frame's value. During the recede's
             // lead the card is not painted at all.
             let settled = self.state.borrow().peek_card_rect();
-            root = root.child(self.render_peek_overlay(
-                peek,
-                settled,
-                peek_motion,
-                viewport_size,
-                cx,
-            ));
+            root =
+                root.child(self.render_peek_overlay(peek, settled, peek_motion, viewport_size, cx));
         }
-        if let Some(landing) =
-            self.landing_layer(empty_state, draft_open, &spaces, active_space_id, sidebar_width, cx)
-        {
+        if let Some(landing) = self.landing_layer(
+            empty_state,
+            draft_open,
+            &spaces,
+            active_space_id,
+            sidebar_width,
+            cx,
+        ) {
             root = root.child(landing);
         }
 
-        self.overlay_layers(root, draft_open, tab_drag.as_ref(), drag_over_favorites, sidebar_width, cx)
+        self.overlay_layers(
+            root,
+            draft_open,
+            tab_drag.as_ref(),
+            drag_over_favorites,
+            sidebar_width,
+            cx,
+        )
     }
 }
 
@@ -4199,7 +4229,10 @@ mod peek_growth_tests {
         let peak = (1..100)
             .map(|i| super::eased_spring_out(i as f32 / 100.0))
             .fold(0.0_f32, f32::max);
-        assert!(peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP, "peak {peak}");
+        assert!(
+            peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP,
+            "peak {peak}"
+        );
     }
 
     /// The first frame is the LINK fitted into the minimum width
@@ -4213,29 +4246,37 @@ mod peek_growth_tests {
     #[test]
     fn the_start_rect_is_the_link_fitted_into_the_minimum_width() {
         let min_w = (SETTLED.2 as f32 * PEEK_START_FRACTION).round() as i32;
-        let card_aspect =
-            |w: i32| (SETTLED.3 as f32 * w as f32 / SETTLED.2 as f32).round() as i32;
+        let card_aspect = |w: i32| (SETTLED.3 as f32 * w as f32 / SETTLED.2 as f32).round() as i32;
         let link_shaped = |w: i32, ow: i32, oh: i32| {
             let snap_h = oh as f32 * w as f32 / ow as f32;
-            (peek_bar_height(w, SETTLED.2) as f32 + snap_h * PEEK_START_PAGE_FACTOR).round()
-                as i32
+            (peek_bar_height(w, SETTLED.2) as f32 + snap_h * PEEK_START_PAGE_FACTOR).round() as i32
         };
         let narrow = peek_start_rect((40, 50, 120, 18, 0), SETTLED);
         assert_eq!(
             (narrow.0, narrow.1, narrow.2, narrow.3),
             (40, 50, min_w, link_shaped(min_w, 120, 18))
         );
-        assert!(narrow.3 < card_aspect(min_w), "a text link is not a tall card");
+        assert!(
+            narrow.3 < card_aspect(min_w),
+            "a text link is not a tall card"
+        );
         let wide_w = min_w + 200;
         let wide = peek_start_rect((40, 50, wide_w, 60, 0), SETTLED);
         assert_eq!((wide.2, wide.3), (wide_w, link_shaped(wide_w, wide_w, 60)));
         let tall = peek_start_rect((40, 50, wide_w, 900, 0), SETTLED);
-        assert_eq!((tall.2, tall.3), (wide_w, SETTLED.3), "never taller than settled");
+        assert_eq!(
+            (tall.2, tall.3),
+            (wide_w, SETTLED.3),
+            "never taller than settled"
+        );
         let huge = peek_start_rect((0, 0, SETTLED.2 * 3, 900, 0), SETTLED);
         assert_eq!((huge.2, huge.3, huge.4), (SETTLED.2, SETTLED.3, SETTLED.4));
         let point = peek_start_rect((40, 50, 0, 0, 0), SETTLED);
         assert_eq!((point.2, point.3), (min_w, card_aspect(min_w)));
-        assert!(narrow.4 < SETTLED.4 && narrow.4 > 0, "radius scales with the card");
+        assert!(
+            narrow.4 < SETTLED.4 && narrow.4 > 0,
+            "radius scales with the card"
+        );
     }
 
     /// The plate: at rest the page colour, else
@@ -4252,8 +4293,16 @@ mod peek_growth_tests {
         let page = gpui::hsla(0.6, 0.5, 0.5, 1.0);
         assert_eq!(peek_plate_color(None, None, None), black);
         assert_eq!(peek_plate_color(None, Some(page), None), page);
-        assert_eq!(peek_plate_color(Some(white), Some(page), None), page, "settled: page colour");
-        assert_eq!(peek_plate_color(None, None, Some(0.0)), black, "no snapshot: nothing to blend");
+        assert_eq!(
+            peek_plate_color(Some(white), Some(page), None),
+            page,
+            "settled: page colour"
+        );
+        assert_eq!(
+            peek_plate_color(None, None, Some(0.0)),
+            black,
+            "no snapshot: nothing to blend"
+        );
         let first = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.0)));
         let dimmed = 1.0 - PEEK_SNAPSHOT_DIM;
         assert!((first.r - dimmed).abs() < 0.01 && (first.g - dimmed).abs() < 0.01);
@@ -4263,13 +4312,25 @@ mod peek_growth_tests {
         // the way to settled, which the spring reaches within its first
         // fifth — the snapshot sells the initial scaling and is gone.
         assert_eq!(peek_snapshot_alpha(Some(0.0)), 1.0);
-        assert_eq!(peek_snapshot_alpha(Some(0.04)), 1.0, "held while the scaling is seen");
+        assert_eq!(
+            peek_snapshot_alpha(Some(0.04)),
+            1.0,
+            "held while the scaling is seen"
+        );
         assert!(super::eased_spring_out(0.3) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
-        assert_eq!(peek_snapshot_alpha(Some(0.3)), 0.0, "gone by 30% of the time");
+        assert_eq!(
+            peek_snapshot_alpha(Some(0.3)),
+            0.0,
+            "gone by 30% of the time"
+        );
         let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.3)));
         assert!(done.r < 0.01 && done.g < 0.01, "faded: black");
         let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.12)));
-        assert!(mid.r < dimmed && mid.r > 0.0, "mid-fade is between: {}", mid.r);
+        assert!(
+            mid.r < dimmed && mid.r > 0.0,
+            "mid-fade is between: {}",
+            mid.r
+        );
     }
 }
 
@@ -4457,7 +4518,9 @@ mod deferred_queue_tests {
     }
 
     extern "C" fn record(_user_data: *mut c_void, json: *const c_char) {
-        let json = unsafe { CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        let json = unsafe { CStr::from_ptr(json) }
+            .to_string_lossy()
+            .into_owned();
         DELIVERED.with(|delivered| delivered.borrow_mut().push(json.clone()));
         if json == "nest" {
             // The host reacts to this event by driving GPUI again: a second
@@ -4577,7 +4640,11 @@ mod deferred_queue_tests {
             WindowState::report_viewport_geometry(&state);
             note_panic();
         }
-        assert_eq!(delivered().len(), 1, "geometry is read at delivery: still a fact");
+        assert_eq!(
+            delivered().len(),
+            1,
+            "geometry is read at delivery: still a fact"
+        );
     }
 
     #[test]
@@ -4626,7 +4693,10 @@ mod deferred_queue_tests {
             WindowState::report_viewport_geometry(&state);
             delivered()
         };
-        assert_eq!(reports, final_report, "the queued report carried stale geometry");
+        assert_eq!(
+            reports, final_report,
+            "the queued report carried stale geometry"
+        );
     }
 
     #[test]

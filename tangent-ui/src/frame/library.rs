@@ -548,7 +548,11 @@ impl SidebarView {
     /// Enter in the search field: open the armed visible row and close.
     pub(super) fn open_armed_download(&mut self, cx: &mut Context<Self>) {
         let target = self.downloads_panel.as_ref().and_then(|p| {
-            armed_download_id(&self.state.borrow().downloads_list, p.kind_filter, p.selection)
+            armed_download_id(
+                &self.state.borrow().downloads_list,
+                p.kind_filter,
+                p.selection,
+            )
         });
         if let Some(id) = target {
             self.bridge.emit(HostEvent::DownloadsOpen { id });
@@ -1230,7 +1234,11 @@ fn visible_downloads(
 
 /// The download Enter opens: the armed visible row (1-based selection), or
 /// the first visible row when none is armed.
-fn armed_download_id(rows: &[crate::state::DownloadRow], filter: u8, selection: usize) -> Option<u32> {
+fn armed_download_id(
+    rows: &[crate::state::DownloadRow],
+    filter: u8,
+    selection: usize,
+) -> Option<u32> {
     visible_downloads(rows, filter)
         .nth(selection.max(1) - 1)
         .map(|row| row.id)

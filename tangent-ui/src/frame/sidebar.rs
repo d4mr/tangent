@@ -669,18 +669,24 @@ impl SidebarView {
             }
             // A tab rename commits even when empty: clearing the custom title
             // restores the page's real title (host erases the entry).
-            Some(crate::state::RenameTarget::Tab(target)) => {
-                Some(HostEvent::TabRenamed { target, name: trimmed })
-            }
+            Some(crate::state::RenameTarget::Tab(target)) => Some(HostEvent::TabRenamed {
+                target,
+                name: trimmed,
+            }),
             // Saved-row names never commit empty; Escape/empty keeps the
             // BookmarkModel title unchanged.
-            Some(crate::state::RenameTarget::Saved { target, is_folder }) => {
-                (!trimmed.is_empty()).then_some(if is_folder {
-                    HostEvent::SavedFolderRenamed { target, name: trimmed }
+            Some(crate::state::RenameTarget::Saved { target, is_folder }) => (!trimmed.is_empty())
+                .then_some(if is_folder {
+                    HostEvent::SavedFolderRenamed {
+                        target,
+                        name: trimmed,
+                    }
                 } else {
-                    HostEvent::SavedTabRenamed { target, name: trimmed }
-                })
-            }
+                    HostEvent::SavedTabRenamed {
+                        target,
+                        name: trimmed,
+                    }
+                }),
         };
         if let Some(event) = event {
             self.bridge.emit(event);
@@ -728,7 +734,9 @@ impl SidebarView {
                                 ui.zones.record_row(list, ix, bounds);
                             }
                         }
-                        Err(_) => log::warn!("probed_row: drag cell busy; {list:?} row not recorded"),
+                        Err(_) => {
+                            log::warn!("probed_row: drag cell busy; {list:?} row not recorded")
+                        }
                     },
                     |_bounds, _prepaint, _window, _cx| {},
                 )
@@ -1495,7 +1503,9 @@ impl SidebarView {
                     .relative()
                     .mb(theme.space.md)
                     .rounded(theme.radius.md)
-                    .when(interactive, |zone| zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites)));
+                    .when(interactive, |zone| {
+                        zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites))
+                    });
                 if favorites.is_empty() {
                     zone = zone.child(self.render_favorites_card(hovered, cx));
                 } else {
@@ -1544,7 +1554,9 @@ impl SidebarView {
                 col.child(
                     div()
                         .relative()
-                        .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::SavedHeader)))
+                        .when(interactive, |el| {
+                            el.child(self.drop_zone_probe(super::drag::ZoneProbe::SavedHeader))
+                        })
                         .child(self.render_space_header(
                             &space,
                             role,
@@ -1639,7 +1651,11 @@ impl SidebarView {
                                 .flex()
                                 .flex_col()
                                 .rounded(theme.radius.md)
-                                .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::SavedRows)))
+                                .when(interactive, |el| {
+                                    el.child(
+                                        self.drop_zone_probe(super::drag::ZoneProbe::SavedRows),
+                                    )
+                                })
                                 .child({
                                     let visibility = if dragging_regular {
                                         1.0
@@ -1841,13 +1857,8 @@ impl SidebarView {
                     let bottom = self
                         .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
                         .into_any_element();
-                    let pair = self.render_split_pair(
-                        tab.split_group,
-                        tab.key.clone(),
-                        top,
-                        bottom,
-                        cx,
-                    );
+                    let pair =
+                        self.render_split_pair(tab.split_group, tab.key.clone(), top, bottom, cx);
                     rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 2, pair));
                     skip_next = true;
                     continue;
@@ -1900,7 +1911,9 @@ impl SidebarView {
                 // my(sm) above New Tab is the section break).
                 .pt(px(1.0))
                 .gap(px(1.0))
-                .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::Today)))
+                .when(interactive, |el| {
+                    el.child(self.drop_zone_probe(super::drag::ZoneProbe::Today))
+                })
                 .children(rows)
         }
     }
@@ -2625,7 +2638,11 @@ mod row_title_role_tests {
             space_id: uuid::Uuid::nil(),
         });
         let loaded = crate::state::SavedTab {
-            target: crate::state::SavedTarget::new(profile.clone(), space, uuid::Uuid::from_u128(100)),
+            target: crate::state::SavedTarget::new(
+                profile.clone(),
+                space,
+                uuid::Uuid::from_u128(100),
+            ),
             title: "Anchor".into(),
             url: "https://anchor.example".into(),
             favicon_png: None,
@@ -2640,7 +2657,8 @@ mod row_title_role_tests {
             peek_favicon_png: None,
         };
         let mut unloaded = loaded.clone();
-        unloaded.target = crate::state::SavedTarget::new(profile, space, uuid::Uuid::from_u128(200));
+        unloaded.target =
+            crate::state::SavedTarget::new(profile, space, uuid::Uuid::from_u128(200));
         unloaded.tab_key = None;
         unloaded.has_peek = false;
         unloaded.favorite_index = 1;
@@ -2657,7 +2675,9 @@ mod row_title_role_tests {
                 .all(|tile| !matches!(tile, crate::state::FavoriteTile::Live(_))),
             "a loaded favourite must never surface on the Live stratum: {tiles:?}"
         );
-        assert!(matches!(&tiles[0], crate::state::FavoriteTile::Saved(key) if key == &loaded.key()));
+        assert!(
+            matches!(&tiles[0], crate::state::FavoriteTile::Saved(key) if key == &loaded.key())
+        );
 
         // Badge facts flow on the row the tile resolves...
         let row = favorite_row(&state.saved_tabs, &tiles[0])
@@ -2737,8 +2757,14 @@ mod row_title_role_tests {
 
     #[test]
     fn peek_badge_is_distinct_and_never_supplies_the_tile_palette() {
-        let anchor_png = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]));
-        let peek_png = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![9, 8, 7]));
+        let anchor_png = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![1, 2, 3],
+        ));
+        let peek_png = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![9, 8, 7],
+        ));
         let mut favorite = FavoriteItem {
             identity: FavoriteIdentity::Saved(crate::state::SavedTarget::new(
                 crate::state::ProfileKey::new("Default"),

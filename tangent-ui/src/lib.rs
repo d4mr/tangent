@@ -142,7 +142,10 @@ mod panic_log_tests {
         let current = std::fs::metadata(&path).unwrap().len();
         let rotated = std::fs::metadata(dir.join("panic.log.1")).unwrap().len();
         assert!(current < 64 + 27, "the live log passed its cap: {current}");
-        assert!(rotated >= 64, "the rotated generation should be the full one");
+        assert!(
+            rotated >= 64,
+            "the rotated generation should be the full one"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -218,7 +221,10 @@ unsafe fn copy_png(ptr: *const u8, len: usize) -> Option<crate::state::Png> {
 ///
 /// # Safety
 /// `profile_key` must be null or a valid NUL-terminated C string.
-unsafe fn parse_tab_key(profile_key: *const c_char, id: uuid::Uuid) -> Option<crate::state::TabKey> {
+unsafe fn parse_tab_key(
+    profile_key: *const c_char,
+    id: uuid::Uuid,
+) -> Option<crate::state::TabKey> {
     let profile = crate::state::ProfileKey::parse(unsafe { c_str_to_string(profile_key) })?;
     crate::state::TabKey::parse(profile, id)
 }
@@ -806,8 +812,10 @@ unsafe fn device_chooser_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Device
 /// # Safety
 /// `info`'s pointers are valid for the duration of the call (host contract).
 unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
-    use surfaces::{ExtensionInstall, ExtensionPermission, Pane, PermissionKind,
-                   PermissionPrompt, PermissionRequest, Surface, SurfaceFacts, SurfaceId};
+    use surfaces::{
+        ExtensionInstall, ExtensionPermission, Pane, PermissionKind, PermissionPrompt,
+        PermissionRequest, Surface, SurfaceFacts, SurfaceId,
+    };
     let facts = match info.kind {
         SURFACE_KIND_PERMISSION => {
             let requests = unsafe { surface_items(info) }?
@@ -935,10 +943,9 @@ pub extern "C" fn tangent_gpui_init() -> i32 {
         || {
             // A default filter, not `set_var`: the host process is threaded,
             // and writing the environment races every reader of it.
-            let _ = env_logger::Builder::from_env(
-                env_logger::Env::default().default_filter_or("info"),
-            )
-            .try_init();
+            let _ =
+                env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+                    .try_init();
             log::info!("tangent-ui initialized");
             0
         },
@@ -2631,11 +2638,21 @@ mod surface_ingress_tests {
     use crate::surfaces::{ChooserAdapter, PermissionKind, SurfaceFacts};
 
     fn item(kind: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind, flags: 0, key: 0, text: text.as_ptr() }
+        SurfaceItemInfo {
+            kind,
+            flags: 0,
+            key: 0,
+            text: text.as_ptr(),
+        }
     }
 
     fn option(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_CHOOSER_OPTION, flags, key, text: text.as_ptr() }
+        SurfaceItemInfo {
+            kind: SURFACE_ITEM_CHOOSER_OPTION,
+            flags,
+            key,
+            text: text.as_ptr(),
+        }
     }
 
     fn row(items: &[SurfaceItemInfo], count: usize, flags: u32) -> SurfaceInfo {
@@ -2649,7 +2666,11 @@ mod surface_ingress_tests {
             title: c"".as_ptr(),
             primary_label: c"".as_ptr(),
             secondary_label: c"".as_ptr(),
-            items: if items.is_empty() { std::ptr::null() } else { items.as_ptr() },
+            items: if items.is_empty() {
+                std::ptr::null()
+            } else {
+                items.as_ptr()
+            },
             item_count: count,
             icon_png: std::ptr::null(),
             icon_png_len: 0,
@@ -2704,7 +2725,10 @@ mod surface_ingress_tests {
     #[test]
     fn an_extension_row_groups_details_under_their_message() {
         let items = [
-            item(SURFACE_ITEM_EXTENSION_PERMISSION, c"Read and change your data on some sites"),
+            item(
+                SURFACE_ITEM_EXTENSION_PERMISSION,
+                c"Read and change your data on some sites",
+            ),
             item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"a.test"),
             item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"b.test"),
             item(SURFACE_ITEM_EXTENSION_PERMISSION, c"Manage your downloads"),
@@ -2751,9 +2775,16 @@ mod surface_ingress_tests {
     fn a_chooser_row_parses_options_with_keys_status_and_signal() {
         let signal_3_bars = (3 + 1) << SURFACE_ITEM_SIGNAL_SHIFT;
         let items = [
-            option(u64::MAX, SURFACE_ITEM_FLAG_PAIRED | signal_3_bars, c"Keyboard"),
+            option(
+                u64::MAX,
+                SURFACE_ITEM_FLAG_PAIRED | signal_3_bars,
+                c"Keyboard",
+            ),
             option(7, SURFACE_ITEM_FLAG_CONNECTED, c"Headphones"),
-            item(SURFACE_ITEM_CHOOSER_EMPTY_TEXT, c"No compatible devices found"),
+            item(
+                SURFACE_ITEM_CHOOSER_EMPTY_TEXT,
+                c"No compatible devices found",
+            ),
         ];
         let chooser = parse_chooser(&chooser_row(
             &items,
@@ -2777,8 +2808,11 @@ mod surface_ingress_tests {
         let flags = SURFACE_FLAG_CHOOSER_CHOOSABLE;
         assert!(parse_chooser(&chooser_row(&[option(0, 0, c"a")], flags)).is_none());
         assert!(
-            parse_chooser(&chooser_row(&[option(5, 0, c"a"), option(5, 0, c"b")], flags))
-                .is_none()
+            parse_chooser(&chooser_row(
+                &[option(5, 0, c"a"), option(5, 0, c"b")],
+                flags
+            ))
+            .is_none()
         );
         let bad_signal = 6 << SURFACE_ITEM_SIGNAL_SHIFT;
         assert!(parse_chooser(&chooser_row(&[option(5, bad_signal, c"a")], flags)).is_none());
@@ -2789,7 +2823,10 @@ mod surface_ingress_tests {
     #[test]
     fn an_adapter_problem_carries_chromiums_note_and_blocks_choosing() {
         let items = [
-            item(SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE, c"Bluetooth is off. Turn it on."),
+            item(
+                SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE,
+                c"Bluetooth is off. Turn it on.",
+            ),
             item(SURFACE_ITEM_CHOOSER_ADAPTER_LINK, c"Turn it on"),
         ];
         let chooser = parse_chooser(&chooser_row(
@@ -2852,12 +2889,25 @@ mod scoped_identity_ingress_tests {
     fn a_malformed_tab_row_is_rejected_alone() {
         let good = std::ffi::CString::new("Default").unwrap();
         let empty = std::ffi::CString::new("").unwrap();
-        let rows = [tab_row(&good, 1), tab_row(&empty, 2), tab_row(&good, 0), tab_row(&good, 3)];
+        let rows = [
+            tab_row(&good, 1),
+            tab_row(&empty, 2),
+            tab_row(&good, 0),
+            tab_row(&good, 3),
+        ];
         let parsed: Vec<_> = rows
             .iter()
-            .map(|row| std::panic::catch_unwind(|| unsafe { parse_tab_row(row) }).ok().flatten())
+            .map(|row| {
+                std::panic::catch_unwind(|| unsafe { parse_tab_row(row) })
+                    .ok()
+                    .flatten()
+            })
             .collect();
-        let kept: Vec<_> = parsed.iter().flatten().map(|tab| tab.key.uuid().as_u128()).collect();
+        let kept: Vec<_> = parsed
+            .iter()
+            .flatten()
+            .map(|tab| tab.key.uuid().as_u128())
+            .collect();
         assert_eq!(kept, vec![1, 3]);
     }
 
@@ -2886,13 +2936,31 @@ mod scoped_identity_ingress_tests {
         let rows = [row(1, 5, 0), row(0, 5, 0), row(2, 0, 0), row(3, 5, 9)];
         let parsed: Vec<_> = rows
             .iter()
-            .map(|row| std::panic::catch_unwind(|| unsafe { parse_saved_row(row) }).ok().flatten())
+            .map(|row| {
+                std::panic::catch_unwind(|| unsafe { parse_saved_row(row) })
+                    .ok()
+                    .flatten()
+            })
             .collect();
-        let kept: Vec<_> = parsed.iter().flatten().map(|saved| saved.key().uuid().as_u128()).collect();
+        let kept: Vec<_> = parsed
+            .iter()
+            .flatten()
+            .map(|saved| saved.key().uuid().as_u128())
+            .collect();
         assert_eq!(kept, vec![1, 3]);
         let unloaded = parsed[0].as_ref().unwrap();
         assert!(unloaded.tab_key.is_none());
-        assert_eq!(parsed[3].as_ref().unwrap().tab_key.as_ref().unwrap().uuid().as_u128(), 9);
+        assert_eq!(
+            parsed[3]
+                .as_ref()
+                .unwrap()
+                .tab_key
+                .as_ref()
+                .unwrap()
+                .uuid()
+                .as_u128(),
+            9
+        );
     }
 }
 
@@ -3086,7 +3154,12 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 icon_png_len,
             });
             abi_struct!(ProfileInfo { key, name });
-            abi_struct!(SurfaceItemInfo { kind, flags, key, text });
+            abi_struct!(SurfaceItemInfo {
+                kind,
+                flags,
+                key,
+                text
+            });
             abi_struct!(SurfaceInfo {
                 id,
                 pane,

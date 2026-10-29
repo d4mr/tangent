@@ -3182,7 +3182,10 @@ mod resolve_memo_tests {
         space.translucency = (space.translucency + 0.25).min(1.0);
         let edited = Theme::resolve(&space);
         assert_eq!(misses() - before, 2);
-        assert_eq!(format!("{:?}", edited), format!("{:?}", Theme::resolve_uncached(&space)));
+        assert_eq!(
+            format!("{:?}", edited),
+            format!("{:?}", Theme::resolve_uncached(&space))
+        );
         assert_ne!(format!("{:?}", edited), format!("{:?}", first));
     }
 }

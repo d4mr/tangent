@@ -462,7 +462,8 @@ impl BrowserFrame {
                 // The same hit-test as the move handler, so both answer every
                 // zone the same way.
                 let hit = ui.zones.hit(position);
-                let (over_favorites, over_saved, over_today) = (hit.favorites, hit.saved(), hit.today);
+                let (over_favorites, over_saved, over_today) =
+                    (hit.favorites, hit.saved(), hit.today);
                 (
                     drag,
                     slot,
@@ -742,10 +743,7 @@ impl BrowserFrame {
         sidebar_width: gpui::Pixels,
         tile_ness: f32,
     ) -> gpui::AnyElement {
-        let favicon = drag
-            .favicon_png
-            .as_ref()
-            .map(|png| png.clone());
+        let favicon = drag.favicon_png.as_ref().map(|png| png.clone());
         components::DragGhost::new(
             &self.theme,
             drag.title.clone(),
@@ -770,11 +768,7 @@ pub(super) enum DropZone {
     None,
 }
 
-pub(super) fn drop_zone(
-    over_favorites: bool,
-    over_saved: bool,
-    over_today: bool,
-) -> DropZone {
+pub(super) fn drop_zone(over_favorites: bool, over_saved: bool, over_today: bool) -> DropZone {
     // Same precedence as the hover highlight, so the zone the user was shown
     // is the zone that acts.
     if over_favorites {
@@ -908,7 +902,7 @@ pub(super) fn durable_drop_action(zone: DropZone) -> DurableDropAction {
 #[cfg(test)]
 mod tests {
     use super::{
-        DurableDropAction, DropZone, durable_drop_action, drop_zone, favorite_reorder_anchor,
+        DropZone, DurableDropAction, drop_zone, durable_drop_action, favorite_reorder_anchor,
         materialize_then_unsave_events, today_reorder_anchor,
     };
     use crate::host_event::{HostEvent, InsertBefore};
@@ -978,25 +972,16 @@ mod tests {
     fn today_is_a_real_destination_and_no_zone_cancels() {
         // The regression: Today was not a case, so a saved row dropped in the
         // tab list matched nothing and hit the removal arm.
-        assert_eq!(
-            drop_zone(false, false, true),
-            DropZone::Today
-        );
+        assert_eq!(drop_zone(false, false, true), DropZone::Today);
         // And nothing at all must be a cancel, not a delete.
-        assert_eq!(
-            drop_zone(false, false, false),
-            DropZone::None
-        );
+        assert_eq!(drop_zone(false, false, false), DropZone::None);
     }
 
     #[test]
     fn precedence_matches_the_hover_highlight() {
         // Whatever the user saw highlighted is what must happen; ambiguity
         // resolving somewhere else is how a tile "went to the wrong place".
-        assert_eq!(
-            drop_zone(true, true, true),
-            DropZone::Favorites
-        );
+        assert_eq!(drop_zone(true, true, true), DropZone::Favorites);
         assert_eq!(drop_zone(false, true, true), DropZone::Saved);
     }
 
@@ -1010,10 +995,7 @@ mod tests {
                     // without a case would otherwise silently fall to None.
                     assert!(matches!(
                         zone,
-                        DropZone::Favorites
-                            | DropZone::Saved
-                            | DropZone::Today
-                            | DropZone::None
+                        DropZone::Favorites | DropZone::Saved | DropZone::Today | DropZone::None
                     ));
                     assert_eq!(zone == DropZone::None, !f && !s && !today);
                 }
@@ -1036,11 +1018,7 @@ mod tests {
 
     #[test]
     fn no_zone_is_the_only_outcome_that_changes_nothing() {
-        for zone in [
-            DropZone::Favorites,
-            DropZone::Saved,
-            DropZone::Today,
-        ] {
+        for zone in [DropZone::Favorites, DropZone::Saved, DropZone::Today] {
             assert_ne!(
                 durable_drop_action(zone),
                 DurableDropAction::Cancel,
@@ -1129,10 +1107,19 @@ mod tests {
         zones.record(ZoneProbe::Favorites, rect(0.0, 0.0, 200.0, 60.0));
         zones.record(ZoneProbe::Today, rect(0.0, 100.0, 200.0, 300.0));
         zones.record_row(RowList::Saved, 0, rect(0.0, 60.0, 200.0, 28.0));
-        assert_eq!(zones.hit(point(px(10.0), px(70.0))).zone(), super::DropZone::None);
-        assert_eq!(zones.hit(point(px(10.0), px(30.0))).zone(), super::DropZone::None);
+        assert_eq!(
+            zones.hit(point(px(10.0), px(70.0))).zone(),
+            super::DropZone::None
+        );
+        assert_eq!(
+            zones.hit(point(px(10.0), px(30.0))).zone(),
+            super::DropZone::None
+        );
         assert_eq!(zones.saved_row_at(px(70.0)), None);
-        assert_eq!(zones.hit(point(px(10.0), px(150.0))).zone(), super::DropZone::Today);
+        assert_eq!(
+            zones.hit(point(px(10.0), px(150.0))).zone(),
+            super::DropZone::Today
+        );
     }
 
     /// the Today slot was `(y - space.md) / (row + 1) + 0.5` while the

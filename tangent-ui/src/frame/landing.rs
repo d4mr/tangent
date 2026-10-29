@@ -487,8 +487,7 @@ impl BrowserFrame {
                         .bg(theme.accent)
                         .into_any_element()
                 } else if let Some(png) = &fav.favicon {
-                    let image =
-                        png.clone();
+                    let image = png.clone();
                     img(image)
                         .size(px(24.0))
                         .rounded(theme.radius.xs)

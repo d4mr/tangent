@@ -149,18 +149,17 @@ impl HistoryPanelView {
     /// Ask the host for `text`'s results; any earlier query's are now stale.
     fn query(&self, text: String) {
         let generation = self.state.borrow_mut().next_history_query();
-        self.bridge.emit(HostEvent::HistoryQuery { text, generation });
+        self.bridge
+            .emit(HostEvent::HistoryQuery { text, generation });
     }
 
     /// Open the armed row (the first when none is armed) and close.
     fn open_armed(&mut self, cx: &mut Context<Self>) {
         let target = {
             let s = self.state.borrow();
-            self.panel.as_ref().and_then(|p| {
-                s.history
-                    .get(p.selection.max(1) - 1)
-                    .map(|e| e.url.clone())
-            })
+            self.panel
+                .as_ref()
+                .and_then(|p| s.history.get(p.selection.max(1) - 1).map(|e| e.url.clone()))
         };
         if let Some(url) = target {
             self.bridge.emit(HostEvent::HistoryOpen { url });

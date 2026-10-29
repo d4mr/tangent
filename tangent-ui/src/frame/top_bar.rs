@@ -1173,11 +1173,7 @@ impl Render for TopBar {
                                 }),
                             );
                         button = if let Some(png) = &action.icon_png {
-                            button.child(
-                                img(png.clone())
-                                    .size(px(17.0))
-                                    .rounded(theme.radius.xs),
-                            )
+                            button.child(img(png.clone()).size(px(17.0)).rounded(theme.radius.xs))
                         } else {
                             button.child(crate::icons::icon(
                                 crate::icons::PUZZLE,

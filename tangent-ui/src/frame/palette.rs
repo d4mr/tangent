@@ -125,7 +125,10 @@ impl PaletteCommand {
     /// Commands that write a durable record; a sealed window does not offer
     /// them.
     fn writes_durable(self) -> bool {
-        matches!(self, PaletteCommand::NewSpace | PaletteCommand::AddToReadingList)
+        matches!(
+            self,
+            PaletteCommand::NewSpace | PaletteCommand::AddToReadingList
+        )
     }
 
     fn route(self) -> CommandRoute {
@@ -160,7 +163,9 @@ impl PaletteCommand {
 
     /// The query IS one of the keywords, or a prefix of the label.
     fn strongly_matches(self, query_lc: &str) -> bool {
-        self.keywords().split_whitespace().any(|word| word == query_lc)
+        self.keywords()
+            .split_whitespace()
+            .any(|word| word == query_lc)
             || self.label().to_lowercase().starts_with(query_lc)
     }
 }
@@ -678,57 +683,48 @@ impl PaletteView {
                 .py(theme.space.xs)
                 .border_t_1()
                 .border_color(theme.border)
-                .children(
-                    matches
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, command)| {
-                            let label = command.label();
-                            let glyph = command.glyph();
-                            // Armed when ↑↓ walked here, or — with no arming
-                            // active — when the query IS this command (strong
-                            // match), so Enter's target is always visible.
-                            let armed = selection == arm_base + ix + 1
-                                || (selection == 0 && strong == Some(command));
+                .children(matches.into_iter().enumerate().map(|(ix, command)| {
+                    let label = command.label();
+                    let glyph = command.glyph();
+                    // Armed when ↑↓ walked here, or — with no arming
+                    // active — when the query IS this command (strong
+                    // match), so Enter's target is always visible.
+                    let armed = selection == arm_base + ix + 1
+                        || (selection == 0 && strong == Some(command));
+                    div()
+                        .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .h(px(34.0))
+                        .mx(theme.space.xs)
+                        .px(px(10.0))
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(if armed {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        })
+                        .when(armed, |row| row.bg(theme.surface_active))
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.run_command(command, cx);
+                            }),
+                        )
+                        .child(
                             div()
-                                .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
                                 .flex()
                                 .items_center()
-                                .gap(theme.space.sm)
-                                .h(px(34.0))
-                                .mx(theme.space.xs)
-                                .px(px(10.0))
-                                .rounded(theme.radius.sm)
-                                .cursor_pointer()
-                                .text_size(theme.text.sidebar_row)
-                                .text_color(if armed {
-                                    theme.text_primary
-                                } else {
-                                    theme.text_secondary
-                                })
-                                .when(armed, |row| row.bg(theme.surface_active))
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.run_command(command, cx);
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(16.0))
-                                        .child(crate::icons::icon(
-                                            glyph,
-                                            px(14.0),
-                                            theme.text_muted,
-                                        )),
-                                )
-                                .child(div().flex_1().child(label))
-                        }),
-                )
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
+                        )
+                        .child(div().flex_1().child(label))
+                }))
                 .into_any_element(),
         )
     }
@@ -754,9 +750,7 @@ impl PaletteView {
             // Loading wins over a cached favicon; skip the cache lookup.
             None
         } else {
-            tab.favicon_png
-                .as_ref()
-                .map(|png| png.clone())
+            tab.favicon_png.as_ref().map(|png| png.clone())
         };
         components::FaviconSlot::new(
             theme,

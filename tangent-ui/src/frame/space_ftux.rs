@@ -1195,11 +1195,9 @@ impl BrowserFrame {
         };
         if error.is_none() {
             match (target, profile_key, profile_name) {
-                (
-                    ProfileCreationTarget::Draft { draft_generation },
-                    Some(profile_key),
-                    Some(_),
-                ) if self.space_draft.borrow().generation() == Some(draft_generation) => {
+                (ProfileCreationTarget::Draft { draft_generation }, Some(profile_key), Some(_))
+                    if self.space_draft.borrow().generation() == Some(draft_generation) =>
+                {
                     self.space_draft.borrow_mut().edit(|draft| {
                         draft.profile_key = profile_key;
                     });

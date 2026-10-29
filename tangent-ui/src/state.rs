@@ -612,7 +612,10 @@ pub fn profile_deletion_refused_message(
     let name = profiles
         .iter()
         .find(|profile| profile.key == refused.profile_key)
-        .map_or_else(|| "the profile".to_string(), |profile| format!("“{}”", profile.name));
+        .map_or_else(
+            || "the profile".to_string(),
+            |profile| format!("“{}”", profile.name),
+        );
     match refused.reason {
         ProfileDeletionRefusal::NoProfileForSpaces => {
             format!("Didn’t delete {name}: no other profile could take its spaces")
@@ -1035,7 +1038,10 @@ pub enum RenameTarget {
     Space(Uuid),
     Tab(TabKey),
     /// A saved row: the exact durable target, and whether it is a folder.
-    Saved { target: SavedTarget, is_folder: bool },
+    Saved {
+        target: SavedTarget,
+        is_folder: bool,
+    },
 }
 
 /// The one inline editor a window can have open (see
@@ -1312,7 +1318,9 @@ impl WindowState {
 
     /// One presented space (see [`Self::presented_spaces`]).
     pub fn presented_space(&self, id: Uuid) -> Option<Space> {
-        self.presented_spaces().into_iter().find(|space| space.id == id)
+        self.presented_spaces()
+            .into_iter()
+            .find(|space| space.id == id)
     }
 
     /// Drop the picker preview once the host's catalog has settled it: the
@@ -1640,7 +1648,11 @@ impl WindowState {
                 return;
             };
             let (x, y, width, height) = state.page_rect();
-            let corner_radius = if state.fullscreen_hides_chrome() { 0 } else { 10 };
+            let corner_radius = if state.fullscreen_hides_chrome() {
+                0
+            } else {
+                10
+            };
             let bounds = (x, y, width, height, corner_radius);
             (callback, state.user_data, bounds)
         };
@@ -1820,7 +1832,11 @@ mod sealed_window_tests {
         });
         // A durable saved row -- the surface a sealed window must never show.
         state.saved_tabs.push(SavedTab {
-            target: SavedTarget::new(foreign.clone(), Uuid::from_u128(0xB1), Uuid::from_u128(0xA2)),
+            target: SavedTarget::new(
+                foreign.clone(),
+                Uuid::from_u128(0xB1),
+                Uuid::from_u128(0xA2),
+            ),
             title: "durable row".into(),
             url: "https://durable.test".into(),
             favicon_png: None,
@@ -2743,7 +2759,10 @@ mod today_section_tests {
     /// With nothing displayed, no unbound row or tile is the active one.
     #[test]
     fn an_unbound_row_is_not_active_in_a_window_displaying_nothing() {
-        let state = window(vec![], vec![row(9, space(), None, true), row(8, space(), None, false)]);
+        let state = window(
+            vec![],
+            vec![row(9, space(), None, true), row(8, space(), None, false)],
+        );
         assert!(state.active_tab_id.is_none());
         assert!(!state.saved_is_active(&state.saved_tabs[0]));
         assert!(!state.saved_is_active(&state.saved_tabs[1]));
@@ -2775,7 +2794,10 @@ mod today_section_tests {
         let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), None);
 
-        let icon = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1u8, 2, 3]));
+        let icon = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![1u8, 2, 3],
+        ));
         state.tabs[0].favicon_png = Some(icon.clone());
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(icon));
     }
@@ -2869,8 +2891,14 @@ mod today_section_tests {
         let profiles = [profile_a(), profile_b(), profile_c()];
         for (row_ix, row_profile) in profiles.iter().enumerate() {
             for (live_ix, live_profile) in profiles.iter().enumerate() {
-                let cached = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xA0 + row_ix as u8]));
-                let live = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xB0 + live_ix as u8]));
+                let cached = Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    vec![0xA0 + row_ix as u8],
+                ));
+                let live = Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    vec![0xB0 + live_ix as u8],
+                ));
                 let mut live_tab = tab_in_profile(1, Uuid::nil(), live_profile.clone());
                 live_tab.favicon_png = Some(live.clone());
                 let mut state = window(
@@ -2925,9 +2953,21 @@ mod today_section_tests {
     #[test]
     fn equal_uuid_favorites_host_instances_remain_profile_scoped() {
         let domains = [
-            (space(), profile_a(), Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xA]))),
-            (other_space(), profile_b(), Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xB]))),
-            (third_space(), profile_c(), Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xC]))),
+            (
+                space(),
+                profile_a(),
+                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xA])),
+            ),
+            (
+                other_space(),
+                profile_b(),
+                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xB])),
+            ),
+            (
+                third_space(),
+                profile_c(),
+                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xC])),
+            ),
         ];
         let tabs = domains
             .iter()
@@ -3005,7 +3045,10 @@ mod incognito_seal_tests {
             key: TabKey::new(ProfileKey::new("sealed-profile"), Uuid::from_u128(id)),
             title: "secret".into(),
             url: "https://private.example/".into(),
-            favicon_png: Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]))),
+            favicon_png: Some(Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                vec![1, 2, 3],
+            ))),
             is_pinned: false,
             is_loading: false,
             is_audible: false,
@@ -3339,7 +3382,9 @@ mod space_theme_preview_tests {
     fn a_preview_is_this_windows_alone_until_the_host_commits_it() {
         let committed = PRESETS[0].space_theme();
         let edited = PRESETS[1].space_theme();
-        BROWSER.with(|browser| browser.borrow_mut().spaces = vec![catalog_space(1, committed.clone())]);
+        BROWSER.with(|browser| {
+            browser.borrow_mut().spaces = vec![catalog_space(1, committed.clone())]
+        });
         let mut editing = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
         let other = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
         editing.space_theme_preview = Some(SpaceThemePreview {

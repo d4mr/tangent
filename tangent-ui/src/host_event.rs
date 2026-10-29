@@ -561,7 +561,12 @@ mod tests {
         );
         assert_eq!(
             HostEvent::InputClaims {
-                zones: vec![DragZone { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }],
+                zones: vec![DragZone {
+                    x: 1.0,
+                    y: 2.0,
+                    w: 3.0,
+                    h: 4.0
+                }],
             }
             .to_json()
             .unwrap(),
@@ -717,7 +722,9 @@ mod tests {
             r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
-            HostEvent::KeyboardClaimChanged { claimed: true }.to_json().unwrap(),
+            HostEvent::KeyboardClaimChanged { claimed: true }
+                .to_json()
+                .unwrap(),
             r#"{"type":"keyboard_claim_changed","claimed":true}"#
         );
         assert_eq!(

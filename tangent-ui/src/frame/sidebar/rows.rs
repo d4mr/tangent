@@ -575,12 +575,7 @@ impl SidebarView {
         let badge_visual = peek_badge_visual(favorite);
         let peek_badge = (badge_visual != PeekBadgeVisual::Hidden).then(|| {
             let image = (badge_visual == PeekBadgeVisual::Favicon)
-                .then(|| {
-                    favorite
-                        .peek_favicon_png
-                        .as_ref()
-                        .map(|png| png.clone())
-                })
+                .then(|| favorite.peek_favicon_png.as_ref().map(|png| png.clone()))
                 .flatten();
             div()
                 .absolute()
@@ -739,10 +734,7 @@ impl SidebarView {
                 let image = if favorite.is_loading {
                     None
                 } else {
-                    favorite
-                        .favicon_png
-                        .as_ref()
-                        .map(|png| png.clone())
+                    favorite.favicon_png.as_ref().map(|png| png.clone())
                 };
                 components::FaviconSlot::new(
                     &theme,
