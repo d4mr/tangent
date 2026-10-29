@@ -240,13 +240,16 @@ pub(crate) struct MenuGlass {
     pub highlight: Hsla,
 }
 
-/// Backdrop blur radius shared by every menu surface.
-pub(crate) const MENU_GLASS_BLUR: f32 = 40.0;
+/// Backdrop blur radius shared by every menu surface. 72pt is the
+/// renderer's strongest blur on a Retina display (four kawase levels at the
+/// widest sample spread, gpui_wgpu `backdrop_scratch`); at 40 the letterforms
+/// of text behind a menu survived the blur.
+pub(crate) const MENU_GLASS_BLUR: f32 = 72.0;
 /// Linear-luminance clamp ranges used by the dark and light menu materials.
 /// Theme resolution uses the dangerous pole of the matching range to derive
 /// the single-knob palette curve's endpoint minimum.
-pub(crate) const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.02, 0.25);
-pub(crate) const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.35, 0.90);
+pub(crate) const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.015, 0.14);
+pub(crate) const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.50, 0.88);
 
 /// Resolve the glass recipe for the theme's appearance (keyed off the
 /// palette tint's luminance, as the old recipe was). Values are documented
@@ -264,7 +267,7 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
             saturation: 1.6,
             luma_min: MENU_GLASS_LUMA_LIGHT.0,
             luma_max: MENU_GLASS_LUMA_LIGHT.1,
-            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.55),
+            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.85),
         }
     } else {
         MenuGlass {
@@ -272,7 +275,7 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
             saturation: 1.8,
             luma_min: MENU_GLASS_LUMA_DARK.0,
             luma_max: MENU_GLASS_LUMA_DARK.1,
-            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.10),
+            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.13),
         }
     }
 }
@@ -296,19 +299,17 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
 /// alphas below are the BASELINE values; the actual alpha ships as
 /// `Theme::palette_tint_alpha` — the baseline eased toward the fixed
 /// pole-tested endpoint by the one Glass knob:
-/// - **dark**: `palette_bg` tint @ **0.62α**, blur **40px**, saturation
-///   **1.8**, luma range **[0.02, 0.25]** (linear) — a white page shows
-///   through as a dim ~0.28-gray glow, a black page floors just above
-///   pitch (macOS dark materials never hit true black); worst-case
-///   composite ≈ 0.29 sRGB → text_primary ≈ 8:1.
-/// - **light**: tint @ **0.55α**, saturation **1.6**, luma range
-///   **[0.35, 0.90]** — a black page shows through as a ~0.63-gray wash so
-///   the surface stays ≈0.82 sRGB, a white page caps at 0.90 so the
-///   material never reads as bare white; worst case ≈ 11:1.
+/// - **dark**: graphite `palette_bg` tint @ **0.74α**, blur **72px**,
+///   saturation **1.8**, luma range **[0.015, 0.14]** (linear) — a white
+///   page shows through as a dim glow, a black page floors just above
+///   pitch (macOS dark materials never hit true black).
+/// - **light**: tint @ **0.70α**, saturation **1.6**, luma range
+///   **[0.50, 0.88]** — a black page shows through as a grey wash and a
+///   white page never reads as bare white.
 /// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
-///   (inset white shadow — 0.10α dark / 0.55α light), and the panel
-///   elevation shadow. Inset shadows paint after the tint, so the highlight
-///   sits on the finished material.
+///   (inset white shadow — 0.13α dark / 0.85α light), and the two-layer
+///   panel elevation ([`Theme::panel_shadow`]). Inset shadows paint after
+///   the tint, so the highlight sits on the finished material.
 ///
 /// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
 /// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
