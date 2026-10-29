@@ -560,6 +560,8 @@ const SURFACE_KIND_FIND: u32 = 7;
 const SURFACE_KIND_PASSWORD_SAVE: u32 = 8;
 /// `TANGENT_SURFACE_KIND_SAD_TAB`.
 const SURFACE_KIND_SAD_TAB: u32 = 9;
+/// `TANGENT_SURFACE_KIND_CONTENT_CHIP`.
+const SURFACE_KIND_CONTENT_CHIP: u32 = 10;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -594,6 +596,11 @@ const SURFACE_ITEM_SAD_TAB_MESSAGE: u32 = 18;
 const SURFACE_ITEM_SAD_TAB_SUB_MESSAGE: u32 = 19;
 const SURFACE_ITEM_SAD_TAB_ERROR_CODE: u32 = 20;
 const SURFACE_ITEM_SAD_TAB_LINK: u32 = 21;
+/// `TANGENT_SURFACE_ITEM_CHIP_*`.
+const SURFACE_ITEM_CHIP_TOOLTIP: u32 = 22;
+const SURFACE_ITEM_CHIP_MESSAGE: u32 = 23;
+const SURFACE_ITEM_CHIP_ENTRY: u32 = 24;
+const SURFACE_ITEM_CHIP_MANAGE: u32 = 25;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -620,6 +627,10 @@ const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
 const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
 /// `TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING`.
 const SURFACE_FLAG_DOWNLOAD_SCANNING: u32 = 1 << 0;
+/// `TANGENT_SURFACE_FLAG_CHIP_*`.
+const SURFACE_FLAG_CHIP_BLOCKED: u32 = 1 << 0;
+const SURFACE_FLAG_CHIP_ALLOWED: u32 = 1 << 1;
+const SURFACE_FLAG_CHIP_MODIFIABLE: u32 = 1 << 2;
 /// `TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE`.
 const SURFACE_FLAG_INFOBAR_CLOSEABLE: u32 = 1 << 0;
 /// `TANGENT_SURFACE_FLAG_FIND_FINAL`.
@@ -893,6 +904,53 @@ unsafe fn sad_tab_from_ffi(info: &SurfaceInfo) -> Option<surfaces::SadTab> {
     })
 }
 
+/// A content chip row: the tooltip, at most one message, the entries, then
+/// at most one manage label. The choice is both labels or neither. Anything
+/// else is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn content_chip_from_ffi(info: &SurfaceInfo) -> Option<surfaces::ContentChip> {
+    let mut items = unsafe { surface_items(info) }?.into_iter().peekable();
+    let tooltip = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_CHIP_TOOLTIP => item.text,
+        _ => return None,
+    };
+    let message = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_MESSAGE).map(|item| item.text);
+    let mut entries = Vec::new();
+    while let Some(item) = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_ENTRY) {
+        if item.key == 0 {
+            return None;
+        }
+        entries.push(surfaces::ChipEntry { key: item.key, title: item.text });
+    }
+    let manage = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_MANAGE).map(|item| item.text);
+    if items.next().is_some() {
+        return None;
+    }
+    let allow_label = unsafe { c_str_to_string(info.primary_label) };
+    let block_label = unsafe { c_str_to_string(info.secondary_label) };
+    let choice = match (allow_label.is_empty(), block_label.is_empty()) {
+        (true, true) => None,
+        (false, false) => Some(surfaces::ChipChoice {
+            allow_label,
+            block_label,
+            allowed: info.flags & SURFACE_FLAG_CHIP_ALLOWED != 0,
+            modifiable: info.flags & SURFACE_FLAG_CHIP_MODIFIABLE != 0,
+        }),
+        _ => return None,
+    };
+    Some(surfaces::ContentChip {
+        blocked: info.flags & SURFACE_FLAG_CHIP_BLOCKED != 0,
+        tooltip,
+        title: unsafe { c_str_to_string(info.title) },
+        message,
+        entries,
+        choice,
+        manage,
+    })
+}
+
 /// A find row: the text, the focus count, then the match count and the active
 /// match together or not at all. Anything else is malformed.
 ///
@@ -1000,6 +1058,9 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
             SurfaceFacts::PasswordSave(unsafe { password_save_from_ffi(info) }?)
         }
         SURFACE_KIND_SAD_TAB => SurfaceFacts::SadTab(unsafe { sad_tab_from_ffi(info) }?),
+        SURFACE_KIND_CONTENT_CHIP => {
+            SurfaceFacts::ContentChip(unsafe { content_chip_from_ffi(info) }?)
+        }
         _ => return None,
     };
     Some(Surface {
@@ -3228,6 +3289,86 @@ mod surface_ingress_tests {
         // No button: nothing for the card to offer.
         let items = [message(), code(), link()];
         assert!(unsafe { surface_from_ffi(&sad_tab_row(&items, c"")) }.is_none());
+    }
+
+    fn chip_row(items: &[SurfaceItemInfo], allow: &std::ffi::CStr, block: &std::ffi::CStr, flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_CONTENT_CHIP;
+        info.title = c"Pop-ups blocked:".as_ptr();
+        info.primary_label = allow.as_ptr();
+        info.secondary_label = block.as_ptr();
+        info
+    }
+
+    #[test]
+    fn a_content_chip_row_keeps_chromiums_words_entries_and_choice() {
+        let items = [
+            item(SURFACE_ITEM_CHIP_TOOLTIP, c"Pop-ups blocked on this page"),
+            keyed(SURFACE_ITEM_CHIP_ENTRY, 1, c"popup.test/1"),
+            keyed(SURFACE_ITEM_CHIP_ENTRY, 2, c"popup.test/2"),
+            item(SURFACE_ITEM_CHIP_MANAGE, c"Manage"),
+        ];
+        let flags = SURFACE_FLAG_CHIP_BLOCKED | SURFACE_FLAG_CHIP_MODIFIABLE;
+        let SurfaceFacts::ContentChip(chip) =
+            unsafe { surface_from_ffi(&chip_row(&items, c"Always allow", c"Continue blocking", flags)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a content chip");
+        };
+        assert_eq!(
+            chip,
+            surfaces::ContentChip {
+                blocked: true,
+                tooltip: "Pop-ups blocked on this page".into(),
+                title: "Pop-ups blocked:".into(),
+                message: None,
+                entries: vec![
+                    surfaces::ChipEntry { key: 1, title: "popup.test/1".into() },
+                    surfaces::ChipEntry { key: 2, title: "popup.test/2".into() },
+                ],
+                choice: Some(surfaces::ChipChoice {
+                    allow_label: "Always allow".into(),
+                    block_label: "Continue blocking".into(),
+                    allowed: false,
+                    modifiable: true,
+                }),
+                manage: Some("Manage".into()),
+            }
+        );
+
+        // No choice, no entries, no manage: still a chip.
+        let items = [item(SURFACE_ITEM_CHIP_TOOLTIP, c"t")];
+        let SurfaceFacts::ContentChip(chip) =
+            unsafe { surface_from_ffi(&chip_row(&items, c"", c"", 0)) }.expect("valid row").facts
+        else {
+            panic!("expected a content chip");
+        };
+        assert_eq!(chip.choice, None);
+        assert!(chip.entries.is_empty());
+        assert_eq!(chip.manage, None);
+    }
+
+    #[test]
+    fn a_malformed_content_chip_row_is_dropped() {
+        let tooltip = || item(SURFACE_ITEM_CHIP_TOOLTIP, c"t");
+        let entry = |key| keyed(SURFACE_ITEM_CHIP_ENTRY, key, c"e");
+        let manage = || item(SURFACE_ITEM_CHIP_MANAGE, c"m");
+        for items in [
+            vec![],
+            vec![entry(1)],
+            vec![tooltip(), tooltip()],
+            vec![tooltip(), entry(0)],
+            vec![tooltip(), manage(), entry(1)],
+            vec![tooltip(), manage(), manage()],
+            vec![tooltip(), item(SURFACE_ITEM_INFOBAR_LINK, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&chip_row(&items, c"a", c"b", 0)) }.is_none());
+        }
+        // Half a choice.
+        let items = [tooltip()];
+        assert!(unsafe { surface_from_ffi(&chip_row(&items, c"a", c"", 0)) }.is_none());
+        assert!(unsafe { surface_from_ffi(&chip_row(&items, c"", c"b", 0)) }.is_none());
     }
 
     fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {

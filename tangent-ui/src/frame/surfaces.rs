@@ -35,7 +35,7 @@ use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
-    Find, HttpAuth, InfoBar, Pane, PasswordSave, SadTab,
+    ContentChip, Find, HttpAuth, InfoBar, Pane, PasswordSave, SadTab,
     PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
     SurfaceId,
 };
@@ -430,6 +430,24 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
         SurfaceFacts::SadTab(_) => {
             vec![answer(SurfaceAction::FollowLink), answer(SurfaceAction::Allow)]
         }
+        SurfaceFacts::ContentChip(_) if !ui.expanded.contains(&surface.id) => {
+            vec![KeyStop::Expand]
+        }
+        SurfaceFacts::ContentChip(chip) => {
+            let mut stops: Vec<KeyStop> =
+                chip.entries.iter().map(|entry| choose(entry.key)).collect();
+            if let Some(choice) = chip.choice.as_ref().filter(|choice| choice.modifiable) {
+                stops.push(answer(if choice.allowed {
+                    SurfaceAction::Deny
+                } else {
+                    SurfaceAction::Allow
+                }));
+            }
+            if chip.manage.is_some() {
+                stops.push(answer(SurfaceAction::OpenSettings));
+            }
+            stops
+        }
         SurfaceFacts::Find(_) => Vec::new(),
     }
 }
@@ -585,6 +603,10 @@ impl BrowserFrame {
                 self.render_password_save_card(surface.id, prompt, cx)
             }
             SurfaceFacts::SadTab(sad) => self.render_sad_tab_card(surface.id, sad, cx),
+            SurfaceFacts::ContentChip(chip) => {
+                let expanded = self.surfaces_ui.borrow().expanded.contains(&surface.id);
+                self.render_content_chip(surface.id, chip, expanded, cx)
+            }
         }
     }
 
@@ -1674,6 +1696,107 @@ impl BrowserFrame {
         ))
     }
 
+    /// A content-setting chip (blocked pop-ups): one line in Chromium's words
+    /// that opens, on click, into its bubble: the blocked entries (each opens
+    /// that pop-up), the allow / keep-blocking choice as one button for the
+    /// choice not in force, and the manage link. No corner X: the chip goes
+    /// when Chromium's icon would.
+    fn render_content_chip(
+        &self,
+        id: SurfaceId,
+        chip: &ContentChip,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .text_color(theme.text_secondary)
+            .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
+            .child(div().flex_1().child(chip.tooltip.clone()));
+        if !expanded {
+            return self
+                .key_ring(id, &KeyStop::Expand, self.surface_card_shell(id, "content-chip"))
+                .cursor_pointer()
+                .child(header.child(crate::icons::icon(
+                    crate::icons::CHEVRON_DOWN,
+                    px(ICON),
+                    theme.text_muted,
+                )))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let mut ui = this.surfaces_ui.borrow_mut();
+                        if ui.expanded.insert(id) {
+                            ui.shown_at.insert(id, Instant::now());
+                        }
+                        drop(ui);
+                        cx.notify();
+                    }),
+                );
+        }
+        let mut card = self.surface_card_shell(id, "content-chip").child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_primary)
+                .child(chip.title.clone()),
+        );
+        if let Some(message) = &chip.message {
+            card = card.child(div().text_color(theme.text_secondary).child(message.clone()));
+        }
+        for entry in &chip.entries {
+            let key = entry.key;
+            let stop = KeyStop::Answer(SurfaceAction::Choose, vec![key]);
+            card = card.child(
+                self.key_ring(id, &stop, div())
+                    .id(ElementId::Name(format!("surface-{}-entry-{key}", id.0).into()))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child(entry.title.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
+                        }),
+                    ),
+            );
+        }
+        if let Some(choice) = &chip.choice {
+            let (current, offered) = if choice.allowed {
+                (&choice.allow_label, (SurfaceAction::Deny, &choice.block_label))
+            } else {
+                (&choice.block_label, (SurfaceAction::Allow, &choice.allow_label))
+            };
+            card = card.child(div().text_color(theme.text_muted).child(current.clone()));
+            if choice.modifiable {
+                let label = SharedString::from(offered.1.clone());
+                card = card.child(self.surface_buttons(id, &[offered.0], move |_| label.clone(), cx));
+            }
+        }
+        if let Some(manage) = &chip.manage {
+            let stop = KeyStop::Answer(SurfaceAction::OpenSettings, Vec::new());
+            card = card.child(
+                self.key_ring(id, &stop, div())
+                    .id(ElementId::Name(format!("surface-{}-manage", id.0).into()))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child(manage.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.answer_surface(id, SurfaceAction::OpenSettings, Vec::new(), window);
+                        }),
+                    ),
+            );
+        }
+        card
+    }
+
     /// An infobar: Chromium's message, its link, and the buttons it labels.
     /// A compact card in the pane's column (the doc's full-width bar waits on
     /// per-pane geometry from the host).
@@ -2076,6 +2199,68 @@ mod tests {
         // inherit an Enter meant for it.
         assert!(ui.reconcile(&both[1..], t0), "the claim must be re-derived");
         assert_eq!(ui.key_cursor, None);
+    }
+
+    #[test]
+    fn a_content_chip_opens_before_it_offers_anything() {
+        let mut ui = SurfacesUi::default();
+        let chip = Surface {
+            id: SurfaceId(6),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::ContentChip(ContentChip {
+                blocked: true,
+                tooltip: "Pop-ups blocked".into(),
+                title: "Pop-ups blocked:".into(),
+                message: None,
+                entries: vec![crate::surfaces::ChipEntry { key: 3, title: "popup.test".into() }],
+                choice: Some(crate::surfaces::ChipChoice {
+                    allow_label: "Always allow".into(),
+                    block_label: "Continue blocking".into(),
+                    allowed: false,
+                    modifiable: true,
+                }),
+                manage: Some("Manage".into()),
+            }),
+        };
+        assert_eq!(key_stops(&chip, &ui), vec![KeyStop::Expand]);
+        ui.expanded.insert(SurfaceId(6));
+        assert_eq!(
+            key_stops(&chip, &ui),
+            vec![
+                KeyStop::Answer(SurfaceAction::Choose, vec![3]),
+                KeyStop::Answer(SurfaceAction::Allow, Vec::new()),
+                KeyStop::Answer(SurfaceAction::OpenSettings, Vec::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chip_offers_the_choice_not_in_force_and_none_under_policy() {
+        let mut ui = SurfacesUi::default();
+        ui.expanded.insert(SurfaceId(6));
+        let chip = |allowed, modifiable| Surface {
+            id: SurfaceId(6),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::ContentChip(ContentChip {
+                blocked: true,
+                tooltip: "t".into(),
+                title: "t".into(),
+                message: None,
+                entries: Vec::new(),
+                choice: Some(crate::surfaces::ChipChoice {
+                    allow_label: "a".into(),
+                    block_label: "b".into(),
+                    allowed,
+                    modifiable,
+                }),
+                manage: None,
+            }),
+        };
+        assert_eq!(
+            key_stops(&chip(true, true), &ui),
+            vec![KeyStop::Answer(SurfaceAction::Deny, Vec::new())]
+        );
+        assert!(key_stops(&chip(false, false), &ui).is_empty());
     }
 
     #[test]

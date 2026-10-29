@@ -103,6 +103,7 @@ using surfaces::InfoBarFacts;
 using surfaces::PasswordSaveFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
+using surfaces::ContentChipFacts;
 using surfaces::SadTabFacts;
 using surfaces::Surface;
 using surfaces::SurfaceId;
@@ -451,6 +452,33 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                                            SurfaceAction::kDismiss));
   EXPECT_TRUE(manager->infobars().empty());
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ABlockedPopUpIsAChipAndChoosingItOpensThePopUp) {
+  // A pop-up without a user gesture is blocked.
+  SurfaceWaiter waiter(contents());
+  ASSERT_TRUE(content::ExecJs(contents(), "window.open('/empty.html?popup')",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  const std::vector<Surface> live = waiter.Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* facts = std::get_if<ContentChipFacts>(&live[0].facts);
+  ASSERT_NE(facts, nullptr);
+  EXPECT_TRUE(facts->blocked);
+  ASSERT_EQ(facts->entries.size(), 1u);
+  EXPECT_FALSE(facts->allowed);
+
+  content::WebContentsAddedObserver opened;
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), live[0].id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts->entries[0].key})));
+  content::WebContents* popup = opened.GetWebContents();
+  EXPECT_TRUE(content::WaitForLoadStop(popup));
+  EXPECT_EQ(popup->GetLastCommittedURL().query(), "popup");
+  // The last blocked pop-up is gone, so the chip is.
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return TangentTabSurfaces::SurfacesOf(contents()).empty();
+  }));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,

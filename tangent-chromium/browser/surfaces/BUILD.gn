@@ -10,6 +10,7 @@ source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "tangent_content_chips_unittest.cc",
     "tangent_device_chooser_unittest.cc",
     "tangent_download_warning_unittest.cc",
     "tangent_find_bar_unittest.cc",
@@ -34,6 +35,10 @@ source_set("unit_tests") {
     "//chrome/browser/ui/passwords:test_support_ui",
     "//chrome/common",
     "//chrome/test:test_support",
+    "//components/blocked_content",
+    "//components/blocked_content:test_support",
+    "//components/content_settings/browser",
+    "//components/content_settings/core/browser",
     "//components/download/public/common:public",
     "//components/download/public/common:test_support",
     "//components/find_in_page",
@@ -53,5 +58,6 @@ source_set("unit_tests") {
     "//net",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/blink/public/common",
   ]
 }

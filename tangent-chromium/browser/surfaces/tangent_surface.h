@@ -373,6 +373,43 @@ struct SadTabFacts {
   std::string link_text;
 };
 
+// Facts of a content-setting chip the location bar would show (blocked
+// pop-ups): Chromium's image model's words for the chip, and the bubble
+// model's contents behind it. Every word is Chromium's.
+struct ContentChipFacts {
+  ContentChipFacts();
+  ContentChipFacts(const ContentChipFacts&);
+  ContentChipFacts& operator=(const ContentChipFacts&);
+  ContentChipFacts(ContentChipFacts&&);
+  ContentChipFacts& operator=(ContentChipFacts&&);
+  ~ContentChipFacts();
+
+  struct Entry {
+    // SurfaceAction::kChoose runs the stock bubble's click on this entry
+    // (opens that blocked pop-up).
+    uint64_t key = 0;
+    std::string title;
+  };
+
+  // The chip shows something blocked (not merely in use).
+  bool blocked = false;
+  // The chip's words (its tooltip).
+  std::string tooltip;
+  // The bubble's title and message ("" when none).
+  std::string title;
+  std::string message;
+  std::vector<Entry> entries;
+  // The bubble's two choices; empty when it offers none. kAllow commits
+  // `allow_label`, kDeny commits `block_label`; `allowed` says which is the
+  // site's setting now. Not `modifiable` (policy): neither is accepted.
+  std::string allow_label;
+  std::string block_label;
+  bool allowed = false;
+  bool modifiable = false;
+  // SurfaceAction::kOpenSettings; "" when not offered.
+  std::string manage_label;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
@@ -381,7 +418,8 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   InfoBarFacts,
                                   FindFacts,
                                   PasswordSaveFacts,
-                                  SadTabFacts>;
+                                  SadTabFacts,
+                                  ContentChipFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

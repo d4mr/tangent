@@ -95,6 +95,7 @@ std::string_view KindName(const SurfaceFacts& facts) {
           [](const FindFacts&) { return "find"; },
           [](const PasswordSaveFacts&) { return "password-save"; },
           [](const SadTabFacts&) { return "sad-tab"; },
+          [](const ContentChipFacts&) { return "content-chip"; },
       },
       facts);
 }

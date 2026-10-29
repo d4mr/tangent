@@ -192,6 +192,31 @@ void Project(const surfaces::SadTabFacts& facts, GpuiSurfaceInfo& row) {
   row.items.push_back(
       {.kind = kGpuiSurfaceItemSadTabLink, .text = facts.link_text});
 }
+
+void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kContentChip;
+  row.title = facts.title;
+  row.primary_label = facts.allow_label;
+  row.secondary_label = facts.block_label;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
+  if (!facts.message.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipMessage, .text = facts.message});
+  }
+  for (const auto& entry : facts.entries) {
+    row.items.push_back({.kind = kGpuiSurfaceItemChipEntry,
+                         .key = entry.key,
+                         .text = entry.title});
+  }
+  if (!facts.manage_label.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipManage, .text = facts.manage_label});
+  }
+  row.flags = (facts.blocked ? kGpuiSurfaceChipBlocked : 0u) |
+              (facts.allowed ? kGpuiSurfaceChipAllowed : 0u) |
+              (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(

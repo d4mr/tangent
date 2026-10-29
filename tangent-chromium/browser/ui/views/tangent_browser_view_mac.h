@@ -446,6 +446,7 @@ enum class GpuiSurfaceKind : uint32_t {
   kFind = 7,              // TANGENT_SURFACE_KIND_FIND
   kPasswordSave = 8,      // TANGENT_SURFACE_KIND_PASSWORD_SAVE
   kSadTab = 9,            // TANGENT_SURFACE_KIND_SAD_TAB
+  kContentChip = 10,      // TANGENT_SURFACE_KIND_CONTENT_CHIP
 };
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
@@ -470,6 +471,10 @@ inline constexpr uint32_t kGpuiSurfaceItemSadTabMessage = 18;
 inline constexpr uint32_t kGpuiSurfaceItemSadTabSubMessage = 19;
 inline constexpr uint32_t kGpuiSurfaceItemSadTabErrorCode = 20;
 inline constexpr uint32_t kGpuiSurfaceItemSadTabLink = 21;
+inline constexpr uint32_t kGpuiSurfaceItemChipTooltip = 22;
+inline constexpr uint32_t kGpuiSurfaceItemChipMessage = 23;
+inline constexpr uint32_t kGpuiSurfaceItemChipEntry = 24;
+inline constexpr uint32_t kGpuiSurfaceItemChipManage = 25;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
@@ -494,6 +499,10 @@ inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
 inline constexpr uint32_t kGpuiSurfaceDownloadScanning = 1u << 0;
 // GpuiSurfaceInfo::flags for kInfoBar (TANGENT_SURFACE_FLAG_INFOBAR_*).
 inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
+// GpuiSurfaceInfo::flags for kContentChip (TANGENT_SURFACE_FLAG_CHIP_*).
+inline constexpr uint32_t kGpuiSurfaceChipBlocked = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceChipAllowed = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceChipModifiable = 1u << 2;
 // GpuiSurfaceInfo::flags for kFind (TANGENT_SURFACE_FLAG_FIND_*).
 inline constexpr uint32_t kGpuiSurfaceFindFinal = 1u << 0;
 struct GpuiSurfaceItem {

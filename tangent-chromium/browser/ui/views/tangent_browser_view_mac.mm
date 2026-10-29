@@ -2781,6 +2781,16 @@ static_assert(kGpuiSurfaceItemSadTabSubMessage ==
 static_assert(kGpuiSurfaceItemSadTabErrorCode ==
               TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE);
 static_assert(kGpuiSurfaceItemSadTabLink == TANGENT_SURFACE_ITEM_SAD_TAB_LINK);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kContentChip) ==
+              TANGENT_SURFACE_KIND_CONTENT_CHIP);
+static_assert(kGpuiSurfaceItemChipTooltip == TANGENT_SURFACE_ITEM_CHIP_TOOLTIP);
+static_assert(kGpuiSurfaceItemChipMessage == TANGENT_SURFACE_ITEM_CHIP_MESSAGE);
+static_assert(kGpuiSurfaceItemChipEntry == TANGENT_SURFACE_ITEM_CHIP_ENTRY);
+static_assert(kGpuiSurfaceItemChipManage == TANGENT_SURFACE_ITEM_CHIP_MANAGE);
+static_assert(kGpuiSurfaceChipBlocked == TANGENT_SURFACE_FLAG_CHIP_BLOCKED);
+static_assert(kGpuiSurfaceChipAllowed == TANGENT_SURFACE_FLAG_CHIP_ALLOWED);
+static_assert(kGpuiSurfaceChipModifiable ==
+              TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

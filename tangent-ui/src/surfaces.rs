@@ -361,6 +361,43 @@ pub struct SadTab {
     pub link: String,
 }
 
+/// One entry of a chip's bubble (a blocked pop-up): choosing `key`
+/// ([`SurfaceAction::Choose`]) runs Chromium's click on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipEntry {
+    pub key: u64,
+    pub title: String,
+}
+
+/// The allow / keep-blocking choice of a chip's bubble, in Chromium's words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipChoice {
+    /// [`SurfaceAction::Allow`].
+    pub allow_label: String,
+    /// [`SurfaceAction::Deny`].
+    pub block_label: String,
+    /// The site's setting is the allow choice now.
+    pub allowed: bool,
+    /// Policy can fix the setting: then neither answer is offered.
+    pub modifiable: bool,
+}
+
+/// A location-bar content-setting chip (blocked pop-ups) and the bubble
+/// behind it. Every word is Chromium's; it has no dismiss: it goes when
+/// Chromium's icon would.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContentChip {
+    pub blocked: bool,
+    /// The chip's words.
+    pub tooltip: String,
+    pub title: String,
+    pub message: Option<String>,
+    pub entries: Vec<ChipEntry>,
+    pub choice: Option<ChipChoice>,
+    /// [`SurfaceAction::OpenSettings`].
+    pub manage: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
@@ -372,6 +409,7 @@ pub enum SurfaceFacts {
     Find(Find),
     PasswordSave(PasswordSave),
     SadTab(SadTab),
+    ContentChip(ContentChip),
 }
 
 #[derive(Clone, Debug, PartialEq)]
