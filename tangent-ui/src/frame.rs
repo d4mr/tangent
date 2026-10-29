@@ -63,7 +63,7 @@ mod palette;
 #[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
-pub mod render_harness;
+pub mod render_test_harness;
 mod sections;
 mod sidebar;
 mod space_ftux;
@@ -1372,6 +1372,7 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
+                overlay_glass.clone(),
                 window,
                 cx,
             )
@@ -4035,12 +4036,11 @@ impl BrowserFrame {
         &mut self,
         empty_state: bool,
         draft_open: bool,
-        spaces: &[crate::state::Space],
         active_space_id: Option<uuid::Uuid>,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Inline Landing query text drives its frost depth/tile recession.
+        // Inline Landing query text drives its tile recession.
         // The modal palette is deliberately independent from the page.
         let landing_input = self.landing_input.read(cx).input_text().to_string();
         let mut layer = None;
@@ -4049,34 +4049,17 @@ impl BrowserFrame {
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
-            let space_name = spaces
+            // The active space's saved rows (the Landing's tiles).
+            let active_saved: Vec<crate::state::SavedTab> = self
+                .state
+                .borrow()
+                .saved_tabs
                 .iter()
-                .find(|s| Some(s.id) == active_space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (tabs, saved_tabs) = {
-                let state = self.state.borrow();
-                // Landing "recent tabs" show the ACTIVE space only —
-                // `state.tabs` is the whole profile's union, space-tagged.
-                let tabs: Vec<crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.today_tabs(id).cloned().collect())
-                    .unwrap_or_default();
-                (tabs, state.saved_tabs.clone())
-            };
-            // The active space's saved tabs (the landing page's Saved tiles).
-            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
-                .into_iter()
                 .filter(|saved| Some(saved.space_id()) == active_space_id)
+                .cloned()
                 .collect();
-            let landing = self.render_landing(
-                &tabs,
-                &active_saved,
-                &space_name,
-                &landing_input,
-                sidebar_width,
-                cx,
-            );
+            let landing =
+                self.render_landing(&active_saved, &landing_input, sidebar_width, cx);
             layer = Some(landing.into_any_element());
             // 16ms arrival clock, alive until the last tile settles (~400ms).
             let arriving = self.landing_clock.progress(400.0) < 1.0;
@@ -4220,6 +4203,8 @@ impl Render for BrowserFrame {
             Some(overlay_glass::OverlayGlassSurface::ThemePicker)
         } else if self.palette.read(cx).is_open() {
             Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else if self.history_panel.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::History)
         } else {
             None
         };
@@ -4445,6 +4430,11 @@ impl Render for BrowserFrame {
             cx,
         );
 
+        // The captured page exists only as the backdrop of an open glass
+        // surface. Gate it on this render's own fact: the frame that closes
+        // the surface also stops painting the page, instead of a stale page
+        // covering the island until the host's clear lands.
+        let content_frame = content_frame.filter(|_| frontmost_glass.is_some());
         let root = self.chrome_focus_actions(self.frame_root(cx), cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
@@ -4519,7 +4509,6 @@ impl Render for BrowserFrame {
         if let Some(landing) = self.landing_layer(
             empty_state,
             draft_open,
-            &spaces,
             active_space_id,
             sidebar_width,
             cx,

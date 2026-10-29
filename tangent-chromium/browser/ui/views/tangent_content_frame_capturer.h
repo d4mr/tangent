@@ -8,6 +8,7 @@
 #include "base/containers/circular_deque.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "components/viz/host/client_frame_sink_video_capturer.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom.h"
@@ -41,12 +42,16 @@ class TangentContentFrameCapturer : public viz::mojom::FrameSinkVideoConsumer {
   void Start(content::WebContents* contents);
   void Stop();
   bool IsCapturing() const { return capturer_ != nullptr; }
+  // The contents the live capture streams; null while not capturing.
+  content::WebContents* target() const {
+    return capturer_ ? target_.get() : nullptr;
+  }
   // Re-pin the live capturer's resolution to the view's current size. Called
   // post-layout: a buffer pinned only at Start() is a stale second copy of
   // the view's size, and viz letterboxes every frame after a resize while an
   // overlay is open. Never stops/restarts (that drops the frame and flickers
   // the overlay). No-op while not capturing or when the size is unchanged.
-  void UpdateCaptureSize(content::WebContents* contents);
+  void UpdateCaptureSize();
 
   // viz::mojom::FrameSinkVideoConsumer:
   void OnFrameCaptured(
@@ -76,6 +81,7 @@ class TangentContentFrameCapturer : public viz::mojom::FrameSinkVideoConsumer {
 
   FrameCallback frame_callback_;
   std::unique_ptr<viz::ClientFrameSinkVideoCapturer> capturer_;
+  base::WeakPtr<content::WebContents> target_;
   // The pixel size the live capturer is pinned to; UpdateCaptureSize re-pins
   // only on change.
   gfx::Size capture_size_;

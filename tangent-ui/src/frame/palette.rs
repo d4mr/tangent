@@ -67,10 +67,6 @@ pub(super) struct PaletteView {
     _input_subscription: gpui::Subscription,
 }
 
-/// The input line: large enough to read from across the desk, the one place
-/// the bar raises its voice besides the armed row.
-const INPUT_HEIGHT: f32 = 56.0;
-const INPUT_TEXT: f32 = 20.0;
 /// Result rows: generous, so a pointer or a glance lands without aiming.
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_TEXT: f32 = 15.0;
@@ -708,8 +704,6 @@ impl PaletteView {
                     theme,
                     "palette-production-input",
                     &self.palette_input,
-                    px(INPUT_HEIGHT),
-                    px(INPUT_TEXT),
                 ))
                 // One hairline, under the input, and only over results. The
                 // sections below run on without rules: their glyphs already

@@ -1371,10 +1371,12 @@ void TangentBrowserView::Layout(PassKey key) {
   // our TangentBrowserViewLayout positions everything instead.
   LayoutSuperclass<views::View>(this);
   // Post-layout is the single point where the captured pane's bounds are
-  // settled; re-pin the live capture buffer so a window/sidebar resize while
-  // an overlay popup is open cannot letterbox the page.
+  // settled: a capture that could not start against an unsized page starts now,
+  // and a live one re-pins its buffer so a window/sidebar resize while an
+  // overlay popup is open cannot letterbox the page.
+  SyncContentFrameCapture();
   if (content_frame_capturer_ && content_frame_capturer_->IsCapturing()) {
-    content_frame_capturer_->UpdateCaptureSize(EffectiveActiveWebContents());
+    content_frame_capturer_->UpdateCaptureSize();
   }
 }
 
@@ -2149,10 +2151,6 @@ void TangentBrowserView::OnTabStripModelChanged(
   if (ghost_active_ && !tab_strip_model->empty()) {
     ClearGhostMode();
   }
-  if (selection.active_tab_changed() && content_frame_capturer_ &&
-      content_frame_capturer_->IsCapturing()) {
-    StartContentFrameCapture();
-  }
   if (selection.active_tab_changed() && selection.old_contents &&
       selection.new_contents) {
     PictureInPictureWindowManager* pip_manager =
@@ -2813,17 +2811,28 @@ bool TangentBrowserView::CanActivate() const {
   return BrowserView::CanActivate();
 }
 
-void TangentBrowserView::StartContentFrameCapture() {
-  if (!gpui_handle_) {
-    return;
-  }
-  if (empty_state_ || space_draft_generation_) {
-    // Landing and draft mode both own a page-free island. Capturing the model
-    // active or temporarily hidden committed WebContents would paint that
-    // page back under a glass overlay.
-    // Clear any stale frame; the blur samples the empty-state frost instead.
+void TangentBrowserView::SyncContentFrameCapture() {
+  // The captured page is a projection: the viewport's displayed contents
+  // while a glass overlay is up over a content island, nothing otherwise.
+  // It follows the workspace's presentation, never a tab strip: in the host
+  // model the viewport shell's strip holds no tabs, so a capture re-targeted
+  // only on its active-tab change kept streaming the previous page over the
+  // island after a switch. Landing, RemoteActive, an unverified attachment and draft
+  // mode own no page to sample; the blur samples the empty-state frost.
+  content::WebContents* target =
+      overlay_glass_visible_ && !space_draft_generation_ &&
+              ProjectCommittedSurface() == CommittedSurface::kContent
+          ? EffectiveActiveWebContents()
+          : nullptr;
+  if (!target) {
     StopContentFrameCapture();
     WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+    return;
+  }
+  // Geometry pushes re-run this with the same target: a running capture of
+  // it is left alone, since Start() rebuilds the capturer and drops the frame
+
+  if (content_frame_capturer_ && content_frame_capturer_->target() == target) {
     return;
   }
   if (!content_frame_capturer_) {
@@ -2834,7 +2843,7 @@ void TangentBrowserView::StartContentFrameCapture() {
         base::BindRepeating(&TangentBrowserView::OnContentFrameCaptured,
                             weak_factory_.GetWeakPtr()));
   }
-  content_frame_capturer_->Start(EffectiveActiveWebContents());
+  content_frame_capturer_->Start(target);
 }
 
 void TangentBrowserView::StopContentFrameCapture() {
@@ -2844,10 +2853,6 @@ void TangentBrowserView::StopContentFrameCapture() {
 }
 
 void TangentBrowserView::OnContentFrameCaptured(IOSurfaceRef io_surface) {
-  if (space_draft_generation_) {
-    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
-    return;
-  }
   WindowSetContentFrameGpuiMac(gpui_handle_, io_surface);
 }
 
@@ -3566,22 +3571,11 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   // supplying glass everywhere the GPUI layer stays transparent (sidebar
   // slack, desktop show-through). Frame clear on hide only — clearing while
   // visible would flash the sharp page before the first capture arrives.
-  // START ONLY ON THE VISIBILITY TRANSITION. This event also fires on every
-  // GEOMETRY change (the palette re-pushes its rect as its row count grows or
-  // shrinks), and TangentContentFrameCapturer::Start() calls Stop() and
-  // builds a NEW video capturer — so restarting here dropped the captured
-  // page frame until the new capturer delivered, which read as the palette
-  // flickering off and back on every time its entry count changed
-  //. Geometry updates must leave a running capture alone; the
-  // active-tab-change path re-targets it separately.
-  if (visible) {
-    if (!content_frame_capturer_ || !content_frame_capturer_->IsCapturing()) {
-      StartContentFrameCapture();
-    }
-  } else {
-    StopContentFrameCapture();
-    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
-  }
+  // This event also fires on every GEOMETRY change (the palette re-pushes its
+  // rect as its row count grows or shrinks); the capture projection leaves a
+  // running capture of the same page alone.
+  overlay_glass_visible_ = visible;
+  SyncContentFrameCapture();
   WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 }
 
@@ -4927,6 +4921,9 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // The dock coordinator consumes them on a posted UI task, after any GPUI
   // dispatch and workspace transaction has unwound.
   TangentDevToolsDockCoordinator::GetInstance()->RequestRefresh();
+  // Every surface and draft change below re-targets (or stops) the glass
+  // overlay's page capture.
+  SyncContentFrameCapture();
   if (!gpui_handle_) {
     return;
   }
@@ -4955,8 +4952,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   }
   if (draft_open) {
     clear_contents_web(/*background_visible=*/false);
-    StopContentFrameCapture();
-    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
     return;
   }

@@ -2,6 +2,11 @@
 
 use super::*;
 use crate::host_event::HostEvent;
+use gpui_component::input::Input;
+
+/// The new-tab field's measure: wide enough for a long URL at its display
+/// size, narrow enough to read as one object in a 1440 pt window.
+const LANDING_FIELD_W: f32 = 600.0;
 
 pub(super) enum LandingInputEvent {
     Changed,
@@ -32,7 +37,7 @@ impl LandingInputView {
         cx: &mut Context<Self>,
     ) -> Self {
         let input_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or search…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
         let input_subscription = cx.subscribe_in(
             &input_state,
             window,
@@ -116,69 +121,44 @@ impl LandingInputView {
 }
 
 impl Render for LandingInputView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        let has_input = !self.input.is_empty();
         components::menu_surface(&theme)
             .id("landing-new-tab")
-            .w(px(560.0))
-            .rounded(theme.radius.lg)
-            .overflow_hidden()
+            .w(px(LANDING_FIELD_W))
+            .h(theme.space.xl * 3.5)
+            .rounded(theme.radius.lg * 1.5)
+            .when(self.focused, |field| field.border_color(theme.accent.alpha(0.55)))
+            .flex()
+            .items_center()
+            .px(theme.space.xl)
+            .gap(theme.space.lg)
+            .text_size(theme.text.palette_input * 1.3)
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(components::search_field(
-                &theme,
-                "landing-production-input",
-                &self.input_state,
-                px(48.0),
-                theme.text.palette_input,
+            .child(crate::icons::icon(
+                crate::icons::SEARCH,
+                theme.text.palette_input * 1.3,
+                if self.focused {
+                    theme.text_secondary
+                } else {
+                    theme.text_muted
+                },
             ))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(28.0))
-                    .px(px(14.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_color(theme.text_muted)
-                    .child("New Tab")
+                    .id("landing-production-input")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme.text_primary)
+                    .child(components::caret_follows_text())
                     .child(
-                        div()
-                            .id("landing-new-tab-submit")
-                            .flex()
-                            .items_center()
-                            .gap(theme.space.xs)
-                            .px(theme.space.sm)
-                            .h(px(22.0))
-                            .rounded(theme.radius.sm)
-                            .cursor_pointer()
-                            .text_color(if has_input {
-                                theme.text_primary
-                            } else {
-                                theme.text_muted
-                            })
-                            .hover(|button| button.bg(theme.surface_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if this.input.is_empty() {
-                                        this.input_state
-                                            .update(cx, |input, cx| input.focus(window, cx));
-                                    } else {
-                                        this.submit(window, cx);
-                                    }
-                                }),
-                            )
-                            .child(crate::icons::icon(
-                                crate::icons::CORNER_DOWN_LEFT,
-                                px(11.0),
-                                theme.text_muted,
-                            ))
-                            .child("Go"),
+                        Input::new(&self.input_state)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .w_full(),
                     ),
             )
     }
@@ -298,17 +278,18 @@ impl BrowserFrame {
             )
     }
 
-    // --- Theme picker rendering --------------------------------------------
-
-    #[allow(clippy::too_many_arguments)]
+    /// The empty-state Landing: one typographic composition on the space's
+    /// own plate. A display-size greeting, the new-tab field beneath it, and
+    /// the space's favorites, nothing else: no kicker repeating the sidebar,
+    /// no footer, no copy explaining itself. The group sits on the optical
+    /// centre (two fifths down), so an empty first run reads as composed
+    /// rather than unfinished, and a full one keeps the same anchor.
+    ///
+    /// Arrival: each stratum rises 8 pt and fades in on the house ease-out,
+    /// 30 ms apart, all home inside the frame's 400 ms landing clock.
     pub(super) fn render_landing(
         &self,
-        // Live Today tabs no longer feed the favorites grid (favorites render
-        // from the host's saved-rows projection alone); kept in the signature
-        // for the caller's shape until landing needs live tabs again.
-        _tabs: &[crate::state::Tab],
         saved: &[crate::state::SavedTab],
-        space_name: &str,
         input: &str,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
@@ -318,46 +299,145 @@ impl BrowserFrame {
         let bar_height = theme.metrics.top_bar_height;
         let radius = theme.metrics.island_radius;
 
-        // Launcher strata recede the moment intent is typed (results cover them);
-        // the greeting never flinches.
-        let launcher_op = if input.is_empty() { 1.0 } else { 0.0 };
-
-        // Arrival clocks.
-        let elapsed_ms = self.landing_clock.elapsed_ms().unwrap_or(1000.0);
-        let ease = eased_out_cubic;
-        let group_t = ease((elapsed_ms / 160.0).min(1.0));
+        let elapsed_ms = self.landing_clock.elapsed_ms().unwrap_or(f32::INFINITY);
+        let arrival = |delay_ms: f32| {
+            eased_out_cubic(((elapsed_ms - delay_ms) / LANDING_ARRIVAL_MS).clamp(0.0, 1.0))
+        };
+        let rise = theme.space.md;
 
         // Favorites are the host's single ordered saved-rows projection
-        // (SyncSavedTabsToGpui): rows whose favorite bit is set — the live
-        // pin when materialized, else the durable unloaded-favorite bit —
-        // ordered by the walk ordinal `favorite_index`.
-        struct Fav {
-            event: HostEvent,
-            url: String,
-            favicon: Option<crate::state::Png>,
-            loading: bool,
-        }
-        let fav_tile = |s: &crate::state::SavedTab| Fav {
-            event: HostEvent::SavedTabActivated { target: s.target() },
-            url: s.url.clone(),
-            favicon: s.favicon_png.clone(),
-            loading: false,
-        };
+        // (SyncSavedTabsToGpui): rows whose favorite bit is set, ordered by
+        // the walk ordinal `favorite_index`. Without favorites the space's
+        // saved rows stand in, so a space is never shown emptier than it is.
         let mut favorites: Vec<&crate::state::SavedTab> =
             saved.iter().filter(|saved| saved.is_favorite).collect();
         favorites.sort_by_key(|saved| saved.favorite_index);
-        let favs: Vec<Fav> = if favorites.is_empty() {
-            saved
+        if favorites.is_empty() {
+            favorites = saved
                 .iter()
-                .filter(|saved| !saved.is_favorite)
-                .map(fav_tile)
-                .collect()
-        } else {
-            favorites.into_iter().map(fav_tile).collect()
-        };
-        let favs: Vec<Fav> = favs.into_iter().take(8).collect();
+                .filter(|saved| !saved.is_favorite && !saved.is_folder)
+                .collect();
+        }
+        favorites.truncate(LANDING_MAX_TILES);
 
-        let mut frost_div = div()
+        let greeting_t = arrival(0.0);
+        // Offsets are relative positioning, never margins: an arriving
+        // stratum moves alone, without shoving the ones below it.
+        let greeting = div()
+            .relative()
+            .top(rise * (1.0 - greeting_t))
+            .opacity(greeting_t)
+            .text_size(theme.text.greeting * 2.0)
+            .line_height(theme.text.greeting * 2.4)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text_primary)
+            .child(greeting_for_hour(self.state.borrow().local_hour));
+
+        let field_t = arrival(LANDING_STAGGER_MS);
+        let field = div()
+            .mt(theme.space.xl * 2.0)
+            .relative()
+            .top(rise * (1.0 - field_t))
+            .opacity(field_t)
+            .child(self.landing_input.clone());
+
+        // Typing is intent elsewhere: the tiles step back (they stay in
+        // layout, so the composition never jumps under the caret).
+        let tiles_recede = if input.is_empty() { 1.0 } else { 0.0 };
+        let tiles = div()
+            .mt(theme.space.xl * 3.0)
+            .flex()
+            .justify_center()
+            .gap(theme.space.md)
+            .opacity(tiles_recede)
+            .children(favorites.into_iter().enumerate().map(|(ix, saved)| {
+                let delay = LANDING_STAGGER_MS * 2.0 + (ix as f32 * 25.0).min(120.0);
+                let tile_t = arrival(delay);
+                let host = format_url(&saved.url);
+                // The row's own name (favorites are named rows); the host
+                // only when it has none.
+                let label = if saved.title.trim().is_empty() {
+                    host.clone()
+                } else {
+                    saved.title.trim().to_string()
+                };
+                let event = HostEvent::SavedTabActivated {
+                    target: saved.target(),
+                };
+                let glyph: gpui::AnyElement = match &saved.favicon_png {
+                    Some(png) => img(png.clone())
+                        .size(theme.space.xl * 1.5)
+                        .rounded(theme.radius.sm)
+                        .into_any_element(),
+                    // A monogram, never a globe.
+                    None => div()
+                        .text_size(theme.text.greeting)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_secondary)
+                        .child(
+                            host.chars()
+                                .next()
+                                .map(|c| c.to_uppercase().to_string())
+                                .unwrap_or_default(),
+                        )
+                        .into_any_element(),
+                };
+                let tile = theme.space.xl * 3.5;
+                div()
+                    .id(ElementId::Name(format!("landing-tile-{ix}").into()))
+                    .group("landing-tile")
+                    .w(tile + theme.space.lg)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(theme.space.md)
+                    .relative()
+                    .top(rise * (1.0 - tile_t))
+                    .opacity(tile_t)
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .size(tile)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            // Squircle plates, swapped whole on hover.
+                            .child(crate::squircle::rest_plate(
+                                "landing-tile",
+                                theme.radius.lg * 1.5,
+                                Some(theme.tile_bg),
+                                Some((px(1.0), theme.border)),
+                            ))
+                            .child(crate::squircle::hover_plate(
+                                "landing-tile",
+                                theme.radius.lg * 1.5,
+                                Some(theme.surface_hover),
+                                Some((px(1.0), theme.border_strong)),
+                            ))
+                            .child(glyph),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .text_size(theme.text.url_text)
+                            .text_color(theme.text_muted)
+                            .group_hover("landing-tile", |ink| {
+                                ink.text_color(theme.text_secondary)
+                            })
+                            .child(div().max_w_full().truncate().child(label)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| this.emit(event.clone())),
+                    )
+            }));
+
+        // Flat tinted glass, nothing else. Visibility is state, never animation: the plate paints
+        // at once, so a missed decorative frame on a cold start is harmless.
+        div()
             .absolute()
             .left(sidebar_width)
             .top(edge + bar_height)
@@ -366,170 +446,25 @@ impl BrowserFrame {
             .rounded_bl(radius)
             .rounded_br(radius)
             .overflow_hidden()
-            // Visibility is state, never animation. The embedded host can
-            // delay a cold-start timer tick; painting the resolved material
-            // immediately makes a missed decorative frame harmless instead
-            // of a blank page.
-            // Flat tinted glass, nothing else. The old 160° sheen
-            // (surface_hover white → seed — a CROSS-COLOR fade whose sRGB
-            // midpoints run through muddy gray) and the 210px top veil both
-            // painted a smeary white-gray wash over the blur. Greeting legibility over hostile
-            // desktops now rides the flat tint alone.
-            .bg(page_card_surface(theme, PageCardSurface::Glass));
-
-        // Top group: kicker (space, in accent_soft caps) + greeting.
-        frost_div = frost_div.child(
-            div()
-                .absolute()
-                .top(px(72.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .mt(px(10.0 * (1.0 - group_t)))
-                .when(!space_name.is_empty(), |g| {
-                    g.child(
-                        div()
-                            .h(px(14.0))
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.accent_soft)
-                            .child(space_name.to_uppercase()),
-                    )
-                })
-                .child(
-                    div()
-                        .mt(px(6.0))
-                        .text_size(theme.text.greeting)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .line_height(px(26.0))
-                        .child(greeting_for_hour(self.state.borrow().local_hour)),
-                ),
-        );
-
-        // First-class inline new-tab affordance. It occupies the same seat as
-        // the old auto-opened palette, but is part of the page: no overlay,
-        // scrim, palette mode, or drag-zone suppression.
-        frost_div = frost_div.child(
-            div()
-                .absolute()
-                .top(px(126.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(self.landing_input.clone()),
-        );
-
-        // Favorites grid (recedes while typing).
-        if !favs.is_empty() && launcher_op > 0.0 {
-            let mut grid = div()
-                .absolute()
-                .top(px(248.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(theme.space.lg);
-            for (ix, fav) in favs.iter().enumerate() {
-                let delay = (ix as f32 * 20.0).min(120.0);
-                let tile_t = ease(((elapsed_ms - delay) / 140.0).clamp(0.0, 1.0));
-                let host = format_url(&fav.url);
-                let mono = host
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_default();
-                // Tile glyph: favicon bitmap or a monogram disc (never a globe).
-                let glyph: gpui::AnyElement = if fav.loading {
-                    div()
-                        .size(px(7.0))
-                        .rounded_full()
-                        .bg(theme.accent)
-                        .into_any_element()
-                } else if let Some(png) = &fav.favicon {
-                    let image = png.clone();
-                    img(image)
-                        .size(px(24.0))
-                        .rounded(theme.radius.xs)
-                        .into_any_element()
-                } else {
-                    div()
-                        .size(px(28.0))
-                        .rounded_full()
-                        .bg(theme.surface_hover)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.text.space_title)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
-                        .child(mono)
-                        .into_any_element()
-                };
-                let event = fav.event.clone();
-                grid = grid.child(
-                    div()
-                        .id(ElementId::Name(format!("landing-tile-{ix}").into()))
-                        .w(px(76.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .mt(px(6.0 * (1.0 - tile_t)))
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .size(px(64.0))
-                                .group("landing-tile")
-                                .rounded(theme.radius.lg)
-                                // Squircle plate + inside stroke replace the
-                                // quad bg/border; hover swaps the whole plate
-                                // (fill AND stroke) via group visibility.
-                                .child(crate::squircle::rest_plate(
-                                    "landing-tile",
-                                    theme.radius.lg,
-                                    Some(theme.tile_bg),
-                                    Some((px(1.0), theme.border)),
-                                ))
-                                .child(crate::squircle::hover_plate(
-                                    "landing-tile",
-                                    theme.radius.lg,
-                                    Some(theme.surface_hover),
-                                    Some((px(1.0), theme.border_strong)),
-                                ))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(glyph),
-                        )
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .h(px(14.0))
-                                .max_w(px(76.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(theme.text.url_text)
-                                .text_color(theme.text_muted)
-                                .child(host),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, _| {
-                                this.emit(event.clone());
-                            }),
-                        ),
-                );
-            }
-            frost_div = frost_div.child(grid);
-        }
-
-        frost_div
+            .bg(page_card_surface(theme, PageCardSurface::Glass))
+            .flex()
+            .flex_col()
+            .items_center()
+            // Two parts above, three below: the optical centre.
+            .child(div().flex_grow(2.0))
+            .child(greeting)
+            .child(field)
+            .child(tiles)
+            .child(div().flex_grow(3.0))
     }
 }
+
+/// One stratum's arrival: rise and fade, ms.
+const LANDING_ARRIVAL_MS: f32 = 220.0;
+/// The gap between strata (greeting, field, first tile), ms.
+const LANDING_STAGGER_MS: f32 = 30.0;
+/// One row of tiles at the field's measure.
+const LANDING_MAX_TILES: usize = 8;
 
 /// Time-aware greeting for the empty-state Landing. Chrome copy, not user
 /// data — no name, no punctuation. Out-of-range (unset = 255) → evening, the
