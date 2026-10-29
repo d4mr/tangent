@@ -254,23 +254,63 @@ impl BrowserFrame {
     }
 }
 
-/// The picker field's dot grid for one (side, saturation): offsets from the
-/// field centre and each dot's tint, computed once per change.
+/// The depth the disc spans for one appearance, centre to rim. The rim is
+/// always the range's most chromatic end (OKLCH chroma peaks in the
+/// mid-tones), so hue glows around the edge and recedes inward: airy toward
+/// white in a light space, deep toward black in a dark one. A disc that
+/// spanned every legal depth put the other appearance's half on screen as
+/// unusable darkness (or glare). Both ranges reach into the mid band, where
+/// the dark mid-tone presets (Slate, Mauve) and light ones (Sage, Clay) sit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FieldBand {
+    centre: f32,
+    rim: f32,
+}
+
+impl FieldBand {
+    fn for_appearance(appearance: Appearance) -> Self {
+        if appearance.is_dark() {
+            Self { centre: oklch::DARK_BAND.0, rim: 0.62 }
+        } else {
+            Self { centre: oklch::LIGHT_BAND.1, rim: 0.55 }
+        }
+    }
+
+    /// Seed lightness at normalized travel radius `rho` (0 centre, 1 rim).
+    fn lightness(self, rho: f32) -> f32 {
+        self.centre + (self.rim - self.centre) * rho.clamp(0.0, 1.0)
+    }
+
+    /// Where a seed of lightness `l` sits; outside the range pins to the
+    /// nearer end.
+    fn radius(self, l: f32) -> f32 {
+        ((l - self.centre) / (self.rim - self.centre)).clamp(0.0, 1.0)
+    }
+}
+
+/// The picker field's dots for one (side, saturation, band): offsets from
+/// the field centre and each dot's tint, computed once per change.
 struct FieldDots {
     side: f32,
     saturation: f32,
+    band: FieldBand,
     dots: Vec<(f32, f32, gpui::Hsla)>,
 }
 
 impl FieldDots {
     /// The cached grid when it matches, else a recomputed one stored in its
     /// place.
-    fn for_field(cached: &mut Option<FieldDots>, side: f32, saturation: f32) -> &FieldDots {
-        let stale = cached
-            .as_ref()
-            .is_none_or(|dots| dots.side != side || dots.saturation != saturation);
+    fn for_field(
+        cached: &mut Option<FieldDots>,
+        side: f32,
+        saturation: f32,
+        band: FieldBand,
+    ) -> &FieldDots {
+        let stale = cached.as_ref().is_none_or(|dots| {
+            dots.side != side || dots.saturation != saturation || dots.band != band
+        });
         if stale {
-            *cached = Some(FieldDots::compute(side, saturation));
+            *cached = Some(FieldDots::compute(side, saturation, band));
         }
         cached.as_ref().expect("filled above")
     }
@@ -279,14 +319,14 @@ impl FieldDots {
     /// are evenly spaced around it, so the outermost ring draws a true
     /// circle (a lattice leaves a stair-stepped rim), and the dots overlap
     /// into one continuous surface of colour.
-    fn compute(side: f32, saturation: f32) -> FieldDots {
+    fn compute(side: f32, saturation: f32, band: FieldBand) -> FieldDots {
         let radius = side * 0.5;
         let travel_radius = (radius - FIELD_INSET).max(1.0);
         let outer = (radius - FIELD_DOT * 0.5).max(0.0);
         let rings = (outer / FIELD_STEP).ceil().max(1.0) as usize;
         let tint = |distance: f32, theta: f32| {
             let rho = (distance / travel_radius).clamp(0.0, 1.0);
-            oklch::constrain(oklch::puck_lightness(rho), saturation, theta.to_degrees())
+            oklch::constrain(band.lightness(rho), saturation, theta.to_degrees())
                 .to_hsla()
         };
         let mut dots = vec![(0.0, 0.0, tint(0.0, 0.0))];
@@ -303,6 +343,7 @@ impl FieldDots {
         FieldDots {
             side,
             saturation,
+            band,
             dots,
         }
     }
@@ -346,9 +387,6 @@ pub(super) struct ThemePickerView {
     /// The preset hue the puck is currently snapped to, if any — used to fire
     /// the alignment haptic only on ENTERING a snap, not every move within it.
     snapped_hue: Option<f32>,
-    /// True once the user has clicked the appearance control since the picker
-    /// opened — suppresses the §2 auto-suggestion after puck drags.
-    appearance_overridden: bool,
     /// When the saturation dial drag started (drives the wave's swim phase).
     wave_drag_started: Option<Instant>,
     /// Release settle: (release time, phase at release). The wave eases to
@@ -382,7 +420,6 @@ impl ThemePickerView {
             field_dots: Rc::new(RefCell::new(None)),
             working: None,
             snapped_hue: None,
-            appearance_overridden: false,
             wave_drag_started: None,
             wave_settle: None,
             knob_prev_y: None,
@@ -413,7 +450,6 @@ impl ThemePickerView {
         self.drop_preview();
         self.open = true;
         self.target = Some(target);
-        self.appearance_overridden = false;
         self.reset_transients();
         self.sync_working();
         cx.emit(ThemePickerEvent::VisibilityChanged);
@@ -591,7 +627,6 @@ impl ThemePickerView {
     /// appearance bands so the stored list stays
     /// band-matched.
     fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        self.appearance_overridden = true;
         if let Some(working) = self.working.as_mut() {
             for pos in &mut working.seeds {
                 let reprojected = oklch::seed_for_appearance(pos.color(), pos.s, appearance);
@@ -708,15 +743,20 @@ impl ThemePickerView {
     }
 
     /// Map a window-space pointer position onto the manifold field for the
-    /// ACTIVE seed: angle -> hue, radius -> depth. Snaps hue to preset hues (±7°) with the alignment haptic
+    /// ACTIVE seed: angle -> hue, radius -> depth across the current
+    /// appearance's [`FieldBand`]. Snaps hue to preset hues (±7°) with the alignment haptic
     /// on entering a snap.
     fn update_color_field(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(bounds) = self.bounds.borrow().field else {
             return;
         };
+        let Some(appearance) = self.target_space_theme().map(|theme| theme.appearance) else {
+            return;
+        };
         if self.working.is_none() {
             return;
         }
+        let band = FieldBand::for_appearance(appearance);
         let width: f32 = bounds.size.width.into();
         let height: f32 = bounds.size.height.into();
         if width <= 0.0 || height <= 0.0 {
@@ -751,7 +791,7 @@ impl ThemePickerView {
         }
 
         if let Some(working) = self.working.as_mut() {
-            let requested_l = oklch::puck_lightness(rho);
+            let requested_l = band.lightness(rho);
             if working.linked && working.seeds.len() > 1 {
                 // Translate the whole arrangement by one bounded L delta so
                 // every pairwise delta-L survives. Hue is circular, so one
@@ -962,22 +1002,10 @@ impl ThemePickerView {
         self.snapped_hue = None;
         self.knob_prev_y = None;
         match drag {
-            PickerDrag::ColorField => {
-                // §2 auto-suggestion: a drag ending in the light half
-                // suggests Light ink — applied only while the user hasn't
-                // explicitly chosen an appearance since opening the picker.
-                // Keyed off the ACTIVE seed (the one the drag just moved).
-                if !self.appearance_overridden
-                    && let Some(working) = self.working.as_ref()
-                {
-                    let suggested = if working.active_pos().l >= 0.62 {
-                        Appearance::Light
-                    } else {
-                        Appearance::Dark
-                    };
-                    self.edit_target_space_theme(|theme| theme.appearance = suggested);
-                }
-            }
+            // The disc spans only the current appearance's depths, so a
+            // drag never implies the other appearance; the chip's swatches
+            // are the one place appearance changes.
+            PickerDrag::ColorField => {}
             PickerDrag::Saturation => {
                 let (phase, _) = self.wave_phase();
                 self.wave_drag_started = None;
@@ -1104,7 +1132,7 @@ impl ThemePickerView {
                         theme.radius.lg * 1.5,
                     ))
                     .child(self.render_picker_chip(space_theme, working, theme, cx))
-                    .child(self.render_picker_field(working, theme, cx))
+                    .child(self.render_picker_field(space_theme, working, theme, cx))
                     .child(self.render_picker_dial(working.active_pos(), theme, cx))
                     .child(self.render_picker_presets(space_theme, theme, cx))
                     .child(self.render_picker_finish(working, theme, cx))
@@ -1233,12 +1261,14 @@ impl ThemePickerView {
     /// row of their own.
     fn render_picker_field(
         &self,
+        space_theme: &SpaceTheme,
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = working.active_pos();
         let s = active.s;
+        let band = FieldBand::for_appearance(space_theme.appearance);
         let field_dots = self.field_dots.clone();
         let paint = gpui::canvas(
             |_, _, _| {},
@@ -1247,7 +1277,7 @@ impl ThemePickerView {
                 let centre =
                     gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
                 let mut cached = field_dots.borrow_mut();
-                let dots = FieldDots::for_field(&mut cached, side.into(), s);
+                let dots = FieldDots::for_field(&mut cached, side.into(), s, band);
                 let r = FIELD_DOT * 0.5;
                 for &(dx, dy, tint) in &dots.dots {
                     let origin = gpui::point(centre.x + px(dx - r), centre.y + px(dy - r));
@@ -1273,7 +1303,7 @@ impl ThemePickerView {
         let pucks = puck_order.map(|ix| {
             let seed = working.seeds[ix];
             let selected = ix == working.active;
-            let radial = oklch::puck_radius(seed.l);
+            let radial = band.radius(seed.l);
             let angle = seed.h_deg.to_radians();
             let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
             let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
@@ -2035,21 +2065,44 @@ mod tests {
 
 #[cfg(test)]
 mod field_dots_tests {
-    use super::FieldDots;
+    use super::{FieldBand, FieldDots};
+    use crate::theme::Appearance;
 
     /// the field's ~1,000 gamut-mapped dots were recomputed on every
     /// paint. They are a pure function of (side, saturation).
     #[test]
     fn the_field_recomputes_only_when_its_inputs_change() {
+        let dark = FieldBand::for_appearance(Appearance::Dark);
+        let light = FieldBand::for_appearance(Appearance::Light);
         let mut cached = None;
-        let first = FieldDots::for_field(&mut cached, 240.0, 0.6).dots.as_ptr();
-        let again = FieldDots::for_field(&mut cached, 240.0, 0.6).dots.as_ptr();
+        let first = FieldDots::for_field(&mut cached, 240.0, 0.6, dark).dots.as_ptr();
+        let again = FieldDots::for_field(&mut cached, 240.0, 0.6, dark).dots.as_ptr();
         assert_eq!(first, again, "an unchanged field was recomputed");
 
-        let resaturated = FieldDots::for_field(&mut cached, 240.0, 0.3).dots.clone();
-        assert_eq!(resaturated, FieldDots::compute(240.0, 0.3).dots);
-        let resized = FieldDots::for_field(&mut cached, 200.0, 0.3).dots.clone();
-        assert_eq!(resized, FieldDots::compute(200.0, 0.3).dots);
+        let resaturated = FieldDots::for_field(&mut cached, 240.0, 0.3, dark).dots.clone();
+        assert_eq!(resaturated, FieldDots::compute(240.0, 0.3, dark).dots);
+        let resized = FieldDots::for_field(&mut cached, 200.0, 0.3, dark).dots.clone();
+        assert_eq!(resized, FieldDots::compute(200.0, 0.3, dark).dots);
         assert_ne!(resaturated.len(), resized.len());
+        let relit = FieldDots::for_field(&mut cached, 200.0, 0.3, light).dots.clone();
+        assert_eq!(relit, FieldDots::compute(200.0, 0.3, light).dots);
+        assert_ne!(relit, resized, "an appearance change kept the old disc");
+    }
+
+    /// The disc spans only its appearance's usable depths, rim at the
+    /// vivid end: no near-black rim in a light space, no glare in a dark
+    /// one. Every preset seed of an appearance is reachable on its disc.
+    #[test]
+    fn each_disc_spans_its_appearance_and_reaches_its_presets() {
+        let dark = FieldBand::for_appearance(Appearance::Dark);
+        let light = FieldBand::for_appearance(Appearance::Light);
+        assert!(light.lightness(1.0) >= 0.5, "the light disc's rim went dark");
+        assert!(dark.lightness(1.0) <= 0.65, "the dark disc's rim went pale");
+        for preset in crate::theme::PRESETS {
+            let band = FieldBand::for_appearance(preset.appearance);
+            let l = preset.seed().l;
+            let back = band.lightness(band.radius(l));
+            assert!((back - l).abs() < 1e-3, "{} is unreachable on its disc", preset.name);
+        }
     }
 }
