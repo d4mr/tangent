@@ -576,6 +576,10 @@ class WorkspaceState {
   const PeekRecord* FindPeek(const PeekTarget& target) const;
   std::optional<PeekPlacement> PlacementForPeek(
       const ProfileScopedAnchor& anchor) const;
+  // The Live Peek placed in `viewport_id`: the Peek keyed to the favourite
+  // that viewport displays as a Single, when PlacementForPeek names this
+  // viewport. Its inverse, from the viewport's side; null while Opening.
+  const PeekRecord* LivePeekPlacedIn(const ViewportId& viewport_id) const;
 
   WorkspaceSnapshot Snapshot() const;
   bool CheckInvariants(std::string* error) const;
