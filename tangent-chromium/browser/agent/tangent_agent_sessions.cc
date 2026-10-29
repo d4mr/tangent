@@ -27,7 +27,9 @@
 #include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/embedder_support/user_agent_utils.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/version_info/version_info_with_user_agent.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -315,13 +317,13 @@ bool TangentAgentSessions::Start() {
     return false;
   }
   UiRunner() = content::GetUIThreadTaskRunner({});
-  content::ContentBrowserClient* client =
-      content::GetContentClient()->browser();
+  // The values ChromeContentBrowserClient::GetProduct/GetUserAgent return;
+  // content::GetContentClient() is reserved to content's implementation.
   AgentEndpointConfig config{
       .user_data_dir = user_data_dir,
-      .product = client->GetProduct(),
+      .product = version_info::GetProductNameAndVersionForUserAgent(),
       .revision = std::string(version_info::GetLastChange()),
-      .user_agent = client->GetUserAgent(),
+      .user_agent = embedder_support::GetUserAgent(),
       .js_version = V8_VERSION_STRING,
   };
   AgentBridgeCallbacks callbacks{
