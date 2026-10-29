@@ -4087,8 +4087,9 @@ TangentWorkspaceService::Resolve(const TabTarget &target) const {
   BrowserWindowInterface *window =
       tab ? tab->GetBrowserWindowInterface() : nullptr;
   Browser *host = window ? tangent::BrowserForInterface(window) : nullptr;
-  if (!host || host->IsDeleteScheduled() ||
-      host->capabilities()->IsAttemptingToCloseBrowser() ||
+  // A tab lives until its host's close is committed: while beforeunload runs
+  // (quit shows a hidden host's tab for it) a cancel keeps it.
+  if (!host || IsCloseCommitted(host) ||
       ProfileRuntimeKey(host->GetProfile()) != target.profile_key.value()) {
     return {};
   }
@@ -4323,9 +4324,9 @@ TangentWorkspaceService::LiveSpaceHosts() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   std::vector<std::pair<std::string, Browser *>> result;
   TangentPresenterManager *hosts = TangentPresenterManager::GetInstance();
+  // Live until the close is committed, as in Resolve.
   const auto is_live = [](Browser *host) {
-    return host && !host->IsDeleteScheduled() &&
-           !host->capabilities()->IsAttemptingToCloseBrowser();
+    return host && !IsCloseCommitted(host);
   };
   // The fully hydrated runtime catalog. SpaceRecord::host is the only
   // binding fact; the presenter is consulted solely to resolve that handle.

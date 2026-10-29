@@ -85,7 +85,8 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
-#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/prefs/pref_service.h"
 #include "components/security_state/core/security_state.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -3444,23 +3445,36 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   UnloadController *unload = UnloadController::From(hidden_host);
   EXPECT_FALSE(unload->TabsNeedBeforeUnloadFired());
 
-  auto *dialogs =
-      javascript_dialogs::TabModalDialogManager::FromWebContents(contents);
-  ASSERT_NE(dialogs, nullptr);
-  base::RunLoop dialog_shown;
-  dialogs->SetDialogShownCallbackForTesting(dialog_shown.QuitClosure());
   base::test::TestFuture<bool> confirmed;
   ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
       /*skip_beforeunload=*/false, confirmed.GetRepeatingCallback()));
-  dialog_shown.Run();
+  // beforeunload is always app-modal, the native alert on macOS
+  // (TabModalDialogManager::RunBeforeUnloadDialog); the tab-modal manager
+  // never shows it.
+  javascript_dialogs::AppModalDialogController *dialog =
+      ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
 
   // The handler ran with its tab shown in the window.
   EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), hidden_space);
   ExpectSingle(hidden_space, tab_id, hidden_host);
 
-  dialogs->ClickDialogButtonForTesting(/*accept=*/false, std::u16string());
+  dialog->view()->CancelAppModalDialog();
   EXPECT_FALSE(confirmed.Get());
   ExpectSystemInvariants();
+
+  // Quitting again asks again, and leaving confirms the close. The handler
+  // stays armed after a stay, so without this the harness's own quit would
+  // ask it with nobody to answer.
+  base::test::TestFuture<bool> left;
+  ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
+      /*skip_beforeunload=*/false, left.GetRepeatingCallback()));
+  dialog = ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
+  dialog->view()->AcceptAppModalDialog();
+  EXPECT_TRUE(left.Get());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
