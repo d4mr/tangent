@@ -302,8 +302,10 @@ fn snapshot(cell: &RefCell<DragRegionUi>, drag_ui: &RefCell<DragUi>) -> DragZone
     let ui = cell.borrow();
     let (scroll_viewport, today_bottom) = match drag_ui.try_borrow() {
         Ok(drag) => (
-            drag.scroll_viewport_bounds.as_ref().map(rect),
-            drag.today_zone_bounds.map(|bounds| bounds.bottom().into()),
+            drag.zones.scroll_viewport_bounds().as_ref().map(rect),
+            drag.zones
+                .today_bounds()
+                .map(|bounds| bounds.bottom().into()),
         ),
         Err(_) => (None, None),
     };

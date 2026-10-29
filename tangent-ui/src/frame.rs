@@ -40,9 +40,9 @@ use crate::theme::{Appearance, SpaceTheme, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, App, AppContext, Application, ApplicationHandle, Bounds, Context,
-    ElementId, Entity, FocusHandle, Image, ImageFormat, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Transformation, Window, WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
+    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Transformation, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -92,18 +92,132 @@ thread_local! {
     /// double-borrows and panics. Work needing the app while dispatching is
     /// queued and drained when the outermost dispatch unwinds.
     static DISPATCH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Which outermost dispatch is on the stack: bumped on every 0 -> 1 entry.
+    /// Events carry it, so a panicked dispatch discards exactly its own.
+    static DISPATCH_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Set by the panic hook when a panic starts inside a dispatch, whether or
+    /// not something inside the dispatch later catches it (the frame tick's
+    /// draw firewall does). Consumed when the outermost dispatch exits.
+    static DISPATCH_PANICKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// FIFO: deferred work and deferred host events share this queue so their
     /// relative order is exactly the order they were produced in. (An earlier
     /// Vec + pop() drain was LIFO, which reversed event order.)
-    static DEFERRED_HOST_WORK: RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+    static DEFERRED_HOST_WORK: RefCell<std::collections::VecDeque<Deferred>> =
         const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// One queued item: work that needs GPUI's app, or a call into the host.
+/// Neither may run while any borrow of GPUI's AppCell is live (see
+/// [`app_is_free`]); both kinds share one FIFO so they run in exactly the
+/// order they were produced.
+/// Queued host->GPUI work (see [`Deferred::App`]).
+type AppWork = Box<dyn FnOnce(&mut App)>;
+
+enum Deferred {
+    /// Host->GPUI work: a fact or receipt the projection must still observe
+    /// (a space-selection outcome, a profile-creation result, a window
+    /// removal). It survives a panic and runs at the next clean dispatch exit
+    /// — never during unwind, where a second panic aborts the process.
+    App(AppWork),
+    /// Rust->host call, tagged with the outermost dispatch that produced it.
+    Host { epoch: u64, call: HostCall },
+}
+
+/// Every Rust->host callback, as data. The window is resolved at delivery,
+/// never captured: a window destroyed meanwhile has no callbacks and the call
+/// is dropped instead of reaching a freed `user_data`.
+pub(crate) enum HostCall {
+    /// Chrome->host intent (a [`HostEvent`] as JSON).
+    Event {
+        state: std::rc::Weak<RefCell<WindowState>>,
+        json: std::ffi::CString,
+    },
+    /// The viewport's content and Peek rects, computed from the window's state
+    /// at delivery. Coalesced: at most one is queued per window.
+    ViewportGeometry {
+        state: std::rc::Weak<RefCell<WindowState>>,
+    },
+    /// The Peek's live presentation, as one render computed it.
+    PeekPresentation {
+        state: std::rc::Weak<RefCell<WindowState>>,
+        report: crate::state::PeekPresentationReport,
+    },
+}
+
+impl HostCall {
+    /// A dispatch that panicked may have produced half of a gesture's events
+    /// (unpin, then the activate that never came) and a render's half-made
+    /// presentation; those are discarded, never delivered. Geometry is
+    /// read from state at delivery, so it is still a fact.
+    fn survives_panic(&self) -> bool {
+        matches!(self, HostCall::ViewportGeometry { .. })
+    }
+
+    fn deliver(self) {
+        match self {
+            HostCall::Event { state, json } => {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let (callback, user_data) = {
+                    let state = state.borrow();
+                    (state.event_callback, state.user_data)
+                };
+                if let Some(callback) = callback {
+                    callback(user_data, json.as_ptr());
+                }
+            }
+            HostCall::ViewportGeometry { state } => {
+                if let Some(state) = state.upgrade() {
+                    state.borrow_mut().viewport_geometry_queued = false;
+                    WindowState::deliver_viewport_geometry(&state);
+                }
+            }
+            HostCall::PeekPresentation { state, report } => {
+                if let Some(state) = state.upgrade() {
+                    WindowState::deliver_peek_presentation(&state, report);
+                }
+            }
+        }
+    }
+}
+
+/// True when nothing on this thread holds GPUI's AppCell: no tangent dispatch
+/// is on the stack and GPUI's own foreground work (a task's update that
+/// pumped a nested native run loop) is not mid-update either. Host callbacks
+/// and app work run only then; otherwise they queue.
+fn app_is_free() -> bool {
+    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
+        return false;
+    }
+    GPUI_APP.with(|slot| match slot.try_borrow() {
+        Ok(slot) => slot
+            .as_ref()
+            .is_none_or(|(app, _)| app.try_update(|_| ()).is_ok()),
+        // create_window holds the slot while it opens the first window.
+        Err(_) => false,
+    })
+}
+
+/// Called from the panic hook: taint the dispatch on the stack, if any, so its
+/// queued host calls are discarded when it exits (even if the panic is caught
+/// inside it).
+pub(crate) fn note_panic() {
+    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
+        DISPATCH_PANICKED.with(|panicked| panicked.set(true));
+    }
 }
 
 pub(crate) struct DispatchGuard;
 
 impl DispatchGuard {
     pub(crate) fn enter() -> DispatchGuard {
-        DISPATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        DISPATCH_DEPTH.with(|depth| {
+            if depth.get() == 0 {
+                DISPATCH_EPOCH.with(|epoch| epoch.set(epoch.get() + 1));
+            }
+            depth.set(depth.get() + 1)
+        });
         DispatchGuard
     }
 }
@@ -115,26 +229,101 @@ impl Drop for DispatchGuard {
             depth.set(value);
             value
         });
-        if depth == 0 {
-            // Drain queued work now that GPUI's borrow is released. Work may
-            // queue more work (guarded again inside), so loop.
-            loop {
-                let next = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop_front());
-                match next {
-                    Some(work) => work(),
-                    None => break,
+        if depth != 0 {
+            return;
+        }
+        let unwinding = std::thread::panicking();
+        let panicked = DISPATCH_PANICKED.with(|panicked| panicked.replace(false)) || unwinding;
+        if panicked {
+            discard_host_calls_of_current_dispatch();
+        }
+        if unwinding {
+            // Running anything now risks a second panic, which aborts. The
+            // surviving items run at the next clean dispatch exit.
+            return;
+        }
+        drain_deferred();
+    }
+}
+
+/// Run queued items in order while the app is free. Items may queue more
+/// (each app item runs under its own guard), so loop. Stops at the first item
+/// that cannot run yet — GPUI's own work holds the app — leaving it and
+/// everything after it for the next dispatch exit: the host frame tick is
+/// one every vsync.
+fn drain_deferred() {
+    loop {
+        if !app_is_free() {
+            return;
+        }
+        let Some(item) = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop_front()) else {
+            return;
+        };
+        match item {
+            Deferred::App(work) => {
+                if let Err(work) = try_with_app(work) {
+                    DEFERRED_HOST_WORK
+                        .with(|queue| queue.borrow_mut().push_front(Deferred::App(work)));
+                    return;
                 }
             }
+            Deferred::Host { call, .. } => call.deliver(),
         }
     }
 }
 
-/// Run now when safe, or queue until the current GPUI dispatch unwinds.
-pub(crate) fn run_or_defer(work: impl FnOnce() + 'static) {
-    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
-        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Box::new(work)));
+fn discard_host_calls_of_current_dispatch() {
+    let current = DISPATCH_EPOCH.with(|epoch| epoch.get());
+    let discarded = DEFERRED_HOST_WORK.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let before = queue.len();
+        queue.retain(|item| match item {
+            Deferred::Host { epoch, call } => *epoch != current || call.survives_panic(),
+            Deferred::App(_) => true,
+        });
+        before - queue.len()
+    });
+    if discarded > 0 {
+        log::error!(
+            "dispatch panicked: discarded {discarded} undelivered host call(s) it produced"
+        );
+    }
+}
+
+/// Update GPUI's app now when it is free, else queue the update until the
+/// app is free at a dispatch exit. Every host->GPUI push that needs the app
+/// goes through here (or [`with_app`] when it needs an answer now).
+pub(crate) fn update_app_later(work: impl FnOnce(&mut App) + 'static) {
+    let work: AppWork = Box::new(work);
+    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+        if let Err(work) = try_with_app(work) {
+            DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+        }
     } else {
-        work();
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+    }
+}
+
+/// The one gateway for every Rust->host callback: delivered now when
+/// nothing holds GPUI's app and nothing is queued ahead of it, else queued
+/// (FIFO with app work) until a dispatch exits with the app free.
+pub(crate) fn call_host(call: HostCall) {
+    if let HostCall::ViewportGeometry { state } = &call {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let mut state = state.borrow_mut();
+        if state.viewport_geometry_queued {
+            return;
+        }
+        state.viewport_geometry_queued = true;
+    }
+    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+        call.deliver();
+    } else {
+        let epoch = DISPATCH_EPOCH.with(|epoch| epoch.get());
+        DEFERRED_HOST_WORK
+            .with(|queue| queue.borrow_mut().push_back(Deferred::Host { epoch, call }));
     }
 }
 
@@ -164,22 +353,30 @@ struct Underlay {
     last_facts: Rc<RefCell<Option<UnderlayFacts>>>,
 }
 
-/// A coalescing, lossless repaint settle budget shared by every clone of a
-/// window entry. Host state setters can run while GPUI foreground work already
-/// owns the app's `RefCell`; recording intent here avoids re-entering that
-/// borrow. A short tail also guarantees that render-time animations reach
-/// their stable frame when the embedded executor misses its first cold-start
-/// timer wakeup.
-#[derive(Clone, Default)]
+/// A coalescing, lossless repaint request shared by every clone of a window
+/// entry. Host state setters can run while GPUI foreground work already owns
+/// the app's `RefCell`; recording intent here avoids re-entering that borrow.
+///
+/// A host push costs ONE render: it used to arm a 64-frame tail, so
+/// every push during a page load re-rendered the whole chrome for half a
+/// second. Animations keep themselves alive (their `AnimClock` timers notify
+/// per tick). The tail survives only at window creation, the case it was
+/// added for: render-time animations reaching their stable frame when the
+/// embedded executor misses its first cold-start timer wakeup.
+#[derive(Clone)]
 struct PendingRepaint(Rc<std::cell::Cell<u8>>);
 
 impl PendingRepaint {
     // The host ticks at 120 Hz. 64 accepted frames cover 533 ms, longer than
-    // the chrome's longest startup/transition animation (400 ms).
-    const SETTLE_FRAMES: u8 = 64;
+    // the chrome's longest startup animation (400 ms).
+    const COLD_START_FRAMES: u8 = 64;
+
+    fn for_new_window() -> Self {
+        Self(Rc::new(std::cell::Cell::new(Self::COLD_START_FRAMES)))
+    }
 
     fn request(&self) {
-        self.0.set(self.0.get().max(Self::SETTLE_FRAMES));
+        self.0.set(self.0.get().max(1));
     }
 
     fn is_pending(&self) -> bool {
@@ -266,6 +463,24 @@ pub fn window_entry(handle: u64) -> Option<WindowEntry> {
     WINDOWS.with(|windows| windows.borrow().get(handle))
 }
 
+/// Chrome keyboard focus: Tab and Shift-Tab walk the chrome's tab
+/// stops; Escape hands keyboard focus back to the page.
+pub(crate) fn bind_chrome_focus_keys(cx: &mut App) {
+    use crate::components::{
+        Activate, CHROME_CONTROL, FocusNextControl, FocusPreviousControl, ReleaseChromeFocus,
+    };
+    use gpui::KeyBinding;
+
+    const CONTEXT: Option<&str> = Some(CHROME_CONTROL);
+    cx.bind_keys([
+        KeyBinding::new("enter", Activate, CONTEXT),
+        KeyBinding::new("space", Activate, CONTEXT),
+        KeyBinding::new("tab", FocusNextControl, CONTEXT),
+        KeyBinding::new("shift-tab", FocusPreviousControl, CONTEXT),
+        KeyBinding::new("escape", ReleaseChromeFocus, CONTEXT),
+    ]);
+}
+
 /// The ONE shared keymap fixup for every tangent text field ("Input" keymap
 /// context: palette, Landing inline new-tab, space create/rename, icon-picker
 /// search — anything built on gpui-component's `InputState`).
@@ -308,24 +523,6 @@ pub fn window_entry(handle: u64) -> Option<WindowEntry> {
 /// the selector flags. Embedding-specific by design: do NOT move it into the
 /// gpui-component fork, where native (untranslated) key events would make
 /// ctrl-chords mean something else.
-/// Chrome keyboard focus: Tab and Shift-Tab walk the chrome's tab
-/// stops; Escape hands keyboard focus back to the page.
-pub(crate) fn bind_chrome_focus_keys(cx: &mut App) {
-    use crate::components::{
-        Activate, CHROME_CONTROL, FocusNextControl, FocusPreviousControl, ReleaseChromeFocus,
-    };
-    use gpui::KeyBinding;
-
-    const CONTEXT: Option<&str> = Some(CHROME_CONTROL);
-    cx.bind_keys([
-        KeyBinding::new("enter", Activate, CONTEXT),
-        KeyBinding::new("space", Activate, CONTEXT),
-        KeyBinding::new("tab", FocusNextControl, CONTEXT),
-        KeyBinding::new("shift-tab", FocusPreviousControl, CONTEXT),
-        KeyBinding::new("escape", ReleaseChromeFocus, CONTEXT),
-    ]);
-}
-
 fn bind_host_translated_input_keys(cx: &mut App) {
     use gpui::KeyBinding;
     use gpui_component::input::{
@@ -384,26 +581,48 @@ pub(crate) fn dispatch_keystroke(entry: &WindowEntry, keystroke: gpui::Keystroke
 /// a window coming back to the front is when a change can have happened.
 /// An app-owned override (`set_reduce_motion`) is left alone by gpui-base.
 pub(crate) fn reread_reduce_motion() {
-    run_or_defer(|| {
-        with_app(gpui_base::apply_system_reduce_motion);
-    });
+    update_app_later(gpui_base::apply_system_reduce_motion);
 }
 
+/// Update GPUI's app now and return the answer, or `None` when there is no
+/// app or something on this thread already holds it (a nested native run
+/// loop inside GPUI work): never a re-entrant borrow. Callers that need no
+/// answer use [`update_app_later`], which queues instead of dropping.
 pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    // Hold a DispatchGuard across the app.update so DISPATCH_DEPTH > 0 for its
-    // whole duration. Without this, a host-initiated push that runs OUTSIDE a
-    // GPUI dispatch (e.g. TabStripModel/session-restore calling
-    // window_close_palette) enters app.update at depth 0; if that update's
-    // send_event makes the host synchronously call another push FFI
-    // (palette_closed -> StopPaletteAutocomplete -> set_palette_suggestions),
-    // run_or_defer would see depth 0 and re-enter app.update -> the AppCell is
-    // already borrowed -> abort. With the guard, the re-entrant push defers and
-    // drains after this update unwinds. The GPUI_APP borrow is released before
-    // the guard drops, so the drain re-borrows GPUI_APP cleanly.
+    // Hold a DispatchGuard across the update so DISPATCH_DEPTH > 0 for its
+    // whole duration: a host push re-entered from inside it (a send that
+    // made the host call another push FFI) defers and drains after this
+    // update unwinds. The GPUI_APP borrow is released before the guard
+    // drops, so the drain re-borrows GPUI_APP cleanly.
     let _guard = DispatchGuard::enter();
     GPUI_APP.with(|slot| {
-        let slot = slot.borrow();
-        slot.as_ref().map(|(app, _)| app.update(f))
+        let slot = slot.try_borrow().ok()?;
+        let (app, _) = slot.as_ref()?;
+        app.try_update(f).ok()
+    })
+}
+
+/// `with_app` for queued work: hands the work back when the app is busy so it
+/// can stay queued.
+fn try_with_app(work: AppWork) -> Result<(), AppWork> {
+    let _guard = DispatchGuard::enter();
+    GPUI_APP.with(|slot| {
+        let Ok(slot) = slot.try_borrow() else {
+            return Err(work);
+        };
+        // No app: nothing to update, and nothing ever will be.
+        let Some((app, _)) = slot.as_ref() else {
+            return Ok(());
+        };
+        let mut work = Some(work);
+        match app.try_update(|cx| {
+            if let Some(work) = work.take() {
+                work(cx);
+            }
+        }) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(work.take().expect("try_update did not run the work")),
+        }
     })
 }
 
@@ -519,23 +738,25 @@ fn tick_underlay(entry: &WindowEntry) {
     if !dirty && !window.present_pending() {
         return;
     }
+    if window.is_poisoned() {
+        return;
+    }
     if dirty {
         // Same shape as `prepare_window_frame`: a dispatch guard around the
         // app update, the facts committed only once the notify was accepted
         // (a contended tick retries on the next one).
-        let _guard = DispatchGuard::enter();
-        let accepted = GPUI_APP.with(|slot| {
-            let slot = slot.borrow();
-            let Some((app, _)) = slot.as_ref() else {
-                return false;
-            };
-            app.try_update(|cx| gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok())
-                .unwrap_or(false)
-        });
-        if !accepted {
-            return;
+        let gate = {
+            let _guard = DispatchGuard::enter();
+            FrameGate::from_probe(probe_window(gpui_window, true))
+        };
+        match gate {
+            FrameGate::Skip => return,
+            FrameGate::Dead => {
+                window.poison("tick_underlay: underlay gpui window gone");
+                return;
+            }
+            FrameGate::Draw => *last_facts.borrow_mut() = Some(facts),
         }
-        *last_facts.borrow_mut() = Some(facts);
     }
     window.fire_frame();
 }
@@ -573,16 +794,31 @@ pub fn notify_window(entry: &WindowEntry) {
 /// use the same animated path as the visible chrome control.
 pub fn toggle_sidebar(entry: &WindowEntry) {
     let handle = entry.gpui_window;
-    run_or_defer(move || {
-        with_app(|cx| {
-            handle
-                .update(cx, |frame, _, cx| frame.toggle_sidebar_animated(cx))
-                .ok();
-        });
+    update_app_later(move |cx| {
+        handle
+            .update(cx, |frame, _, cx| frame.toggle_sidebar_animated(cx))
+            .ok();
     });
 }
 
 /// Redraw every window (global state changed).
+/// Install the host's space catalog: settle each window's picker preview
+/// against it, then repaint every window.
+pub fn publish_spaces(spaces: Vec<crate::state::Space>) {
+    WINDOWS.with(|windows| {
+        for entry in windows.borrow().entries() {
+            match entry.state.try_borrow_mut() {
+                Ok(mut state) => state.settle_space_theme_preview(&spaces),
+                // The preview stays until the picker closes; nothing
+                // presents it in another window either way.
+                Err(_) => log::warn!("publish_spaces: window state busy; preview not settled"),
+            }
+        }
+    });
+    BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+    notify_all_windows();
+}
+
 pub fn notify_all_windows() {
     WINDOWS.with(|windows| {
         for entry in windows.borrow().entries() {
@@ -591,32 +827,845 @@ pub fn notify_all_windows() {
     });
 }
 
-/// Prepare one host-driven frame without ever re-entering GPUI's AppCell.
-///
-/// Returns `false` only when GPUI foreground work currently owns the app. The
-/// host should treat that as a skipped tick (the window is still alive) and
-/// retry normally. A pending repaint is cleared only after `cx.notify()` was
-/// accepted, so contention cannot lose the dirty edge.
-pub fn prepare_window_frame(entry: &WindowEntry) -> bool {
-    let gpui_window = entry.gpui_window;
-    let pending_repaint = entry.pending_repaint.clone();
-    let should_notify = pending_repaint.is_pending();
+/// Whether the host routes this window's keys to GPUI: one per-window fact
+///. Surfaces used to grab and release the host's keyboard one by
+/// one, so Landing losing focus released keys while the palette it handed
+/// off to was still open.
+#[derive(Debug, Default)]
+struct KeyboardClaim {
+    claimed: bool,
+}
 
-    // Cover the successful app update with the same dispatch guard as every
-    // other host->GPUI entry. The AppCell borrow made by try_update is released
-    // before this guard drops and drains any re-entrant host work.
-    let _guard = DispatchGuard::enter();
+impl KeyboardClaim {
+    /// The event that tells the host about a changed claim, if it changed.
+    fn update(&mut self, claimed: bool) -> Option<HostEvent> {
+        (claimed != self.claimed).then(|| {
+            self.claimed = claimed;
+            HostEvent::KeyboardClaimChanged { claimed }
+        })
+    }
+}
+
+#[cfg(test)]
+mod keyboard_claim_tests {
+    use super::*;
+
+    /// Landing (focused) then Cmd+L. The palette opens, Landing blurs,
+    /// and Landing's blur used to send `palette_closed`, which released the
+    /// host's keyboard: typing went to the page under the open palette.
+    #[test]
+    fn one_surface_closing_does_not_release_keys_another_holds() {
+        let mut claim = KeyboardClaim::default();
+        let landing_focused = claim.update(true);
+        let palette_opened = claim.update(true);
+        let landing_blurred = claim.update(true);
+        let palette_closed = claim.update(false);
+        assert!(matches!(
+            landing_focused,
+            Some(HostEvent::KeyboardClaimChanged { claimed: true })
+        ));
+        assert!(palette_opened.is_none());
+        assert!(landing_blurred.is_none());
+        assert!(matches!(
+            palette_closed,
+            Some(HostEvent::KeyboardClaimChanged { claimed: false })
+        ));
+    }
+}
+
+/// The surfaces that can own this window's keys, read once from the root's
+/// children. Key routing ([`Self::owner`]) and the keyboard claim
+/// are both projections of it, so a
+/// surface that routes every key always claims the keyboard too.
+#[derive(Clone, Copy, Debug, Default)]
+struct KeySurfaces {
+    tab_drag: bool,
+    space_draft: bool,
+    profile_creation: bool,
+    rename: bool,
+    icon_picker: bool,
+    /// An auth or find card's field, or the cards' keyboard cursor, holds
+    /// the keyboard (SF).
+    surface_cards: bool,
+    history: bool,
+    downloads: bool,
+    palette: bool,
+    peek: bool,
+    landing_focused: bool,
+}
+
+/// Which surface a key goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyOwner {
+    CancelTabDrag,
+    DiscardSpaceDraft,
+    CloseProfileCreation,
+    Rename,
+    IconPicker,
+    SurfaceCards,
+    History,
+    Downloads,
+    Palette,
+    ClosePeek { promote: bool },
+    BlurLanding,
+    Unrouted,
+}
+
+impl KeySurfaces {
+    fn read(frame: &BrowserFrame, cx: &App) -> Self {
+        let (rename, icon_picker, peek) = {
+            let state = frame.state.borrow();
+            (
+                state.rename().is_some(),
+                state.icon_picker_target().is_some(),
+                state.peek.is_some(),
+            )
+        };
+        KeySurfaces {
+            tab_drag: frame
+                .drag_ui
+                .borrow()
+                .tab_drag
+                .as_ref()
+                .is_some_and(|drag| drag.active),
+            space_draft: frame.space_draft.borrow().is_open(),
+            profile_creation: frame.profile_creation.borrow().is_open(),
+            rename,
+            icon_picker,
+            surface_cards: frame.surface_keyboard_claimed(),
+            history: frame.history_panel.read(cx).is_open(),
+            downloads: frame.sidebar.read(cx).downloads_panel_open(),
+            palette: frame.palette.read(cx).is_open(),
+            peek,
+            landing_focused: frame.landing_input.read(cx).is_focused(),
+        }
+    }
+
+    /// The precedence is the stacking order. Escape cancels a live tab
+    /// drag first, then discards a space draft or the profile sheet
+    /// as one lifecycle. Rename, the icon picker, the surface cards,
+    /// history, the downloads library and the palette each own every key
+    /// while open, in that order. A Peek's Escape / Cmd-W / Cmd-O sit below
+    /// all of them: an attached Peek must not swallow the Escape that
+    /// cancels a rename or closes the palette.
+    fn owner(&self, key: &str, platform: bool) -> KeyOwner {
+        let escape = key == "escape";
+        if escape && self.tab_drag {
+            KeyOwner::CancelTabDrag
+        } else if escape && self.space_draft {
+            KeyOwner::DiscardSpaceDraft
+        } else if escape && self.profile_creation {
+            KeyOwner::CloseProfileCreation
+        } else if self.rename {
+            KeyOwner::Rename
+        } else if self.icon_picker {
+            KeyOwner::IconPicker
+        } else if self.surface_cards {
+            KeyOwner::SurfaceCards
+        } else if self.history {
+            KeyOwner::History
+        } else if self.downloads {
+            KeyOwner::Downloads
+        } else if self.palette {
+            KeyOwner::Palette
+        } else if self.peek && (escape || (platform && (key == "w" || key == "o"))) {
+            KeyOwner::ClosePeek {
+                promote: platform && key == "o",
+            }
+        } else if escape && self.landing_focused {
+            KeyOwner::BlurLanding
+        } else {
+            KeyOwner::Unrouted
+        }
+    }
+
+    /// Whether the host must route this window's keys to GPUI: every surface
+    /// that takes typing.
+    fn claims_keyboard(&self) -> bool {
+        self.palette
+            || self.landing_focused
+            || self.history
+            || self.downloads
+            || self.space_draft
+            || self.profile_creation
+            || self.rename
+            || self.icon_picker
+            || self.surface_cards
+    }
+}
+
+#[cfg(test)]
+mod key_routing_tests {
+    use super::*;
+
+    fn route(surfaces: KeySurfaces, key: &str) -> KeyOwner {
+        surfaces.owner(key, false)
+    }
+
+    /// history, the downloads library and the palette stack in that
+    /// order, and each takes every key, not only Escape.
+    #[test]
+    fn history_then_library_then_palette_own_the_keys() {
+        let all = KeySurfaces {
+            history: true,
+            downloads: true,
+            palette: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(all, "a"), KeyOwner::History);
+        assert_eq!(route(all, "escape"), KeyOwner::History);
+        let library_and_palette = KeySurfaces {
+            history: false,
+            ..all
+        };
+        assert_eq!(route(library_and_palette, "a"), KeyOwner::Downloads);
+        let palette = KeySurfaces {
+            downloads: false,
+            ..library_and_palette
+        };
+        assert_eq!(route(palette, "down"), KeyOwner::Palette);
+    }
+
+    #[test]
+    fn rename_and_the_icon_picker_sit_above_every_panel() {
+        let panels = KeySurfaces {
+            history: true,
+            downloads: true,
+            palette: true,
+            ..KeySurfaces::default()
+        };
+        let renaming = KeySurfaces {
+            rename: true,
+            icon_picker: true,
+            ..panels
+        };
+        assert_eq!(route(renaming, "a"), KeyOwner::Rename);
+        assert_eq!(
+            route(
+                KeySurfaces {
+                    rename: false,
+                    ..renaming
+                },
+                "a"
+            ),
+            KeyOwner::IconPicker
+        );
+    }
+
+    /// An auth or find card holding the keyboard sits under the icon picker
+    /// and over every panel, where SF placed it in the old key chain.
+    #[test]
+    fn surface_cards_sit_between_the_icon_picker_and_the_panels() {
+        let cards = KeySurfaces {
+            surface_cards: true,
+            history: true,
+            downloads: true,
+            palette: true,
+            peek: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(cards, "a"), KeyOwner::SurfaceCards);
+        assert_eq!(route(cards, "escape"), KeyOwner::SurfaceCards);
+        let picking = KeySurfaces {
+            icon_picker: true,
+            ..cards
+        };
+        assert_eq!(route(picking, "a"), KeyOwner::IconPicker);
+    }
+
+    /// Escape-only owners take Escape and let every other key through to
+    /// the surface below.
+    #[test]
+    fn a_draft_takes_escape_and_passes_typing_down() {
+        let surfaces = KeySurfaces {
+            tab_drag: true,
+            space_draft: true,
+            profile_creation: true,
+            rename: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::CancelTabDrag);
+        let surfaces = KeySurfaces {
+            tab_drag: false,
+            ..surfaces
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::DiscardSpaceDraft);
+        assert_eq!(route(surfaces, "a"), KeyOwner::Rename);
+        let surfaces = KeySurfaces {
+            space_draft: false,
+            ..surfaces
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::CloseProfileCreation);
+    }
+
+    #[test]
+    fn a_peek_closes_only_under_no_key_owning_surface() {
+        let peek = KeySurfaces {
+            peek: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(
+            route(peek, "escape"),
+            KeyOwner::ClosePeek { promote: false }
+        );
+        assert_eq!(
+            peek.owner("w", true),
+            KeyOwner::ClosePeek { promote: false }
+        );
+        assert_eq!(peek.owner("o", true), KeyOwner::ClosePeek { promote: true });
+        assert_eq!(route(peek, "w"), KeyOwner::Unrouted);
+        let under_palette = KeySurfaces {
+            palette: true,
+            ..peek
+        };
+        assert_eq!(route(under_palette, "escape"), KeyOwner::Palette);
+    }
+
+    #[test]
+    fn escape_blurs_a_focused_landing_and_nothing_else_routes() {
+        let landing = KeySurfaces {
+            landing_focused: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(landing, "escape"), KeyOwner::BlurLanding);
+        assert_eq!(route(landing, "a"), KeyOwner::Unrouted);
+        assert_eq!(route(KeySurfaces::default(), "escape"), KeyOwner::Unrouted);
+    }
+
+    /// RS-11 and routing agree: a surface that takes every key also claims
+    /// the host's keyboard, or its keys would go to the page.
+    #[test]
+    fn every_surface_that_takes_typing_claims_the_keyboard() {
+        let typing = [
+            KeySurfaces {
+                rename: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                icon_picker: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                surface_cards: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                history: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                downloads: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                palette: true,
+                ..KeySurfaces::default()
+            },
+        ];
+        for surfaces in typing {
+            assert_ne!(route(surfaces, "a"), KeyOwner::Unrouted, "{surfaces:?}");
+            assert!(
+                surfaces.claims_keyboard(),
+                "{surfaces:?} routes keys without claiming them"
+            );
+        }
+        assert!(!KeySurfaces::default().claims_keyboard());
+    }
+}
+
+/// What one host tick may do with a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGate {
+    /// GPUI foreground work owns the app: skip this tick, the window is alive.
+    Skip,
+    /// The window answered: fire its frame.
+    Draw,
+    /// The window is dead; the host must stop its frame clock.
+    Dead,
+}
+
+impl FrameGate {
+    /// `probe` is `None` when the app was borrowed, else whether the gpui
+    /// window answered an update.
+    fn from_probe(probe: Option<bool>) -> Self {
+        match probe {
+            None => FrameGate::Skip,
+            Some(true) => FrameGate::Draw,
+            Some(false) => FrameGate::Dead,
+        }
+    }
+}
+
+/// Probe one gpui window while the app is free: `Some(answered)`, or `None`
+/// when GPUI foreground work owns the app. With the app free no update is in
+/// progress, so no window is legitimately out of its slot: a window that
+/// cannot be updated now is gone for good — removed, or taken by an update a
+/// panic unwound through (gpui puts it back only on the normal return path).
+fn probe_window<V: Render>(window: WindowHandle<V>, notify: bool) -> Option<bool> {
     GPUI_APP.with(|slot| {
         let slot = slot.borrow();
-        let Some((app, _)) = slot.as_ref() else {
-            return false;
-        };
+        let (app, _) = slot.as_ref()?;
         app.try_update(|cx| {
-            let accepted = !should_notify || gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok();
-            pending_repaint.finish_attempt(accepted);
+            window
+                .update(cx, |_, _, cx: &mut Context<V>| {
+                    if notify {
+                        cx.notify();
+                    }
+                })
+                .is_ok()
         })
-        .is_ok()
+        .ok()
     })
+}
+
+/// Prepare one host-driven frame without ever re-entering GPUI's AppCell, and
+/// decide from the window's observable liveness what the tick does.
+///
+/// The liveness is probed every tick, not inferred from where a panic was
+/// caught: a panic in an input handler, a resize, or a host push kills the
+/// gpui window exactly like a panicking draw, and none of those paths can
+/// tell which window an unwind went through. A dead window is poisoned here,
+/// once, and the host stops its frame clock instead of ticking a corpse.
+///
+/// A pending repaint is cleared only after `cx.notify()` was accepted, so
+/// contention cannot lose the dirty edge.
+pub fn prepare_window_frame(entry: &WindowEntry) -> FrameGate {
+    if entry.window.is_poisoned() {
+        return FrameGate::Dead;
+    }
+    let pending_repaint = entry.pending_repaint.clone();
+    // Cover the app update with the same dispatch guard as every other
+    // host->GPUI entry. The AppCell borrow made by try_update is released
+    // before this guard drops and drains any re-entrant host work.
+    let gate = {
+        let _guard = DispatchGuard::enter();
+        FrameGate::from_probe(probe_window(
+            entry.gpui_window,
+            pending_repaint.is_pending(),
+        ))
+    };
+    match gate {
+        FrameGate::Draw => pending_repaint.finish_attempt(true),
+        FrameGate::Dead => entry
+            .window
+            .poison("prepare_window_frame: overlay gpui window gone"),
+        FrameGate::Skip => {}
+    }
+    gate
+}
+
+impl BrowserFrame {
+    /// The root entity: every child view, sharing the window's state, the
+    /// theme cell and a bridge clone, never the root's own handle
+    /// (root->child updates only).
+    fn new(
+        state: Rc<RefCell<WindowState>>,
+        theme_shared: Rc<RefCell<Theme>>,
+        initial_theme: Theme,
+        focus_handle: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let bridge = HostBridge {
+            state: state.clone(),
+        };
+        let overlay_glass = Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
+        // BrowserFrame owns the ephemeral create-space command
+        // controller. Children receive only a shared view/edit
+        // reference; it never enters WindowState/BROWSER.
+        let space_draft = Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
+        let profile_creation = Rc::new(RefCell::new(
+            space_ftux::ProfileCreationController::default(),
+        ));
+        // Child entities get the shared window state, the
+        // shared theme cell, and a bridge clone — never the
+        // root entity handle (root→child updates only).
+        let theme_picker = cx.new(|_| {
+            theme_picker::ThemePickerView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                overlay_glass.clone(),
+                space_draft.clone(),
+            )
+        });
+        let history_panel = cx.new(|cx| {
+            history::HistoryPanelView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                window,
+                cx,
+            )
+        });
+        // The command palette owns the production text input
+        // (and its InputEvent subscription) plus the palette's
+        // mode/query/selection state and bloom clock.
+        let palette = cx.new(|cx| {
+            palette::PaletteView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                overlay_glass.clone(),
+                window,
+                cx,
+            )
+        });
+        // Landing is a real page, so its production new-tab
+        // input is a separate child entity from the modal
+        // palette. It shares only the host event contract.
+        let landing_input = cx.new(|cx| {
+            landing::LandingInputView::new(
+                theme_shared.clone(),
+                bridge.clone(),
+                focus_handle.clone(),
+                window,
+                cx,
+            )
+        });
+        // Space identity search uses the same production input
+        // component as the command palette: native caret,
+        // selection, clipboard, cursor movement, and IME.
+        let icon_picker_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search 1,500+ icons…"));
+        let space_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+        let profile_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
+        // The window-drag dead-zone probe cell (frame/
+        // drag_regions.rs): the top bar writes its cluster
+        // bounds, the sidebar its first-content top, the
+        // root the toggle-button bounds + per-frame flags;
+        // the root's last paint probe assembles and pushes.
+        let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+        // The top bar owns the loading-pill clock and renders
+        // the gutter + URL strip; the root keeps only the
+        // positioned wrapper.
+        let top_bar = cx.new(|_| {
+            top_bar::TopBar::new(
+                state.clone(),
+                space_draft.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                drag_regions.clone(),
+                top_bar::TopBarSource::Window,
+            )
+        });
+        // Its probe cell is NOT the window bar's. Both bars
+        // write the same probe slots, so sharing one cell let
+        // whichever painted last clobber the other: the Peek
+        // bar's strip/cluster bounds published WINDOW-drag
+        // zones over Peek chrome and stripped the window
+        // bar's own exclusions. The assembler reads only
+        // `drag_regions`; this cell is a write-only sink that
+        // exists so the shared component keeps its probes.
+        let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+        let peek_bar = cx.new(|_| {
+            top_bar::TopBar::new(
+                state.clone(),
+                space_draft.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                peek_drag_regions,
+                top_bar::TopBarSource::Peek,
+            )
+        });
+        // The sidebar (E5a): rail + tab strip + sections +
+        // library + account. It reads the root's window-wide
+        // pointer tap through a shared cell (its own hitbox
+        // only covers the sidebar).
+        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
+            Rc::new(std::cell::Cell::new(None));
+        // The tab-drag machine's shared cell (E5b): the root
+        // owns the state machine (drag.rs) and the always-on
+        // window-level listeners; the sidebar's drop-zone
+        // probes and insert-line rendering share the cell.
+        let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
+        // The continuous space-swipe cell (T3/T4): the root
+        // owns the gesture machine (frame/swipe.rs); the
+        // sidebar view holds a clone to render the live
+        // two-column sheet. Created before the sidebar entity
+        // so both ends share one cell.
+        let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
+        let sidebar = cx.new(|cx| {
+            SidebarView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                last_mouse.clone(),
+                drag_ui.clone(),
+                swipe_ui.clone(),
+                drag_regions.clone(),
+                space_draft.clone(),
+                space_name_input.clone(),
+                window,
+                cx,
+            )
+        });
+        let mut frame = BrowserFrame {
+            state,
+            drag_ui,
+            drag_regions,
+            overlay_glass,
+            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
+            bridge,
+            focus_handle,
+            theme: initial_theme,
+            theme_shared,
+            theme_picker,
+            history_panel,
+            palette,
+            landing_input,
+            icon_picker_input,
+            space_name_input,
+            profile_name_input,
+            top_bar,
+            peek_bar,
+            sidebar,
+            space_draft,
+            profile_creation,
+            rebind_notice: None,
+            _subscriptions: Vec::new(),
+            slide_clock: AnimClock::new(),
+            sidebar_clock: AnimClock::new(),
+            theme_travel: None,
+            keyboard_claim: KeyboardClaim::default(),
+            last_mouse,
+            // The swipe cell, shared with the sidebar view
+            // above (root = machine, view = sheet rendering).
+            swipe_ui,
+            swipe_clock: AnimClock::new(),
+            swipe_scroll_last: None,
+            swipe_armed: None,
+            landing_clock: AnimClock::new(),
+            peek_clock: AnimClock::new(),
+            peek_recede_from: 0.0,
+            peek_recede_to: 0.0,
+            peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
+            peek_recede_ease_in: false,
+            peek_close: None,
+            peek_open_clock: AnimClock::new(),
+            peek_open_generation: 0,
+            peek_origin_image: None,
+            peek_first_frame_logged: 0,
+            last_presentation: None,
+            prev_empty_state: false,
+            ghost_morph: None,
+            prev_as_tile: false,
+            site_menu_open: false,
+            extension_pending_id: None,
+        };
+        frame._subscriptions = frame.subscribe_to_children(window, cx);
+        frame
+    }
+
+    /// A child notify alone does not dirty the root: every child event the
+    /// root paints or routes arrives here.
+    fn subscribe_to_children(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Subscription> {
+        vec![
+            // Live picker edits mutate the active space's theme
+            // directly; the frame re-resolves its chrome tokens on
+            // render, so it must repaint on the picker's Edited
+            // events (a child notify alone doesn't dirty the root).
+            cx.subscribe(
+                &self.theme_picker,
+                |_this, _picker, _event: &theme_picker::ThemePickerEvent, cx| cx.notify(),
+            ),
+            cx.subscribe(
+                &self.history_panel,
+                |_this, _panel, _event: &history::HistoryPanelEvent, cx| cx.notify(),
+            ),
+            cx.subscribe_in(&self.palette, window, Self::on_palette_event),
+            // Landing's launcher/result projection follows
+            // the child-owned input query.
+            cx.subscribe(
+                &self.landing_input,
+                |_this, _input, _event: &landing::LandingInputEvent, cx| cx.notify(),
+            ),
+            cx.subscribe(&self.icon_picker_input, Self::on_icon_picker_input),
+            cx.subscribe(&self.space_name_input, Self::on_space_name_input),
+            cx.subscribe(&self.profile_name_input, Self::on_profile_name_input),
+            // Window-aware: opening the palette moves focus into its input.
+            cx.subscribe_in(&self.top_bar, window, Self::on_top_bar_event),
+            cx.subscribe_in(&self.sidebar, window, Self::on_sidebar_event),
+        ]
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _palette: &Entity<palette::PaletteView>,
+        event: &palette::PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Cross-region commands execute on the root
+            // (sidebar, history panel, library, clipboard).
+            palette::PaletteEvent::RunCommand(command) => {
+                self.run_palette_command(*command, window, cx)
+            }
+            // The root paints the New Tab button's active
+            // state — a child notify alone doesn't dirty it.
+            palette::PaletteEvent::Changed => cx.notify(),
+            palette::PaletteEvent::Closed => cx.notify(),
+        }
+    }
+
+    fn on_top_bar_event(
+        &mut self,
+        _bar: &Entity<top_bar::TopBar>,
+        event: &top_bar::TopBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            top_bar::TopBarEvent::OpenPalette => {
+                self.open_palette(PaletteMode::Navigate, window, cx)
+            }
+            // The site-menu overlay stays root-owned
+            // (menus.rs); flip it here and mirror the new
+            // state back so the button renders held.
+            top_bar::TopBarEvent::ToggleSiteMenu => {
+                self.toggle_site_menu(cx);
+                let held = self.site_menu_open;
+                self.top_bar
+                    .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
+            }
+            // The collapsed strip's inline expand button:
+            // same animated path as the chrome button.
+            top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
+        }
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        _sidebar: &Entity<SidebarView>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::OpenPalette(mode) => self.open_palette(*mode, window, cx),
+            // The library displaces the history panel (a
+            // sibling entity) — the root delegate closes
+            // it first, then opens the library in the view.
+            SidebarEvent::OpenLibrary(section) => self.open_library(*section, window, cx),
+            // Root-owned menus close BEFORE the host event
+            // is queued — same relative order as when the
+            // row lived on the root.
+            SidebarEvent::TabContextRequested { target } => {
+                self.close_transient_ui(cx);
+                self.emit(HostEvent::TabContextRequested {
+                    target: target.clone(),
+                });
+            }
+            // The tab-drag state machine is root-owned
+            // (drag.rs, over the shared DragUi cell);
+            // rows hand the payload up.
+            SidebarEvent::BeginTabDrag {
+                identity,
+                title,
+                url,
+                favicon_png,
+                source,
+                position,
+            } => {
+                self.begin_tab_drag(
+                    identity.clone(),
+                    title,
+                    url,
+                    favicon_png.clone(),
+                    *source,
+                    *position,
+                );
+                cx.notify();
+            }
+            SidebarEvent::OpenSpaceDraft => self.open_space_draft(window, cx),
+            SidebarEvent::CancelSpaceDraft => {
+                self.discard_space_draft(cx);
+            }
+            SidebarEvent::SubmitSpaceDraft => self.submit_space_draft(cx),
+            SidebarEvent::OpenDraftIconPicker => {
+                self.open_icon_picker(crate::state::IconPickerTarget::Draft, window, cx)
+            }
+            SidebarEvent::OpenDraftThemePicker => self.open_theme_picker_for_draft(cx),
+            SidebarEvent::OpenNewProfile => {
+                let draft_generation = self.space_draft.borrow().generation();
+                if let Some(draft_generation) = draft_generation {
+                    self.open_profile_creation(
+                        space_ftux::ProfileCreationTarget::Draft { draft_generation },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            SidebarEvent::RequestSpaceSwitch { space_id, source } => {
+                self.request_space_switch(*space_id, *source, Some(cx))
+            }
+        }
+    }
+
+    fn on_profile_name_input(
+        &mut self,
+        _input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                self.submit_profile_creation(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn on_space_name_input(
+        &mut self,
+        input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                self.space_draft
+                    .borrow_mut()
+                    .edit(|draft| draft.name = value);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                self.submit_space_draft(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn on_icon_picker_input(
+        &mut self,
+        input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                self.state.borrow_mut().icon_picker_query = value;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(value) = self.first_filtered_space_icon() {
+                    self.choose_icon(&value, cx);
+                }
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
 }
 
 pub struct CreateWindowOptions {
@@ -659,6 +1708,11 @@ pub fn create_window(
     let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
     let theme_shared_for_entry = theme_shared.clone();
 
+    // The window's first render runs inside `open_window`, under the AppCell
+    // borrow and the GPUI_APP slot's borrow: any host call it makes (an
+    // event, a geometry report) must queue. The guard spans the whole
+    // function and drops after both borrows are released, delivering them.
+    let _guard = DispatchGuard::enter();
     let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
         let mut app_slot = app_slot.borrow_mut();
         if app_slot.is_none() {
@@ -685,7 +1739,7 @@ pub fn create_window(
         );
 
         let state_for_view = state.clone();
-        let gpui_window = app.update(|cx: &mut App| {
+        let opened = app.try_update(|cx: &mut App| {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -705,7 +1759,11 @@ pub fn create_window(
                 },
             )
             .map_err(|e| format!("failed to open embedded window: {e:?}"))
-        })?;
+        });
+        // A host that creates a window from inside GPUI's own work (a nested
+        // native run loop) gets a recoverable error, not a re-entrant borrow.
+        let gpui_window =
+            opened.map_err(|_| "GPUI app is busy; window not created".to_string())??;
 
         let window = platform
             .take_last_window()
@@ -717,7 +1775,7 @@ pub fn create_window(
             state,
             theme_shared: theme_shared_for_entry,
             underlay: Rc::new(RefCell::new(None)),
-            pending_repaint: PendingRepaint::default(),
+            pending_repaint: PendingRepaint::for_new_window(),
         })
     })?;
 
@@ -736,6 +1794,9 @@ pub fn destroy_window(handle: u64) {
     };
     entry.state.borrow_mut().clear_callbacks();
     entry.window.clear_callbacks();
+    // The survivors' "viewed elsewhere" rows read this window's active tab,
+    // which no longer exists.
+    notify_all_windows();
     // The underlay dies with its window: take it out of the shared slot
     // (clones of the entry see `None` from here on), silence its callbacks,
     // and remove both gpui windows under one app update.
@@ -744,8 +1805,11 @@ pub fn destroy_window(handle: u64) {
         underlay.window.clear_callbacks();
     }
 
+    // Removal needs the app; when the host destroys a window from inside a
+    // GPUI dispatch or GPUI's own work, it queues instead of being dropped
+    // (a dropped removal leaked the gpui window and its renderer).
     let target = entry.gpui_window;
-    with_app(|cx| {
+    update_app_later(move |cx| {
         target
             .update(cx, |_, window, _| window.remove_window())
             .ok();
@@ -791,391 +1855,14 @@ impl BrowserFrame {
     /// inside `open_window`; tests mount the real chrome with it in a GPUI
     /// test window.
     pub(crate) fn build(
-        state_for_view: Rc<RefCell<WindowState>>,
+        state: Rc<RefCell<WindowState>>,
         theme_shared: Rc<RefCell<Theme>>,
         initial_theme: Theme,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<BrowserFrame> {
         let focus_handle = cx.focus_handle();
-        cx.new(|cx| {
-            let bridge = HostBridge {
-                state: state_for_view.clone(),
-            };
-            let overlay_glass = Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
-            // BrowserFrame owns the ephemeral create-space command
-            // controller. Children receive only a shared view/edit
-            // reference; it never enters WindowState/BROWSER.
-            let space_draft = Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
-            let profile_creation = Rc::new(RefCell::new(
-                space_ftux::ProfileCreationController::default(),
-            ));
-            // Child entities get the shared window state, the
-            // shared theme cell, and a bridge clone — never the
-            // root entity handle (root→child updates only).
-            let theme_picker = cx.new(|_| {
-                theme_picker::ThemePickerView::new(
-                    state_for_view.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    overlay_glass.clone(),
-                    space_draft.clone(),
-                )
-            });
-            // Live picker edits mutate the active space's theme
-            // directly; the frame re-resolves its chrome tokens on
-            // render, so it must repaint on the picker's Edited
-            // events (a child notify alone doesn't dirty the root).
-            let theme_picker_subscription = cx.subscribe(
-                &theme_picker,
-                |_this: &mut BrowserFrame, _picker, _event: &theme_picker::ThemePickerEvent, cx| {
-                    cx.notify();
-                },
-            );
-            let history_panel = cx.new(|_| {
-                history::HistoryPanelView::new(
-                    state_for_view.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                )
-            });
-            let history_panel_subscription = cx.subscribe(
-                &history_panel,
-                |_this: &mut BrowserFrame, _panel, _event: &history::HistoryPanelEvent, cx| {
-                    cx.notify();
-                },
-            );
-            // The command palette owns the production text input
-            // (and its InputEvent subscription) plus the palette's
-            // mode/query/selection state and bloom clock.
-            let palette = cx.new(|cx| {
-                palette::PaletteView::new(
-                    state_for_view.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    overlay_glass.clone(),
-                    window,
-                    cx,
-                )
-            });
-            let palette_subscription = cx.subscribe_in(
-                &palette,
-                window,
-                |this: &mut BrowserFrame, _palette, event: &palette::PaletteEvent, window, cx| {
-                    match event {
-                        // Cross-region commands execute on the root
-                        // (sidebar, history panel, library, clipboard).
-                        palette::PaletteEvent::RunCommand(label) => {
-                            this.run_palette_command(label, window, cx)
-                        }
-                        // The root paints the New Tab button's active
-                        // state — a child notify alone doesn't dirty it.
-                        palette::PaletteEvent::Changed => cx.notify(),
-                        palette::PaletteEvent::Closed => cx.notify(),
-                    }
-                },
-            );
-            // Landing is a real page, so its production new-tab
-            // input is a separate child entity from the modal
-            // palette. It shares only the host event contract.
-            let landing_input = cx.new(|cx| {
-                landing::LandingInputView::new(
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                )
-            });
-            // Space identity search uses the same production input
-            // component as the command palette: native caret,
-            // selection, clipboard, cursor movement, and IME.
-            let icon_picker_input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Search 1,500+ icons…"));
-            let space_name_input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
-            let profile_name_input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
-            let profile_name_input_subscription = cx.subscribe(
-                &profile_name_input,
-                |this: &mut BrowserFrame, _input, event, cx| match event {
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } => {
-                        this.submit_profile_creation(cx);
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
-                },
-            );
-            let space_name_input_subscription = cx.subscribe(&space_name_input, {
-                let space_draft = space_draft.clone();
-                move |_this: &mut BrowserFrame, input, event, cx| match event {
-                    InputEvent::Change => {
-                        let value = input.read(cx).value().to_string();
-                        space_draft.borrow_mut().edit(|draft| draft.name = value);
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        _this.submit_space_draft(cx);
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
-                }
-            });
-            let icon_picker_input_subscription = cx.subscribe(
-                &icon_picker_input,
-                |this: &mut BrowserFrame, input, event, cx| match event {
-                    InputEvent::Change => {
-                        let value = input.read(cx).value().to_string();
-                        this.state.borrow_mut().icon_picker_query = value;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        if let Some(value) = this.first_filtered_space_icon() {
-                            this.choose_icon(&value, cx);
-                        }
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
-                },
-            );
-            // The window-drag dead-zone probe cell (frame/
-            // drag_regions.rs): the top bar writes its cluster
-            // bounds, the sidebar its first-content top, the
-            // root the toggle-button bounds + per-frame flags;
-            // the root's last paint probe assembles and pushes.
-            let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-            let favicon_cache =
-                FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
-            // The top bar owns the loading-pill clock and renders
-            // the gutter + URL strip; the root keeps only the
-            // positioned wrapper.
-            let top_bar = cx.new(|_| {
-                top_bar::TopBar::new(
-                    state_for_view.clone(),
-                    space_draft.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    drag_regions.clone(),
-                    favicon_cache.clone(),
-                    top_bar::TopBarSource::Window,
-                )
-            });
-            // Its probe cell is NOT the window bar's. Both bars
-            // write the same probe slots, so sharing one cell let
-            // whichever painted last clobber the other: the Peek
-            // bar's strip/cluster bounds published WINDOW-drag
-            // zones over Peek chrome and stripped the window
-            // bar's own exclusions. The assembler reads only
-            // `drag_regions`; this cell is a write-only sink that
-            // exists so the shared component keeps its probes.
-            let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-            let peek_bar = cx.new(|_| {
-                top_bar::TopBar::new(
-                    state_for_view.clone(),
-                    space_draft.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    peek_drag_regions,
-                    favicon_cache.clone(),
-                    top_bar::TopBarSource::Peek,
-                )
-            });
-            let landing_input_subscription = cx.subscribe(
-                &landing_input,
-                |_this: &mut BrowserFrame, _input, _event: &landing::LandingInputEvent, cx| {
-                    // Landing's launcher/result projection follows
-                    // the child-owned input query.
-                    cx.notify();
-                },
-            );
-            // Window-aware subscription: opening the palette moves
-            // focus into its input, which needs `&mut Window`.
-            let top_bar_subscription = cx.subscribe_in(
-                &top_bar,
-                window,
-                |this: &mut BrowserFrame, _bar, event: &top_bar::TopBarEvent, window, cx| {
-                    match event {
-                        top_bar::TopBarEvent::OpenPalette => {
-                            this.open_palette(PaletteMode::Navigate, window, cx)
-                        }
-                        // The site-menu overlay stays root-owned
-                        // (menus.rs); flip it here and mirror the new
-                        // state back so the button renders held.
-                        top_bar::TopBarEvent::ToggleSiteMenu => {
-                            this.toggle_site_menu(cx);
-                            let held = this.site_menu_open;
-                            this.top_bar
-                                .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
-                        }
-                        // The collapsed strip's inline expand button:
-                        // same animated path as the chrome button.
-                        top_bar::TopBarEvent::ToggleSidebar => this.toggle_sidebar_animated(cx),
-                    }
-                },
-            );
-            // The sidebar (E5a): rail + tab strip + sections +
-            // library + account. It shares the favicon decode
-            // cache with the root (menus.rs renders extension
-            // icons through `cached_image`) and reads the root's
-            // window-wide pointer tap through a shared cell (its
-            // own hitbox only covers the sidebar).
-            let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
-                Rc::new(std::cell::Cell::new(None));
-            // The tab-drag machine's shared cell (E5b): the root
-            // owns the state machine (drag.rs) and the always-on
-            // window-level listeners; the sidebar's drop-zone
-            // probes and insert-line rendering share the cell.
-            let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
-            // The continuous space-swipe cell (T3/T4): the root
-            // owns the gesture machine (frame/swipe.rs); the
-            // sidebar view holds a clone to render the live
-            // two-column sheet. Created before the sidebar entity
-            // so both ends share one cell.
-            let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
-            let sidebar = cx.new(|_| {
-                SidebarView::new(
-                    state_for_view.clone(),
-                    theme_shared.clone(),
-                    bridge.clone(),
-                    favicon_cache.clone(),
-                    last_mouse.clone(),
-                    drag_ui.clone(),
-                    swipe_ui.clone(),
-                    drag_regions.clone(),
-                    space_draft.clone(),
-                    space_name_input.clone(),
-                )
-            });
-            // Window-aware subscription: opening the palette moves
-            // focus into its input, which needs `&mut Window`.
-            let sidebar_subscription = cx.subscribe_in(
-                &sidebar,
-                window,
-                |this: &mut BrowserFrame, _sidebar, event: &SidebarEvent, window, cx| match event {
-                    SidebarEvent::OpenPalette(mode) => this.open_palette(*mode, window, cx),
-                    // The library displaces the history panel (a
-                    // sibling entity) — the root delegate closes
-                    // it first, then opens the library in the view.
-                    SidebarEvent::OpenLibrary(section) => this.open_library(*section, cx),
-                    // Root-owned menus close BEFORE the host event
-                    // is queued — same relative order as when the
-                    // row lived on the root.
-                    SidebarEvent::TabContextRequested { target } => {
-                        this.close_transient_ui(cx);
-                        this.emit(HostEvent::TabContextRequested {
-                            target: target.clone(),
-                        });
-                    }
-                    // The tab-drag state machine is root-owned
-                    // (drag.rs, over the shared DragUi cell);
-                    // rows hand the payload up.
-                    SidebarEvent::BeginTabDrag {
-                        identity,
-                        title,
-                        url,
-                        favicon_png,
-                        source,
-                        position,
-                    } => {
-                        this.begin_tab_drag(
-                            identity.clone(),
-                            title,
-                            url,
-                            favicon_png.clone(),
-                            *source,
-                            *position,
-                        );
-                        cx.notify();
-                    }
-                    SidebarEvent::OpenSpaceDraft => this.open_space_draft(window, cx),
-                    SidebarEvent::CancelSpaceDraft => {
-                        this.discard_space_draft(cx);
-                    }
-                    SidebarEvent::SubmitSpaceDraft => this.submit_space_draft(cx),
-                    SidebarEvent::OpenDraftIconPicker => {
-                        this.open_icon_picker(crate::state::IconPickerTarget::Draft, window, cx)
-                    }
-                    SidebarEvent::OpenDraftThemePicker => this.open_theme_picker_for_draft(cx),
-                    SidebarEvent::OpenNewProfile => {
-                        let draft_generation = this.space_draft.borrow().generation();
-                        if let Some(draft_generation) = draft_generation {
-                            this.open_profile_creation(
-                                space_ftux::ProfileCreationTarget::Draft { draft_generation },
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                    SidebarEvent::RequestSpaceSwitch { space_id, source } => {
-                        this.request_space_switch(*space_id, *source, Some(cx))
-                    }
-                },
-            );
-            BrowserFrame {
-                state: state_for_view.clone(),
-                drag_ui,
-                drag_regions,
-                overlay_glass,
-                surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
-                bridge,
-                focus_handle,
-                theme: initial_theme,
-                theme_shared,
-                theme_picker,
-                history_panel,
-                palette,
-                landing_input,
-                icon_picker_input,
-                space_name_input,
-                profile_name_input,
-                top_bar,
-                peek_bar,
-                sidebar,
-                space_draft,
-                profile_creation,
-                rebind_notice: None,
-                _subscriptions: vec![
-                    theme_picker_subscription,
-                    history_panel_subscription,
-                    palette_subscription,
-                    landing_input_subscription,
-                    icon_picker_input_subscription,
-                    space_name_input_subscription,
-                    profile_name_input_subscription,
-                    top_bar_subscription,
-                    sidebar_subscription,
-                ],
-                slide_clock: AnimClock::new(),
-                sidebar_clock: AnimClock::new(),
-                theme_travel: None,
-                last_mouse,
-                favicon_cache,
-                // The swipe cell, shared with the sidebar view
-                // above (root = machine, view = sheet rendering).
-                swipe_ui,
-                swipe_clock: AnimClock::new(),
-                swipe_scroll_last: None,
-                swipe_armed: None,
-                landing_clock: AnimClock::new(),
-                peek_clock: AnimClock::new(),
-                peek_recede_from: 0.0,
-                peek_recede_to: 0.0,
-                peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
-                peek_recede_ease_in: false,
-                peek_close: None,
-                peek_open_clock: AnimClock::new(),
-                peek_open_generation: 0,
-                peek_origin_image: None,
-                peek_first_frame_logged: 0,
-                last_presentation: None,
-                prev_empty_state: false,
-                ghost_morph: None,
-                prev_as_tile: false,
-                site_menu_open: false,
-                extension_pending_id: None,
-                space_menu_pos: None,
-            }
-        })
+        cx.new(|cx| BrowserFrame::new(state, theme_shared, initial_theme, focus_handle, window, cx))
     }
 }
 
@@ -1205,53 +1892,18 @@ impl HostBridge {
         // outermost DispatchGuard drop (FIFO, so event order is preserved)
         // makes host re-entry structurally impossible mid-borrow; outside a
         // dispatch the event still fires immediately.
-        let (callback, user_data) = {
-            let state = self.state.borrow();
-            (state.event_callback, state.user_data)
-        };
-        let Some(callback) = callback else {
-            return;
-        };
         let Ok(c_str) = std::ffi::CString::new(event_json) else {
             // Length only: payloads can carry what a user typed (HTTP auth).
-            log::warn!("send_event: payload contains NUL, dropped ({} bytes)", event_json.len());
+            log::warn!(
+                "send_event: payload contains NUL, dropped ({} bytes)",
+                event_json.len()
+            );
             return;
         };
-        // The deferred user_data pointer stays valid: the drain runs on this
-        // same thread before control returns to the host, and the host only
-        // invalidates it via destroy_window — which itself runs at depth 0,
-        // after any pending drain.
-        run_or_defer(move || {
-            callback(user_data, c_str.as_ptr());
+        call_host(HostCall::Event {
+            state: Rc::downgrade(&self.state),
+            json: c_str,
         });
-    }
-}
-
-/// Content-keyed favicon/thumbnail Image cache for child entities (see
-/// `BrowserFrame::image_cache` for the keying rationale). The palette view
-/// owns one; root-rendered rows still go through `cached_image`.
-#[derive(Clone)]
-pub(crate) struct FaviconCache(
-    pub(crate) Rc<RefCell<std::collections::HashMap<u64, std::sync::Arc<gpui::Image>>>>,
-);
-
-impl FaviconCache {
-    /// A cached gpui Image for host-pushed PNG bytes, keyed by CONTENT hash.
-    pub(crate) fn get_or_insert(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        png.as_slice().hash(&mut hasher);
-        let key = hasher.finish();
-        let mut cache = self.0.borrow_mut();
-        if cache.len() > 512 {
-            cache.clear();
-        }
-        cache
-            .entry(key)
-            .or_insert_with(|| {
-                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()))
-            })
-            .clone()
     }
 }
 
@@ -1290,7 +1942,7 @@ pub struct BrowserFrame {
     theme_shared: Rc<RefCell<Theme>>,
     /// The space theme picker, a child entity (E1 of the view decomposition):
     /// owns its open/drag/selection state and renders itself (Empty while
-    /// closed). The frame delegates `toggle_theme_picker` to it and re-renders
+    /// closed). The native space menu opens it through the frame, which re-renders
     /// on its `Edited` events via `_subscriptions`.
     theme_picker: Entity<theme_picker::ThemePickerView>,
     /// The History browse panel, a child entity (E2 of the view
@@ -1358,6 +2010,8 @@ pub struct BrowserFrame {
     /// current slide began, keyed by the slide's start Instant so the from-
     /// theme is captured exactly once when a new slide arms. Rides `slide_clock`.
     theme_travel: Option<(std::time::Instant, Theme)>,
+    /// The keyboard claim last sent to the host.
+    keyboard_claim: KeyboardClaim,
     /// Last window-local pointer position, written (no notify) by the root's
     /// mouse-move tap — the root hitbox spans the window. Shared with the
     /// sidebar view, whose downloads hover pump uses it to EVICT the sheet
@@ -1365,10 +2019,6 @@ pub struct BrowserFrame {
     /// pointers). A plain Cell, not entity state: position taps must not
     /// dirty anything.
     last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
-    /// Content-keyed Image decode cache, shared with the sidebar view (see
-    /// [`FaviconCache`]). The root's remaining consumer is menus.rs
-    /// (extension icons) via [`BrowserFrame::cached_image`].
-    favicon_cache: FaviconCache,
     /// The continuous space-swipe gesture (T3, frame/swipe.rs): the root owns
     /// the state machine (the sidebar wrapper's scroll listener, release
     /// physics, commit flow, theme morph); the sidebar view holds a clone of
@@ -1433,7 +2083,7 @@ pub struct BrowserFrame {
     /// `None` until the first delivery, and only ever written on delivery, so
     /// a callback installed late still receives the current facts on the
     /// next render.
-    last_presentation: Option<PeekPresentation>,
+    last_presentation: Option<crate::state::PeekPresentationReport>,
     /// Tracks the previous frame's empty_state to detect the arrival edge.
     prev_empty_state: bool,
     /// Favorite drag morph: the flip Instant + target form (true = tile)
@@ -1446,12 +2096,6 @@ pub struct BrowserFrame {
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
-    /// Space ellipsis popover anchor in window coordinates. Currently never
-    /// set to `Some`: the space context menu is native (the host's
-    /// ShowSpaceContextMenu, reached via `HostEvent::SpaceMenuRequested`), so
-    /// the GPUI `render_space_menu` path is parked until an in-chrome menu
-    /// replaces it.
-    space_menu_pos: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl BrowserFrame {
@@ -1474,19 +2118,11 @@ impl BrowserFrame {
         self.bridge.send_event(event_json);
     }
 
-    /// A cached gpui Image for host-pushed PNG bytes — the [`FaviconCache`]
-    /// shared with the sidebar view. Root-side consumer: menus.rs
-    /// (extension icons).
-    pub(super) fn cached_image(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
-        self.favicon_cache.get_or_insert(png)
-    }
-
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
         let tab_open = self.state.borrow_mut().tab_menu.take().is_some();
-        let was_open = tab_open || self.site_menu_open || self.space_menu_pos.is_some();
+        let was_open = tab_open || self.site_menu_open;
         self.site_menu_open = false;
         self.extension_pending_id = None;
-        self.space_menu_pos = None;
         if was_open {
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
@@ -1617,21 +2253,13 @@ impl BrowserFrame {
         cx: &App,
     ) -> Option<(std::sync::Arc<gpui::RenderImage>, gpui::Hsla)> {
         let png = peek.origin_snapshot.as_ref()?;
-        // Same CONTENT, not same allocation: every host push that changes any
-        // other Peek fact (the strip colour landing, Opening -> Live) rebuilds
-        // the snapshot with a fresh `Arc<Vec<u8>>` (lib.rs `copy_png`), and an
-        // address-keyed cache would decode and re-upload the link's pixels
-        // on each of those pushes mid-growth. The pointer check is only the
-        // fast path of the byte compare.
         if let Some(decoded) = &self.peek_origin_image
-            && (std::sync::Arc::ptr_eq(&decoded.source, png)
-                || decoded.source.as_slice() == png.as_slice())
+            && decoded.source == *png
         {
             return Some((decoded.image.clone(), decoded.background));
         }
         let decode_started = std::time::Instant::now();
-        let decoded = gpui::Image::from_bytes(gpui::ImageFormat::Png, (**png).clone())
-            .to_image_data(cx.svg_renderer());
+        let decoded = png.to_image_data(cx.svg_renderer());
         let image = match decoded {
             Ok(image) => image,
             Err(err) => {
@@ -1646,7 +2274,7 @@ impl BrowserFrame {
                 "peek link snapshot decoded: {}x{} px from {} PNG bytes in {:.2}ms",
                 size.width.0,
                 size.height.0,
-                png.len(),
+                png.bytes.len(),
                 decode_started.elapsed().as_secs_f64() * 1000.0
             );
         }
@@ -1790,8 +2418,7 @@ impl BrowserFrame {
         let bar_height = peek_bar_height(width, settled_w);
         let bar_box = px(bar_height as f32);
         let card_settled = (width, height) == (settled_w, settled_h);
-        let strip_surface =
-            page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
+        let strip_surface = page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
         let placeholder_visible = peek.is_opening;
         let placeholder = motion.plate;
         // The link snapshot (item 3): the clicked element's own pixels, darkened,
@@ -1904,10 +2531,7 @@ impl BrowserFrame {
                                 .justify_center()
                                 .children(peek.favicon_png.as_ref().filter(|_| show_favicon).map(
                                     |png| {
-                                        let image = std::sync::Arc::new(gpui::Image::from_bytes(
-                                            gpui::ImageFormat::Png,
-                                            (**png).clone(),
-                                        ));
+                                        let image = png.clone();
                                         gpui::img(image).size(px(28.0)).rounded(theme.radius.xs)
                                     },
                                 )),
@@ -1958,92 +2582,70 @@ impl BrowserFrame {
             )
     }
 
+    /// Route a key to the surface that owns it ([`KeySurfaces::owner`]).
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A create-space draft owns Escape before every child interception:
-        // discard the command plus its icon/theme/profile overlays as one
-        // lifecycle.
-        if event.keystroke.key.as_str() == "escape" && self.space_draft.borrow().is_open() {
-            self.discard_space_draft(cx);
-            return;
-        }
-        if event.keystroke.key.as_str() == "escape" && self.profile_creation.borrow().is_open() {
+        let key = event.keystroke.key.as_str();
+        let platform = event.keystroke.modifiers.platform;
+        match KeySurfaces::read(self, cx).owner(key, platform) {
+            KeyOwner::CancelTabDrag => {
+                self.cancel_tab_drag(cx);
+            }
+            KeyOwner::DiscardSpaceDraft => {
+                self.discard_space_draft(cx);
+            }
             // Chromium profile creation is not cancellable. Closing only
             // abandons this rebind-sheet generation; any late profile stays
             // created and its callback cannot target this window command.
-            self.close_profile_creation(cx);
-            return;
-        }
-        // Inline rename (space OR tab) intercepts keys while active (the palette
-        // is Closed then, so this must precede the palette early-return). The
-        // host routes keys to GPUI for the duration (gpui_wants_keys_).
-        let renaming = {
-            let s = self.state.borrow();
-            s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
-        };
-        if renaming {
+            KeyOwner::CloseProfileCreation => {
+                self.close_profile_creation(cx);
+            }
             // The rename editors render inside the sidebar view; the buffers
-            // stay host-seeded WindowState, so the root decides (above) and
-            // the view edits.
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
-            return;
-        }
-        if self.state.borrow().icon_picker_target.is_some() {
-            self.handle_icon_picker_key(event, window, cx);
-            return;
-        }
-        // An auth or find card's field owns keys while focused (text editing
-        // is the input's); Escape gives the keyboard back to the page, and
-        // ends a find.
-        // The keyboard cursor (Cmd+Opt+Shift+A) moves between card controls.
-        if self.surface_keyboard_claimed() {
-            if self.surface_cursor_active(window, cx) {
-                self.surface_cursor_key(event, window, cx);
-            } else if event.keystroke.key.as_str() == "escape" {
-                self.surface_escape(window, cx);
+            // stay host-seeded WindowState, so the root decides and the view
+            // edits.
+            KeyOwner::Rename => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
             }
-            return;
-        }
-        // History browse panel owns keys while open.
-        if self.history_panel.read(cx).is_open() {
-            self.history_panel
-                .update(cx, |panel, cx| panel.handle_key(event, cx));
-            return;
-        }
-        // Downloads library panel owns keys while open (its search state
-        // lives on the sidebar view).
-        if self.sidebar.read(cx).downloads_panel_open() {
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
-            return;
-        }
-        // Command palette owns keys while open (⎋ / ↑↓ arming; text editing
-        // is the gpui-component input's, reached via dispatch_keystroke).
-        if self.palette.read(cx).is_open() {
-            self.palette
-                .update(cx, |palette, cx| palette.handle_key(event, cx));
-            return;
-        }
-        // Peek's Escape / Cmd-W / Cmd-O sit BELOW every
-        // surface above that already owns keys. An attached Peek must not
-        // swallow the Escape that cancels a rename, discards a space draft,
-        // or closes the palette -- those own the keyboard while open, and a
-        // Peek can be attached under any of them.
-        let peek = {
-            let state = self.state.borrow();
-            state.peek.clone()
-        };
-        if let Some(peek) = peek {
-            let key = event.keystroke.key.as_str();
-            let platform = event.keystroke.modifiers.platform;
-            if key == "escape" || (platform && (key == "w" || key == "o")) {
-                self.begin_peek_close(&peek, platform && key == "o", cx);
-                return;
+            KeyOwner::IconPicker => {
+                self.handle_icon_picker_key(event, window, cx);
             }
-        }
-        if self.landing_input.read(cx).is_focused() && event.keystroke.key.as_str() == "escape" {
-            self.landing_input
-                .update(cx, |input, cx| input.release_focus(window, cx));
+            // An auth or find card's field owns keys while focused (text
+            // editing is the input's); Escape gives the keyboard back to the
+            // page, and ends a find. The keyboard cursor (Cmd+Opt+Shift+A)
+            // moves between card controls.
+            KeyOwner::SurfaceCards => {
+                if self.surface_cursor_active(window, cx) {
+                    self.surface_cursor_key(event, window, cx);
+                } else if key == "escape" {
+                    self.surface_escape(window, cx);
+                }
+            }
+            KeyOwner::History => {
+                self.history_panel
+                    .update(cx, |panel, cx| panel.handle_key(event, cx));
+            }
+            // The downloads library's search state lives on the sidebar view.
+            KeyOwner::Downloads => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
+            }
+            // Text editing is the gpui-component input's, reached through
+            // dispatch_keystroke; the palette handles Escape and arrows.
+            KeyOwner::Palette => {
+                self.palette
+                    .update(cx, |palette, cx| palette.handle_key(event, cx));
+            }
+            KeyOwner::ClosePeek { promote } => {
+                let peek = self.state.borrow().peek.clone();
+                if let Some(peek) = peek {
+                    self.begin_peek_close(&peek, promote, cx);
+                }
+            }
+            KeyOwner::BlurLanding => {
+                self.landing_input
+                    .update(cx, |input, cx| input.release_focus(window, cx));
+            }
+            KeyOwner::Unrouted => {}
         }
     }
 }
@@ -2122,7 +2724,11 @@ pub(crate) fn peek_start_rect(
     } else {
         min_width
     };
-    let scale = if settled.2 > 0 { width / settled.2 as f32 } else { 1.0 };
+    let scale = if settled.2 > 0 {
+        width / settled.2 as f32
+    } else {
+        1.0
+    };
     let height = if has_element {
         let bar = peek_bar_height(width.round() as i32, settled.2) as f32;
         let snapshot_h =
@@ -2144,8 +2750,7 @@ pub(crate) fn peek_bar_height(card_width: i32, settled_width: i32) -> i32 {
     if settled_width <= 0 || card_width == settled_width {
         return crate::state::PEEK_BAR_HEIGHT as i32;
     }
-    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round()
-        as i32
+    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round() as i32
 }
 
 pub(crate) const PEEK_START_FRACTION: f32 = 1.0 / 3.0;
@@ -2214,21 +2819,9 @@ struct PeekMotion {
 /// the link's BACKGROUND colour sampled from it ([`snapshot_background`]) —
 /// the colour the plate starts from.
 struct PeekOriginImage {
-    source: std::sync::Arc<Vec<u8>>,
+    source: crate::state::Png,
     image: std::sync::Arc<gpui::RenderImage>,
     background: gpui::Hsla,
-}
-
-/// The Peek's live presentation facts, as last delivered to the host
-/// ([`WindowState::report_peek_presentation`]). Compared whole: the report
-/// fires when any field changed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PeekPresentation {
-    recede: f32,
-    scrim_argb: u32,
-    presented: Option<(i32, i32, i32, i32)>,
-    snapshot_alpha: f32,
-    plate_argb: u32,
 }
 
 /// The link snapshot's opacity over the Peek page at raw open-growth time
@@ -2280,7 +2873,9 @@ pub(crate) fn peek_snapshot_width(card_width: f32, link_width: f32) -> f32 {
     if link_width <= 0.0 {
         return card_width.max(0.0);
     }
-    card_width.max(0.0).min(link_width * PEEK_SNAPSHOT_MAX_SCALE)
+    card_width
+        .max(0.0)
+        .min(link_width * PEEK_SNAPSHOT_MAX_SCALE)
 }
 
 /// How much the link snapshot is darkened (black at this alpha over it) —
@@ -2401,74 +2996,71 @@ pub(crate) fn scrim_argb(theme: &Theme, recede: f32) -> u32 {
 /// state at t>=1.
 pub(super) const SPACE_SLIDE_MS: f32 = 200.0;
 
-impl Render for BrowserFrame {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Record the backing scale before anything builds a backdrop: the
-        // grain tile must land one texel per DEVICE pixel, and the
-        // renderers that draw it hold no Window.
-        crate::components::set_scale_factor(window.scale_factor());
-        // Window size in logical px: the Peek card's margin geometry and the
-        // drag-zone assembler read it. (The frame fill itself is the
-        // underlay's, one full-window stack — this root slices nothing.)
-        let viewport_size = window.viewport_size();
-        // Native overlay glass follows the topmost supported surface in the
-        // same order those children are appended below. Reset the probe slot
-        // once per render; paint repopulates it with real laid-out bounds.
-        let frontmost_glass = if self.space_menu_pos.is_some() {
-            Some(overlay_glass::OverlayGlassSurface::SpaceMenu)
-        } else if self.site_menu_open {
-            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
-        } else if self.theme_picker.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
-        } else if self.palette.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::Palette)
-        } else {
-            None
-        };
-        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
-        // Library exit-slide drain FIRST, before any other state borrow this
-        // frame: at t>=1 the library is gone and this very frame paints the
-        // plain sidebar at the snapped-back width. This stays ROOT-side even
-        // though the library renders inside the sidebar view: the root
-        // renders on every window redraw, while the view unmounts whenever
-        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
-        // strand `WindowState::library` (and the widened content reflow)
-        // behind a hidden sidebar.
-        let library_open = {
-            let (done, animating, open) = {
-                let mut s = self.state.borrow_mut();
-                let (done, animating) = match s.library.as_ref() {
-                    Some(lib) => {
-                        let landed = lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) >= 1.0;
-                        match lib.closing {
-                            Some(_) => (landed, !landed),
-                            None => (false, !landed),
-                        }
-                    }
-                    None => (false, false),
-                };
-                if done {
-                    s.library = None;
-                }
-                (done, animating, s.library.is_some())
-            };
-            if done || animating {
-                // Borrow released above: the bounds callback re-enters the
-                // host (relayout). While the open/close slide runs, the
-                // library WIDTH eases every frame (`effective_sidebar_width`
-                // is time-derived) — re-report per frame so the island
-                // reflow rides the animation, exactly as the collapse
-                // ease's clock ticks do. The drain's final report lands on
-                // the plain sidebar width.
-                WindowState::report_viewport_geometry(&self.state);
-            }
-            open
-        };
+/// The sidebar facts one frame lays out by, read once in `render` and
+/// shared by the drag-zone gate, the sidebar column and the chrome.
+#[derive(Clone, Copy)]
+struct SidebarLayout {
+    /// The width the content reserves (`effective_sidebar_width`).
+    width: gpui::Pixels,
+    /// The persisted width the sidebar's content lays out at.
+    real_width: gpui::Pixels,
+    autohide: bool,
+    peek: bool,
+    /// The Cmd+S flag, not a zero width: a collapsed sidebar still
+    /// reserves the 8px frame edge (`WindowState::effective_sidebar_width`).
+    collapsed: bool,
+    animating: bool,
+    library_open: bool,
+    hidden: bool,
+}
 
-        // Space-switch/draft slide clock + drain. The positional sheet lives
-        // in the sidebar view; this root owns the one shared clock and the
-        // matching color travel. A Draft→Space drain also retires the inert
-        // draft snapshot and releases its exact layout lease on this frame.
+/// The content island's edges this frame, with the Peek recede applied.
+#[derive(Clone, Copy)]
+struct IslandFrame {
+    left: gpui::Pixels,
+    edge: gpui::Pixels,
+    /// The frame edge without the recede.
+    frame_edge: gpui::Pixels,
+    recede: gpui::Pixels,
+    bar_height: gpui::Pixels,
+}
+
+/// `render`'s stages, in the order it runs them.
+impl BrowserFrame {
+    /// Drain the library's exit slide. Returns whether the library is open.
+    fn drain_library_slide(&self) -> bool {
+        let (done, animating, open) = {
+            let mut s = self.state.borrow_mut();
+            let (done, animating) = match s.library.as_ref() {
+                Some(lib) => {
+                    let landed = lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) >= 1.0;
+                    match lib.closing {
+                        Some(_) => (landed, !landed),
+                        None => (false, !landed),
+                    }
+                }
+                None => (false, false),
+            };
+            if done {
+                s.library = None;
+            }
+            (done, animating, s.library.is_some())
+        };
+        if done || animating {
+            // Borrow released above: the bounds callback re-enters the
+            // host (relayout). While the open/close slide runs, the
+            // library WIDTH eases every frame (`effective_sidebar_width`
+            // is time-derived) — re-report per frame so the island
+            // reflow rides the animation, exactly as the collapse
+            // ease's clock ticks do. The drain's final report lands on
+            // the plain sidebar width.
+            WindowState::report_viewport_geometry(&self.state);
+        }
+        open
+    }
+
+    /// Drain the space-switch/draft slide. Returns whether it is still live.
+    fn drain_space_slide(&mut self, cx: &mut Context<Self>) -> bool {
         let (slide_live, draft_exit_drained): (bool, bool) = {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
@@ -2499,37 +3091,19 @@ impl Render for BrowserFrame {
         } else {
             self.slide_clock.stop();
         }
+        slide_live
+    }
 
-        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
-            let state = self.state.borrow();
-            (
-                state.effective_sidebar_width(),
-                state.ghost.clone(),
-                state.peek.clone(),
-                state.peek_recede,
-                state.empty_state,
-                state.fullscreen_hides_chrome(),
-                state.content_frame.clone(),
-            )
-        };
-        // Peek recede clock. The target is a pure function of whether a Peek
-        // is attached, so opening, dismissing, and dismissing an open that is
-        // still in flight are all one transition — no state machine, and no
-        // path that leaves the island parked halfway.
-        //
-        // Render only ARMS the clock; the tick owns the write. The recede is
-        // a PRESENTATION fact: the reported content rect
-        // never moves with it — the host shrinks the page by a native layer
-        // transform from the presentation report below — so nothing is
-        // republished here at either edge.
-        //
-        // A close melt in flight (`peek_close`) belongs to exactly one
-        // snapshot generation: if the snapshot is gone or a different Peek is
-        // showing, the melt is over. While it runs, the recede target is 0
-        // on the MELT's clock shape (220ms ease-in), so the island comes
-        // back in sync with the card.
+    /// Arm the Peek recede and growth clocks and read this frame's motion.
+    fn advance_peek_motion(
+        &mut self,
+        peeks: Option<&PeekSnapshot>,
+        peek_recede: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PeekMotion {
         if let Some(close) = &self.peek_close
-            && peeks.as_ref().map(|peek| peek.generation) != Some(close.generation)
+            && peeks.map(|peek| peek.generation) != Some(close.generation)
         {
             self.peek_close = None;
         }
@@ -2557,7 +3131,7 @@ impl Render for BrowserFrame {
         // stamp, and an unstamped clock reads progress 1.0, so a later
         // reattach under the SAME generation renders settled BY RULE — not
         // because the old stamp happens to be more than 190ms in the past.
-        let peek_motion = match peeks.as_ref() {
+        match peeks {
             // A close melt runs the growth backwards on its own clock: the
             // card (and the presented page with it) travels from settled back
             // to its start rect at the link, accelerating in.
@@ -2580,9 +3154,10 @@ impl Render for BrowserFrame {
                 if self.peek_open_generation != peek.generation {
                     self.peek_open_generation = peek.generation;
                     self.peek_open_clock.start(cx, |frame| {
-                        frame.peek_open_clock.progress(
-                            BrowserFrame::PEEK_CARD_LEAD_MS + BrowserFrame::PEEK_OPEN_MS,
-                        ) < 1.0
+                        frame
+                            .peek_open_clock
+                            .progress(BrowserFrame::PEEK_CARD_LEAD_MS + BrowserFrame::PEEK_OPEN_MS)
+                            < 1.0
                     });
                 }
                 // The open timeline: the recede starts at
@@ -2626,7 +3201,11 @@ impl Render for BrowserFrame {
                          link snapshot {}, opening {}",
                         peek.generation,
                         peek.origin,
-                        if origin_image.is_some() { "PRESENT" } else { "ABSENT" },
+                        if origin_image.is_some() {
+                            "PRESENT"
+                        } else {
+                            "ABSENT"
+                        },
                         peek.is_opening
                     );
                 }
@@ -2648,64 +3227,17 @@ impl Render for BrowserFrame {
                     plate: gpui::black(),
                 }
             }
-        };
-        let peek_progress = peek_motion.progress;
+        }
+    }
 
-        // One scoped snapshot drives every draft projection in this frame.
-        // The draft is root-owned ephemeral state, never a host/workspace fact.
-        let draft_presentation = self.space_draft.borrow().presentation();
-        let draft_open = draft_presentation.is_some();
-        // Inline Landing query text drives its frost depth/tile recession.
-        // The modal palette is deliberately independent from the page.
-        let landing_input = self.landing_input.read(cx).input_text().to_string();
-        // Auto-hide: the sidebar is a floating overlay, shown only while the
-        // left edge is peeked. Real width + flags read directly (effective
-        // width is 0 in autohide, which would otherwise look "collapsed").
-        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
-            let s = self.state.borrow();
-            (
-                s.sidebar_autohide && !draft_open,
-                s.sidebar_peek && !draft_open,
-                s.sidebar_width,
-                s.sidebar_collapsed && !draft_open,
-                s.sidebar_transition_width.is_some() && !draft_open,
-            )
-        };
-
-        // Collapsed is the FLAG, not a zero width: a collapsed sidebar now
-        // reserves the 8px frame edge (symmetric island insets — see
-        // `WindowState::effective_sidebar_width`), so width alone no longer
-        // identifies the state.
-        let sidebar_collapsed = collapsed_flag;
-        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
-        // Favorites-zone hover for the live drag: the root still renders the
-        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
-        // rest of the zone-hover state is consumed inside the sidebar view.
-        let drag_over_favorites = {
-            let ui = self.drag_ui.borrow();
-            match tab_drag.as_ref().filter(|drag| drag.active) {
-                Some(drag) => ui
-                    .favorites_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&drag.position)),
-                None => false,
-            }
-        };
-        // The active space is PER-WINDOW (windows can host different
-        // profiles); only the space list is global.
-        let (active_space_id, sealed_space, durable_surfaces_refused) = {
-            let state = self.state.borrow();
-            (
-                state.active_space_id,
-                state.sealed_space.clone(),
-                state.durable_surfaces_refused,
-            )
-        };
-        let spaces = if durable_surfaces_refused {
-            sealed_space.into_iter().collect()
-        } else {
-            BROWSER.with(|browser| browser.borrow().spaces.clone())
-        };
-
+    /// Resolve `self.theme` for this frame and mirror it to child entities.
+    fn resolve_frame_theme(
+        &mut self,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        draft_presentation: Option<&space_ftux::SpaceDraftPresentation>,
+        reduce_motion: bool,
+    ) {
         // The slide destination chooses the target theme. At rest an inert
         // exit snapshot still presents the draft while a requested space is
         // loading; Draft→Space starts blending only when the authoritative
@@ -2716,11 +3248,9 @@ impl Render for BrowserFrame {
         let slide_now = self.state.borrow().space_slide;
         let target_draft = match slide_now {
             Some(slide) if slide.to == crate::state::SpaceSlideSurface::Space => None,
-            _ => draft_presentation
-                .as_ref()
-                .map(|presentation| &presentation.draft),
+            _ => draft_presentation.map(|presentation| &presentation.draft),
         };
-        let target_theme = resolved_frame_target_theme(&spaces, active_space_id, target_draft);
+        let target_theme = resolved_frame_target_theme(spaces, active_space_id, target_draft);
         // Theme resolution priority is deliberate:
         //   1. LIVE SWIPE — finger-linear color travel.
         //   2. DISCRETE space_slide — eased Space↔Space or Space↔Draft travel.
@@ -2730,7 +3260,7 @@ impl Render for BrowserFrame {
         let swipe_theme = self.swipe_theme_override();
         self.theme = if let Some(swiped) = swipe_theme {
             debug_assert!(
-                !draft_open,
+                draft_presentation.is_none(),
                 "a presented draft must keep the continuous swipe path inert"
             );
             self.theme_travel = None;
@@ -2754,7 +3284,7 @@ impl Render for BrowserFrame {
                             from
                         }
                     };
-                    let t = motion_progress(started, SPACE_SLIDE_MS, cx.reduce_motion());
+                    let t = motion_progress(started, SPACE_SLIDE_MS, reduce_motion);
                     let eased = eased_out_cubic(t);
                     Theme::lerp(&from, &target_theme, eased)
                 }
@@ -2767,35 +3297,21 @@ impl Render for BrowserFrame {
         // Mirror the resolved tokens into the shared cell for child entities
         // (borrow scoped to this statement — nothing may dispatch under it).
         *self.theme_shared.borrow_mut() = self.theme.clone();
-        let theme = self.theme.clone();
-        // Mirror root-read display inputs into the sidebar view: the active
-        // space's brightened seed accent (split-pair rail; the accent math
-        // stays root-side — `active_space_accent`, theme_picker.rs) and the
-        // palette's mode (New Tab button active state; the palette is a
-        // sibling entity). The setter dedups.
-        let space_accent = self.active_space_accent();
-        let palette_mode = self.palette.read(cx).mode();
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
-        });
+    }
 
-        // THE Peek presentation report: the one site that hands the host the
-        // live recede, the scrim colour, and the Peek page's presented rect
-        // (scale-to-fill transform + clip). It sits here, after the theme is
-        // resolved (the scrim samples it) and BEFORE the fullscreen
-        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
-        // has a fullscreen branch, and its page must be placed and clipped
-        // there as well). Delivered only when a fact changed since the last
-        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
-        // (`advance_peek_recede`), so each edge is reported exactly once; a
-        // late-installed callback receives the current facts on the next
-        // render because the memo is written only on delivery. No borrow is
-        // held across the callback — the gateway releases its own before
-        // calling, and `settled` below is a scoped read.
-        let presentation = PeekPresentation {
+    /// Deliver the Peek presentation report when a fact changed.
+    fn report_peek_presentation_frame(
+        &mut self,
+        peeks: Option<&PeekSnapshot>,
+        peek_recede: f32,
+        peek_motion: &PeekMotion,
+        closing: bool,
+    ) {
+        let peek_progress = peek_motion.progress;
+        let presentation = crate::state::PeekPresentationReport {
             recede: peek_recede,
-            scrim_argb: scrim_argb(&theme, peek_recede),
-            presented: peeks.as_ref().map(|peek| {
+            scrim_argb: scrim_argb(&self.theme, peek_recede),
+            presented: peeks.map(|peek| {
                 let settled = self.state.borrow().peek_card_rect();
                 peek_presented_rect(peek.origin, settled, peek_progress)
             }),
@@ -2811,230 +3327,169 @@ impl Render for BrowserFrame {
             && crate::embedded_window::frame_stats::enabled()
         {
             let settled = self.state.borrow().peek_card_rect();
-            let card = peeks
-                .as_ref()
-                .map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
+            let card = peeks.map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
             log::info!(
                 "peek melt frame: progress {peek_progress:.3} card {card:?} presented {presented:?}"
             );
         }
         if self.last_presentation != Some(presentation)
-            && WindowState::report_peek_presentation(
-                &self.state,
-                presentation.recede,
-                presentation.scrim_argb,
-                presentation.presented,
-                presentation.snapshot_alpha,
-                presentation.plate_argb,
-            )
+            && WindowState::report_peek_presentation(&self.state, presentation)
         {
             self.last_presentation = Some(presentation);
         }
+    }
 
-        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
-        // The reported content rect is the whole window
-        // (report_content_bounds returns full-window while fullscreen), so
-        // the web content fills the screen; the underlay paints nothing
-        // either. Keep focus + key routing so Escape/F exit fullscreen reach
-        // the page.
-        if fullscreen {
-            // Fullscreen paints no chrome and skips the drag-zone assembler
-            // below — push the zones empty (deduped) so no host-claimed rect
-            // can steal clicks over the fullscreen content.
-            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
-            return Self::chrome_focus_actions(
-                div()
-                    .id("browser-frame")
-                    .size_full()
-                    .track_focus(&self.focus_handle)
-                    .on_key_down(cx.listener(Self::on_key_down)),
-                cx,
-            );
+    /// Send the keyboard claim when it changed.
+    fn update_keyboard_claim(&mut self, cx: &App) {
+        let claimed = KeySurfaces::read(self, cx).claims_keyboard();
+        if let Some(event) = self.keyboard_claim.update(claimed) {
+            self.emit(event);
         }
+    }
 
-        let edge = theme.metrics.edge_padding;
-        let radius = theme.metrics.island_radius;
-        let bar_height = theme.metrics.top_bar_height;
-        // Peek recede: the island CHROME (this root's URL strip, the
-        // underlay's plate) draws inset while a Peek sits above it, and the
-        // host transforms the page by the same live value from the
-        // presentation report — so strip, plate, and page recede as one
-        //. The
-        // reported content rect stays flush.
-        //
-        // The SIDEBAR is deliberately untouched. Receding it too would read as
-        // the whole browser stepping back, and the point of a Peek is that the
-        // rest of the session is still right there.
-        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
-        let island_left = sidebar_width + recede;
-        let island_edge = edge + recede;
-
-        // Sidebar: the child entity (E5a) wrapped in the root's positioned
-        // container. The root keeps the width math and the two-finger swipe
-        // listener (it drives root-owned space switching); everything inside
-        // — backdrop, library, chrome column, downloads sheet — is the
-        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
-        // auto-hidden and not currently peeked. When auto-hidden it renders
-        // at its REAL width (effective is 0 so content fills) as a floating
-        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
-        // column (which the library renders inside) must exist at the eased
-        // library width even though the sidebar proper is put away.
-        let sidebar_hidden = fullscreen
-            || (!library_open
-                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
-
-        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
-        // enable/geometry flags into the probe cell; the assembler (the LAST
-        // child below) reads it at paint time. `enabled` goes false in every
-        // state where an overlay, a live gesture, or an animation could make
-        // the probed bounds lie about what is on screen — the zones push
-        // empty then, so interactive surfaces always win.
-        //
-        // INVARIANT (idioms.md "Transient UI state"): every term of the
-        // `zones_enabled` expression must be either derived from live
-        // layout/state-machine facts each frame (modal Options with explicit
-        // dismiss paths, gesture machines with always-registered window
-        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
-        // read through `is_live()`. A bare stored `bool`/`Option` whose
-        // clear rides a skippable event is a review rejection — one such
-        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
-        // every window-drag zone empty for a whole session.
-        {
-            let (state_terms_ok, resizing) = {
-                let s = self.state.borrow();
-                (
-                    s.tab_menu.is_none()
-                        && s.icon_picker_target.is_none()
-                        && s.rename_space.is_none()
-                        && s.rename_tab.is_none()
-                        && s.rename_saved.is_none(),
-                    s.sidebar_resizing,
-                )
-            };
-            let palette_open = self.palette.read(cx).is_open();
-            let history_open = self.history_panel.read(cx).is_open();
-            let theme_open = self.theme_picker.read(cx).is_open();
-            let profile_creation_open = self.profile_creation.borrow().is_open();
-            let swipe_none = self.swipe_ui.borrow().is_none();
-            let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
-            let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
-            // A Peek makes the probed strip geometry a lie twice over: the
-            // recede slides the very chrome the probes measured (in-flight
-            // both ways), and while attached/scrimmed a press there must
-            // dismiss the Peek, not drag the window. Both terms are live
-            // per-frame facts (host-pushed snapshot; tick-written recede).
-            let peek_inert = peeks.is_none() && peek_recede == 0.0;
-            let zones_enabled = state_terms_ok
-                && !resizing
-                && !library_open
-                && !slide_live
-                && !self.site_menu_open
-                && self.space_menu_pos.is_none()
-                && !palette_open
-                && !history_open
-                && !theme_open
-                && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
-                && swipe_none
-                && tab_drag_none
-                && !sidebar_sup
-                && peek_inert;
-            let mut dz = self.drag_regions.borrow_mut();
-            if dz.enabled != zones_enabled {
-                // Gate-flip diagnostic: names the term holding the gate. RUST_LOG=debug.
-                log::debug!(
-                    "drag zones gate -> {}: state_ok={} resize={} lib={} \
-                     slide={} site={} spaceMenu={} palette={} history={} \
-                     theme={} draft={} profile={} swipeNone={} tabDragNone={} \
-                     sidebarSup={} peekInert={}",
-                    zones_enabled,
-                    state_terms_ok,
-                    resizing,
-                    library_open,
-                    slide_live,
-                    self.site_menu_open,
-                    self.space_menu_pos.is_some(),
-                    palette_open,
-                    history_open,
-                    theme_open,
-                    draft_open,
-                    profile_creation_open,
-                    swipe_none,
-                    tab_drag_none,
-                    sidebar_sup,
-                    peek_inert,
-                );
-            }
-            dz.enabled = zones_enabled;
-            dz.window = (
-                f32::from(viewport_size.width),
-                f32::from(viewport_size.height),
-            );
-            dz.sidebar_width = f32::from(sidebar_width);
-            dz.sidebar_expanded = !sidebar_hidden && !collapsed_flag && !sidebar_animating;
-            dz.edge_strip = !library_open
-                && ((collapsed_flag && !sidebar_animating)
-                    || (sidebar_autohide && !sidebar_peek && !collapsed_flag));
-            if collapsed_flag {
-                // The toggle button is not built while collapsed; a paint
-                // probe cannot clear itself.
-                dz.toggle_button = None;
-            }
-        }
-        let sidebar = if sidebar_hidden {
-            None
-        } else {
-            Some(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(sidebar_width)
-                    .h_full()
-                    .overflow_hidden()
-                    // Peeked (auto-hide) sidebar gets a right-edge hairline so
-                    // it reads as slid-in over the reflowed content.
-                    .when(sidebar_autohide, |el| {
-                        el.border_r_1().border_color(theme.border)
-                    })
-                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                        this.handle_space_swipe_scroll(event, cx);
-                    }))
-                    // Slide, never squish: the outer div above
-                    // is only the animated CLIP — the content lays out in
-                    // this inner wrapper at the sidebar's FULL persisted
-                    // width, anchored to the clip's right edge. Collapsing
-                    // narrows the clip while the content translates out to
-                    // the left, so rows/grid/header stay pixel-identical and
-                    // are progressively revealed/hidden instead of reflowing
-                    // to impossible widths mid-animation. (The view's own
-                    // layout reads `sidebar_width`, not the effective width,
-                    // for the same reason — frame/sidebar.rs.)
-                    //
-                    // LIBRARY open: the wrapper instead lays out at the
-                    // library's panel width (max(sidebar, LIBRARY_MIN_WIDTH))
-                    // and anchors LEFT, so wrapper coordinates equal clip
-                    // coordinates while the clip's width eases — the library
-                    // fills its final geometry from frame one and is
-                    // progressively revealed left-to-right as the strip
-                    // slides out by the same panel width (sidebar.rs
-                    // lib_shift). At both endpoints of the open/close slide
-                    // the wrapper and clip widths coincide, so the
-                    // anchor flip is invisible.
-                    .child({
-                        let inner = div().absolute().top_0().h_full();
-                        let inner =
-                            if library_open {
-                                inner.left_0().w(px(f32::from(real_sidebar_width)
-                                    .max(crate::state::LIBRARY_MIN_WIDTH)))
-                            } else {
-                                inner.right_0().w(real_sidebar_width)
-                            };
-                        inner.child(self.sidebar.clone())
-                    }),
+    /// Write this frame's window-drag zone gate and geometry.
+    fn write_drag_zone_gate(
+        &self,
+        layout: SidebarLayout,
+        slide_live: bool,
+        draft_open: bool,
+        peek_inert: bool,
+        viewport_size: gpui::Size<gpui::Pixels>,
+        cx: &App,
+    ) {
+        let (state_terms_ok, resizing) = {
+            let s = self.state.borrow();
+            (
+                s.tab_menu.is_none() && s.editor.is_none(),
+                s.sidebar_resizing,
             )
         };
+        let palette_open = self.palette.read(cx).is_open();
+        let history_open = self.history_panel.read(cx).is_open();
+        let theme_open = self.theme_picker.read(cx).is_open();
+        let profile_creation_open = self.profile_creation.borrow().is_open();
+        let swipe_none = self.swipe_ui.borrow().is_none();
+        let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
+        let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+        let zones_enabled = state_terms_ok
+            && !resizing
+            && !layout.library_open
+            && !slide_live
+            && !self.site_menu_open
+            && !palette_open
+            && !history_open
+            && !theme_open
+            && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
+            && swipe_none
+            && tab_drag_none
+            && !sidebar_sup
+            && peek_inert;
+        let mut dz = self.drag_regions.borrow_mut();
+        if dz.enabled != zones_enabled {
+            // Names the term holding the gate. RUST_LOG=debug.
+            log::debug!(
+                "drag zones gate -> {}: state_ok={} resize={} lib={} \
+                 slide={} site={} palette={} history={} \
+                 theme={} draft={} profile={} swipeNone={} tabDragNone={} \
+                 sidebarSup={} peekInert={}",
+                zones_enabled,
+                state_terms_ok,
+                resizing,
+                layout.library_open,
+                slide_live,
+                self.site_menu_open,
+                palette_open,
+                history_open,
+                theme_open,
+                draft_open,
+                profile_creation_open,
+                swipe_none,
+                tab_drag_none,
+                sidebar_sup,
+                peek_inert,
+            );
+        }
+        dz.enabled = zones_enabled;
+        dz.window = (
+            f32::from(viewport_size.width),
+            f32::from(viewport_size.height),
+        );
+        dz.sidebar_width = f32::from(layout.width);
+        dz.sidebar_expanded = !layout.hidden && !layout.collapsed && !layout.animating;
+        dz.edge_strip = !layout.library_open
+            && ((layout.collapsed && !layout.animating)
+                || (layout.autohide && !layout.peek && !layout.collapsed));
+        if layout.collapsed {
+            // The toggle button is not built while collapsed; a paint
+            // probe cannot clear itself.
+            dz.toggle_button = None;
+        }
+    }
 
-        let root = div()
+    /// The sidebar's positioned clip, or `None` while it is hidden.
+    fn render_sidebar_column(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if layout.hidden {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(layout.width)
+                .h_full()
+                .overflow_hidden()
+                // Peeked (auto-hide) sidebar gets a right-edge hairline so
+                // it reads as slid-in over the reflowed content.
+                .when(layout.autohide, |el| {
+                    el.border_r_1().border_color(self.theme.border)
+                })
+                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                    this.handle_space_swipe_scroll(event, cx);
+                }))
+                // Slide, never squish: the outer div above
+                // is only the animated CLIP — the content lays out in
+                // this inner wrapper at the sidebar's FULL persisted
+                // width, anchored to the clip's right edge. Collapsing
+                // narrows the clip while the content translates out to
+                // the left, so rows/grid/header stay pixel-identical and
+                // are progressively revealed/hidden instead of reflowing
+                // to impossible widths mid-animation. (The view's own
+                // layout reads `sidebar_width`, not the effective width,
+                // for the same reason — frame/sidebar.rs.)
+                //
+                // LIBRARY open: the wrapper instead lays out at the
+                // library's panel width (max(sidebar, LIBRARY_MIN_WIDTH))
+                // and anchors LEFT, so wrapper coordinates equal clip
+                // coordinates while the clip's width eases — the library
+                // fills its final geometry from frame one and is
+                // progressively revealed left-to-right as the strip
+                // slides out by the same panel width (sidebar.rs
+                // lib_shift). At both endpoints of the open/close slide
+                // the wrapper and clip widths coincide, so the
+                // anchor flip is invisible.
+                .child({
+                    let inner = div().absolute().top_0().h_full();
+                    let inner = if layout.library_open {
+                        inner.left_0().w(px(
+                            f32::from(layout.real_width).max(crate::state::LIBRARY_MIN_WIDTH)
+                        ))
+                    } else {
+                        inner.right_0().w(layout.real_width)
+                    };
+                    inner.child(self.sidebar.clone())
+                }),
+        )
+    }
+
+    /// The root element with its window-level listeners.
+    fn frame_root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.theme;
+        div()
             .id("browser-frame")
             .size_full()
             // Position tap only — no notify; the sidebar view's downloads
@@ -3146,6 +3601,21 @@ impl Render for BrowserFrame {
                     }
                 }),
             )
+    }
+
+    /// The chrome around the island: captured frame, sidebar, top bar and
+    /// the sidebar's toggle and resize controls.
+    fn frame_chrome(
+        &self,
+        root: gpui::Stateful<gpui::Div>,
+        layout: SidebarLayout,
+        island: IslandFrame,
+        content_frame: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
+        draft_open: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.theme;
+        root
             // Theme-picker puck / grain drags track the pointer through the
             // picker entity's own full-window capture layer (see
             // `ThemePickerView::render_drag_capture`) — no root-level
@@ -3165,18 +3635,18 @@ impl Render for BrowserFrame {
                     gpui::surface(buffer)
                         .object_fit(gpui::ObjectFit::Fill)
                         .absolute()
-                        .left(island_left)
-                        .top(island_edge + bar_height)
-                        .right(island_edge)
-                        .bottom(island_edge),
+                        .left(island.left)
+                        .top(island.edge + island.bar_height)
+                        .right(island.edge)
+                        .bottom(island.edge),
                 )
             })
-            .children(sidebar)
+            .children(self.render_sidebar_column(layout, cx))
             // Auto-hide peek hot-zone: a thin strip down the left edge that,
             // while the sidebar is hidden, reveals it on hover. Painted AFTER
             // the sidebar so it wins the hit-test only when the sidebar is
             // absent.
-            .when(sidebar_autohide && !sidebar_peek && !fullscreen, |root| {
+            .when(layout.autohide && !layout.peek, |root| {
                 // Thin frame-colored grabber at the very left (the 8px the
                 // content reserves in auto-hide); hovering it reflows the
                 // full sidebar in. It sits in the frame region so its
@@ -3203,14 +3673,14 @@ impl Render for BrowserFrame {
             })
             // While peeked, hide again once the pointer moves clear of the
             // reflowed sidebar (window-level tracking, like sidebar-resize).
-            .when(sidebar_autohide && sidebar_peek && !fullscreen, |root| {
+            .when(layout.autohide && layout.peek, |root| {
                 // Retract as the pointer nears the sidebar's right edge —
                 // still inside the frame region (x < width), so this fires
                 // reliably (moves past the edge into content aren't forwarded
                 // to GPUI). A MouseExited (pointer into content) also retracts.
                 root.on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if event.position.x >= real_sidebar_width - px(6.0) {
+                        if event.position.x >= layout.real_width - px(6.0) {
                             let mut s = this.state.borrow_mut();
                             if s.sidebar_peek {
                                 s.sidebar_peek = false;
@@ -3246,10 +3716,10 @@ impl Render for BrowserFrame {
             .child(
                 div()
                     .absolute()
-                    .left(island_left)
+                    .left(island.left)
                     .top(px(0.0))
-                    .right(island_edge)
-                    .h(edge + recede + bar_height)
+                    .right(island.edge)
+                    .h(island.frame_edge + island.recede + island.bar_height)
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
@@ -3272,7 +3742,7 @@ impl Render for BrowserFrame {
             // report that covers the x==0 fullscreen case) and this button
             // disappear; the expand affordance moves inline into the top
             // bar's nav cluster (top_bar.rs "sidebar-expand").
-            .when(!collapsed_flag, |root| {
+            .when(!layout.collapsed, |root| {
                 root.child(
                     div()
                         .id("sidebar-toggle")
@@ -3313,12 +3783,12 @@ impl Render for BrowserFrame {
             // NSView claims that zone in hitTest and forwards the raw press
             // here — without the claim, island-side presses die in the web
             // view (the old 1-in-5 dead-drag bug).
-            .when(!sidebar_collapsed && !sidebar_animating, |root| {
+            .when(!layout.collapsed && !layout.animating, |root| {
                 root.child(
                     div()
                         .id("sidebar-resize-handle")
                         .absolute()
-                        .left(sidebar_width - px(6.0))
+                        .left(layout.width - px(6.0))
                         .top_0()
                         .bottom_0()
                         .w(px(12.0))
@@ -3331,8 +3801,440 @@ impl Render for BrowserFrame {
                             }),
                         ),
                 )
-            });
-        let mut root = Self::chrome_focus_actions(root, cx);
+            })
+    }
+
+    /// Landing, with its arrival clock, while the space is empty.
+    fn landing_layer(
+        &mut self,
+        empty_state: bool,
+        draft_open: bool,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        sidebar_width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        // Inline Landing query text drives its frost depth/tile recession.
+        // The modal palette is deliberately independent from the page.
+        let landing_input = self.landing_input.read(cx).input_text().to_string();
+        let mut layer = None;
+        if empty_state && !self.prev_empty_state {
+            self.landing_clock.stamp(cx);
+        }
+        self.prev_empty_state = empty_state;
+        if empty_state && !draft_open {
+            let space_name = spaces
+                .iter()
+                .find(|s| Some(s.id) == active_space_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let (tabs, saved_tabs) = {
+                let state = self.state.borrow();
+                // Landing "recent tabs" show the ACTIVE space only —
+                // `state.tabs` is the whole profile's union, space-tagged.
+                let tabs: Vec<crate::state::Tab> = state
+                    .active_space_id
+                    .map(|id| state.today_tabs(id).cloned().collect())
+                    .unwrap_or_default();
+                (tabs, state.saved_tabs.clone())
+            };
+            // The active space's saved tabs (the landing page's Saved tiles).
+            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
+                .into_iter()
+                .filter(|saved| Some(saved.space_id()) == active_space_id)
+                .collect();
+            let landing = self.render_landing(
+                &tabs,
+                &active_saved,
+                &space_name,
+                &landing_input,
+                sidebar_width,
+                cx,
+            );
+            layer = Some(landing.into_any_element());
+            // 16ms arrival clock, alive until the last tile settles (~400ms).
+            let arriving = self.landing_clock.progress(400.0) < 1.0;
+            if arriving {
+                self.landing_clock
+                    .ensure_running(cx, |frame| frame.landing_clock.progress(400.0) < 1.0);
+                // The embedded host owns frame delivery. During cold startup
+                // GPUI's timer task may not receive its first poll until a
+                // dirty frame already exists; if the arrival begins at zero
+                // opacity, relying only on that task can strand Landing on a
+                // transparent first frame. Keep the entity dirty directly
+                // while the bounded arrival is live. The host tick advances
+                // it and this stops after 400 ms.
+                cx.notify();
+            } else {
+                self.landing_clock.stop();
+            }
+        } else {
+            self.landing_clock.stop();
+        }
+        layer
+    }
+
+    /// Every chrome overlay above the page and its owned surfaces, ending
+    /// with the two assemblers that must paint last.
+    fn overlay_layers(
+        &mut self,
+        mut root: gpui::Stateful<gpui::Div>,
+        draft_open: bool,
+        tab_drag: Option<&crate::state::TabDrag>,
+        drag_over_favorites: bool,
+        sidebar_width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        // Command palette: a child entity that renders Empty while closed,
+        // unconditionally mounted at the palette's z-position (over the
+        // landing page, under the theme picker).
+        if !draft_open {
+            root = root.child(self.palette.clone());
+        }
+
+        // Space theme picker: a child entity that renders Empty while closed,
+        // so it is unconditionally mounted at the picker's z-position.
+        root = root.child(self.theme_picker.clone());
+
+        if self.state.borrow().icon_picker_target().is_some() {
+            root = root.child(self.render_space_icon_picker(cx));
+        }
+
+        if self.site_menu_open {
+            root = root.child(self.render_site_menu(cx));
+        }
+
+        if self.profile_creation.borrow().is_open() {
+            root = root.child(self.render_profile_creation_sheet(cx));
+        }
+        if self.rebind_notice.is_some() {
+            root = root.child(self.render_rebind_notice(cx));
+        }
+
+        // Tab context menu: a small popover (Split / Rename / Copy / Close)
+        // anchored at the right-click, over a transparent full-window backdrop
+        // that dismisses it on an outside click.
+        let tab_menu = self.state.borrow().tab_menu.clone();
+        if let Some((menu_tab_id, pos)) = tab_menu {
+            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
+        }
+
+        // History browse panel (palette's bigger sibling): a child entity
+        // that renders Empty while closed, mounted unconditionally at the
+        // panel's z-position; its open bloom rides the entity's own clock.
+        // (The old render-side reconcile for `open_library`'s silent mirror
+        // clear is gone: the `open_library` delegate force-closes the panel
+        // through the entity directly — library.rs.)
+        root = root.child(self.history_panel.clone());
+
+        // (The library slide clock and the account popover moved into the
+        // sidebar view — both are sidebar-scoped surfaces now.)
+
+        // Drag ghost: a floating favicon+title pill trailing the pointer while
+        // a tab drag is past the threshold. Offset from the cursor so it never
+        // sits under it (the pointer must keep hitting rows and drop zones).
+        if let Some(drag) = tab_drag.filter(|drag| drag.active) {
+            // Tile form over the favorites zone for every source that can
+            // live there: a Today row previews the tile it would pin into,
+            // and a favorite dragged OUT morphs to the row (tab) ghost —
+            // dragging back over the zone morphs it back. Saved rows keep the row form even over the zone (the
+            // promote-to-favorite drop reads fine as a row).
+            let as_tile = drag_over_favorites
+                && matches!(
+                    drag.source,
+                    crate::state::DragSource::List
+                        | crate::state::DragSource::Favorites
+                        | crate::state::DragSource::SavedFavorite
+                );
+            // §3.3: morph between row and tile over 120ms when the zone flips
+            // (the drag already repaints every frame — this is the clock).
+            if as_tile != self.prev_as_tile {
+                self.ghost_morph = Some((std::time::Instant::now(), as_tile));
+                self.prev_as_tile = as_tile;
+            }
+            let tile_ness = match self.ghost_morph {
+                Some((started, target)) => {
+                    let t = motion_progress(started, 120.0, cx.reduce_motion());
+                    let eased = eased_out_cubic(t);
+                    if target { eased } else { 1.0 - eased }
+                }
+                None => {
+                    if as_tile {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
+        } else {
+            self.ghost_morph = None;
+            self.prev_as_tile = false;
+        }
+
+        // Window-drag dead zones: keep the assembler after every drag probe so
+        // it sees this frame's bounds. It computes the zones, dedups, and pushes
+        // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
+        root = root.child(drag_regions::drag_zone_assembler(
+            self.drag_regions.clone(),
+            self.drag_ui.clone(),
+            self.bridge.clone(),
+        ));
+        // Must remain the last child, after every supported panel's probe.
+        root = root.child(overlay_glass::assembler(
+            self.overlay_glass.clone(),
+            self.bridge.clone(),
+        ));
+        root
+    }
+}
+
+impl Render for BrowserFrame {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Record the backing scale before anything builds a backdrop: the
+        // grain tile must land one texel per DEVICE pixel, and the
+        // renderers that draw it hold no Window.
+        crate::components::set_scale_factor(window.scale_factor());
+        // Window size in logical px: the Peek card's margin geometry and the
+        // drag-zone assembler read it. (The frame fill itself is the
+        // underlay's, one full-window stack — this root slices nothing.)
+        let viewport_size = window.viewport_size();
+        // Native overlay glass follows the topmost supported surface in the
+        // same order those children are appended below. Reset the probe slot
+        // once per render; paint repopulates it with real laid-out bounds.
+        let frontmost_glass = if self.site_menu_open {
+            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
+        } else if self.theme_picker.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
+        } else if self.palette.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else {
+            None
+        };
+        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
+        // Drop zones are facts of the frame that paints them: forget the last
+        // frame's, this paint's probes record what is on screen.
+        let refuses_durable = self.state.borrow().seal.refuses_durable();
+        self.drag_ui.borrow_mut().zones.begin_frame(refuses_durable);
+        // Library exit-slide drain FIRST, before any other state borrow this
+        // frame: at t>=1 the library is gone and this very frame paints the
+        // plain sidebar at the snapped-back width. This stays ROOT-side even
+        // though the library renders inside the sidebar view: the root
+        // renders on every window redraw, while the view unmounts whenever
+        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
+        // strand `WindowState::library` (and the widened content reflow)
+        // behind a hidden sidebar.
+        let library_open = self.drain_library_slide();
+
+        // Space-switch/draft slide clock + drain. The positional sheet lives
+        // in the sidebar view; this root owns the one shared clock and the
+        // matching color travel. A Draft→Space drain also retires the inert
+        // draft snapshot and releases its exact layout lease on this frame.
+        let slide_live = self.drain_space_slide(cx);
+
+        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
+            let state = self.state.borrow();
+            (
+                state.effective_sidebar_width(),
+                state.ghost.clone(),
+                state.peek.clone(),
+                state.peek_recede,
+                state.empty_state,
+                state.fullscreen_hides_chrome(),
+                state.content_frame.clone(),
+            )
+        };
+        // Peek recede clock. The target is a pure function of whether a Peek
+        // is attached, so opening, dismissing, and dismissing an open that is
+        // still in flight are all one transition — no state machine, and no
+        // path that leaves the island parked halfway.
+        //
+        // Render only ARMS the clock; the tick owns the write. The recede is
+        // a PRESENTATION fact: the reported content rect
+        // never moves with it — the host shrinks the page by a native layer
+        // transform from the presentation report below — so nothing is
+        // republished here at either edge.
+        //
+        // A close melt in flight (`peek_close`) belongs to exactly one
+        // snapshot generation: if the snapshot is gone or a different Peek is
+        // showing, the melt is over. While it runs, the recede target is 0
+        // on the MELT's clock shape (220ms ease-in), so the island comes
+        // back in sync with the card.
+        let peek_motion = self.advance_peek_motion(peeks.as_ref(), peek_recede, window, cx);
+        let closing = self.peek_close.is_some();
+
+        // One scoped snapshot drives every draft projection in this frame.
+        // The draft is root-owned ephemeral state, never a host/workspace fact.
+        let draft_presentation = self.space_draft.borrow().presentation();
+        let draft_open = draft_presentation.is_some();
+        // Auto-hide: the sidebar is a floating overlay, shown only while the
+        // left edge is peeked. Real width + flags read directly (effective
+        // width is 0 in autohide, which would otherwise look "collapsed").
+        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
+            let s = self.state.borrow();
+            (
+                s.sidebar_autohide && !draft_open,
+                s.sidebar_peek && !draft_open,
+                s.sidebar_width,
+                s.sidebar_collapsed && !draft_open,
+                s.sidebar_transition_width.is_some() && !draft_open,
+            )
+        };
+
+        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
+        // Favorites-zone hover for the live drag: the root still renders the
+        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
+        // rest of the zone-hover state is consumed inside the sidebar view.
+        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
+            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
+        // The active space is PER-WINDOW (windows can host different
+        // profiles); only the space list is global.
+        let (active_space_id, spaces) = {
+            let state = self.state.borrow();
+            (state.active_space_id, state.presented_spaces())
+        };
+
+        self.resolve_frame_theme(
+            &spaces,
+            active_space_id,
+            draft_presentation.as_ref(),
+            cx.reduce_motion(),
+        );
+        let theme = self.theme.clone();
+        // Mirror root-read display inputs into the sidebar view: the active
+        // space's brightened seed accent (split-pair rail; the accent math
+        // stays root-side — `active_space_accent`, theme_picker.rs) and the
+        // palette's mode (New Tab button active state; the palette is a
+        // sibling entity). The setter dedups.
+        let space_accent = self.active_space_accent();
+        let palette_mode = self.palette.read(cx).mode();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
+        });
+
+        // THE Peek presentation report: the one site that hands the host the
+        // live recede, the scrim colour, and the Peek page's presented rect
+        // (scale-to-fill transform + clip). It sits here, after the theme is
+        // resolved (the scrim samples it) and BEFORE the fullscreen
+        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
+        // has a fullscreen branch, and its page must be placed and clipped
+        // there as well). Delivered only when a fact changed since the last
+        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
+        // (`advance_peek_recede`), so each edge is reported exactly once; a
+        // late-installed callback receives the current facts on the next
+        // render because the memo is written only on delivery. No borrow is
+        // held across the callback — the gateway releases its own before
+        // calling, and `settled` below is a scoped read.
+        self.report_peek_presentation_frame(peeks.as_ref(), peek_recede, &peek_motion, closing);
+
+        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
+        // The reported content rect is the whole window
+        // (report_content_bounds returns full-window while fullscreen), so
+        // the web content fills the screen; the underlay paints nothing
+        // either. Keep focus + key routing so Escape/F exit fullscreen reach
+        // the page.
+        if fullscreen {
+            // Fullscreen paints no chrome and skips the drag-zone assembler
+            // below — push the zones empty (deduped) so no host-claimed rect
+            // can steal clicks over the fullscreen content.
+            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
+            return Self::chrome_focus_actions(
+                div()
+                    .id("browser-frame")
+                    .size_full()
+                    .track_focus(&self.focus_handle)
+                    .on_key_down(cx.listener(Self::on_key_down)),
+                cx,
+            );
+        }
+
+        let edge = theme.metrics.edge_padding;
+        let radius = theme.metrics.island_radius;
+        let bar_height = theme.metrics.top_bar_height;
+        // Peek recede: the island CHROME (this root's URL strip, the
+        // underlay's plate) draws inset while a Peek sits above it, and the
+        // host transforms the page by the same live value from the
+        // presentation report — so strip, plate, and page recede as one
+        //. The
+        // reported content rect stays flush.
+        //
+        // The SIDEBAR is deliberately untouched. Receding it too would read as
+        // the whole browser stepping back, and the point of a Peek is that the
+        // rest of the session is still right there.
+        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
+        let island_left = sidebar_width + recede;
+        let island_edge = edge + recede;
+
+        // Sidebar: the child entity (E5a) wrapped in the root's positioned
+        // container. The root keeps the width math and the two-finger swipe
+        // listener (it drives root-owned space switching); everything inside
+        // — backdrop, library, chrome column, downloads sheet — is the
+        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
+        // auto-hidden and not currently peeked. When auto-hidden it renders
+        // at its REAL width (effective is 0 so content fills) as a floating
+        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
+        // column (which the library renders inside) must exist at the eased
+        // library width even though the sidebar proper is put away.
+        let sidebar_hidden = fullscreen
+            || (!library_open
+                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
+
+        let layout = SidebarLayout {
+            width: sidebar_width,
+            real_width: real_sidebar_width,
+            autohide: sidebar_autohide,
+            peek: sidebar_peek,
+            collapsed: collapsed_flag,
+            animating: sidebar_animating,
+            library_open,
+            hidden: sidebar_hidden,
+        };
+        let island = IslandFrame {
+            left: island_left,
+            edge: island_edge,
+            frame_edge: edge,
+            recede,
+            bar_height,
+        };
+
+        // Keyboard claim: derived every render from every surface
+        // that takes typing, sent only when it changes. One fact, one owner:
+        // a surface closing cannot release keys another open surface uses.
+        self.update_keyboard_claim(cx);
+
+        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
+        // enable/geometry flags into the probe cell; the assembler (the LAST
+        // child below) reads it at paint time. `enabled` goes false in every
+        // state where an overlay, a live gesture, or an animation could make
+        // the probed bounds lie about what is on screen — the zones push
+        // empty then, so interactive surfaces always win.
+        //
+        // INVARIANT (idioms.md "Transient UI state"): every term of the
+        // `zones_enabled` expression must be either derived from live
+        // layout/state-machine facts each frame (modal Options with explicit
+        // dismiss paths, gesture machines with always-registered window
+        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
+        // read through `is_live()`. A bare stored `bool`/`Option` whose
+        // clear rides a skippable event is a review rejection — one such
+        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
+        // every window-drag zone empty for a whole session.
+        // A Peek makes the probed strip geometry a lie twice over: the
+        // recede slides the very chrome the probes measured (in-flight
+        // both ways), and while attached/scrimmed a press there must
+        // dismiss the Peek, not drag the window. Both terms are live
+        // per-frame facts (host-pushed snapshot; tick-written recede).
+        let peek_inert = peeks.is_none() && peek_recede == 0.0;
+        self.write_drag_zone_gate(
+            layout,
+            slide_live,
+            draft_open,
+            peek_inert,
+            viewport_size,
+            cx,
+        );
+
+        let root = Self::chrome_focus_actions(self.frame_root(cx), cx);
+        let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
         if draft_open {
             // The viewport presents the draft theme's Landing material at its
@@ -3399,179 +4301,31 @@ impl Render for BrowserFrame {
             // presented rect are the same frame's value. During the recede's
             // lead the card is not painted at all.
             let settled = self.state.borrow().peek_card_rect();
-            root = root.child(self.render_peek_overlay(
-                peek,
-                settled,
-                peek_motion,
-                viewport_size,
-                cx,
-            ));
+            root =
+                root.child(self.render_peek_overlay(peek, settled, peek_motion, viewport_size, cx));
         }
-        // Landing arrival edge: when the empty state first appears, arm the
-        // arrival clock (greeting settle + tile stagger).
-        if empty_state && !self.prev_empty_state {
-            self.landing_clock.stamp(cx);
-        }
-        self.prev_empty_state = empty_state;
-        if empty_state && !draft_open {
-            let space_name = spaces
-                .iter()
-                .find(|s| Some(s.id) == active_space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (tabs, saved_tabs) = {
-                let state = self.state.borrow();
-                // Landing "recent tabs" show the ACTIVE space only —
-                // `state.tabs` is the whole profile's union, space-tagged.
-                let tabs: Vec<crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.today_tabs(id).cloned().collect())
-                    .unwrap_or_default();
-                (tabs, state.saved_tabs.clone())
-            };
-            // The active space's saved tabs (the landing page's Saved tiles).
-            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
-                .into_iter()
-                .filter(|saved| Some(saved.space_id) == active_space_id)
-                .collect();
-            root = root.child(self.render_landing(
-                &tabs,
-                &active_saved,
-                &space_name,
-                &landing_input,
-                sidebar_width,
-                cx,
-            ));
-            // 16ms arrival clock, alive until the last tile settles (~400ms).
-            let arriving = self.landing_clock.progress(400.0) < 1.0;
-            if arriving {
-                self.landing_clock
-                    .ensure_running(cx, |frame| frame.landing_clock.progress(400.0) < 1.0);
-                // The embedded host owns frame delivery. During cold startup
-                // GPUI's timer task may not receive its first poll until a
-                // dirty frame already exists; if the arrival begins at zero
-                // opacity, relying only on that task can strand Landing on a
-                // transparent first frame. Keep the entity dirty directly
-                // while the bounded arrival is live. The host tick advances
-                // it and this stops after 400 ms.
-                cx.notify();
-            } else {
-                self.landing_clock.stop();
-            }
-        } else {
-            self.landing_clock.stop();
+        if let Some(landing) = self.landing_layer(
+            empty_state,
+            draft_open,
+            &spaces,
+            active_space_id,
+            sidebar_width,
+            cx,
+        ) {
+            root = root.child(landing);
         }
 
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
-        root = root.child(self.render_surfaces(window, cx));
-
-        // Command palette: a child entity that renders Empty while closed,
-        // unconditionally mounted at the palette's z-position (over the
-        // landing page, under the theme picker).
-        if !draft_open {
-            root = root.child(self.palette.clone());
-        }
-
-        // Space theme picker: a child entity that renders Empty while closed,
-        // so it is unconditionally mounted at the picker's z-position.
-        root = root.child(self.theme_picker.clone());
-
-        if self.state.borrow().icon_picker_target.is_some() {
-            root = root.child(self.render_space_icon_picker(cx));
-        }
-
-        if self.site_menu_open {
-            root = root.child(self.render_site_menu(cx));
-        }
-
-        if let Some(pos) = self.space_menu_pos {
-            root = root.child(self.render_space_menu(pos, active_space_id, cx));
-        }
-
-        if self.profile_creation.borrow().is_open() {
-            root = root.child(self.render_profile_creation_sheet(cx));
-        }
-        if self.rebind_notice.is_some() {
-            root = root.child(self.render_rebind_notice(cx));
-        }
-
-        // Tab context menu: a small popover (Split / Rename / Copy / Close)
-        // anchored at the right-click, over a transparent full-window backdrop
-        // that dismisses it on an outside click.
-        let tab_menu = self.state.borrow().tab_menu.clone();
-        if let Some((menu_tab_id, pos)) = tab_menu {
-            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
-        }
-
-        // History browse panel (palette's bigger sibling): a child entity
-        // that renders Empty while closed, mounted unconditionally at the
-        // panel's z-position; its open bloom rides the entity's own clock.
-        // (The old render-side reconcile for `open_library`'s silent mirror
-        // clear is gone: the `open_library` delegate force-closes the panel
-        // through the entity directly — library.rs.)
-        root = root.child(self.history_panel.clone());
-
-        // (The library slide clock and the account popover moved into the
-        // sidebar view — both are sidebar-scoped surfaces now.)
-
-        // Drag ghost: a floating favicon+title pill trailing the pointer while
-        // a tab drag is past the threshold. Offset from the cursor so it never
-        // sits under it (the pointer must keep hitting rows and drop zones).
-        if let Some(drag) = tab_drag.as_ref().filter(|drag| drag.active) {
-            // Tile form over the favorites zone for every source that can
-            // live there: a Today row previews the tile it would pin into,
-            // and a favorite dragged OUT morphs to the row (tab) ghost —
-            // dragging back over the zone morphs it back. Saved rows keep the row form even over the zone (the
-            // promote-to-favorite drop reads fine as a row).
-            let as_tile = drag_over_favorites
-                && matches!(
-                    drag.source,
-                    crate::state::DragSource::List
-                        | crate::state::DragSource::Favorites
-                        | crate::state::DragSource::SavedFavorite
-                );
-            // §3.3: morph between row and tile over 120ms when the zone flips
-            // (the drag already repaints every frame — this is the clock).
-            if as_tile != self.prev_as_tile {
-                self.ghost_morph = Some((std::time::Instant::now(), as_tile));
-                self.prev_as_tile = as_tile;
-            }
-            let tile_ness = match self.ghost_morph {
-                Some((started, target)) => {
-                    let t = motion_progress(started, 120.0, cx.reduce_motion());
-                    let eased = eased_out_cubic(t);
-                    if target { eased } else { 1.0 - eased }
-                }
-                None => {
-                    if as_tile {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
-            };
-            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
-        } else {
-            self.ghost_morph = None;
-            self.prev_as_tile = false;
-        }
-
-        // Window-drag dead zones: keep the assembler after every drag probe so
-        // it sees this frame's bounds. It computes the zones, dedups, and pushes
-        // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
-        root = root.child(drag_regions::drag_zone_assembler(
-            self.drag_regions.clone(),
-            self.drag_ui.clone(),
-            self.bridge.clone(),
-        ));
-        // Must remain the last child, after every supported panel's probe.
-        root = root.child(overlay_glass::assembler(
-            self.overlay_glass.clone(),
-            self.bridge.clone(),
-        ));
-
-        root
+        let root = root.child(self.render_surfaces(window, cx));
+        self.overlay_layers(
+            root,
+            draft_open,
+            tab_drag.as_ref(),
+            drag_over_favorites,
+            sidebar_width,
+            cx,
+        )
     }
 }
 
@@ -3833,7 +4587,10 @@ mod peek_growth_tests {
         let peak = (1..100)
             .map(|i| super::eased_spring_out(i as f32 / 100.0))
             .fold(0.0_f32, f32::max);
-        assert!(peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP, "peak {peak}");
+        assert!(
+            peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP,
+            "peak {peak}"
+        );
     }
 
     /// The first frame is the LINK fitted into the minimum width
@@ -3847,29 +4604,37 @@ mod peek_growth_tests {
     #[test]
     fn the_start_rect_is_the_link_fitted_into_the_minimum_width() {
         let min_w = (SETTLED.2 as f32 * PEEK_START_FRACTION).round() as i32;
-        let card_aspect =
-            |w: i32| (SETTLED.3 as f32 * w as f32 / SETTLED.2 as f32).round() as i32;
+        let card_aspect = |w: i32| (SETTLED.3 as f32 * w as f32 / SETTLED.2 as f32).round() as i32;
         let link_shaped = |w: i32, ow: i32, oh: i32| {
             let snap_h = oh as f32 * w as f32 / ow as f32;
-            (peek_bar_height(w, SETTLED.2) as f32 + snap_h * PEEK_START_PAGE_FACTOR).round()
-                as i32
+            (peek_bar_height(w, SETTLED.2) as f32 + snap_h * PEEK_START_PAGE_FACTOR).round() as i32
         };
         let narrow = peek_start_rect((40, 50, 120, 18, 0), SETTLED);
         assert_eq!(
             (narrow.0, narrow.1, narrow.2, narrow.3),
             (40, 50, min_w, link_shaped(min_w, 120, 18))
         );
-        assert!(narrow.3 < card_aspect(min_w), "a text link is not a tall card");
+        assert!(
+            narrow.3 < card_aspect(min_w),
+            "a text link is not a tall card"
+        );
         let wide_w = min_w + 200;
         let wide = peek_start_rect((40, 50, wide_w, 60, 0), SETTLED);
         assert_eq!((wide.2, wide.3), (wide_w, link_shaped(wide_w, wide_w, 60)));
         let tall = peek_start_rect((40, 50, wide_w, 900, 0), SETTLED);
-        assert_eq!((tall.2, tall.3), (wide_w, SETTLED.3), "never taller than settled");
+        assert_eq!(
+            (tall.2, tall.3),
+            (wide_w, SETTLED.3),
+            "never taller than settled"
+        );
         let huge = peek_start_rect((0, 0, SETTLED.2 * 3, 900, 0), SETTLED);
         assert_eq!((huge.2, huge.3, huge.4), (SETTLED.2, SETTLED.3, SETTLED.4));
         let point = peek_start_rect((40, 50, 0, 0, 0), SETTLED);
         assert_eq!((point.2, point.3), (min_w, card_aspect(min_w)));
-        assert!(narrow.4 < SETTLED.4 && narrow.4 > 0, "radius scales with the card");
+        assert!(
+            narrow.4 < SETTLED.4 && narrow.4 > 0,
+            "radius scales with the card"
+        );
     }
 
     /// The plate: at rest the page colour, else
@@ -3886,8 +4651,16 @@ mod peek_growth_tests {
         let page = gpui::hsla(0.6, 0.5, 0.5, 1.0);
         assert_eq!(peek_plate_color(None, None, None), black);
         assert_eq!(peek_plate_color(None, Some(page), None), page);
-        assert_eq!(peek_plate_color(Some(white), Some(page), None), page, "settled: page colour");
-        assert_eq!(peek_plate_color(None, None, Some(0.0)), black, "no snapshot: nothing to blend");
+        assert_eq!(
+            peek_plate_color(Some(white), Some(page), None),
+            page,
+            "settled: page colour"
+        );
+        assert_eq!(
+            peek_plate_color(None, None, Some(0.0)),
+            black,
+            "no snapshot: nothing to blend"
+        );
         let first = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.0)));
         let dimmed = 1.0 - PEEK_SNAPSHOT_DIM;
         assert!((first.r - dimmed).abs() < 0.01 && (first.g - dimmed).abs() < 0.01);
@@ -3897,13 +4670,25 @@ mod peek_growth_tests {
         // the way to settled, which the spring reaches within its first
         // fifth — the snapshot sells the initial scaling and is gone.
         assert_eq!(peek_snapshot_alpha(Some(0.0)), 1.0);
-        assert_eq!(peek_snapshot_alpha(Some(0.04)), 1.0, "held while the scaling is seen");
+        assert_eq!(
+            peek_snapshot_alpha(Some(0.04)),
+            1.0,
+            "held while the scaling is seen"
+        );
         assert!(super::eased_spring_out(0.3) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
-        assert_eq!(peek_snapshot_alpha(Some(0.3)), 0.0, "gone by 30% of the time");
+        assert_eq!(
+            peek_snapshot_alpha(Some(0.3)),
+            0.0,
+            "gone by 30% of the time"
+        );
         let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.3)));
         assert!(done.r < 0.01 && done.g < 0.01, "faded: black");
         let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.12)));
-        assert!(mid.r < dimmed && mid.r > 0.0, "mid-fade is between: {}", mid.r);
+        assert!(
+            mid.r < dimmed && mid.r > 0.0,
+            "mid-fade is between: {}",
+            mid.r
+        );
     }
 }
 
@@ -4023,24 +4808,274 @@ mod peek_presentation_tests {
 mod repaint_tests {
     use super::PendingRepaint;
 
+    fn settled() -> PendingRepaint {
+        let repaint = PendingRepaint::for_new_window();
+        for _ in 0..PendingRepaint::COLD_START_FRAMES {
+            repaint.finish_attempt(true);
+        }
+        assert!(!repaint.is_pending());
+        repaint
+    }
+
     #[test]
-    fn repaint_request_is_shared_coalesced_and_retained_until_settled() {
-        let producer = PendingRepaint::default();
+    fn repaint_request_is_shared_coalesced_and_retained_until_accepted() {
+        let producer = settled();
         let frame_tick = producer.clone();
 
         producer.request();
         producer.request();
         assert!(frame_tick.is_pending());
 
-        // A busy AppCell leaves the budget untouched. Accepted frames consume
-        // it, while another request coalesces back to one bounded settle tail.
+        // A busy AppCell leaves the request untouched; one accepted frame
+        // consumes both coalesced requests.
         frame_tick.finish_attempt(false);
         assert!(frame_tick.is_pending());
         frame_tick.finish_attempt(true);
-        assert!(frame_tick.is_pending());
-        for _ in 1..PendingRepaint::SETTLE_FRAMES {
-            frame_tick.finish_attempt(true);
-        }
         assert!(!producer.is_pending());
+    }
+
+    /// a host push used to arm 64 full re-renders.
+    #[test]
+    fn a_host_push_costs_one_render() {
+        let repaint = settled();
+        repaint.request();
+        repaint.finish_attempt(true);
+        assert!(!repaint.is_pending());
+    }
+
+    #[test]
+    fn a_new_window_settles_its_startup_animations() {
+        let repaint = PendingRepaint::for_new_window();
+        repaint.request();
+        for _ in 1..PendingRepaint::COLD_START_FRAMES {
+            repaint.finish_attempt(true);
+            assert!(repaint.is_pending());
+        }
+        repaint.finish_attempt(true);
+        assert!(!repaint.is_pending());
+    }
+}
+
+#[cfg(test)]
+mod deferred_queue_tests {
+    //! the host-call gateway under panics, window teardown and
+    //! dispatches. Calls go through the production entry points
+    //! (`HostBridge::send_event`, `WindowState::report_*`) to recording host
+    //! callbacks. No GPUI app exists in unit tests, so "the app is free"
+    //! reduces to "no dispatch is on the stack".
+    use super::{DEFERRED_HOST_WORK, DispatchGuard, HostBridge, note_panic, update_app_later};
+    use crate::state::WindowState;
+    use std::cell::RefCell;
+    use std::ffi::{CStr, c_char, c_void};
+    use std::rc::Rc;
+
+    thread_local! {
+        static DELIVERED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// The window a "nest" event re-enters through, as a host would.
+        static NEST_TARGET: RefCell<Option<Rc<RefCell<WindowState>>>> = const { RefCell::new(None) };
+    }
+
+    extern "C" fn record(_user_data: *mut c_void, json: *const c_char) {
+        let json = unsafe { CStr::from_ptr(json) }
+            .to_string_lossy()
+            .into_owned();
+        DELIVERED.with(|delivered| delivered.borrow_mut().push(json.clone()));
+        if json == "nest" {
+            // The host reacts to this event by driving GPUI again: a second
+            // dispatch, which panics after emitting (a host callback cannot
+            // unwind, so the hook's taint stands in for the caught panic).
+            let target = NEST_TARGET.with(|target| target.borrow().clone()).unwrap();
+            let _guard = DispatchGuard::enter();
+            send(&target, "nested");
+            note_panic();
+        }
+    }
+
+    extern "C" fn record_bounds(
+        _user_data: *mut c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        _radius: i32,
+    ) {
+        DELIVERED.with(|delivered| {
+            delivered
+                .borrow_mut()
+                .push(format!("bounds {x},{y} {width}x{height}"))
+        });
+    }
+
+    fn delivered() -> Vec<String> {
+        DELIVERED.with(|delivered| delivered.borrow_mut().drain(..).collect())
+    }
+
+    fn queued() -> usize {
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow().len())
+    }
+
+    fn window() -> Rc<RefCell<WindowState>> {
+        delivered();
+        Rc::new(RefCell::new(WindowState::new(
+            900.0,
+            700.0,
+            std::ptr::null_mut(),
+            Some(record),
+            Some(record_bounds),
+        )))
+    }
+
+    fn send(state: &Rc<RefCell<WindowState>>, json: &str) {
+        HostBridge {
+            state: state.clone(),
+        }
+        .send_event(json);
+    }
+
+    #[test]
+    fn a_panic_unwinding_through_a_dispatch_runs_nothing_and_drops_its_events() {
+        let state = window();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DispatchGuard::enter();
+            send(&state, "unpin");
+            update_app_later(|_| {});
+            panic!("synthetic panic mid-gesture");
+        }));
+        assert!(caught.is_err());
+        // Half the gesture never reached the host, and nothing ran during the
+        // unwind: the host fact is still queued.
+        assert_eq!(delivered(), Vec::<String>::new());
+        assert_eq!(queued(), 1);
+        // It runs at the next clean dispatch exit; the event stays discarded.
+        drop(DispatchGuard::enter());
+        assert_eq!(queued(), 0);
+        assert_eq!(delivered(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_panic_caught_inside_a_dispatch_still_drops_its_events() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "unpin");
+            // The frame tick's draw firewall catches inside the guard.
+            let caught = std::panic::catch_unwind(|| {
+                // What the installed panic hook does first.
+                note_panic();
+                panic!("synthetic draw panic");
+            });
+            assert!(caught.is_err());
+        }
+        assert_eq!(delivered(), Vec::<String>::new());
+        // The taint is consumed: the next dispatch delivers normally.
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "next");
+        }
+        assert_eq!(delivered(), vec!["next"]);
+    }
+
+    #[test]
+    fn a_nested_panicking_dispatch_drops_only_its_own_events() {
+        let state = window();
+        NEST_TARGET.with(|target| *target.borrow_mut() = Some(state.clone()));
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "nest");
+            send(&state, "outer");
+        }
+        NEST_TARGET.with(|target| *target.borrow_mut() = None);
+        // "nest" ran the nested dispatch, whose event died with it; the outer
+        // dispatch's later event was not its to discard.
+        assert_eq!(delivered(), vec!["nest", "outer"]);
+    }
+
+    #[test]
+    fn a_panicked_dispatch_keeps_its_geometry_report() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            WindowState::report_viewport_geometry(&state);
+            note_panic();
+        }
+        assert_eq!(
+            delivered().len(),
+            1,
+            "geometry is read at delivery: still a fact"
+        );
+    }
+
+    #[test]
+    fn a_call_queued_for_a_window_destroyed_before_delivery_is_dropped() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "late");
+            WindowState::report_viewport_geometry(&state);
+            // destroy_window, re-entered from the host mid-dispatch.
+            state.borrow_mut().clear_callbacks();
+        }
+        assert_eq!(delivered(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn host_calls_inside_a_dispatch_wait_for_its_exit_in_order() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "first");
+            WindowState::report_viewport_geometry(&state);
+            send(&state, "last");
+            // nothing reaches the host while the dispatch holds GPUI.
+            assert_eq!(delivered(), Vec::<String>::new());
+        }
+        let delivered = delivered();
+        assert_eq!(delivered.len(), 3);
+        assert_eq!(delivered[0], "first");
+        assert!(delivered[1].starts_with("bounds "));
+        assert_eq!(delivered[2], "last");
+    }
+
+    #[test]
+    fn geometry_reports_in_one_dispatch_coalesce_into_the_final_geometry() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            WindowState::report_viewport_geometry(&state);
+            state.borrow_mut().width = 1200.0;
+            WindowState::report_viewport_geometry(&state);
+        }
+        let reports = delivered();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let final_report = {
+            WindowState::report_viewport_geometry(&state);
+            delivered()
+        };
+        assert_eq!(
+            reports, final_report,
+            "the queued report carried stale geometry"
+        );
+    }
+
+    #[test]
+    fn outside_a_dispatch_host_calls_are_immediate() {
+        let state = window();
+        send(&state, "now");
+        assert_eq!(delivered(), vec!["now"]);
+    }
+}
+
+#[cfg(test)]
+mod frame_gate_tests {
+    use super::FrameGate;
+
+    /// a window that does not answer while the app is free is dead —
+    /// not "alive, notify not accepted, retry forever" — while a borrowed app
+    /// is only a skipped tick.
+    #[test]
+    fn an_unanswering_window_with_a_free_app_is_dead_and_contention_is_a_skip() {
+        assert_eq!(FrameGate::from_probe(None), FrameGate::Skip);
+        assert_eq!(FrameGate::from_probe(Some(true)), FrameGate::Draw);
+        assert_eq!(FrameGate::from_probe(Some(false)), FrameGate::Dead);
     }
 }

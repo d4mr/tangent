@@ -48,13 +48,15 @@ void TangentPaletteAutocompleteController::RebindProfile(Profile* profile) {
   profile_key_ = profile_key;
 #if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
-    SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {});
+    SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {}, query_generation_);
   }
 #endif
 }
 
 void TangentPaletteAutocompleteController::HandlePaletteQuery(
-    const std::string& input) {
+    const std::string& input,
+    uint64_t generation) {
+  query_generation_ = generation;
   Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
@@ -148,7 +150,8 @@ void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
     suggestion.url = match.destination_url.spec();
     suggestions.push_back(std::move(suggestion));
   }
-  SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), suggestions);
+  SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), suggestions,
+                               query_generation_);
 #endif
 }
 
@@ -175,7 +178,7 @@ void TangentPaletteAutocompleteController::StopPaletteAutocomplete() {
   }
 #if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
-    SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {});
+    SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {}, query_generation_);
   }
 #endif
 }

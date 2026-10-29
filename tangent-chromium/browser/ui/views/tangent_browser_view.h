@@ -732,7 +732,7 @@ class TangentBrowserView : public BrowserView,
   // delegate to the Handle* methods above (one-liners stay inline).
   void DispatchGpuiEvent(std::string_view type,
                          const base::DictValue& event) override;
-  void OnEventPaletteOpened(const base::DictValue& event);
+  void OnEventKeyboardClaimChanged(const base::DictValue& event);
   void OnEventPaletteClosed(const base::DictValue& event);
   void OnEventPaletteQuery(const base::DictValue& event);
   void OnEventPaletteSuggestionChosen(const base::DictValue& event);
@@ -768,7 +768,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSpaceRenamed(const base::DictValue& event);
   void OnEventTabRenameRequested(const base::DictValue& event);
   void OnEventTabRenamed(const base::DictValue& event);
-  void OnEventRenameEnded(const base::DictValue& event);
   void OnEventSpaceIconChanged(const base::DictValue& event);
   void OnEventSidebarResizeStarted(const base::DictValue& event);
   void OnEventSidebarResizeEnded(const base::DictValue& event);
@@ -807,7 +806,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
-  void OnEventHistoryOpened(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
   void OnEventHistoryQuery(const base::DictValue& event);
   void OnEventHistoryOpen(const base::DictValue& event);
