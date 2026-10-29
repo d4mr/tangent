@@ -9,8 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Top to bottom: each part must sit wholly below the one before it.
-const STACK: [&str; 9] = [
-    "space-ftux-illustration",
+const STACK: [&str; 8] = [
     "space-ftux-title",
     "space-ftux-subtitle",
     "space-ftux-name",
@@ -101,14 +100,6 @@ fn assert_reflowed(cx: &mut VisualTestContext, state: &RefCell<WindowState>, wid
             "{part} is squished to nothing at {width}px"
         );
     }
-    let illustration = bounds(cx, "space-ftux-illustration");
-    let space = crate::theme::Theme::default_dark().space;
-    assert!(
-        (f32::from(illustration.size.height) - f32::from(space.xl * 3.0 + space.md)).abs()
-            < 0.5,
-        "the illustration is squished to {:?} at {width}px",
-        illustration.size.height
-    );
     for pair in STACK.windows(2) {
         let (above, below) = (bounds(cx, pair[0]), bounds(cx, pair[1]));
         assert!(
@@ -137,4 +128,22 @@ fn a_short_window_scrolls_the_draft_instead_of_squishing_it(cx: &mut TestAppCont
         resize_sidebar(cx, width);
         assert_reflowed(cx, &state, width);
     }
+}
+
+#[gpui::test]
+fn the_draft_presents_no_page_strip_over_its_own_frame(cx: &mut TestAppContext) {
+    let (cx, _state) = open_draft(cx);
+    tick(cx);
+    assert!(
+        cx.debug_bounds("top-bar").is_none(),
+        "a draft has no page, so the window must not paint a page strip over it"
+    );
+    with_frame(cx, |frame, _, cx| {
+        frame.discard_space_draft(cx);
+    });
+    tick(cx);
+    assert!(
+        cx.debug_bounds("top-bar").is_some(),
+        "the strip must come back with the page when the draft is discarded"
+    );
 }

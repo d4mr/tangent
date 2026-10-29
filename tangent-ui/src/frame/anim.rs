@@ -66,7 +66,7 @@ impl SpringConfig {
     /// Apple's parameters: `response` is the undamped period in seconds and
     /// `damping_ratio` 1.0 is critical (no overshoot); below it the spring
     /// gives a little. At rest within a quarter unit, right for pixels;
-    /// [`Self::rest`] sets another threshold for other units.
+    /// other units set their own `rest`.
     pub(crate) const fn new(response: f32, damping_ratio: f32) -> Self {
         let omega = std::f32::consts::TAU / response;
         SpringConfig {
@@ -74,10 +74,6 @@ impl SpringConfig {
             damping: 2.0 * damping_ratio * omega,
             rest: 0.25,
         }
-    }
-
-    pub(crate) const fn rest(self, rest: f32) -> Self {
-        SpringConfig { rest, ..self }
     }
 }
 

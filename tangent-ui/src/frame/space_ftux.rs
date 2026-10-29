@@ -518,147 +518,6 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
     }
 }
 
-fn emoji_ramp(
-    emoji: &'static str,
-    font_size: gpui::Pixels,
-    box_size: gpui::Pixels,
-    color_alpha: f32,
-    ink: gpui::Hsla,
-) -> gpui::AnyElement {
-    let layer = |grayscale: bool| {
-        gpui::canvas(
-            move |_bounds, window, _cx| {
-                let text: gpui::SharedString = emoji.into();
-                let run = gpui::TextRun {
-                    len: text.len(),
-                    font: window.text_style().font(),
-                    color: ink,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(text, font_size, &[run], None)
-            },
-            move |bounds, line, window, cx| {
-                let origin = gpui::point(
-                    bounds.origin.x + (bounds.size.width - line.width) / 2.0,
-                    bounds.origin.y + (bounds.size.height - font_size) / 2.0,
-                );
-                if grayscale {
-                    let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
-                } else {
-                    let _ = line.paint(origin, font_size, gpui::TextAlign::Left, None, window, cx);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-    };
-    div()
-        .relative()
-        .size(box_size)
-        .child(layer(true))
-        // The color glyph is painted over the full-alpha grayscale glyph.
-        // Element opacity therefore produces a real continuous saturation
-        // ramp without fading the emoji silhouette away.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .opacity(color_alpha)
-                .child(layer(false)),
-        )
-        .into_any_element()
-}
-
-fn rotated_card_plate(
-    angle_degrees: f32,
-    fill: gpui::Hsla,
-    corner_radius: gpui::Pixels,
-) -> gpui::AnyElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width: f32 = bounds.size.width.into();
-            let height: f32 = bounds.size.height.into();
-            let radius = f32::from(corner_radius).min(width * 0.5).min(height * 0.5);
-            let centre = gpui::point(
-                bounds.origin.x + bounds.size.width / 2.0,
-                bounds.origin.y + bounds.size.height / 2.0,
-            );
-            let angle = angle_degrees.to_radians();
-            let rotate = |x: f32, y: f32| {
-                gpui::point(
-                    centre.x + px(x * angle.cos() - y * angle.sin()),
-                    centre.y + px(x * angle.sin() + y * angle.cos()),
-                )
-            };
-            let left = -width * 0.5;
-            let right = width * 0.5;
-            let top = -height * 0.5;
-            let bottom = height * 0.5;
-            let k = radius * 0.552_284_8;
-            let mut path = gpui::PathBuilder::fill();
-            path.move_to(rotate(left + radius, top));
-            path.line_to(rotate(right - radius, top));
-            path.cubic_bezier_to(
-                rotate(right, top + radius),
-                rotate(right - radius + k, top),
-                rotate(right, top + radius - k),
-            );
-            path.line_to(rotate(right, bottom - radius));
-            path.cubic_bezier_to(
-                rotate(right - radius, bottom),
-                rotate(right, bottom - radius + k),
-                rotate(right - radius + k, bottom),
-            );
-            path.line_to(rotate(left + radius, bottom));
-            path.cubic_bezier_to(
-                rotate(left, bottom - radius),
-                rotate(left + radius - k, bottom),
-                rotate(left, bottom - radius + k),
-            );
-            path.line_to(rotate(left, top + radius));
-            path.cubic_bezier_to(
-                rotate(left + radius, top),
-                rotate(left, top + radius - k),
-                rotate(left + radius - k, top),
-            );
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, fill);
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
-}
-
-/// The illustration's centre card answers "what am I making?": it is a
-/// miniature of the draft space itself, its theme's own sidebar fill with
-/// its icon on top, so every edit lands on it the same frame. A change of
-/// icon or theme gives it a small spring pop, the only acknowledgement the
-/// edit needs. Bouncier than [`LAYOUT_SPRING`]: this is a moment, not
-/// layout.
-const CARD_POP_SPRING: SpringConfig = SpringConfig {
-    stiffness: 420.0,
-    damping: 17.0,
-    rest: 0.002,
-};
-/// The pop's initial outward speed, in card scales per second.
-const CARD_POP_KICK: f32 = 2.4;
-/// Hover fan duration (ms); the clock outlives it by one frame.
-const ILLUSTRATION_FAN_MS: f32 = 200.0;
-
-/// The identity of what the centre card shows: a change of either restarts
-/// its pop.
-fn card_identity(draft: &SpaceDraft) -> String {
-    format!("{}|{:?}|{:?}", draft.icon, draft.theme.seed_colors, draft.theme.appearance)
-}
-
 /// A space's own sidebar fill (its gradient segments, top to bottom) as a
 /// stack filling its parent: the swatch and the centre card both show the
 /// draft theme as the sidebar will actually paint it.
@@ -671,150 +530,11 @@ fn space_fill(theme: &Theme) -> gpui::Div {
 }
 
 impl SidebarView {
-    fn set_space_illustration_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.illustration_hovered == hovered {
-            return;
-        }
-        self.illustration_hovered = hovered;
-        self.illustration_hover_started = std::time::Instant::now();
-        self.run_illustration_clock(cx);
-    }
-
-    /// One clock for both illustration motions (the hover fan and the card
-    /// pop), so starting one can never cancel the other's frames.
-    fn run_illustration_clock(&mut self, cx: &mut Context<Self>) {
-        self.illustration_clock.start(cx, |view| {
-            view.illustration_hover_started.elapsed().as_secs_f32() * 1000.0
-                < ILLUSTRATION_FAN_MS + 20.0
-                || !view.illustration_pop.is_at_rest()
-        });
-    }
-
-    fn render_space_illustration(
-        &mut self,
-        draft: &SpaceDraft,
-        resolved: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = resolved;
-        let reduce_motion = cx.reduce_motion();
-        let generation = self.space_draft.borrow().generation();
-        let identity = (generation, card_identity(draft));
-        if self.illustration_card.as_ref() != Some(&identity) {
-            // The first sight of a draft is its rest pose; only an EDIT to
-            // the same draft pops.
-            let edited = self
-                .illustration_card
-                .as_ref()
-                .is_some_and(|(shown, _)| *shown == generation);
-            if edited && !reduce_motion {
-                self.illustration_pop = Spring::at(1.0);
-                self.illustration_pop.kick(CARD_POP_KICK);
-                self.run_illustration_clock(cx);
-            }
-            self.illustration_card = Some(identity);
-        }
-        self.illustration_pop
-            .step(std::time::Instant::now(), CARD_POP_SPRING, reduce_motion);
-        let pop = self.illustration_pop.value();
-
-        let t = eased_out_cubic(super::motion_progress(
-            self.illustration_hover_started,
-            ILLUSTRATION_FAN_MS,
-            reduce_motion,
-        ));
-        let open = if self.illustration_hovered {
-            t
-        } else {
-            1.0 - t
-        };
-        // Rest is already partially open; hover completes the fan. Keep
-        // `open` itself unchanged for the grayscale-under-color ramp and the
-        // centre-card lift.
-        let spread = 0.5 + 0.5 * open;
-        let illustration_width = theme.space.xl * 5.0;
-        let illustration_height = theme.space.xl * 3.0 + theme.space.md;
-        let illustration_center = illustration_width / 2.0;
-        let side_card_size = px(components::FAVORITE_TILE_HEIGHT);
-        let side = |emoji, x: gpui::Pixels, angle: f32| {
-            div()
-                .absolute()
-                .left(illustration_center + x * spread - side_card_size / 2.0)
-                .top(theme.space.sm + theme.space.xs * open)
-                .w(side_card_size)
-                .h(side_card_size + theme.space.lg)
-                .rounded(theme.radius.lg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(rotated_card_plate(angle, theme.badge_text, theme.radius.lg))
-                .child(emoji_ramp(
-                    emoji,
-                    theme.text.greeting,
-                    theme.space.xl * 2.0,
-                    open,
-                    theme.text_primary,
-                ))
-        };
-        // The centre card grows about its own centre: its box is scaled and
-        // re-centred, the one way to scale an element GPUI can lay out.
-        let card_w = (side_card_size + theme.space.sm) * pop;
-        let card_h = (side_card_size + theme.space.sm + theme.space.lg) * pop;
-        let card_rest_h = side_card_size + theme.space.sm + theme.space.lg;
-        let centre = div()
-            .absolute()
-            .left(illustration_center - card_w / 2.0)
-            .top(theme.space.sm - theme.space.sm * open - (card_h - card_rest_h) / 2.0)
-            .w(card_w)
-            .h(card_h)
-            .rounded(theme.radius.lg)
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(theme.panel_shadow())
-            .child(space_fill(theme))
-            .when(theme.grain > 0.0, |card| {
-                card.child(components::grain_overlay(theme))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::space_icon::render(
-                        &draft.icon,
-                        theme.text.greeting * pop,
-                        theme.text_primary,
-                    )),
-            );
-        div()
-            .id("space-ftux-illustration")
-            .debug_selector(|| "space-ftux-illustration".into())
-            .relative()
-            .flex_none()
-            .w(illustration_width)
-            .h(illustration_height)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.set_space_illustration_hover(*hovered, cx)
-            }))
-            // GPUI paints later siblings above earlier ones: both fanned side
-            // cards paint first, then the centre card paints in front.
-            .child(side(
-                "🌴",
-                -(theme.space.xl + theme.space.md),
-                -9.0 - 8.0 * open,
-            ))
-            .child(side("📚", theme.space.xl + theme.space.md, 9.0 + 8.0 * open))
-            .child(centre)
-            .into_any_element()
-    }
-
     pub(super) fn render_space_draft(
         &mut self,
         presentation: SpaceDraftPresentation,
         interactive: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let SpaceDraftPresentation {
@@ -828,6 +548,8 @@ impl SidebarView {
         let profile_menu_open = interactive && self.draft_profile_menu_open;
         let editable = interactive && !submitting;
         let info_open = editable && !profile_menu_open && self.draft_profile_info_hovered;
+        let name_focused =
+            gpui::Focusable::focus_handle(self.space_name_input.read(cx), cx).is_focused(window);
 
         // Every part keeps its own size (`flex_none`): when the column is
         // shorter than its content the column scrolls, it never squishes a
@@ -843,9 +565,18 @@ impl SidebarView {
                 .px(resolved.space.md)
                 .gap(resolved.space.md)
                 .rounded(resolved.radius.sm)
-                .bg(resolved.surface_hover)
+                .border_1()
+                .border_color(resolved.border)
                 .flex()
                 .items_center()
+        };
+        // The sidebar's row language: a field is only a hairline at rest
+        // and fills under the pointer; while it holds focus (the name being
+        // typed, the profile menu open) its edge firms and it lifts a step.
+        let lift = |row: gpui::Stateful<gpui::Div>| {
+            row.bg(resolved.surface_hover)
+                .border_color(resolved.border_strong)
+                .shadow(resolved.island_shadow())
         };
         let lead_icon = |glyph: &'static str| {
             div()
@@ -860,8 +591,6 @@ impl SidebarView {
                     resolved.text_secondary,
                 ))
         };
-        let illustration = self.render_space_illustration(&draft, &resolved, cx);
-
         let content = div()
             .flex()
             .flex_col()
@@ -870,12 +599,10 @@ impl SidebarView {
             .px(resolved.space.lg)
             .pt(resolved.space.xl * 3.0)
             .pb(resolved.space.lg)
-            .child(illustration)
             .child(
                 div()
                     .debug_selector(|| "space-ftux-title".into())
                     .flex_none()
-                    .mt(resolved.space.lg)
                     .text_size(resolved.text.greeting)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
@@ -907,8 +634,9 @@ impl SidebarView {
                             .pl(resolved.space.xs)
                             .when(editable, |row| {
                                 row.cursor_text()
-                                    .hover(|style| style.bg(resolved.surface_active))
+                                    .hover(|style| style.bg(resolved.surface_hover))
                             })
+                            .when(name_focused, lift)
                             .child(
                                 div()
                                     .id("space-ftux-icon")
@@ -960,9 +688,10 @@ impl SidebarView {
                     // instead of a fixed-width pill overflowing it.
                     .child(
                         row("space-ftux-profile")
+                            .when(profile_menu_open, lift)
                             .when(editable, |row| {
                                 row.cursor_pointer()
-                                    .hover(|style| style.bg(resolved.surface_active))
+                                    .hover(|style| style.bg(resolved.surface_hover))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1133,7 +862,7 @@ impl SidebarView {
                         row("space-ftux-theme")
                             .when(editable, |row| {
                                 row.cursor_pointer()
-                                    .hover(|style| style.bg(resolved.surface_active))
+                                    .hover(|style| style.bg(resolved.surface_hover))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _, _, cx| {

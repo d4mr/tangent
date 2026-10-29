@@ -301,13 +301,6 @@ pub(super) struct SidebarView {
     /// Draft-only profile dropdown; selecting a row edits the root-owned
     /// command buffer and never touches a catalog projection.
     pub(super) draft_profile_menu_open: bool,
-    pub(super) illustration_hovered: bool,
-    pub(super) illustration_hover_started: std::time::Instant,
-    pub(super) illustration_clock: AnimClock,
-    /// The illustration's centre card pop (scale, 1 at rest) and the
-    /// icon+theme identity it last showed — an edit to either pops it.
-    pub(super) illustration_pop: Spring,
-    pub(super) illustration_card: Option<(Option<u64>, String)>,
     /// The draft's profile-info glyph is under the pointer (its explanation
     /// shows, row-wide, above the profile row).
     pub(super) draft_profile_info_hovered: bool,
@@ -551,15 +544,6 @@ impl SidebarView {
             rename_loaded: None,
             _rename_subscription: rename_subscription,
             draft_profile_menu_open: false,
-            illustration_hovered: false,
-            // The first render is the settled, partially fanned rest state.
-            // Hover transitions stamp `now`; seeding the clock in the past
-            // prevents a cold draft from flashing the fully open pose.
-            illustration_hover_started: std::time::Instant::now()
-                - std::time::Duration::from_millis(220),
-            illustration_clock: AnimClock::new(),
-            illustration_pop: Spring::at(1.0),
-            illustration_card: None,
             draft_profile_info_hovered: false,
             favorites_reveal: Spring::at(0.0),
             today_gaps: Vec::new(),
@@ -2661,6 +2645,7 @@ impl Render for SidebarView {
                                 .child(self.render_space_draft(
                                     presentation,
                                     draft_command_open,
+                                    window,
                                     cx,
                                 )),
                             );
@@ -2672,7 +2657,7 @@ impl Render for SidebarView {
                         ) => {
                             sheet = sheet.child(
                                 draft_column_slot(sidebar_width, -slide.direction * eased * w)
-                                    .child(self.render_space_draft(presentation, false, cx))
+                                    .child(self.render_space_draft(presentation, false, window, cx))
                                     .child(
                                         div()
                                             .absolute()
@@ -2703,7 +2688,7 @@ impl Render for SidebarView {
                     }
                 } else if let Some(presentation) = draft_presentation.clone() {
                     sheet =
-                        sheet.child(self.render_space_draft(presentation, draft_command_open, cx));
+                        sheet.child(self.render_space_draft(presentation, draft_command_open, window, cx));
                 } else {
                     let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
                         let pos = spaces.iter().position(|space| space.id == anchor_id)?;
