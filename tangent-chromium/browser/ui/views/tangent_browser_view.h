@@ -200,6 +200,8 @@ class TangentBrowserView : public BrowserView,
   void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
   void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
+  // The saved-folder menu's "Delete folder and N items…".
+  void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -763,6 +765,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedFolderContextRequested(const base::DictValue& event);
   void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
+  void OnEventSavedFolderDeleteConfirmed(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);

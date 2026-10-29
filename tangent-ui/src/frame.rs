@@ -1189,6 +1189,12 @@ pub(crate) struct HostBridge {
 }
 
 impl HostBridge {
+    /// The bridge of the window that owns `state`, for an answer that
+    /// arrives outside every view (a native alert's completion).
+    pub(crate) fn for_window(state: Rc<RefCell<WindowState>>) -> Self {
+        Self { state }
+    }
+
     /// Typed event in, JSON on the wire, delivery deferred to dispatch exit.
     pub(crate) fn emit(&self, event: crate::host_event::HostEvent) {
         if let Some(json) = event.to_json() {

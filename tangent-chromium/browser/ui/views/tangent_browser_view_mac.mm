@@ -533,6 +533,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_space_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
+  TANGENT_GPUI_API_MEMBER(window_confirm_saved_folder_delete);
   TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
@@ -796,6 +797,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_rename),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
+      TANGENT_GPUI_SYMBOL(window_confirm_saved_folder_delete),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename),
@@ -869,7 +871,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0xafd4d594a83dab66ull, 0x03d773e73148f6b3ull,
+        0xf66e6037e2b50eeaull, 0x855cef6bfdc7f976ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2623,6 +2625,18 @@ void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                                 folder_id.c_str(),
                                                 profile_key.c_str(),
                                                 space_id.c_str());
+  }
+}
+
+void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
+                                     const std::string& folder_id,
+                                     const std::string& profile_key,
+                                     const std::string& space_id) {
+  if (handle) {
+    g_api.window_confirm_saved_folder_delete(reinterpret_cast<void*>(handle),
+                                             folder_id.c_str(),
+                                             profile_key.c_str(),
+                                             space_id.c_str());
   }
 }
 

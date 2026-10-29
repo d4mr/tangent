@@ -924,6 +924,14 @@ void tangent_gpui_window_begin_saved_folder_icon_picker(
     const char* folder_id,
     const char* profile_key,
     const char* space_id);
+/* The user chose "Delete folder and N items…" for a saved folder in the
+ * host's native menu. The chrome asks in its own alert, a native sheet in its
+ * own words, from its saved projection; only
+ * Delete answers, as saved_folder_delete_confirmed. */
+void tangent_gpui_window_confirm_saved_folder_delete(void* window,
+                                                     const char* folder_id,
+                                                     const char* profile_key,
+                                                     const char* space_id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,

@@ -1259,6 +1259,22 @@ impl WindowState {
         visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
     }
 
+    /// A saved folder's title and how many rows its subtree holds, read from
+    /// this window's projection (the host pushes each space depth-first, so
+    /// the subtree is the run of deeper rows after the folder). `None` when
+    /// this window does not show that folder.
+    pub fn saved_folder_contents(&self, target: &SavedTarget) -> Option<(String, usize)> {
+        let index = self.saved_tabs.iter().position(|row| {
+            row.is_folder && row.space_id == target.space_uuid() && target.matches_key(&row.key)
+        })?;
+        let folder = &self.saved_tabs[index];
+        let items = self.saved_tabs[index + 1..]
+            .iter()
+            .take_while(|row| row.space_id == folder.space_id && row.depth > folder.depth)
+            .count();
+        Some((folder.title.clone(), items))
+    }
+
     /// Resolve a Saved-section insertion slot (0..=visible rows len, from
     /// the drag machine's row math) to its BookmarkModel drop target. `None`
     /// only when the space has no saved rows AND `slot` is 0 — that maps to
@@ -2812,6 +2828,33 @@ mod today_section_tests {
             .insert(state.saved_tabs[0].key.clone());
         assert!(state.visible_saved_rows(space())[0].collapsed);
         assert!(!state.visible_saved_rows(other_space())[0].collapsed);
+    }
+
+    #[test]
+    fn a_folders_contents_are_the_deeper_rows_after_it_in_its_own_space() {
+        let mut outer = row_in_profile(1, space(), None, false, profile_a());
+        outer.is_folder = true;
+        outer.title = "Outer".into();
+        let mut inner = row_in_profile(2, space(), None, false, profile_a());
+        inner.is_folder = true;
+        inner.depth = 1;
+        let mut leaf = row_in_profile(3, space(), None, false, profile_a());
+        leaf.depth = 2;
+        let sibling = row_in_profile(4, space(), None, false, profile_a());
+        let mut elsewhere = row_in_profile(5, other_space(), None, false, profile_a());
+        elsewhere.depth = 1;
+        let state = window(Vec::new(), vec![outer, inner, leaf, sibling, elsewhere]);
+
+        let target = |id: u128, space_id| SavedTarget::new(profile_a(), space_id, Uuid::from_u128(id));
+        assert_eq!(state.saved_folder_contents(&target(1, space())), Some(("Outer".into(), 2)));
+        assert_eq!(state.saved_folder_contents(&target(2, space())).map(|c| c.1), Some(1));
+        // Not a folder, not this space, not this profile: nothing to confirm.
+        assert_eq!(state.saved_folder_contents(&target(3, space())), None);
+        assert_eq!(state.saved_folder_contents(&target(1, other_space())), None);
+        assert_eq!(
+            state.saved_folder_contents(&SavedTarget::new(profile_b(), space(), Uuid::from_u128(1))),
+            None
+        );
     }
 }
 

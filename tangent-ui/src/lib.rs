@@ -2716,6 +2716,68 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
     }
 }
 
+/// The user chose "Delete folder and N items…" in the host's native folder
+/// menu. The chrome asks in its own alert, a native sheet in its own words,
+/// naming the folder and counting its items from this window's saved
+/// projection. Only Delete answers, as saved_folder_delete_confirmed; a folder
+/// this window does not show asks nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_confirm_saved_folder_delete(
+    handle: *mut c_void,
+    folder_id: *const c_char,
+    profile_key: *const c_char,
+    space_id: *const c_char,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_confirm_saved_folder_delete",
+            || (),
+            || {
+                let Some(entry) = window_from(handle) else {
+                    return;
+                };
+                let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
+                    return;
+                };
+                let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let target = crate::state::SavedTarget::new(
+                    crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                    space_id,
+                    folder_id,
+                );
+                let Some((title, items)) = entry.state.borrow().saved_folder_contents(&target)
+                else {
+                    log::warn!("confirm_saved_folder_delete: the window does not show that folder");
+                    return;
+                };
+                // Presented outside every borrow: attaching a sheet moves key
+                // status, which reaches the host and can call back in.
+                #[cfg(target_os = "macos")]
+                {
+                    let alert = alerts::delete_folder_with_contents(&title, items);
+                    let window_id = handle as usize as u64;
+                    alerts::present_sheet(entry.window.ns_view(), &alert, move |answer| {
+                        if answer != Some(0) {
+                            return;
+                        }
+                        // The window can close while its sheet is up.
+                        let Some(entry) = frame::window_entry(window_id) else {
+                            return;
+                        };
+                        frame::HostBridge::for_window(entry.state.clone()).emit(
+                            crate::host_event::HostEvent::SavedFolderDeleteConfirmed { target },
+                        );
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (target, title, items);
+            },
+        )
+    }
+}
+
 /// Open the theme picker for the space named by a native Space menu. The host
 /// call is deferred through the same panic and re-entrancy firewall as the
 /// palette and icon picker.
@@ -2951,8 +3013,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x8368_f505_b3ad_ca55,
     0xcae3_bc0a_7da8_6836,
-    0xafd4_d594_a83d_ab66,
-    0x03d7_73e7_3148_f6b3,
+    0xf66e_6037_e2b5_0eea,
+    0x855c_ef6b_fdc7_f976,
 ];
 
 #[cfg(test)]
