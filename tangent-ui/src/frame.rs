@@ -837,6 +837,273 @@ mod keyboard_claim_tests {
     }
 }
 
+/// The surfaces that can own this window's keys, read once from the root's
+/// children. Key routing ([`Self::owner`]) and the keyboard claim
+/// are both projections of it, so a
+/// surface that routes every key always claims the keyboard too.
+#[derive(Clone, Copy, Debug, Default)]
+struct KeySurfaces {
+    tab_drag: bool,
+    space_draft: bool,
+    profile_creation: bool,
+    rename: bool,
+    icon_picker: bool,
+    history: bool,
+    downloads: bool,
+    palette: bool,
+    peek: bool,
+    landing_focused: bool,
+}
+
+/// Which surface a key goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyOwner {
+    CancelTabDrag,
+    DiscardSpaceDraft,
+    CloseProfileCreation,
+    Rename,
+    IconPicker,
+    History,
+    Downloads,
+    Palette,
+    ClosePeek { promote: bool },
+    BlurLanding,
+    Unrouted,
+}
+
+impl KeySurfaces {
+    fn read(frame: &BrowserFrame, cx: &App) -> Self {
+        let (rename, icon_picker, peek) = {
+            let state = frame.state.borrow();
+            (
+                state.rename().is_some(),
+                state.icon_picker_target().is_some(),
+                state.peek.is_some(),
+            )
+        };
+        KeySurfaces {
+            tab_drag: frame
+                .drag_ui
+                .borrow()
+                .tab_drag
+                .as_ref()
+                .is_some_and(|drag| drag.active),
+            space_draft: frame.space_draft.borrow().is_open(),
+            profile_creation: frame.profile_creation.borrow().is_open(),
+            rename,
+            icon_picker,
+            history: frame.history_panel.read(cx).is_open(),
+            downloads: frame.sidebar.read(cx).downloads_panel_open(),
+            palette: frame.palette.read(cx).is_open(),
+            peek,
+            landing_focused: frame.landing_input.read(cx).is_focused(),
+        }
+    }
+
+    /// The precedence is the stacking order. Escape cancels a live tab
+    /// drag first, then discards a space draft or the profile sheet
+    /// as one lifecycle. Rename, the icon picker, history, the downloads
+    /// library and the palette each own every key while open, in that
+    /// order. A Peek's Escape / Cmd-W / Cmd-O sit below
+    /// all of them: an attached Peek must not swallow the Escape that
+    /// cancels a rename or closes the palette.
+    fn owner(&self, key: &str, platform: bool) -> KeyOwner {
+        let escape = key == "escape";
+        if escape && self.tab_drag {
+            KeyOwner::CancelTabDrag
+        } else if escape && self.space_draft {
+            KeyOwner::DiscardSpaceDraft
+        } else if escape && self.profile_creation {
+            KeyOwner::CloseProfileCreation
+        } else if self.rename {
+            KeyOwner::Rename
+        } else if self.icon_picker {
+            KeyOwner::IconPicker
+        } else if self.history {
+            KeyOwner::History
+        } else if self.downloads {
+            KeyOwner::Downloads
+        } else if self.palette {
+            KeyOwner::Palette
+        } else if self.peek && (escape || (platform && (key == "w" || key == "o"))) {
+            KeyOwner::ClosePeek {
+                promote: platform && key == "o",
+            }
+        } else if escape && self.landing_focused {
+            KeyOwner::BlurLanding
+        } else {
+            KeyOwner::Unrouted
+        }
+    }
+
+    /// Whether the host must route this window's keys to GPUI: every surface
+    /// that takes typing.
+    fn claims_keyboard(&self) -> bool {
+        self.palette
+            || self.landing_focused
+            || self.history
+            || self.downloads
+            || self.space_draft
+            || self.profile_creation
+            || self.rename
+            || self.icon_picker
+    }
+}
+
+#[cfg(test)]
+mod key_routing_tests {
+    use super::*;
+
+    fn route(surfaces: KeySurfaces, key: &str) -> KeyOwner {
+        surfaces.owner(key, false)
+    }
+
+    /// history, the downloads library and the palette stack in that
+    /// order, and each takes every key, not only Escape.
+    #[test]
+    fn history_then_library_then_palette_own_the_keys() {
+        let all = KeySurfaces {
+            history: true,
+            downloads: true,
+            palette: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(all, "a"), KeyOwner::History);
+        assert_eq!(route(all, "escape"), KeyOwner::History);
+        let library_and_palette = KeySurfaces {
+            history: false,
+            ..all
+        };
+        assert_eq!(route(library_and_palette, "a"), KeyOwner::Downloads);
+        let palette = KeySurfaces {
+            downloads: false,
+            ..library_and_palette
+        };
+        assert_eq!(route(palette, "down"), KeyOwner::Palette);
+    }
+
+    #[test]
+    fn rename_and_the_icon_picker_sit_above_every_panel() {
+        let panels = KeySurfaces {
+            history: true,
+            downloads: true,
+            palette: true,
+            ..KeySurfaces::default()
+        };
+        let renaming = KeySurfaces {
+            rename: true,
+            icon_picker: true,
+            ..panels
+        };
+        assert_eq!(route(renaming, "a"), KeyOwner::Rename);
+        assert_eq!(
+            route(
+                KeySurfaces {
+                    rename: false,
+                    ..renaming
+                },
+                "a"
+            ),
+            KeyOwner::IconPicker
+        );
+    }
+
+    /// Escape-only owners take Escape and let every other key through to
+    /// the surface below.
+    #[test]
+    fn a_draft_takes_escape_and_passes_typing_down() {
+        let surfaces = KeySurfaces {
+            tab_drag: true,
+            space_draft: true,
+            profile_creation: true,
+            rename: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::CancelTabDrag);
+        let surfaces = KeySurfaces {
+            tab_drag: false,
+            ..surfaces
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::DiscardSpaceDraft);
+        assert_eq!(route(surfaces, "a"), KeyOwner::Rename);
+        let surfaces = KeySurfaces {
+            space_draft: false,
+            ..surfaces
+        };
+        assert_eq!(route(surfaces, "escape"), KeyOwner::CloseProfileCreation);
+    }
+
+    #[test]
+    fn a_peek_closes_only_under_no_key_owning_surface() {
+        let peek = KeySurfaces {
+            peek: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(
+            route(peek, "escape"),
+            KeyOwner::ClosePeek { promote: false }
+        );
+        assert_eq!(
+            peek.owner("w", true),
+            KeyOwner::ClosePeek { promote: false }
+        );
+        assert_eq!(peek.owner("o", true), KeyOwner::ClosePeek { promote: true });
+        assert_eq!(route(peek, "w"), KeyOwner::Unrouted);
+        let under_palette = KeySurfaces {
+            palette: true,
+            ..peek
+        };
+        assert_eq!(route(under_palette, "escape"), KeyOwner::Palette);
+    }
+
+    #[test]
+    fn escape_blurs_a_focused_landing_and_nothing_else_routes() {
+        let landing = KeySurfaces {
+            landing_focused: true,
+            ..KeySurfaces::default()
+        };
+        assert_eq!(route(landing, "escape"), KeyOwner::BlurLanding);
+        assert_eq!(route(landing, "a"), KeyOwner::Unrouted);
+        assert_eq!(route(KeySurfaces::default(), "escape"), KeyOwner::Unrouted);
+    }
+
+    /// RS-11 and routing agree: a surface that takes every key also claims
+    /// the host's keyboard, or its keys would go to the page.
+    #[test]
+    fn every_surface_that_takes_typing_claims_the_keyboard() {
+        let typing = [
+            KeySurfaces {
+                rename: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                icon_picker: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                history: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                downloads: true,
+                ..KeySurfaces::default()
+            },
+            KeySurfaces {
+                palette: true,
+                ..KeySurfaces::default()
+            },
+        ];
+        for surfaces in typing {
+            assert_ne!(route(surfaces, "a"), KeyOwner::Unrouted, "{surfaces:?}");
+            assert!(
+                surfaces.claims_keyboard(),
+                "{surfaces:?} routes keys without claiming them"
+            );
+        }
+        assert!(!KeySurfaces::default().claims_keyboard());
+    }
+}
+
 /// What one host tick may do with a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameGate {
@@ -2201,93 +2468,59 @@ impl BrowserFrame {
             )
     }
 
+    /// Route a key to the surface that owns it ([`KeySurfaces::owner`]).
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A live tab drag owns Escape before everything: it cancels the drag
-        // and nothing else.
-        if event.keystroke.key.as_str() == "escape"
-            && self
-                .drag_ui
-                .borrow()
-                .tab_drag
-                .as_ref()
-                .is_some_and(|drag| drag.active)
-        {
-            self.cancel_tab_drag(cx);
-            return;
-        }
-        // A create-space draft owns Escape before every child interception:
-        // discard the command plus its icon/theme/profile overlays as one
-        // lifecycle.
-        if event.keystroke.key.as_str() == "escape" && self.space_draft.borrow().is_open() {
-            self.discard_space_draft(cx);
-            return;
-        }
-        if event.keystroke.key.as_str() == "escape" && self.profile_creation.borrow().is_open() {
+        let key = event.keystroke.key.as_str();
+        let platform = event.keystroke.modifiers.platform;
+        match KeySurfaces::read(self, cx).owner(key, platform) {
+            KeyOwner::CancelTabDrag => {
+                self.cancel_tab_drag(cx);
+            }
+            KeyOwner::DiscardSpaceDraft => {
+                self.discard_space_draft(cx);
+            }
             // Chromium profile creation is not cancellable. Closing only
             // abandons this rebind-sheet generation; any late profile stays
             // created and its callback cannot target this window command.
-            self.close_profile_creation(cx);
-            return;
-        }
-        // Inline rename (space OR tab) intercepts keys while active (the palette
-        // is Closed then, so this must precede the palette early-return). The
-        // host routes keys to GPUI for the duration (gpui_wants_keys_).
-        let renaming = {
-            let s = self.state.borrow();
-            s.rename().is_some()
-        };
-        if renaming {
-            // The rename editors render inside the sidebar view; the buffers
-            // stay host-seeded WindowState, so the root decides (above) and
-            // the view edits.
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
-            return;
-        }
-        if self.state.borrow().icon_picker_target().is_some() {
-            self.handle_icon_picker_key(event, window, cx);
-            return;
-        }
-        // History browse panel owns keys while open.
-        if self.history_panel.read(cx).is_open() {
-            self.history_panel
-                .update(cx, |panel, cx| panel.handle_key(event, cx));
-            return;
-        }
-        // Downloads library panel owns keys while open (its search state
-        // lives on the sidebar view).
-        if self.sidebar.read(cx).downloads_panel_open() {
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
-            return;
-        }
-        // Command palette owns keys while open (⎋ / ↑↓ arming; text editing
-        // is the gpui-component input's, reached via dispatch_keystroke).
-        if self.palette.read(cx).is_open() {
-            self.palette
-                .update(cx, |palette, cx| palette.handle_key(event, cx));
-            return;
-        }
-        // Peek's Escape / Cmd-W / Cmd-O sit BELOW every
-        // surface above that already owns keys. An attached Peek must not
-        // swallow the Escape that cancels a rename, discards a space draft,
-        // or closes the palette -- those own the keyboard while open, and a
-        // Peek can be attached under any of them.
-        let peek = {
-            let state = self.state.borrow();
-            state.peek.clone()
-        };
-        if let Some(peek) = peek {
-            let key = event.keystroke.key.as_str();
-            let platform = event.keystroke.modifiers.platform;
-            if key == "escape" || (platform && (key == "w" || key == "o")) {
-                self.begin_peek_close(&peek, platform && key == "o", cx);
-                return;
+            KeyOwner::CloseProfileCreation => {
+                self.close_profile_creation(cx);
             }
-        }
-        if self.landing_input.read(cx).is_focused() && event.keystroke.key.as_str() == "escape" {
-            self.landing_input
-                .update(cx, |input, cx| input.release_focus(window, cx));
+            // The rename editors render inside the sidebar view; the buffers
+            // stay host-seeded WindowState, so the root decides and the view
+            // edits.
+            KeyOwner::Rename => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
+            }
+            KeyOwner::IconPicker => {
+                self.handle_icon_picker_key(event, window, cx);
+            }
+            KeyOwner::History => {
+                self.history_panel
+                    .update(cx, |panel, cx| panel.handle_key(event, cx));
+            }
+            // The downloads library's search state lives on the sidebar view.
+            KeyOwner::Downloads => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
+            }
+            // Text editing is the gpui-component input's, reached through
+            // dispatch_keystroke; the palette handles Escape and arrows.
+            KeyOwner::Palette => {
+                self.palette
+                    .update(cx, |palette, cx| palette.handle_key(event, cx));
+            }
+            KeyOwner::ClosePeek { promote } => {
+                let peek = self.state.borrow().peek.clone();
+                if let Some(peek) = peek {
+                    self.begin_peek_close(&peek, promote, cx);
+                }
+            }
+            KeyOwner::BlurLanding => {
+                self.landing_input
+                    .update(cx, |input, cx| input.release_focus(window, cx));
+            }
+            KeyOwner::Unrouted => {}
         }
     }
 }
@@ -2984,16 +3217,7 @@ impl BrowserFrame {
 
     /// Send the keyboard claim when it changed.
     fn update_keyboard_claim(&mut self, cx: &App) {
-        let claimed = self.palette.read(cx).is_open()
-            || self.landing_input.read(cx).is_focused()
-            || self.history_panel.read(cx).is_open()
-            || self.sidebar.read(cx).downloads_panel_open()
-            || self.space_draft.borrow().is_open()
-            || self.profile_creation.borrow().is_open()
-            || {
-                let s = self.state.borrow();
-                s.editor.is_some()
-            };
+        let claimed = KeySurfaces::read(self, cx).claims_keyboard();
         if let Some(event) = self.keyboard_claim.update(claimed) {
             self.emit(event);
         }
