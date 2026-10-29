@@ -101,14 +101,8 @@ void TangentPaletteAutocompleteController::OnResultChanged(
     AutocompleteController* controller,
     bool default_match_changed) {
   Profile* profile = view_->DisplayedProfile();
-  if (!profile || profile->GetBaseName().AsUTF8Unsafe() != profile_key_) {
-    return;
-  }
-  PushPaletteSuggestions();
-}
-
-void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
-  if (!view_->gpui_handle() || !controller_) {
+  if (!profile || profile->GetBaseName().AsUTF8Unsafe() != profile_key_ ||
+      !view_->gpui_handle() || !controller_) {
     return;
   }
   std::vector<GpuiPaletteSuggestion> suggestions;
