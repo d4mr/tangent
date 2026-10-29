@@ -53,6 +53,7 @@ pub(crate) mod agent_overlay;
 pub(crate) mod anim;
 mod drag;
 mod drag_regions;
+mod extension_popup;
 mod history;
 mod landing;
 mod library;
@@ -1551,6 +1552,9 @@ impl BrowserFrame {
             landing_patience: None,
             site_menu_open: false,
             extension_pending_id: None,
+            extension_popup: None,
+            extension_popup_right: None,
+            extension_popup_placed: Default::default(),
         };
         frame._subscriptions = frame.subscribe_to_children(window, cx);
         // A control can leave the tree while it holds the keyboard (Back at
@@ -1651,6 +1655,9 @@ impl BrowserFrame {
             // The collapsed strip's inline expand button:
             // same animated path as the chrome button.
             top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
+            top_bar::TopBarEvent::RunExtensionAction { id, right } => {
+                self.run_extension_action(id.clone(), Some(*right), cx)
+            }
         }
     }
 
@@ -2272,9 +2279,15 @@ pub struct BrowserFrame {
     /// ([`drag::LANDING_PATIENCE`]).
     landing_patience: Option<gpui::Task<()>>,
     site_menu_open: bool,
-    /// Extension whose native popup is still loading. Keeping the source menu
+    /// Extension whose popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
+    /// The open extension popup's page size (host fact; extension_popup.rs),
+    /// the right edge of the top-bar button it was opened from (None: the
+    /// site menu's slot), and the page rect last reported to the host.
+    extension_popup: Option<gpui::Size<gpui::Pixels>>,
+    extension_popup_right: Option<gpui::Pixels>,
+    extension_popup_placed: extension_popup::PopupPlaced,
 }
 
 impl BrowserFrame {
@@ -2352,9 +2365,20 @@ impl BrowserFrame {
     }
 
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.site_menu_open;
+        // A popup the host shows or is loading closes with the rest.
+        if self.extension_popup.is_some() || self.extension_pending_id.is_some() {
+            self.emit(HostEvent::ExtensionPopupDismissed);
+        }
+        self.end_transient_ui(cx);
+    }
+
+    /// Closes the transient UI without a word to the host about the popup.
+    fn end_transient_ui(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.site_menu_open || self.extension_popup.is_some();
         self.site_menu_open = false;
         self.extension_pending_id = None;
+        self.extension_popup = None;
+        self.extension_popup_placed.set(None);
         if was_open {
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
@@ -4193,6 +4217,9 @@ impl BrowserFrame {
 
         if self.site_menu_open {
             root = root.child(self.render_site_menu(cx));
+        }
+        if let Some(page) = self.extension_popup {
+            root = root.child(self.render_extension_popup(page, cx));
         }
 
         if self.profile_creation.borrow().is_open() {

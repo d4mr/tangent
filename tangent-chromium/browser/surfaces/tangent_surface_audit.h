@@ -51,7 +51,8 @@ enum class SurfaceReach {
   kNever,
 };
 
-// Observes every views::Widget shown in the process and classifies it, and
+// Observes every views::Widget in the process and classifies it (a dialog or
+// bubble when it is built, any other widget when it is shown), and
 // every surface registered on a tab and judges whether a window can show it.
 // One instance per process, started with the first Tangent window. Uses
 // AnyWidgetObserver, the production observer Chromium's own breadcrumb
@@ -93,7 +94,7 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
  private:
   SurfaceAudit();
   ~SurfaceAudit() override;
-  void OnWidgetShown(views::Widget* widget);
+  void Judge(views::Widget* widget);
 
   // TangentTabSurfaces::Observer: judges each surface once, when it is
   // registered. A surface no window can ever show is reported unowned and

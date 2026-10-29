@@ -64,11 +64,9 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
-#include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
@@ -133,6 +131,7 @@
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/ui/views/tangent_surfaces_controller.h"
 #include "tangent/browser/surfaces/tangent_find_bar.h"
+#include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
@@ -1320,6 +1319,7 @@ TangentBrowserView::~TangentBrowserView() {
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
+  extension_popup_.reset();
   displayed_loading_observer_.reset();
   window_page_security_observer_.reset();
   peek_page_security_observer_.reset();
@@ -1359,7 +1359,6 @@ TangentBrowserView::~TangentBrowserView() {
   gpui_host_ = nullptr;
   chrome_pane_ = nullptr;
   page_pane_ = nullptr;
-  extension_popup_anchor_ = nullptr;
   peek_scrim_ = nullptr;
 }
 
@@ -1490,15 +1489,10 @@ void TangentBrowserView::InitializeWorkspaceViewport(
       std::make_unique<TangentPagePane>(base::BindRepeating(
           &TangentBrowserView::FocusDisplayedPage, base::Unretained(this))));
 
-  extension_popup_anchor_ = AddChildView(std::make_unique<views::View>());
-  extension_popup_anchor_->SetCanProcessEventsWithinSubtree(false);
-
   const bool gpui_created = InitGpuiBridge();
   if (!gpui_created && !allow_missing_gpui_for_testing) {
     LOG(ERROR) << "tangent-diag: GPUI viewport initialization failed; "
                   "rolling back to stock BrowserView";
-    RemoveChildViewT(extension_popup_anchor_.get());
-    extension_popup_anchor_ = nullptr;
     RemoveChildViewT(page_pane_.get());
     page_pane_ = nullptr;
     RemoveChildViewT(chrome_pane_.get());
@@ -3387,6 +3381,23 @@ void TangentBrowserView::OnEventSavedFolderDeleteConfirmed(
   }
 }
 
+void TangentBrowserView::OnEventConfirmAnswered(const base::DictValue& event) {
+  // {"type":"confirm_answered","id":<u32>,"confirmed":bool,"checked":bool,
+  //  "text":"<a prompt's field>"?}. Whoever asked acts on it, in whichever
+  // window it asked. The text is the user's and is never logged.
+  const std::optional<int> id = event.FindInt("id");
+  const std::optional<bool> confirmed = event.FindBool("confirmed");
+  const std::optional<bool> checked = event.FindBool("checked");
+  const std::string* text = event.FindString("text");
+  if (!id || *id <= 0 || !confirmed || !checked) {
+    VLOG(1) << "confirm_answered: malformed event dropped";
+    return;
+  }
+  surfaces::WindowConfirmation::Answered(static_cast<uint32_t>(*id),
+                                         *confirmed, *checked,
+                                         text ? *text : std::string());
+}
+
 void TangentBrowserView::OnEventSavedFolderRenamed(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
@@ -4440,6 +4451,23 @@ TangentBrowserView::GetWebContentsModalDialogHost() {
 
 std::unique_ptr<FindBar> TangentBrowserView::CreateFindBar() {
   return std::make_unique<surfaces::TangentFindBar>();
+}
+
+void TangentBrowserView::ConfirmBrowserCloseWithPendingDownloads(
+    int download_count,
+    DownloadCloseType dialog_type,
+    base::OnceCallback<void(bool)> callback) {
+  surfaces::WindowConfirmation::AskOnce(
+      surfaces::WindowConfirmation::WindowToAskIn(GetNativeWindow()),
+      {GpuiConfirm::kCloseWithDownloads,
+       {},
+       static_cast<uint32_t>(download_count)},
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> close, bool confirmed, bool,
+             const std::string&) {
+            std::move(close).Run(confirmed);
+          },
+          std::move(callback)));
 }
 
 void TangentBrowserView::OnTabChangedAt(tabs::TabInterface* tab,
@@ -6946,33 +6974,21 @@ void TangentBrowserView::HandleSiteSettingsRequested(
 
 void TangentBrowserView::HandleExtensionActionClicked(
     const base::DictValue& event) {
-  // {"type":"extension_action_clicked","id":"<action id>","x":..,"y":..,
-  //  "w":..,"h":..} — x/y/w/h are the clicked GPUI action button's
-  // window-local LOGICAL-px rect (same basis as gpui_content_bounds_), used
-  // to anchor the popup directly under the button. A repeat click on the same
-  // id toggles the popup shut.
+  // {"type":"extension_action_clicked","id":"<action id>"}. GPUI closes an
+  // open popup before a click reaches here (it is transient UI); one still
+  // open goes now, as the click's own popup, or none, takes its place.
   const std::string* id = event.FindString("id");
   if (!id) {
     return;
   }
   const std::string& action_id = *id;
-  gfx::Rect button_rect(static_cast<int>(event.FindDouble("x").value_or(0)),
-                        static_cast<int>(event.FindDouble("y").value_or(0)),
-                        static_cast<int>(event.FindDouble("w").value_or(0)),
-                        static_cast<int>(event.FindDouble("h").value_or(0)));
-  auto finish_without_popup = [this]() {
-    if (gpui_handle_) {
-      WindowCloseTransientUiGpuiMac(gpui_handle_);
-    }
-  };
-  // Click-to-toggle: a second click on the action whose popup is already open
-  // closes it instead of re-running the action (the popup will not self-close
-  // under synthetic input — set_close_on_deactivate(false)).
-  if (extension_popup_tracker_.view() &&
-      extension_popup_action_id_ == action_id) {
-    CloseExtensionPopup();
-    return;
+  if (extension_popup_) {
+    extension_popup_.reset();
+    WindowSetExtensionPopupGpuiMac(gpui_handle_, gfx::Size());
   }
+  auto finish_without_popup = [this]() {
+    WindowSetExtensionPopupGpuiMac(gpui_handle_, gfx::Size());
+  };
   // Stage 0: the click resolves against the
   // DISPLAYED space's profile and the EFFECTIVE (transplanted) tab — the
   // action strip lists that profile's extensions, so the click must run
@@ -7036,58 +7052,50 @@ void TangentBrowserView::HandleExtensionActionClicked(
     finish_without_popup();
     return;
   }
-  // Host + popup are created against `action_browser` so the popup document
-  // runs in the extension's own profile; the ANCHOR stays in this visible
-  // window (BubbleAnchor supplies the parent widget), so a foreign profile's
-  // popup still drops down from the GPUI button the user clicked.
+  // The host runs against `action_browser`, so the popup document runs in
+  // the extension's own profile; the page shows in this window, the one the
+  // user clicked in.
   std::unique_ptr<extensions::ExtensionViewHost> host =
       extensions::ExtensionViewHostFactory::CreatePopupHost(
           *extension, popup_url, action_browser);
-  if (!host || !extension_popup_anchor_) {
+  if (!host || !GetWidget()) {
     finish_without_popup();
     return;
   }
-  // ExtensionPopup waits for its document to load before showing. Give it the
-  // final button-sized anchor up front so its first size/position calculation
-  // is correct; the former whole-window anchor + post-show reparent produced a
-  // visible delay and could clip the auto-sized extension document.
-  extension_popup_anchor_->SetBoundsRect(button_rect);
-  extension_popup_started_ = base::TimeTicks::Now();
-  ExtensionPopup::ShowPopup(
-      action_browser, std::move(host),
-      views::BubbleAnchor(extension_popup_anchor_),
-      views::BubbleBorder::TOP_RIGHT, PopupShowAction::kShow,
-      base::BindOnce(&TangentBrowserView::OnExtensionPopupShown,
-                     weak_factory_.GetWeakPtr()));
-  if (ExtensionPopup* popup = ExtensionPopup::last_popup_for_testing()) {
-    // Track for toggle / Escape close. ViewTracker auto-nulls on destruction.
-    extension_popup_tracker_.SetView(popup);
-    extension_popup_action_id_ = action_id;
+  extension_popup_ = std::make_unique<surfaces::ExtensionPopupPanel>(
+      this, GetWidget(), action_browser, std::move(host));
+}
+
+void TangentBrowserView::OnEventExtensionPopupPlaced(
+    const base::DictValue& event) {
+  if (!extension_popup_) {
+    return;
+  }
+  extension_popup_->Place(
+      gfx::Rect(std::lround(event.FindDouble("x").value_or(0)),
+                std::lround(event.FindDouble("y").value_or(0)),
+                std::lround(event.FindDouble("w").value_or(0)),
+                std::lround(event.FindDouble("h").value_or(0))),
+      std::lround(event.FindDouble("radius").value_or(0)));
+}
+
+void TangentBrowserView::OnEventExtensionPopupDismissed(
+    const base::DictValue&) {
+  if (extension_popup_) {
+    extension_popup_->Dismiss();
   }
 }
 
-void TangentBrowserView::OnExtensionPopupShown(
-    extensions::ExtensionHost* popup_host) {
-  const base::TimeDelta elapsed =
-      extension_popup_started_.is_null()
-          ? base::TimeDelta()
-          : base::TimeTicks::Now() - extension_popup_started_;
-  VLOG(1) << "Tangent extension popup " << (popup_host ? "shown" : "cancelled")
-          << " after " << elapsed.InMilliseconds() << " ms";
-  extension_popup_started_ = base::TimeTicks();
-  if (gpui_handle_) {
-    WindowCloseTransientUiGpuiMac(gpui_handle_);
-  }
+void TangentBrowserView::ExtensionPopupSized(const gfx::Size& size) {
+  WindowSetExtensionPopupGpuiMac(gpui_handle_, size);
 }
 
-void TangentBrowserView::CloseExtensionPopup() {
-  if (views::View* popup = extension_popup_tracker_.view()) {
-    if (views::Widget* widget = popup->GetWidget()) {
-      widget->CloseWithReason(views::Widget::ClosedReason::kEscKeyPressed);
-    }
+void TangentBrowserView::ExtensionPopupClosed(bool page_had_focus) {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
+      FROM_HERE, std::move(extension_popup_));
+  if (page_had_focus) {
+    FocusDisplayedPage();
   }
-  extension_popup_tracker_.SetView(nullptr);
-  extension_popup_action_id_.clear();
 }
 
 void TangentBrowserView::StartFrameClock() {
@@ -7206,11 +7214,8 @@ void TangentBrowserView::PollTestInput() {
   // logical px. Core ops include "down x y" / "drag x y" / "up x y" /
   // "move x y", plus aimed semantic probes documented below.
   // Only the ACTIVE (key) window consumes the file, so scripts target the
-  // frontmost window. The file is truncated after reading. Exception: an open
-  // extension popup makes ITS widget key — keep consuming so scripts can
-  // toggle/close the popup instead of wedging until a human clicks.
-  const bool extension_popup_open = extension_popup_tracker_.view() != nullptr;
-  if (!GetWidget() || (!GetWidget()->IsActive() && !extension_popup_open)) {
+  // frontmost window. The file is truncated after reading.
+  if (!GetWidget() || !GetWidget()->IsActive()) {
     return;
   }
   std::string commands;

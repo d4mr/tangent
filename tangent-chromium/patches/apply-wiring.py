@@ -73,6 +73,35 @@ TRANSITIONS = [
         "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
         "                                    extra_data);\n",
     ),
+    # SF-JS: a transplanted pane is foremost while its viewport is the last
+    # active browser, as a stock tab is; the dialog's own sheet takes key.
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
+        "    // the exact claiming viewport, then require its physical widget to be the\n"
+        "    // active/frontmost browser window before allowing page-modal UI.\n"
+        "    const tangent::DisplayContext context =\n"
+        "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
+        "            web_contents_);\n"
+        "    BrowserView* viewport_view =\n"
+        "        context.viewport_browser\n"
+        "            ? BrowserView::GetBrowserViewForBrowser(\n"
+        "                  context.viewport_browser.get())\n"
+        "            : nullptr;\n"
+        "    return context.contents == web_contents_ && viewport_view &&\n"
+        "           viewport_view->GetWidget() &&\n"
+        "           viewport_view->GetWidget()->IsActive();\n",
+        "    // the exact claiming viewport and require it to be the last active\n"
+        "    // browser, as below for a stock tab. Not the active one: the dialog's\n"
+        "    // own sheet takes key from it, and so does another app, and neither\n"
+        "    // switches the user away from the tab.\n"
+        "    const tangent::DisplayContext context =\n"
+        "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
+        "            web_contents_);\n"
+        "    return context.contents == web_contents_ && context.viewport_browser &&\n"
+        "           static_cast<BrowserWindowInterface*>(\n"
+        "               context.viewport_browser.get()) ==\n"
+        "               GetLastActiveBrowserWindowInterfaceWithAnyProfile();\n",
+    ),
 ]
 
 EDITS = [
@@ -428,19 +457,17 @@ EDITS = [
         "  if (TangentTransplantedContents::FromWebContents(web_contents_)) {\n"
         "    // Native parentage alone does not make a transplanted pane foremost: a\n"
         "    // background Tangent window may keep its committed attachment. Resolve\n"
-        "    // the exact claiming viewport, then require its physical widget to be the\n"
-        "    // active/frontmost browser window before allowing page-modal UI.\n"
+        "    // the exact claiming viewport and require it to be the last active\n"
+        "    // browser, as below for a stock tab. Not the active one: the dialog's\n"
+        "    // own sheet takes key from it, and so does another app, and neither\n"
+        "    // switches the user away from the tab.\n"
         "    const tangent::DisplayContext context =\n"
         "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
         "            web_contents_);\n"
-        "    BrowserView* viewport_view =\n"
-        "        context.viewport_browser\n"
-        "            ? BrowserView::GetBrowserViewForBrowser(\n"
-        "                  context.viewport_browser.get())\n"
-        "            : nullptr;\n"
-        "    return context.contents == web_contents_ && viewport_view &&\n"
-        "           viewport_view->GetWidget() &&\n"
-        "           viewport_view->GetWidget()->IsActive();\n"
+        "    return context.contents == web_contents_ && context.viewport_browser &&\n"
+        "           static_cast<BrowserWindowInterface*>(\n"
+        "               context.viewport_browser.get()) ==\n"
+        "               GetLastActiveBrowserWindowInterfaceWithAnyProfile();\n"
         "  }\n"
         "\n",
         "TangentTransplantedContents::FromWebContents(web_contents_)",
@@ -1661,6 +1688,109 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_extension_install_prompt.h"\n',
         "tangent_extension_install_prompt.h",
     ),
+    # Extension uninstall confirmations (the extension menu's Remove, the
+    # Extensions page, chrome.management with a confirmation) ask in
+    # Tangent's own alert, a native sheet; the
+    # stock Views dialog is never shown.
+    (
+        "chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc",
+        "                                             Delegate* delegate) {\n"
+        "  return std::make_unique<ExtensionUninstallDialogImpl>(profile, parent,\n"
+        "                                                        delegate);\n"
+        "}\n",
+        "                                             Delegate* delegate) {\n"
+        "  // Tangent: a native sheet, never the stock dialog.\n"
+        "  return tangent::surfaces::CreateExtensionUninstallDialog(\n"
+        "      profile, parent, delegate);\n"
+        "}\n",
+        "tangent::surfaces::CreateExtensionUninstallDialog",
+    ),
+    (
+        "chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc",
+        '#include "chrome/browser/extensions/extension_uninstall_dialog.h"\n',
+        '#include "chrome/browser/extensions/extension_uninstall_dialog.h"\n'
+        '#include "tangent/browser/surfaces/tangent_extension_dialogs.h"\n',
+        "tangent_extension_dialogs.h",
+    ),
+    # Reloading a page so extensions granted it on a click can run asks in
+    # Tangent's own alert too, never the stock Views dialog. Desktop's
+    # dialog model and its title are replaced; Android's message stays.
+    (
+        "chrome/browser/ui/extensions/reload_page_dialog_controller.cc",
+        '#include "chrome/browser/ui/extensions/extension_dialog_utils.h"\n',
+        '#include "chrome/browser/ui/extensions/extension_dialog_utils.h"\n'
+        '#include "tangent/browser/surfaces/tangent_extension_dialogs.h"\n',
+        "tangent_extension_dialogs.h",
+    ),
+    (
+        "chrome/browser/ui/extensions/reload_page_dialog_controller.cc",
+        "std::u16string GetTitle(\n",
+        "// Tangent: Android's only; desktop asks in Tangent's own alert.\n"
+        "[[maybe_unused]] std::u16string GetTitle(\n",
+        "[[maybe_unused]] std::u16string GetTitle(",
+    ),
+    (
+        "chrome/browser/ui/extensions/reload_page_dialog_controller.cc",
+        "      extension_info.id = extension->id();\n"
+        "      extensions_info_.push_back(extension_info);\n",
+        "      extension_info.id = extension->id();\n"
+        "      // Tangent: the alert names them.\n"
+        "      extension_info.name = extension->name();\n"
+        "      extensions_info_.push_back(extension_info);\n",
+        "      // Tangent: the alert names them.\n",
+    ),
+    (
+        "chrome/browser/ui/extensions/reload_page_dialog_controller.cc",
+        "  ui::DialogModel::Builder dialog_builder;\n"
+        "  dialog_builder.SetTitle(GetTitle(extensions_info_))\n"
+        "      .AddOkButton(base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,\n"
+        "                                  weak_ptr_factory_.GetWeakPtr()),\n"
+        "                   ui::DialogModel::Button::Params()\n"
+        "                       .SetLabel(l10n_util::GetStringUTF16(\n"
+        "                           IDS_EXTENSION_RELOAD_PAGE_BUBBLE_OK_BUTTON))\n"
+        "                       .SetId(kReloadPageDialogOkButtonElementId))\n"
+        "      .AddCancelButton(base::DoNothing(),\n"
+        "                       ui::DialogModel::Button::Params().SetId(\n"
+        "                           kReloadPageDialogCancelButtonElementId));\n"
+        "\n"
+        "  int extensions_count = extensions_info_.size();\n"
+        "\n"
+        "  if (base::FeatureList::IsEnabled(\n"
+        "          extensions_features::kExtensionsMenuAccessControl)) {\n"
+        "    if (extensions_count == 1) {\n"
+        "      dialog_builder.SetIcon(\n"
+        "          ui::ImageModel::FromImage(extensions_info_[0].icon));\n"
+        "    } else {\n"
+        "      for (auto extension_info : extensions_info_) {\n"
+        "        dialog_builder.AddMenuItem(\n"
+        "            ui::ImageModel::FromImage(extension_info.icon),\n"
+        "            ui_util::GetFixupExtensionNameForUIDisplay(extension_info.name),\n"
+        "            base::DoNothing(),\n"
+        "            ui::DialogModelMenuItem::Params().SetIsEnabled(false));\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "\n"
+        "  std::vector<ExtensionId> extension_ids;\n"
+        "  extension_ids.reserve(extensions_info_.size());\n"
+        "  for (const auto& info : extensions_info_) {\n"
+        "    extension_ids.push_back(info.id);\n"
+        "  }\n"
+        "\n"
+        "  ShowDialog(web_contents_->GetTopLevelNativeWindow(), extension_ids,\n"
+        "             dialog_builder.Build());\n",
+        "  // Tangent: asks in Tangent's own alert, never the stock dialog.\n"
+        "  std::vector<std::string> names;\n"
+        "  for (const auto& info : extensions_info_) {\n"
+        "    names.push_back(info.name);\n"
+        "  }\n"
+        "  tangent::surfaces::ConfirmReloadForExtensions(\n"
+        "      web_contents_, std::move(names),\n"
+        "      base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,\n"
+        "                     weak_ptr_factory_.GetWeakPtr()));\n",
+        "tangent::surfaces::ConfirmReloadForExtensions",
+    ),
+
     # Tangent: device choosers (WebUSB, Web Bluetooth, WebHID, Web Serial)
     # are owned surfaces. The stock bubble
     # resolves its window through the hidden host and bails when the tab is
@@ -1809,6 +1939,51 @@ EDITS = [
         '#include "content/public/browser/web_contents.h"\n'
         '#include "tangent/browser/surfaces/tangent_password_save.h"\n',
         "tangent_password_save.h",
+    ),
+    # Tangent: JavaScript alert / confirm / prompt are owned surfaces, shown
+    # as native alerts. TabModalDialogManager
+    # builds every tab-modal dialog through this one factory; the stock body
+    # stays as the fallback for Chrome App windows.
+    (
+        "chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc",
+        "  return (new JavaScriptTabModalDialogViewViews(\n"
+        "              web_contents_, alerting_web_contents, title, dialog_type,\n"
+        "              message_text, default_prompt_text, std::move(dialog_callback),\n"
+        "              std::move(dialog_force_closed_callback)))\n"
+        "      ->weak_factory_.GetWeakPtr();\n",
+        "  // Tangent: an owned surface; the stock dialog is only the fallback.\n"
+        "  return tangent::surfaces::CreateJavaScriptDialog(\n"
+        "      base::BindOnce(\n"
+        "          [](content::WebContents* parent_web_contents,\n"
+        "             content::WebContents* alerting_web_contents,\n"
+        "             const std::u16string& title,\n"
+        "             content::JavaScriptDialogType dialog_type,\n"
+        "             const std::u16string& message_text,\n"
+        "             const std::u16string& default_prompt_text,\n"
+        "             content::JavaScriptDialogManager::DialogClosedCallback\n"
+        "                 dialog_callback,\n"
+        "             base::OnceClosure dialog_force_closed_callback)\n"
+        "              -> base::WeakPtr<javascript_dialogs::TabModalDialogView> {\n"
+        "            return (new JavaScriptTabModalDialogViewViews(\n"
+        "                        parent_web_contents, alerting_web_contents, title,\n"
+        "                        dialog_type, message_text, default_prompt_text,\n"
+        "                        std::move(dialog_callback),\n"
+        "                        std::move(dialog_force_closed_callback)))\n"
+        "                ->weak_factory_.GetWeakPtr();\n"
+        "          },\n"
+        "          base::Unretained(web_contents_.get()),\n"
+        "          base::Unretained(alerting_web_contents), title, dialog_type,\n"
+        "          message_text, default_prompt_text),\n"
+        "      web_contents_, title, dialog_type, message_text, default_prompt_text,\n"
+        "      std::move(dialog_callback), std::move(dialog_force_closed_callback));\n",
+        "tangent::surfaces::CreateJavaScriptDialog",
+    ),
+    (
+        "chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc",
+        '#include "content/public/browser/javascript_dialog_manager.h"\n',
+        '#include "content/public/browser/javascript_dialog_manager.h"\n'
+        '#include "tangent/browser/surfaces/tangent_javascript_dialog.h"\n',
+        "tangent_javascript_dialog.h",
     ),
     # Tangent: the Sad Tab is an owned surface.
     # SadTabHelper installs every sad tab through this one factory; the stock
