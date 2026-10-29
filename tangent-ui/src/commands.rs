@@ -159,12 +159,33 @@ impl Ordinal {
 #[derive(Clone, Debug)]
 pub enum Route {
     /// The window's chrome runs it ([`crate::frame::BrowserFrame::run_command`]).
-    Window,
+    Window(WindowCommand),
     /// One host event.
     Host(HostEvent),
     /// The host runs this Chromium command through its one command funnel,
     /// exactly as a menu click would.
     Browser(i32),
+}
+
+/// A command the window's chrome runs. [`crate::frame::BrowserFrame::run_command`]
+/// matches every variant with no catch-all, so a command routed here without
+/// an executor fails to compile instead of logging at run time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCommand {
+    NewTab,
+    OpenLocation,
+    FocusPrompts,
+    SelectTab(Ordinal),
+    /// Ctrl+Tab (`forward`) and Ctrl+Shift+Tab.
+    CycleTab {
+        forward: bool,
+    },
+    SelectSpace(Ordinal),
+    ToggleSidebar,
+    NewSpace,
+    CopyCurrentUrl,
+    History,
+    Downloads,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -204,8 +225,13 @@ impl Key {
 /// How the palette offers a command.
 #[derive(Clone, Copy, Debug)]
 pub struct PaletteEntry {
-    /// Search words, space separated, lowercase.
+    /// Search words, space separated, lowercase. They list the row; they
+    /// never run it.
     pub keywords: &'static str,
+    /// What typed in full, and nothing else, makes Enter run this command
+    /// instead of navigating or searching: lowercase, never a single word
+    /// anyone types to search for (no "zoom", no "print", no letters).
+    pub names: &'static [&'static str],
     pub glyph: &'static str,
 }
 
@@ -255,10 +281,15 @@ impl CommandRow {
         mut self,
         label: &'static CStr,
         keywords: &'static str,
+        names: &'static [&'static str],
         glyph: &'static str,
     ) -> Self {
         self.label = Some(label);
-        self.palette = Some(PaletteEntry { keywords, glyph });
+        self.palette = Some(PaletteEntry {
+            keywords,
+            names,
+            glyph,
+        });
         self
     }
 
@@ -309,6 +340,7 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"New Space",
                 "new space create workspace",
+                &["new space"],
                 crate::icons::PLUS,
             )
             .durable(),
@@ -318,17 +350,20 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"Toggle Sidebar",
                 "toggle sidebar hide show panel",
+                &["toggle sidebar"],
                 crate::icons::PANEL_LEFT,
             ),
         CommandRow::new(C::CopyCurrentUrl).palette(
             c"Copy Current URL",
             "copy url link address",
+            &["copy current url", "copy url"],
             crate::icons::LINK,
         ),
         CommandRow::new(C::AddToReadingList)
             .palette(
                 c"Add to Reading List",
                 "reading list read later save article",
+                &["add to reading list", "reading list"],
                 crate::icons::BOOKMARK_PLUS,
             )
             .durable(),
@@ -338,18 +373,20 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"Show History",
                 "history visited recent browsing back",
+                &["show history", "history", "hist"],
                 crate::icons::HISTORY,
             ),
-        // Tangent's own id carries the menu item: Chromium's
-        // IDC_SHOW_DOWNLOADS is disabled so no stock path can reach the
-        // stock page, and a disabled item takes no key. Its Cmd+Option+L
-        // spelling still reaches this row through the claim.
+        // Tangent's own id carries the menu item and Cmd+Shift+J. Chromium's
+        // IDC_SHOW_DOWNLOADS has no key here (its Cmd+Option+L menu item is
+        // deleted) and stays disabled, but it is still claimed: any Chromium
+        // code that executes it reaches the Library, never the stock page.
         CommandRow::new(C::Downloads)
             .claims(&[COMMAND_TANGENT_DOWNLOADS, COMMAND_IDC_SHOW_DOWNLOADS])
             .key(CMD | SHIFT, b'J' as u16, COMMAND_MENU_WINDOW)
             .palette(
                 c"Downloads",
                 "downloads files library saved disk",
+                &["downloads"],
                 crate::icons::SQUARE_LIBRARY,
             ),
         CommandRow::new(C::NextTab)
@@ -358,6 +395,7 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"Next Tab",
                 "next tab cycle switch forward",
+                &["next tab"],
                 crate::icons::CHEVRON_RIGHT,
             ),
         CommandRow::new(C::PreviousTab)
@@ -369,58 +407,88 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"Previous Tab",
                 "previous tab cycle switch back",
+                &["previous tab"],
                 crate::icons::CHEVRON_LEFT,
             ),
         CommandRow::new(C::ReopenClosedTab).palette(
             c"Reopen Closed Tab",
             "reopen closed tab undo restore",
+            &["reopen closed tab"],
             crate::icons::CORNER_DOWN_LEFT,
         ),
         CommandRow::new(C::SaveTab)
             .palette(
                 c"Save Tab to Space",
                 "save tab keep pin space",
+                &["save tab to space"],
                 crate::icons::BOOKMARK_PLUS,
             )
             .durable(),
-        CommandRow::new(C::CloseTab).palette(c"Close Tab", "close tab", crate::icons::X),
+        CommandRow::new(C::CloseTab).palette(
+            c"Close Tab",
+            "close tab",
+            &["close tab"],
+            crate::icons::X,
+        ),
         CommandRow::new(C::FindInPage).palette(
             c"Find in Page",
             "find search page text",
+            &["find in page"],
             crate::icons::SEARCH,
         ),
         CommandRow::new(C::Reload).palette(
             c"Reload Page",
             "reload refresh",
+            &["reload page"],
             crate::icons::ROTATE_CW,
         ),
-        CommandRow::new(C::Print).palette(c"Print", "print paper pdf", crate::icons::FILE),
-        CommandRow::new(C::NewWindow).palette(c"New Window", "new window", crate::icons::EXTERNAL),
-        CommandRow::new(C::ZoomIn).palette(c"Zoom In", "zoom in bigger larger", crate::icons::PLUS),
-        CommandRow::new(C::ZoomOut).palette(c"Zoom Out", "zoom out smaller", crate::icons::MINUS),
+        CommandRow::new(C::Print).palette(c"Print", "print paper pdf", &[], crate::icons::FILE),
+        CommandRow::new(C::NewWindow).palette(
+            c"New Window",
+            "new window",
+            &["new window"],
+            crate::icons::EXTERNAL,
+        ),
+        CommandRow::new(C::ZoomIn).palette(
+            c"Zoom In",
+            "zoom in bigger larger",
+            &["zoom in"],
+            crate::icons::PLUS,
+        ),
+        CommandRow::new(C::ZoomOut).palette(
+            c"Zoom Out",
+            "zoom out smaller",
+            &["zoom out"],
+            crate::icons::MINUS,
+        ),
         CommandRow::new(C::ActualSize).palette(
             c"Actual Size",
             "zoom reset actual size 100",
+            &["actual size"],
             crate::icons::SEARCH,
         ),
         CommandRow::new(C::DeveloperTools).palette(
             c"Developer Tools",
             "developer tools devtools inspect console",
+            &["developer tools", "devtools"],
             crate::icons::SETTINGS,
         ),
         CommandRow::new(C::PictureInPicture).palette(
             c"Picture in Picture",
             "pip video pop out floating picture",
+            &["picture in picture", "pip"],
             crate::icons::PIP,
         ),
         CommandRow::new(C::Settings).palette(
             c"Settings",
             "settings preferences options configure passwords autofill privacy",
+            &["settings"],
             crate::icons::SETTINGS,
         ),
         CommandRow::new(C::Extensions).palette(
             c"Extensions",
             "extensions addons manage install",
+            &["extensions"],
             crate::icons::PUZZLE,
         ),
         // Cmd+T opens the new-tab entry surface, Cmd+L the address palette.
@@ -494,19 +562,20 @@ impl Command {
     /// What running this command does.
     pub fn route(self) -> Route {
         use Command as C;
+        use WindowCommand as W;
         match self {
-            C::NewTab
-            | C::OpenLocation
-            | C::FocusPrompts
-            | C::SelectTab(_)
-            | C::NextTab
-            | C::PreviousTab
-            | C::SelectSpace(_)
-            | C::ToggleSidebar
-            | C::NewSpace
-            | C::CopyCurrentUrl
-            | C::History
-            | C::Downloads => Route::Window,
+            C::NewTab => Route::Window(W::NewTab),
+            C::OpenLocation => Route::Window(W::OpenLocation),
+            C::FocusPrompts => Route::Window(W::FocusPrompts),
+            C::SelectTab(ordinal) => Route::Window(W::SelectTab(ordinal)),
+            C::NextTab => Route::Window(W::CycleTab { forward: true }),
+            C::PreviousTab => Route::Window(W::CycleTab { forward: false }),
+            C::SelectSpace(ordinal) => Route::Window(W::SelectSpace(ordinal)),
+            C::ToggleSidebar => Route::Window(W::ToggleSidebar),
+            C::NewSpace => Route::Window(W::NewSpace),
+            C::CopyCurrentUrl => Route::Window(W::CopyCurrentUrl),
+            C::History => Route::Window(W::History),
+            C::Downloads => Route::Window(W::Downloads),
             // Host adds the active tab's URL+title to the profile's ReadingList.
             C::AddToReadingList => Route::Host(HostEvent::ReadingListAdd),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
@@ -546,15 +615,14 @@ impl Command {
                 .is_some_and(|entry| entry.keywords.contains(query_lc))
     }
 
-    /// The query IS one of the keywords, or a prefix of the label.
+    /// The query is one of this command's own [`PaletteEntry::names`], so
+    /// Enter runs it rather than navigating. A keyword or a label prefix is
+    /// only a match ([`Self::matches`]): typed text navigates or searches
+    /// unless it unmistakably names a command.
     pub fn strongly_matches(self, query_lc: &str) -> bool {
-        let row = row(self);
-        row.palette.is_some_and(|entry| {
-            entry
-                .keywords
-                .split_whitespace()
-                .any(|word| word == query_lc)
-        }) || row.label_str().to_lowercase().starts_with(query_lc)
+        row(self)
+            .palette
+            .is_some_and(|entry| entry.names.contains(&query_lc))
     }
 }
 
@@ -669,16 +737,23 @@ mod tests {
     fn cmd_y_and_cmd_shift_j_open_tangents_own_surfaces() {
         assert_eq!(claimed(COMMAND_IDC_SHOW_HISTORY), Some(Command::History));
         assert_eq!(row(Command::History).key.unwrap().glyphs(), "⌘Y");
-        assert!(matches!(Command::History.route(), Route::Window));
+        assert!(matches!(
+            Command::History.route(),
+            Route::Window(WindowCommand::History)
+        ));
 
         assert_eq!(claimed(COMMAND_TANGENT_DOWNLOADS), Some(Command::Downloads));
-        // Chromium's Cmd+Option+L spelling of downloads reaches the same row.
+        // Chromium's own downloads command, executed by any stock caller,
+        // reaches the same row.
         assert_eq!(
             claimed(COMMAND_IDC_SHOW_DOWNLOADS),
             Some(Command::Downloads)
         );
         assert_eq!(row(Command::Downloads).key.unwrap().glyphs(), "⇧⌘J");
-        assert!(matches!(Command::Downloads.route(), Route::Window));
+        assert!(matches!(
+            Command::Downloads.route(),
+            Route::Window(WindowCommand::Downloads)
+        ));
     }
 
     #[test]
@@ -751,7 +826,7 @@ mod tests {
                     assert!(row.ids.is_empty());
                 }
                 Route::Host(_) => assert!(row.ids.is_empty(), "{:?}", row.command),
-                Route::Window => {}
+                Route::Window(_) => {}
             }
         }
     }
@@ -801,11 +876,94 @@ mod tests {
         );
     }
 
+    /// The window executor has no catch-all that only logs: a command routed to
+    /// the window with no arm would then compile and silently do nothing. The
+    /// route names what the window runs.
     #[test]
-    fn a_keyword_strongly_matches_its_command() {
-        assert!(Command::History.strongly_matches("history"));
-        assert!(Command::ToggleSidebar.strongly_matches("toggle"));
-        assert!(!Command::History.strongly_matches("downloads"));
+    fn window_routes_name_what_the_window_runs() {
+        use WindowCommand as W;
+        for (command, expected) in [
+            (Command::NextTab, W::CycleTab { forward: true }),
+            (Command::PreviousTab, W::CycleTab { forward: false }),
+            (
+                Command::SelectTab(Ordinal::Last),
+                W::SelectTab(Ordinal::Last),
+            ),
+            (
+                Command::SelectSpace(Ordinal::Nth(2)),
+                W::SelectSpace(Ordinal::Nth(2)),
+            ),
+            (Command::History, W::History),
+            (Command::Downloads, W::Downloads),
+            (Command::ToggleSidebar, W::ToggleSidebar),
+        ] {
+            match command.route() {
+                Route::Window(window) => assert_eq!(window, expected, "{command:?}"),
+                other => panic!("{command:?} routes to {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn names_are_lowercase_unique_and_never_one_letter() {
+        let mut seen = HashSet::new();
+        for row in rows() {
+            for name in row.palette.map_or(&[][..], |entry| entry.names) {
+                assert_eq!(*name, name.to_lowercase(), "{:?}", row.command);
+                assert!(name.len() >= 3, "{name:?} is too short to name a command");
+                assert!(seen.insert(*name), "{name:?} names two commands");
+            }
+        }
+    }
+
+    /// The command Enter would run for `typed` instead of navigating.
+    fn strong(typed: &str) -> Option<Command> {
+        let query = typed.trim().to_lowercase();
+        palette_commands(false)
+            .into_iter()
+            .find(|command| command.strongly_matches(&query))
+    }
+
+    /// Typed text navigates or searches unless it unmistakably names a command:
+    /// everyday words and single letters never run one on Enter.
+    #[test]
+    fn everyday_words_and_single_letters_navigate_rather_than_run_a_command() {
+        let everyday = [
+            "zoom", "search", "tab", "pdf", "inspect", "console", "find", "print", "page", "new",
+            "close", "copy", "save", "reload", "refresh", "window", "video", "files", "link",
+            "back", "recent", "toggle", "show", "open", "size", "100", "in", "out",
+        ];
+        for typed in everyday {
+            assert_eq!(strong(typed), None, "{typed:?} must navigate or search");
+        }
+        for letter in 'a'..='z' {
+            let typed = letter.to_string();
+            assert_eq!(strong(&typed), None, "{typed:?} must navigate or search");
+        }
+    }
+
+    /// The commands' own names still run them ("pip" is not a search), and
+    /// "hist" opens History although its label is "Show History".
+    #[test]
+    fn a_commands_own_name_runs_it() {
+        for (typed, command) in [
+            ("pip", Command::PictureInPicture),
+            ("hist", Command::History),
+            ("History", Command::History),
+            ("show history", Command::History),
+            ("devtools", Command::DeveloperTools),
+            ("Developer Tools", Command::DeveloperTools),
+            ("new space", Command::NewSpace),
+            ("toggle sidebar", Command::ToggleSidebar),
+            ("downloads", Command::Downloads),
+            ("settings", Command::Settings),
+            ("extensions", Command::Extensions),
+            ("zoom in", Command::ZoomIn),
+            ("find in page", Command::FindInPage),
+            ("reading list", Command::AddToReadingList),
+        ] {
+            assert_eq!(strong(typed), Some(command), "{typed:?}");
+        }
         assert!(Command::Downloads.matches("lib"));
     }
 }

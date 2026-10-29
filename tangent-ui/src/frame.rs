@@ -1637,8 +1637,8 @@ impl BrowserFrame {
                     );
                 }
             }
-            SidebarEvent::RequestSpaceSwitch { space_id, source } => {
-                self.request_space_switch(*space_id, *source, Some(cx))
+            SidebarEvent::RequestSpaceSwitch { space_id } => {
+                self.request_space_switch(*space_id, Some(cx))
             }
         }
     }
@@ -2147,7 +2147,7 @@ impl BrowserFrame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::commands::{Command, Ordinal, Route};
+        use crate::commands::{Ordinal, Route, WindowCommand};
         if crate::commands::row(command).writes_durable
             && self.state.borrow().seal.refuses_durable()
         {
@@ -2156,58 +2156,53 @@ impl BrowserFrame {
             log::info!("run_command: {command:?} refused in a sealed window");
             return;
         }
-        match command.route() {
-            Route::Host(event) => self.emit(event),
-            Route::Browser(command) => self.emit(HostEvent::BrowserCommand { command }),
-            Route::Window => match command {
-                Command::NewTab => self.open_palette(PaletteMode::NewTab, window, cx),
-                Command::OpenLocation => self.open_palette(PaletteMode::Navigate, window, cx),
-                Command::FocusPrompts => self.focus_surfaces(window, cx),
-                Command::SelectTab(ordinal) => {
-                    let index = match ordinal {
-                        Ordinal::Nth(n) => i32::from(n),
-                        Ordinal::Last => -1,
-                    };
-                    let event = self.state.borrow().visible_tab_selection(index);
-                    if let Some(event) = event {
-                        self.emit(event);
-                    }
+        let command = match command.route() {
+            Route::Host(event) => return self.emit(event),
+            Route::Browser(command) => {
+                return self.emit(HostEvent::BrowserCommand { command });
+            }
+            Route::Window(command) => command,
+        };
+        // Every window command, no catch-all: a command routed to the window
+        // without an arm here fails to compile.
+        match command {
+            WindowCommand::NewTab => self.open_palette(PaletteMode::NewTab, window, cx),
+            WindowCommand::OpenLocation => self.open_palette(PaletteMode::Navigate, window, cx),
+            WindowCommand::FocusPrompts => self.focus_surfaces(window, cx),
+            WindowCommand::SelectTab(ordinal) => {
+                let index = match ordinal {
+                    Ordinal::Nth(n) => i32::from(n),
+                    Ordinal::Last => -1,
+                };
+                let event = self.state.borrow().visible_tab_selection(index);
+                if let Some(event) = event {
+                    self.emit(event);
                 }
-                Command::NextTab | Command::PreviousTab => {
-                    let forward = command == Command::NextTab;
-                    let event = self.state.borrow().tab_cycle_selection(forward);
-                    if let Some(event) = event {
-                        self.emit(event);
-                    }
+            }
+            WindowCommand::CycleTab { forward } => {
+                let event = self.state.borrow().tab_cycle_selection(forward);
+                if let Some(event) = event {
+                    self.emit(event);
                 }
-                Command::SelectSpace(ordinal) => {
-                    let target = self.state.borrow().space_at(ordinal);
-                    if let Some(target) = target {
-                        self.request_space_switch(
-                            target,
-                            space_ftux::SpaceSwitchSource::Keyboard,
-                            Some(cx),
-                        );
-                    }
+            }
+            WindowCommand::SelectSpace(ordinal) => {
+                let target = self.state.borrow().space_at(ordinal);
+                if let Some(target) = target {
+                    self.request_space_switch(target, Some(cx));
                 }
-                Command::ToggleSidebar => self.toggle_sidebar_animated(cx),
-                Command::NewSpace => self.open_space_draft(window, cx),
-                Command::CopyCurrentUrl => {
-                    let url = self.state.borrow().url_text.clone();
-                    if !url.is_empty() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                    }
+            }
+            WindowCommand::ToggleSidebar => self.toggle_sidebar_animated(cx),
+            WindowCommand::NewSpace => self.open_space_draft(window, cx),
+            WindowCommand::CopyCurrentUrl => {
+                let url = self.state.borrow().url_text.clone();
+                if !url.is_empty() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
                 }
-                Command::History => self.open_history_panel(window, cx),
-                Command::Downloads => {
-                    self.open_library(crate::state::LibrarySection::Downloads, window, cx)
-                }
-                other => {
-                    // Route::Window is exactly the arms above; the table test
-                    // `every_command_has_exactly_one_row` pins the routes.
-                    log::error!("run_command: {other:?} has no window arm");
-                }
-            },
+            }
+            WindowCommand::History => self.open_history_panel(window, cx),
+            WindowCommand::Downloads => {
+                self.open_library(crate::state::LibrarySection::Downloads, window, cx)
+            }
         }
     }
 

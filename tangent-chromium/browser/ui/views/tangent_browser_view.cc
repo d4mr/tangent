@@ -2259,30 +2259,47 @@ void TangentBrowserView::RunTabStripProjectionSync() {
   SyncExtensionActionsToGpui();
 }
 
+TangentBrowserView* TangentBrowserView::TangentCommandTarget() {
+#if BUILDFLAG(IS_MAC)
+  if (gpui_handle_) {
+    return this;
+  }
+  // AppKit may originate a key equivalent through an internal owner Browser.
+  // DisplayContextRegistry is the sole owner -> viewport routing seam; do
+  // not rediscover presentation by scanning windows or comparing active
+  // tabs, which becomes ambiguous with multiple viewports/presenters.
+  if (headless_home_browser_) {
+    DisplayContext context = DisplayContextRegistry::GetInstance()->ForOwner(
+        BrowserForInterface(browser()));
+    BrowserView* viewport_view = context.viewport_browser
+                                     ? BrowserView::GetBrowserViewForBrowser(
+                                           context.viewport_browser.get())
+                                     : nullptr;
+    auto* candidate =
+        viewport_view ? views::AsViewClass<TangentBrowserView>(viewport_view)
+                      : nullptr;
+    if (candidate && candidate != this && candidate->gpui_handle_) {
+      return candidate;
+    }
+  }
+#endif
+  return nullptr;
+}
+
+bool TangentBrowserView::RunsTangentCommands() {
+  return TangentCommandTarget() != nullptr;
+}
+
 bool TangentBrowserView::HandleBrowserCommand(int command_id) {
 #if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    // AppKit may originate a key equivalent through an internal owner Browser.
-    // DisplayContextRegistry is the sole owner -> viewport routing seam; do
-    // not rediscover presentation by scanning windows or comparing active
-    // tabs, which becomes ambiguous with multiple viewports/presenters.
-    if (headless_home_browser_) {
-      DisplayContext context = DisplayContextRegistry::GetInstance()->ForOwner(
-          BrowserForInterface(browser()));
-      BrowserView* viewport_view = context.viewport_browser
-                                       ? BrowserView::GetBrowserViewForBrowser(
-                                             context.viewport_browser.get())
-                                       : nullptr;
-      auto* candidate =
-          viewport_view ? views::AsViewClass<TangentBrowserView>(viewport_view)
-                        : nullptr;
-      if (candidate && candidate != this && candidate->gpui_handle_) {
-        VLOG(1) << "Tangent: redirecting browser command " << command_id
-                << " from internal owner to visible viewport";
-        return candidate->HandleBrowserCommand(command_id);
-      }
-    }
+  TangentBrowserView* const target = TangentCommandTarget();
+  if (!target) {
     return false;
+  }
+  if (target != this) {
+    VLOG(1) << "Tangent: redirecting browser command " << command_id
+            << " from internal owner to visible viewport";
+    return target->HandleBrowserCommand(command_id);
   }
   // Rust's command table is the one list of Tangent commands. Every id it
   // claims (Cmd+S, Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, Cmd+T, Cmd+L, ...) runs
@@ -2617,24 +2634,6 @@ content::WebContents* TangentBrowserView::EffectivePageWebContents() {
   return EffectiveActiveWebContents();
 }
 
-Browser* TangentBrowserView::EffectivePageCommandBrowser() {
-  content::WebContents* contents = EffectivePageWebContents();
-  if (transplant_controller_) {
-    PeekOverlayPresenter* presenter =
-        transplant_controller_->peek_presenter();
-    if (presenter && presenter->is_attached() &&
-        presenter->attached_contents() == contents) {
-      Browser* host = presenter->target().home;
-      if (host && !host->IsDeleteScheduled() &&
-          !host->capabilities()->IsAttemptingToCloseBrowser()) {
-        return host;
-      }
-      return nullptr;
-    }
-  }
-  return EffectiveCommandBrowser();
-}
-
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
   const DisplayContext context = CommittedDisplayContext(
       BrowserForInterface(browser()), viewport_id_, ActiveSpaceIdString());
@@ -2916,6 +2915,22 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
   }
 }
 
+namespace {
+
+base::RepeatingCallback<void(std::string_view)>& GpuiEventObserver() {
+  static base::NoDestructor<base::RepeatingCallback<void(std::string_view)>>
+      observer;
+  return *observer;
+}
+
+}  // namespace
+
+// static
+void TangentBrowserView::SetGpuiEventObserverForTesting(
+    base::RepeatingCallback<void(std::string_view type)> observer) {
+  GpuiEventObserver() = std::move(observer);
+}
+
 void TangentBrowserView::DispatchGpuiEvent(std::string_view type,
                                            const base::DictValue& event) {
   using EventHandler = void (TangentBrowserView::*)(const base::DictValue&);
@@ -2936,6 +2951,9 @@ void TangentBrowserView::DispatchGpuiEvent(std::string_view type,
     LOG(ERROR) << "TangentBrowserView: generated GPUI event lacks handler: "
                << type;
     return;
+  }
+  if (GpuiEventObserver()) {
+    GpuiEventObserver().Run(type);
   }
   (this->*it->second)(event);
 }
@@ -3759,9 +3777,10 @@ void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
 void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
   // A Chromium command chosen from the palette or the general menu (Rust's
   // command table, Route::Browser). It enters Chromium's one command funnel
-  // on the displayed page's owner, exactly as its menu item or key would, so
-  // Tangent's own handling (Cmd+W on a Peek, Cmd+D saves the tab) and
-  // Chromium's enablement both apply.
+  // at this window's Browser, exactly where its menu item or key enters, so
+  // the same seams route it: HandleBrowserCommand's host transactions (Cmd+W
+  // on a Peek, the space-scoped reopen), then BrowserForUnhandledCommand's
+  // choice of the Browser that runs it, then Chromium's enablement.
   const std::optional<int> command = event.FindInt("command");
   if (!command) {
     LOG(ERROR) << "browser_command: missing command";
@@ -3772,10 +3791,8 @@ void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
     LOG(ERROR) << "browser_command: refusing Tangent command " << *command;
     return;
   }
-  if (Browser* owner = EffectivePageCommandBrowser()) {
-    if (!chrome::ExecuteCommand(owner, *command)) {
-      VLOG(1) << "browser_command: " << *command << " not executed";
-    }
+  if (!chrome::ExecuteCommand(BrowserForInterface(browser()), *command)) {
+    VLOG(1) << "browser_command: " << *command << " not executed";
   }
 }
 

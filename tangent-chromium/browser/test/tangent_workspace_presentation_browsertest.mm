@@ -128,6 +128,7 @@
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
+#include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -5818,6 +5819,11 @@ protected:
     int command = 0;
     bool claimed = false;
   };
+  // A Browser a command entered Chromium's command funnel with.
+  struct Entry {
+    raw_ptr<Browser> browser;
+    int command = 0;
+  };
 
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
@@ -5830,11 +5836,37 @@ protected:
         [](TangentCommandTableBrowserTest *test, uintptr_t, int command,
            bool claimed) { test->runs_.push_back({command, claimed}); },
         base::Unretained(this)));
+    SetBrowserCommandEntryObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, Browser *browser,
+           int command) { test->entries_.push_back({browser, command}); },
+        base::Unretained(this)));
+    TangentBrowserView::SetGpuiEventObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, std::string_view type) {
+          test->events_.emplace_back(type);
+        },
+        base::Unretained(this)));
   }
 
   void TearDownOnMainThread() override {
     SetRunCommandCallbackForTesting({});
+    SetBrowserCommandEntryObserverForTesting({});
+    TangentBrowserView::SetGpuiEventObserverForTesting({});
     TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // The Browser `command` first entered the funnel with since `entries_` was
+  // last cleared.
+  Browser *FirstEntry(int command) const {
+    for (const Entry &entry : entries_) {
+      if (entry.command == command) {
+        return entry.browser;
+      }
+    }
+    return nullptr;
+  }
+
+  bool SawEvent(std::string_view type) const {
+    return std::ranges::find(events_, type) != events_.end();
   }
 
   static NSMenuItem *ItemWithTag(NSMenu *menu, NSInteger tag) {
@@ -5902,6 +5934,8 @@ protected:
   }
 
   std::vector<Run> runs_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> events_;
 };
 
 IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
@@ -5964,11 +5998,18 @@ IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
                        HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
   const size_t history_before = TabsShowing("chrome://history");
   const size_t downloads_before = TabsShowing("chrome://downloads");
-  for (int command : {IDC_SHOW_HISTORY, TANGENT_COMMAND_TANGENT_DOWNLOADS,
-                      IDC_SHOW_DOWNLOADS}) {
+  // Each surface announces itself as it opens: the history panel asks for
+  // its first page of results, the Library for its downloads.
+  for (const auto &[command, opened] :
+       {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},
+        std::pair{TANGENT_COMMAND_TANGENT_DOWNLOADS, events::kDownloadsOpened},
+        std::pair{IDC_SHOW_DOWNLOADS, events::kDownloadsOpened}}) {
+    events_.clear();
     std::optional<Run> run = Execute(command);
     ASSERT_TRUE(run) << command << " never reached the command table";
     EXPECT_TRUE(run->claimed) << command;
+    EXPECT_TRUE(base::test::RunUntil([&] { return SawEvent(opened); }))
+        << command << " did not open its surface (" << opened << ")";
   }
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(TabsShowing("chrome://history"), history_before);
@@ -5978,6 +6019,53 @@ IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
   std::optional<Run> save = Execute(IDC_SAVE_PAGE);
   ASSERT_TRUE(save);
   EXPECT_FALSE(save->claimed);
+}
+
+// Review of aef975a: palette and general-menu commands entered Chromium at the
+// displayed page's host while keys entered at the window's Browser, so the
+// two could disagree (before a presentation commits the palette's owner is
+// null, and its New Window did nothing while Cmd+N worked).
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       PaletteChromiumCommandsEnterTheFunnelWhereKeysDo) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  AddTab(host, /*foreground=*/true);
+  base::RunLoop().RunUntilIdle();
+
+  entries_.clear();
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_NORMAL);
+  Browser *key_entry = FirstEntry(IDC_ZOOM_NORMAL);
+  ASSERT_EQ(key_entry, BrowserForInterface(browser()));
+
+  entries_.clear();
+  base::DictValue palette;
+  palette.Set("type", "browser_command");
+  palette.Set("command", IDC_ZOOM_NORMAL);
+  view_->OnGpuiEvent(EventJson(std::move(palette)));
+  EXPECT_EQ(FirstEntry(IDC_ZOOM_NORMAL), key_entry)
+      << "the palette entered at the space host, not where a key enters";
+}
+
+// Review of aef975a: Tangent's ids were supported and enabled in every
+// Browser, so in a popup or an undocked DevTools window Cmd+S, Cmd+Shift+J
+// and Ctrl+1 showed enabled and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       TangentCommandsAreDisabledWhereNoTangentChromeRunsThem) {
+  Browser *popup =
+      BrowserForInterface(CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  for (int command :
+       {TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR,
+        TANGENT_COMMAND_TANGENT_DOWNLOADS,
+        TANGENT_COMMAND_TANGENT_SELECT_SPACE_0}) {
+    EXPECT_TRUE(chrome::SupportsCommand(browser(), command)) << command;
+    EXPECT_TRUE(chrome::IsCommandEnabled(browser(), command)) << command;
+    EXPECT_FALSE(chrome::SupportsCommand(popup, command)) << command;
+    EXPECT_FALSE(chrome::IsCommandEnabled(popup, command)) << command;
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,

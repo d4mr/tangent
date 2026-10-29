@@ -450,9 +450,10 @@ impl PaletteView {
         )
     }
 
-    /// A "strong" command match: the query IS one of a command's keywords, or
-    /// a prefix of its label. Strong matches outrank search — Enter runs the
-    /// command instead of navigating (papercut: "pip" used to Google "pip").
+    /// A "strong" command match: the query is one of a command's own names
+    /// (`PaletteEntry::names`). Strong matches outrank search — Enter runs the
+    /// command instead of navigating (papercut: "pip" used to Google "pip") —
+    /// and nothing weaker does, so everyday words still search.
     fn strong_command_match(&self, input: &str) -> Option<Command> {
         let q = input.trim().to_lowercase();
         if q.is_empty() {

@@ -503,19 +503,20 @@ pub enum FavoriteTile {
     Saved(SavedKey),
 }
 
-/// One addressable position in a window's visible tab order
-/// ([`WindowState::visible_tabs`]) — what Cmd+1..9 selects.
+/// One addressable position in a window's displayed tab order
+/// ([`WindowState::visible_tabs`]) — what Cmd+1..9 selects and Ctrl+Tab steps.
 ///
 /// Deliberately its own type rather than a reuse of [`FavoriteTile`]: that
 /// names a position in the favourites GRID, this names a position in the whole
-/// visible list (grid then Today). They coincide for the grid's prefix and
+/// displayed list (grid, Saved, Today). They coincide for the grid's prefix and
 /// must not be conflated where they stop coinciding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VisibleTab {
     /// A live tab — pinned (grid) or ordinary (Today).
     Live(TabKey),
-    /// A persistent favourite row. It may have no live instance, in which case
-    /// selecting it materializes the row rather than activating a WebContents.
+    /// A persistent row, a favourite or a Saved row. It may have no live
+    /// instance, in which case selecting it materializes the row rather than
+    /// activating a WebContents.
     Saved(SavedKey),
 }
 
@@ -1518,9 +1519,11 @@ impl WindowState {
         tiles
     }
 
-    /// The window's visible tab order for space `id`, exactly as the sidebar
-    /// lays it out: the favourites grid first ([`Self::favorite_tiles`]), then
-    /// Today's non-pinned rows. Cmd+1..9 addresses THIS list.
+    /// The window's displayed tab order for space `id`, exactly as the
+    /// sidebar lays it out: the favourites grid ([`Self::favorite_tiles`]),
+    /// the Saved section's on-screen rows (none in a sealed window), then
+    /// Today. It is the one order: Cmd+1..9 address it, and Ctrl+Tab steps
+    /// through its open entries ([`Self::tab_cycle`]).
     ///
     /// The host cannot compute it: its raw `TabStripModel` diverges the moment
     /// a favourite exists or any tab is saved-bound, the ordinary case. It
@@ -1532,6 +1535,14 @@ impl WindowState {
             .into_iter()
             .map(VisibleTab::from)
             .collect();
+        if !self.seal.refuses_durable() {
+            visible.extend(
+                self.visible_saved_rows(id)
+                    .into_iter()
+                    .filter(|row| !row.is_folder)
+                    .map(|row| VisibleTab::Saved(self.saved_tabs[row.index].key())),
+            );
+        }
         visible.extend(
             self.today_tabs(id)
                 .map(|tab| VisibleTab::Live(tab.key.clone())),
@@ -1583,43 +1594,20 @@ impl WindowState {
         Some(spaces[ordinal.index_in(spaces.len())?].id)
     }
 
-    /// Ctrl+Tab's ring for space `id`: the window's OPEN tabs in the
-    /// sidebar's displayed order -- the favourites grid, the Saved section's
-    /// on-screen rows, then Today. Entries with no live instance are skipped,
-    /// so stepping never loads a page.
+    /// Ctrl+Tab's ring for space `id`: [`Self::visible_tabs`] without the
+    /// entries that have no open page, so stepping never loads one.
     pub fn tab_cycle(&self, id: Uuid) -> Vec<VisibleTab> {
-        let open_row = |key: &SavedKey| {
-            self.saved_tabs
-                .iter()
-                .find(|row| row.space_id() == id && &row.key() == key)
-                .is_some_and(|row| self.saved_is_loaded(row))
-        };
-        let mut ring: Vec<VisibleTab> = self
-            .favorite_tiles(id)
+        self.visible_tabs(id)
             .into_iter()
-            .map(VisibleTab::from)
             .filter(|entry| match entry {
                 VisibleTab::Live(_) => true,
-                VisibleTab::Saved(key) => open_row(key),
+                VisibleTab::Saved(key) => self
+                    .saved_tabs
+                    .iter()
+                    .find(|row| row.space_id() == id && &row.key() == key)
+                    .is_some_and(|row| self.saved_is_loaded(row)),
             })
-            .collect();
-        // The Saved section, exactly as the sidebar renders it (none in a
-        // sealed window).
-        if !self.seal.refuses_durable() {
-            ring.extend(
-                self.visible_saved_rows(id)
-                    .into_iter()
-                    .filter(|visible| !visible.is_folder)
-                    .map(|visible| &self.saved_tabs[visible.index])
-                    .filter(|row| self.saved_is_loaded(row))
-                    .map(|row| VisibleTab::Saved(row.key())),
-            );
-        }
-        ring.extend(
-            self.today_tabs(id)
-                .map(|tab| VisibleTab::Live(tab.key.clone())),
-        );
-        ring
+            .collect()
     }
 
     /// The event Ctrl+Tab (`forward`) or Ctrl+Shift+Tab sends: the same one a
@@ -2781,14 +2769,15 @@ mod today_section_tests {
     }
 
     #[test]
-    fn visible_order_is_grid_then_today_never_the_hosts_raw_model_order() {
+    fn visible_order_is_the_sidebars_never_the_hosts_raw_model_order() {
         // Cmd+N follows the displayed order, not the space host's raw
         // TabStripModel.
         //
-        // Host model order here is 1, 2, 3, 4. Tab 1 is saved-bound so Today
-        // drops it; tab 2 is host-pinned, which is only a Today row;
-        // two unloaded favourites hold grid slots 0 and 1. Displayed order is
-        // therefore FIVE entries that share no ordinal with the model's four.
+        // Host model order here is 1, 2, 3, 4. Tab 1 is bound to a Saved row,
+        // so it shows in the Saved section and not in Today; tab 2 is
+        // host-pinned, which is only a Today row; two unloaded
+        // favourites hold grid slots 0 and 1. Displayed order is therefore SIX
+        // entries that share no ordinal with the model's four.
         let mut pinned = tab(2, space());
         pinned.is_pinned = true;
         let bound_row = row(10, space(), Some(1), false);
@@ -2807,8 +2796,8 @@ mod today_section_tests {
 
         assert_eq!(
             state.visible_tabs(space()),
-            vec![saved(11), saved(12), live(2), live(3), live(4)],
-            "grid tiles first (favourite_index order), then Today's rows"
+            vec![saved(11), saved(12), saved(10), live(2), live(3), live(4)],
+            "grid tiles (favourite_index order), the Saved section, then Today"
         );
 
         // NO ordinal agrees with the raw model, so an implementation that
@@ -2823,7 +2812,7 @@ mod today_section_tests {
 
         // Cmd+9 is the LAST visible tab, not the ninth; past the end is a no-op.
         assert_eq!(state.visible_tab_at(space(), -1), Some(live(4)));
-        assert_eq!(state.visible_tab_at(space(), 5), None);
+        assert_eq!(state.visible_tab_at(space(), 6), None);
 
         // The host forwards the ordinal and Rust answers with the event a click
         // on that entry sends. Nothing else resolves Cmd+N.
@@ -2841,13 +2830,13 @@ mod today_section_tests {
             .to_json()
         );
         assert_eq!(
-            wire(2),
+            wire(3),
             crate::host_event::HostEvent::TabSelected {
                 target: TabKey::new(profile_a(), Uuid::from_u128(2)),
             }
             .to_json()
         );
-        assert_eq!(wire(5), None);
+        assert_eq!(wire(6), None);
         state.active_space_id = None;
         assert!(state.visible_tab_selection(0).is_none());
     }
@@ -2942,6 +2931,40 @@ mod today_section_tests {
 
         state.active_space_id = None;
         assert!(state.tab_cycle_selection(true).is_none());
+    }
+
+    /// Cmd+1..9 and Ctrl+Tab share one displayed order, the Saved section
+    /// included. Ctrl+Tab only drops the entries that have no open page.
+    #[test]
+    fn cmd_digits_and_ctrl_tab_walk_one_displayed_order() {
+        let saved_bound = row(10, space(), Some(1), false);
+        let mut loaded_favorite = row(11, space(), Some(5), true);
+        loaded_favorite.favorite_index = 0;
+        let mut unloaded_favorite = row(12, space(), None, true);
+        unloaded_favorite.favorite_index = 1;
+        let mut state = window(
+            vec![
+                tab(2, space()),
+                tab(1, space()),
+                tab(3, space()),
+                tab(4, space()),
+                tab(5, Uuid::nil()),
+            ],
+            vec![saved_bound, loaded_favorite, unloaded_favorite],
+        );
+        state.active_space_id = Some(space());
+
+        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
+        let saved = |id: u128| VisibleTab::Saved(SavedKey::new(profile_a(), Uuid::from_u128(id)));
+        let displayed = vec![saved(11), saved(12), saved(10), live(2), live(3), live(4)];
+        assert_eq!(state.visible_tabs(space()), displayed, "grid, Saved, Today");
+        assert_eq!(
+            state.tab_cycle(space()),
+            vec![saved(11), saved(10), live(2), live(3), live(4)],
+            "the same order without the favourite that has no open page"
+        );
+        // Cmd+3 is the Saved row the sidebar shows third.
+        assert_eq!(state.visible_tab_at(space(), 2), Some(saved(10)));
     }
 
     #[test]
