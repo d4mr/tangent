@@ -73,10 +73,6 @@ impl LandingInputView {
         }
     }
 
-    pub(super) fn input_text(&self) -> &str {
-        &self.input
-    }
-
     pub(super) fn is_focused(&self) -> bool {
         self.focused
     }
@@ -278,22 +274,16 @@ impl BrowserFrame {
             )
     }
 
-    /// The empty-state Landing: one typographic composition on the space's
-    /// own plate. A display-size greeting, the new-tab field beneath it, and
-    /// the space's favorites, nothing else: no kicker repeating the sidebar,
-    /// no footer, no copy explaining itself. The group sits on the optical
-    /// centre (two fifths down), so an empty first run reads as composed
-    /// rather than unfinished, and a full one keeps the same anchor.
+    /// The empty-state Landing: a greeting and the new-tab field on the
+    /// space's own plate, nothing else. Favorites already live in the
+    /// sidebar's grid, so the page never repeats them; no kicker repeats
+    /// the space name, no copy explains the page. The pair sits on the
+    /// optical centre (two fifths down).
     ///
-    /// Arrival: each stratum rises 8 pt and fades in on the house ease-out,
-    /// 30 ms apart, all home inside the frame's 400 ms landing clock.
-    pub(super) fn render_landing(
-        &self,
-        saved: &[crate::state::SavedTab],
-        input: &str,
-        sidebar_width: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// Arrival: the greeting, then the field 30 ms later, each rising 8 pt
+    /// and fading in on the house ease-out, home inside the frame's 400 ms
+    /// landing clock.
+    pub(super) fn render_landing(&self, sidebar_width: gpui::Pixels) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
@@ -305,24 +295,9 @@ impl BrowserFrame {
         };
         let rise = theme.space.md;
 
-        // Favorites are the host's single ordered saved-rows projection
-        // (SyncSavedTabsToGpui): rows whose favorite bit is set, ordered by
-        // the walk ordinal `favorite_index`. Without favorites the space's
-        // saved rows stand in, so a space is never shown emptier than it is.
-        let mut favorites: Vec<&crate::state::SavedTab> =
-            saved.iter().filter(|saved| saved.is_favorite).collect();
-        favorites.sort_by_key(|saved| saved.favorite_index);
-        if favorites.is_empty() {
-            favorites = saved
-                .iter()
-                .filter(|saved| !saved.is_favorite && !saved.is_folder)
-                .collect();
-        }
-        favorites.truncate(LANDING_MAX_TILES);
-
-        let greeting_t = arrival(0.0);
         // Offsets are relative positioning, never margins: an arriving
-        // stratum moves alone, without shoving the ones below it.
+        // stratum moves alone, without shoving the one below it.
+        let greeting_t = arrival(0.0);
         let greeting = div()
             .relative()
             .top(rise * (1.0 - greeting_t))
@@ -340,100 +315,6 @@ impl BrowserFrame {
             .top(rise * (1.0 - field_t))
             .opacity(field_t)
             .child(self.landing_input.clone());
-
-        // Typing is intent elsewhere: the tiles step back (they stay in
-        // layout, so the composition never jumps under the caret).
-        let tiles_recede = if input.is_empty() { 1.0 } else { 0.0 };
-        let tiles = div()
-            .mt(theme.space.xl * 3.0)
-            .flex()
-            .justify_center()
-            .gap(theme.space.md)
-            .opacity(tiles_recede)
-            .children(favorites.into_iter().enumerate().map(|(ix, saved)| {
-                let delay = LANDING_STAGGER_MS * 2.0 + (ix as f32 * 25.0).min(120.0);
-                let tile_t = arrival(delay);
-                let host = format_url(&saved.url);
-                // The row's own name (favorites are named rows); the host
-                // only when it has none.
-                let label = if saved.title.trim().is_empty() {
-                    host.clone()
-                } else {
-                    saved.title.trim().to_string()
-                };
-                let event = HostEvent::SavedTabActivated {
-                    target: saved.target(),
-                };
-                let glyph: gpui::AnyElement = match &saved.favicon_png {
-                    Some(png) => img(png.clone())
-                        .size(theme.space.xl * 1.5)
-                        .rounded(theme.radius.sm)
-                        .into_any_element(),
-                    // A monogram, never a globe.
-                    None => div()
-                        .text_size(theme.text.greeting)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(
-                            host.chars()
-                                .next()
-                                .map(|c| c.to_uppercase().to_string())
-                                .unwrap_or_default(),
-                        )
-                        .into_any_element(),
-                };
-                let tile = theme.space.xl * 3.5;
-                div()
-                    .id(ElementId::Name(format!("landing-tile-{ix}").into()))
-                    .group("landing-tile")
-                    .w(tile + theme.space.lg)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(theme.space.md)
-                    .relative()
-                    .top(rise * (1.0 - tile_t))
-                    .opacity(tile_t)
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .relative()
-                            .size(tile)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            // Squircle plates, swapped whole on hover.
-                            .child(crate::squircle::rest_plate(
-                                "landing-tile",
-                                theme.radius.lg * 1.5,
-                                Some(theme.tile_bg),
-                                Some((px(1.0), theme.border)),
-                            ))
-                            .child(crate::squircle::hover_plate(
-                                "landing-tile",
-                                theme.radius.lg * 1.5,
-                                Some(theme.surface_hover),
-                                Some((px(1.0), theme.border_strong)),
-                            ))
-                            .child(glyph),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .text_size(theme.text.url_text)
-                            .text_color(theme.text_muted)
-                            .group_hover("landing-tile", |ink| {
-                                ink.text_color(theme.text_secondary)
-                            })
-                            .child(div().max_w_full().truncate().child(label)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, _| this.emit(event.clone())),
-                    )
-            }));
 
         // Flat tinted glass, nothing else. Visibility is state, never animation: the plate paints
         // at once, so a missed decorative frame on a cold start is harmless.
@@ -454,17 +335,14 @@ impl BrowserFrame {
             .child(div().flex_grow(2.0))
             .child(greeting)
             .child(field)
-            .child(tiles)
             .child(div().flex_grow(3.0))
     }
 }
 
 /// One stratum's arrival: rise and fade, ms.
 const LANDING_ARRIVAL_MS: f32 = 220.0;
-/// The gap between strata (greeting, field, first tile), ms.
+/// The gap between the greeting's and the field's arrivals, ms.
 const LANDING_STAGGER_MS: f32 = 30.0;
-/// One row of tiles at the field's measure.
-const LANDING_MAX_TILES: usize = 8;
 
 /// Time-aware greeting for the empty-state Landing. Chrome copy, not user
 /// data — no name, no punctuation. Out-of-range (unset = 255) → evening, the

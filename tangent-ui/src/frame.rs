@@ -4019,32 +4019,18 @@ impl BrowserFrame {
         &mut self,
         empty_state: bool,
         draft_open: bool,
-        active_space_id: Option<uuid::Uuid>,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Inline Landing query text drives its tile recession.
-        // The modal palette is deliberately independent from the page.
-        let landing_input = self.landing_input.read(cx).input_text().to_string();
         let mut layer = None;
         if empty_state && !self.prev_empty_state {
             self.landing_clock.stamp(cx);
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
-            // The active space's saved rows (the Landing's tiles).
-            let active_saved: Vec<crate::state::SavedTab> = self
-                .state
-                .borrow()
-                .saved_tabs
-                .iter()
-                .filter(|saved| Some(saved.space_id()) == active_space_id)
-                .cloned()
-                .collect();
-            let landing =
-                self.render_landing(&active_saved, &landing_input, sidebar_width, cx);
+            let landing = self.render_landing(sidebar_width);
             layer = Some(landing.into_any_element());
-            // 16ms arrival clock, alive until the last tile settles (~400ms).
+            // 16ms arrival clock, alive until the field settles (<400ms).
             let arriving = self.landing_clock.progress(400.0) < 1.0;
             if arriving {
                 self.landing_clock
@@ -4492,7 +4478,6 @@ impl Render for BrowserFrame {
         if let Some(landing) = self.landing_layer(
             empty_state,
             draft_open,
-            active_space_id,
             sidebar_width,
             cx,
         ) {
