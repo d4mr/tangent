@@ -13,7 +13,7 @@
  *    callbacks back to the host's window object)
  * 3. Push global state with tangent_gpui_set_spaces(); per-window state
  *    with tangent_gpui_window_set_tabs()/window_set_active_tab()/
- *    window_set_url_text()/...
+ *    window_set_page()/...
  * 4. Drive with window_on_frame() at display cadence; forward input with
  *    window_handle_mouse()/window_handle_key()
  * 5. tangent_gpui_destroy_window() when the host window closes
@@ -206,6 +206,10 @@ typedef struct {
      * call. Appended LAST. */
     const uint8_t* origin_snapshot_png;
     size_t origin_snapshot_png_len;
+    /* security_state::SecurityLevel of the Peek's visible entry, encoded as
+     * for tangent_gpui_window_set_page and describing `url` above. Appended
+     * LAST (append-only ABI). */
+    uint8_t security_level;
 } TangentPeekInfo;
 
 /* A Reading List entry (Rust: ReadingListEntryInfo). Strings are only valid
@@ -624,8 +628,8 @@ void tangent_gpui_profile_deletion_refused(const char* profile_key,
 /* ===== Window state from the host: scalars ===== */
 
 /* Which profile-scoped tab this window is viewing (16 UUID bytes plus the
- * owning runtime profile key; also updates the URL bar). Both pointers are
- * NULL to clear selection. */
+ * owning runtime profile key). The URL bar is set only by
+ * tangent_gpui_window_set_page. Both pointers are NULL to clear selection. */
 void tangent_gpui_window_set_active_tab(void* window,
                                         const uint8_t* tab_id,
                                         const char* profile_key);
@@ -665,8 +669,14 @@ void tangent_gpui_window_set_profile_creation_result(
     const char* profile_name,
     const char* error);
 
-/* URL bar text (e.g. while a navigation is in flight). */
-void tangent_gpui_window_set_url_text(void* window, const char* url);
+/* The page the window's top bar names: its visible URL ("" = none) and the
+ * security_state::SecurityLevel Chromium reports for that same entry (0 NONE,
+ * 3 SECURE, 5 DANGEROUS, 6 WARNING; unknown values are shown as NONE). Both
+ * in one call, so the chrome never pairs a URL with another page's level. Facts
+ * only: the chrome derives the label, the marker and its wording. */
+void tangent_gpui_window_set_page(void* window,
+                                  const char* url,
+                                  uint8_t security_level);
 
 /* Update a window's nav-cluster state (active tab's back/forward stack). */
 void tangent_gpui_window_set_nav_state(void* window,

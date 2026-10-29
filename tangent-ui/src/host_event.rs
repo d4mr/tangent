@@ -64,6 +64,26 @@ pub struct DragZone {
     pub h: f32,
 }
 
+/// Which page a page-info request is about, when the sender names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageInfoSubject {
+    /// The page the window's own top bar names. It stays the window's page
+    /// while a Peek is attached, which is exactly when it differs from the
+    /// page the viewport's commands route to.
+    Window,
+}
+
+/// Where a host-drawn bubble hangs from: window-local logical points with a
+/// TOP-LEFT origin, the basis of [`HostEvent::ExtensionActionClicked`]'s rect.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct AnchorRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 /// Theme appearance on the wire: `0` dark, `1` light (host registry format).
 fn appearance_code<S: serde::Serializer>(
     appearance: &crate::theme::Appearance,
@@ -310,7 +330,16 @@ pub enum HostEvent {
         h: f32,
         corner_radius: f32,
     },
-    SiteSettingsRequested,
+    /// Open Chromium's page info. The site menu's tile sends neither field:
+    /// the page the viewport's commands route to, hung under the site-menu
+    /// button. The window bar's security marker names the window's own page
+    /// and hangs the bubble from itself.
+    SiteSettingsRequested {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<PageInfoSubject>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorRect>,
+    },
     TransientUiClosed,
     TransientUiOpened,
 
@@ -473,6 +502,37 @@ mod tests {
             uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             uuid::Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
         )
+    }
+
+    #[test]
+    fn page_info_from_the_menu_keeps_its_bare_wire_shape() {
+        assert_eq!(
+            HostEvent::SiteSettingsRequested {
+                page: None,
+                anchor: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_settings_requested"}"#
+        );
+    }
+
+    #[test]
+    fn page_info_from_the_security_marker_names_the_window_page_and_its_anchor() {
+        assert_eq!(
+            HostEvent::SiteSettingsRequested {
+                page: Some(PageInfoSubject::Window),
+                anchor: Some(AnchorRect {
+                    x: 412.0,
+                    y: 9.0,
+                    w: 18.0,
+                    h: 18.0,
+                }),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_settings_requested","page":"window","anchor":{"x":412.0,"y":9.0,"w":18.0,"h":18.0}}"#
+        );
     }
 
     #[test]

@@ -57,6 +57,7 @@
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/reading_list/reading_list_model_factory.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -661,6 +662,15 @@ std::string TangentDisplayUrl(const GURL& url) {
     return std::string("tangent://") + spec.substr(kChrome.size());
   }
   return spec;
+}
+
+// security_state::SecurityLevel of `contents`' visible entry: the same entry
+// GetVisibleURL() names, so a level pushed beside TangentDisplayUrl(
+// GetVisibleURL()) describes that URL. A raw fact; GPUI owns the marker.
+uint8_t VisibleSecurityLevel(content::WebContents* contents) {
+  return static_cast<uint8_t>(
+      contents ? chrome_security_state::GetSecurityLevel(contents)
+               : security_state::NONE);
 }
 
 GURL TangentNavigationUrl(const std::string& input) {
@@ -1276,6 +1286,30 @@ class TangentBrowserView::DisplayedLoadingObserver
   raw_ptr<TangentBrowserView> view_;
 };
 
+// A page's security level can change with no navigation (a secure page that
+// later runs insecure content), and content reports that only to observers
+// of that one WebContents. The bar names two pages, the window's own and the
+// Peek's, so each has an observer, re-pointed by the projection that pushes
+// it. It reports nothing itself: a change re-runs the coalesced projection,
+// which reads the level fresh beside the URL.
+class TangentBrowserView::PageSecurityObserver
+    : public content::WebContentsObserver {
+ public:
+  void Watch(content::WebContents* contents) {
+    if (web_contents() != contents) {
+      Observe(contents);
+    }
+  }
+
+  void DidChangeVisibleSecurityState() override {
+    ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/true,
+                                      /*saved_dirty=*/false,
+                                      /*peeks_dirty=*/true);
+  }
+
+  void WebContentsDestroyed() override { Observe(nullptr); }
+};
+
 BEGIN_METADATA(TangentBrowserView)
 END_METADATA
 
@@ -1307,6 +1341,8 @@ TangentBrowserView::~TangentBrowserView() {
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
   displayed_loading_observer_.reset();
+  window_page_security_observer_.reset();
+  peek_page_security_observer_.reset();
   if (devtools_dock_presenter_) {
     TangentDevToolsDockCoordinator::GetInstance()->DetachViewport(this);
     devtools_dock_presenter_.reset();
@@ -3740,8 +3776,9 @@ void TangentBrowserView::OnEventExtensionsManage(const base::DictValue&) {
   HandleNavigate("new_tab", "chrome://extensions");
 }
 
-void TangentBrowserView::OnEventSiteSettingsRequested(const base::DictValue&) {
-  HandleSiteSettingsRequested();
+void TangentBrowserView::OnEventSiteSettingsRequested(
+    const base::DictValue& event) {
+  HandleSiteSettingsRequested(event);
 }
 
 void TangentBrowserView::OnEventExtensionContextRequested(
@@ -5470,8 +5507,14 @@ void TangentBrowserView::SyncTabsToGpui() {
       ProjectCommittedSurface() == CommittedSurface::kContent
           ? EffectiveActiveWebContents()
           : nullptr;
-  if (!active || active->IsBeingDestroyed()) {
-    WindowSetUrlTextGpuiMac(gpui_handle_, std::string());
+  if (active && active->IsBeingDestroyed()) {
+    active = nullptr;
+  }
+  if (window_page_security_observer_) {
+    window_page_security_observer_->Watch(active);
+  }
+  if (!active) {
+    WindowSetPageGpuiMac(gpui_handle_, std::string(), security_state::NONE);
     SetNavStateGpuiMac(gpui_handle_, false, false);
     WindowSetUrlBarColorGpuiMac(gpui_handle_, 0);
   } else {
@@ -5481,8 +5524,9 @@ void TangentBrowserView::SyncTabsToGpui() {
     // resolution, never this projection: projecting it here dressed the
     // window bar in the Peek's colour and URL.
     //
-    WindowSetUrlTextGpuiMac(gpui_handle_,
-                            TangentDisplayUrl(active->GetVisibleURL()));
+    WindowSetPageGpuiMac(gpui_handle_,
+                         TangentDisplayUrl(active->GetVisibleURL()),
+                         VisibleSecurityLevel(active));
     // Nav state from the effective contents' own NavigationController: the
     // transplanted foreign tab when a cross-profile space is shown, else this
     // window's active tab. Using the controller (not
@@ -5552,6 +5596,7 @@ void TangentBrowserView::SyncPeeksToGpui() {
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   std::optional<GpuiPeekInfo> projected;
+  content::WebContents* projected_contents = nullptr;
   for (const workspace::PeekRecord& record :
        service->CatalogSnapshot().peeks) {
     const std::optional<workspace::PeekPlacement> placement =
@@ -5599,6 +5644,7 @@ void TangentBrowserView::SyncPeeksToGpui() {
     info.profile_key = record.anchor.profile_key.value();
     info.title = base::UTF16ToUTF8(contents->GetTitle());
     info.url = TangentDisplayUrl(contents->GetVisibleURL());
+    info.security_level = VisibleSecurityLevel(contents);
     if (info.title.empty()) {
       info.title = info.url;
     }
@@ -5677,6 +5723,10 @@ void TangentBrowserView::SyncPeeksToGpui() {
     }
     CHECK(!projected.has_value());
     projected = std::move(info);
+    projected_contents = contents;
+  }
+  if (peek_page_security_observer_) {
+    peek_page_security_observer_->Watch(projected_contents);
   }
   gpui_peek_projection_.reset();
   if (projected) {
@@ -7113,22 +7163,49 @@ void TangentBrowserView::HandleTabSaveRequested(
   SyncSavedTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleSiteSettingsRequested() {
-  content::WebContents* contents = EffectivePageWebContents();
-  if (!contents) {
+void TangentBrowserView::HandleSiteSettingsRequested(
+    const base::DictValue& event) {
+  // Two senders, one surface:
+  //  - the site menu's Page Info tile, {"type":"site_settings_requested"}:
+  //    the page the viewport's commands route to (an attached Peek first),
+  //    hung under the site-menu button.
+  //  - the window bar's security marker adds "page":"window" and
+  //    "anchor":{x,y,w,h} (window-local logical px, the basis of
+  //    gpui_content_bounds_). The marker describes the page THAT bar names,
+  //    the window's own even under a Peek, so it resolves the page exactly as
+  //    SyncTabsToGpui does and hangs under the marker.
+  const std::string* page = event.FindString("page");
+  if (page && *page != "window") {
+    LOG(ERROR) << "site_settings_requested: unknown page \"" << *page << "\"";
+    return;
+  }
+  content::WebContents* contents =
+      !page ? EffectivePageWebContents()
+      : ProjectCommittedSurface() == CommittedSurface::kContent
+          ? EffectiveActiveWebContents()
+          : nullptr;
+  if (!contents || contents->IsBeingDestroyed()) {
     return;
   }
   GURL url = contents->GetLastCommittedURL();
   if (!url.is_valid() || url.is_empty()) {
     return;
   }
-  // Anchor under the site-settings button: the top bar's right cluster sits
-  // just above the content island's top-right corner. Screen coords via this
-  // view's own screen bounds (it spans the window).
+  // Screen coords via this view's own screen bounds (it spans the window).
+  // Without a sender anchor, hang under the site-settings button: the top
+  // bar's right cluster sits just above the content island's top-right
+  // corner.
   gfx::Rect screen = GetBoundsInScreen();
   gfx::Rect anchor(screen.x() + gpui_content_bounds_.right() - 44,
                    screen.y() + std::max(0, gpui_content_bounds_.y() - 34), 28,
                    28);
+  if (const base::DictValue* rect = event.FindDict("anchor")) {
+    anchor = gfx::Rect(
+        screen.x() + static_cast<int>(rect->FindDouble("x").value_or(0)),
+        screen.y() + static_cast<int>(rect->FindDouble("y").value_or(0)),
+        std::max(0, static_cast<int>(rect->FindDouble("w").value_or(0))),
+        std::max(0, static_cast<int>(rect->FindDouble("h").value_or(0))));
+  }
   std::unique_ptr<PageInfoBubbleSpecification> specification =
       PageInfoBubbleSpecification::Builder(
           views::BubbleAnchor(), GetWidget()->GetNativeWindow(), contents, url)
@@ -7930,6 +8007,8 @@ bool TangentBrowserView::InitGpuiBridge() {
     StartFrameClock();
     displayed_loading_observer_ =
         std::make_unique<DisplayedLoadingObserver>(this);
+    window_page_security_observer_ = std::make_unique<PageSecurityObserver>();
+    peek_page_security_observer_ = std::make_unique<PageSecurityObserver>();
     // Hi-res favicons (controller shape, like the feature controllers below,
     // but created before the first pushes so the initial tab/saved syncs
     // already schedule their per-host lookups; landed icons re-push).

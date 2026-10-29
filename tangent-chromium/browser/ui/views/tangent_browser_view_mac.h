@@ -149,6 +149,10 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
+// Runs with the window handle, URL and security level after each page push.
+void SetPagePushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
+        callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -370,6 +374,10 @@ struct GpuiPeekInfo {
   // frame. Empty when the host had no snapshot (no link rect, or the capture
   // had not landed when this projection was built).
   std::vector<uint8_t> origin_snapshot_png;
+  // security_state::SecurityLevel of the Peek's visible entry, read from its
+  // SecurityStateTabHelper in the same projection as `url` above, so the two
+  // always describe one page. GPUI owns the marker and its wording.
+  uint8_t security_level = 0;
 };
 
 // One reading-list entry (Chromium's per-profile synced ReadingListModel) for
@@ -551,7 +559,12 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
 void WindowSetActiveTabGpuiMac(uintptr_t handle,
                                const uint8_t* tab_id,
                                const std::string& profile_key);
-void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
+// The page this window's top bar names: its visible URL and the
+// security_state::SecurityLevel Chromium reports for that same entry. One call
+// carries both so GPUI can never pair a URL with another page's level.
+void WindowSetPageGpuiMac(uintptr_t handle,
+                          const std::string& url,
+                          uint8_t security_level);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI
 // replies with space_renamed / rename_ended events).
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);

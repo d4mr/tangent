@@ -30,6 +30,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
@@ -56,6 +57,7 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/sessions/session_service_test_helper.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
@@ -79,6 +81,7 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/prefs/pref_service.h"
+#include "components/security_state/core/security_state.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/command_storage_manager.h"
 #include "components/sessions/core/session_command.h"
@@ -99,6 +102,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
@@ -5163,6 +5167,133 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   reorder(e, base::Value());
   EXPECT_EQ(order(), (std::vector<std::string>{d, b, a, e}));
   ExpectSystemInvariants();
+}
+
+// the window bar's page fact is the displayed page's visible URL
+// together with the security_state::SecurityLevel Chromium reports for that
+// same entry, pushed in one call. GPUI owns the marker; these tests pin the
+// fact it is projected from.
+class TangentPageSecurityBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct PagePush {
+    std::string url;
+    uint8_t level = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(embedded_test_server()->Start());
+    embedded_https_test_server().SetSSLConfig(
+        net::EmbeddedTestServer::CERT_TEST_NAMES);
+    ASSERT_TRUE(embedded_https_test_server().Start());
+    expired_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_EXPIRED);
+    expired_server_.AddDefaultHandlers(GetChromeTestDataDir());
+    ASSERT_TRUE(expired_server_.Start());
+    SetPagePushCallbackForTesting(base::BindRepeating(
+        [](TangentPageSecurityBrowserTest *test, uintptr_t,
+           const std::string &url, uint8_t level) {
+          test->pushes_.push_back({url, level});
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetPagePushCallbackForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // Shows one fresh tab in a fresh space and returns its contents.
+  content::WebContents *DisplayFreshTab() {
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *space_host = AddBoundSpace(space_id);
+    EXPECT_NE(space_host, nullptr);
+    if (!space_host) {
+      return nullptr;
+    }
+    SelectSpace(space_id);
+    SelectTab(AddTab(space_host, /*foreground=*/true));
+    base::RunLoop().RunUntilIdle();
+    return service_->DisplayedContents(view_->viewport_id());
+  }
+
+  // Waits for the bar to be told `url` at `level`. A push that names the URL
+  // at another level (a navigation's pending entry has none yet) is not the
+  // answer; one that never arrives fails with the last push seen.
+  void ExpectPagePush(const GURL &url, security_state::SecurityLevel level) {
+    const std::string spec = url.spec();
+    const bool arrived = base::test::RunUntil([&] {
+      return !pushes_.empty() && pushes_.back().url == spec &&
+             pushes_.back().level == static_cast<uint8_t>(level);
+    });
+    EXPECT_TRUE(arrived)
+        << "expected " << spec << " at level " << level << ", last push: "
+        << (pushes_.empty() ? std::string("none")
+                            : pushes_.back().url + " at level " +
+                                  base::NumberToString(pushes_.back().level));
+  }
+
+  net::EmbeddedTestServer expired_server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  std::vector<PagePush> pushes_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       HttpAndHttpsReachTheBarAsDifferentFacts) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+
+  const GURL http = embedded_test_server()->GetURL("example.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, http));
+  ExpectPagePush(http, security_state::WARNING);
+
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ACertificateErrorReachesTheBarAsDangerous) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL expired = expired_server_.GetURL("a.test", "/title1.html");
+  // The interstitial commits as an error page, so the navigation "fails".
+  std::ignore = content::NavigateToURL(displayed, expired);
+  ExpectPagePush(expired, security_state::DANGEROUS);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       FilesAndAboutBlankReachTheBarAsNeutral) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL file = ui_test_utils::GetTestUrl(
+      base::FilePath(), base::FilePath(FILE_PATH_LITERAL("title1.html")));
+  ASSERT_TRUE(file.SchemeIsFile());
+  ASSERT_TRUE(content::NavigateToURL(displayed, file));
+  ExpectPagePush(file, security_state::NONE);
+
+  ASSERT_TRUE(content::NavigateToURL(displayed, GURL(url::kAboutBlankURL)));
+  ExpectPagePush(GURL(url::kAboutBlankURL), security_state::NONE);
+}
+
+// The level can change with no navigation at all; content reports that only
+// to observers of the one WebContents. Without the window page's observer
+// the bar keeps the lock it showed before the change.
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ALevelChangeWithoutNavigationReachesTheBar) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+
+  chrome_security_state::ScopedMaliciousContentStatusForTesting malware(
+      security_state::MALICIOUS_CONTENT_STATUS_MALWARE);
+  displayed->DidChangeVisibleSecurityState();
+  ExpectPagePush(https, security_state::DANGEROUS);
 }
 
 } // namespace tangent

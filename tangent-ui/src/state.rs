@@ -16,6 +16,47 @@ use uuid::Uuid;
 
 use crate::theme::{INCOGNITO_PRESET, SpaceTheme};
 
+/// Chromium's `security_state::SecurityLevel` for one page's visible navigation
+/// entry, exactly as `SecurityStateTabHelper` reports it. A host fact: the
+/// chrome never derives it, and the top bar's marker is a projection of it
+/// together with the URL it was reported for (frame/page_identity.rs).
+///
+/// It always crosses the FFI in the same call as that URL, so the two cannot
+/// describe different pages: a lock next to another page's address is the one
+/// failure this indicator must never have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SecurityLevel {
+    /// Neither secure nor insecure (`NONE`): internal pages, files,
+    /// about:blank, localhost, and anything the host could not classify.
+    #[default]
+    Neutral,
+    /// HTTPS with a valid certificate (`SECURE`).
+    Secure,
+    /// Shown as not secure (`WARNING`): HTTP, data:, or HTTPS that ran
+    /// insecure content.
+    Warning,
+    /// A serious problem (`DANGEROUS`): certificate errors, malware,
+    /// phishing.
+    Dangerous,
+}
+
+impl SecurityLevel {
+    /// Decode the host's raw `security_state::SecurityLevel` value.
+    ///
+    /// The numbering is Chromium's own (3, 5, 6; the gaps are retired
+    /// levels). A value this build does not know is external input, not a
+    /// programmer bug, so it decodes to [`SecurityLevel::Neutral`]: an
+    /// unrecognised level must never earn a lock.
+    pub fn from_host(raw: u8) -> Self {
+        match raw {
+            3 => Self::Secure,
+            5 => Self::Dangerous,
+            6 => Self::Warning,
+            _ => Self::Neutral,
+        }
+    }
+}
+
 /// Chromium runtime profile identity. Regular profiles use their directory
 /// key; OTR profiles use the process-local runtime token supplied by Chromium.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -374,6 +415,9 @@ pub struct PeekSnapshot {
     /// click, or the capture had not landed for this projection yet). When
     /// present, [`Self::origin`] is that element's rect.
     pub origin_snapshot: Option<Arc<Vec<u8>>>,
+    /// The security level Chromium reports for the Peek page at [`Self::url`],
+    /// pushed in the same struct so the two always describe one page.
+    pub security_level: SecurityLevel,
 }
 
 /// One visible row of a space's Saved section after applying the per-window
@@ -845,6 +889,9 @@ pub struct WindowState {
     /// was authoritatively classified as a reload by Chromium.
     pub displayed_reload_generation: u64,
     pub url_text: String,
+    /// The security level Chromium reports for the page at `url_text`. Only
+    /// `tangent_gpui_window_set_page` writes either field, and it writes both.
+    pub security_level: SecurityLevel,
     /// Whether the active tab can navigate back/forward (host-pushed; the
     /// nav cluster dims and ignores clicks when false).
     pub can_go_back: bool,
@@ -1001,6 +1048,7 @@ impl WindowState {
             displayed_loading_generation: 0,
             displayed_reload_generation: 0,
             url_text: String::new(),
+            security_level: SecurityLevel::Neutral,
             can_go_back: false,
             can_go_forward: false,
             url_bar_color: None,

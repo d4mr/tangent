@@ -22,10 +22,10 @@ use std::time::SystemTime;
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xc1e6_0dcf_1aa8_9760;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4530_2f2b_f088_9a4d;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xe4a9_b23d_2f21_e176;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xb0ad_122d_0426_6c0a;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8368_f505_b3ad_ca55;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xcae3_bc0a_7da8_6836;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7701_0d58_4778_d8c2;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6148_40cb_c932_a3b4;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -304,12 +304,12 @@ fn quoted_literal_after<'a>(src: &'a str, marker: &str) -> &'a str {
 /// other so the pair can only move together.
 #[test]
 fn rust_version_literal_matches_the_cpp_expected_version() {
-    // lib.rs: `static VERSION: &[u8] = b"0.11.0\0";` — strip the explicit
+    // lib.rs: `static VERSION: &[u8] = b"0.12.0\0";` — strip the explicit
     // NUL escape, which is C-string plumbing rather than version.
     let rust_version =
         quoted_literal_after(LIB_RS, "static VERSION: &[u8] = b\"").trim_end_matches("\\0");
     // tangent_browser_view_mac.mm:
-    // `constexpr std::string_view kExpectedVersion = "0.11.0";`
+    // `constexpr std::string_view kExpectedVersion = "0.12.0";`
     let cpp_host = cpp_host();
     let cpp_version = quoted_literal_after(&cpp_host, "kExpectedVersion = \"");
 
@@ -578,7 +578,7 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentPeekInfo
     assert_layout!(PeekInfo {
-        size: 128, align: 8,
+        size: 136, align: 8,
         offsets: {
             generation: 0, anchor_tab_id: 8, peek_tab_id: 24,
             profile_key: 40, title: 48, url: 56, favicon_png: 64,
@@ -589,6 +589,7 @@ fn repr_c_struct_layouts_are_frozen() {
             origin_width: 96, origin_height: 100,
             is_opening: 104, strip_color_rgba: 108,
             origin_snapshot_png: 112, origin_snapshot_png_len: 120,
+            security_level: 128,
         }
     });
 

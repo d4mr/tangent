@@ -524,7 +524,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(version);
   TANGENT_GPUI_API_MEMBER(abi_fingerprint);
   TANGENT_GPUI_API_MEMBER(window_set_active_tab);
-  TANGENT_GPUI_API_MEMBER(window_set_url_text);
+  TANGENT_GPUI_API_MEMBER(window_set_page);
   TANGENT_GPUI_API_MEMBER(window_begin_space_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
@@ -584,6 +584,9 @@ base::NoDestructor<
     g_profile_deletion_refused_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
+base::NoDestructor<
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>>
+    g_page_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -773,7 +776,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(version),
       TANGENT_GPUI_SYMBOL(abi_fingerprint),
       TANGENT_GPUI_SYMBOL(window_set_active_tab),
-      TANGENT_GPUI_SYMBOL(window_set_url_text),
+      TANGENT_GPUI_SYMBOL(window_set_page),
       TANGENT_GPUI_SYMBOL(window_begin_space_rename),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
@@ -820,7 +823,7 @@ bool LoadGpuiBridgeDylib() {
   // The version is part of the fail-closed handshake, not diagnostics: a
   // stale image can preserve the core symbols while changing behavioral
   // contracts that the layout fingerprint does not encode.
-  constexpr std::string_view kExpectedVersion = "0.11.0";
+  constexpr std::string_view kExpectedVersion = "0.12.0";
   const char* dylib_version = g_api.version();
   if (!dylib_version || dylib_version != kExpectedVersion) {
     LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
@@ -839,8 +842,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
+        0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
+        0x77010d584778d8c2ull, 0x614840cbc932a3b4ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -922,6 +925,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentPeekInfo, strip_color_rgba);
     TANGENT_ABI_FIELD(TangentPeekInfo, origin_snapshot_png);
     TANGENT_ABI_FIELD(TangentPeekInfo, origin_snapshot_png_len);
+    TANGENT_ABI_FIELD(TangentPeekInfo, security_level);
     TANGENT_ABI_STRUCT(TangentReadingListEntryInfo);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, url);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, title);
@@ -2062,6 +2066,13 @@ void SetSealPushCallbackForTesting(
   *g_seal_push_callback_for_testing = std::move(callback);
 }
 
+void SetPagePushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_page_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -2291,6 +2302,7 @@ void SetPeekGpuiMac(uintptr_t handle,
                                 ? nullptr
                                 : peek->origin_snapshot_png.data();
   ffi.origin_snapshot_png_len = peek->origin_snapshot_png.size();
+  ffi.security_level = peek->security_level;
   g_api.window_set_peek(reinterpret_cast<void*>(handle), &ffi);
 }
 
@@ -2438,10 +2450,17 @@ void WindowSetActiveTabGpuiMac(uintptr_t handle,
   }
 }
 
-void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url) {
-  if (handle) {
-    g_api.window_set_url_text(reinterpret_cast<void*>(handle), url.c_str());
+void WindowSetPageGpuiMac(uintptr_t handle,
+                          const std::string& url,
+                          uint8_t security_level) {
+  if (!handle) {
+    return;
   }
+  if (*g_page_push_callback_for_testing) {
+    g_page_push_callback_for_testing->Run(handle, url, security_level);
+  }
+  g_api.window_set_page(reinterpret_cast<void*>(handle), url.c_str(),
+                        security_level);
 }
 
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id) {

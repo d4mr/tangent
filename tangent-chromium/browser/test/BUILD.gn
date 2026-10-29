@@ -33,6 +33,7 @@ source_set("browser_tests") {
     "//components/bookmarks/browser",
     "//components/permissions",
     "//components/permissions:test_support",
+    "//components/security_state/core",
     "//components/sessions",
     "//components/split_tabs",
     "//components/tabs:public",

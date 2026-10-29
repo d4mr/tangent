@@ -54,6 +54,7 @@ mod landing;
 mod library;
 mod menus;
 mod overlay_glass;
+mod page_identity;
 mod palette;
 mod sections;
 mod sidebar;
@@ -1768,7 +1769,9 @@ impl BrowserFrame {
         } else {
             1.0
         };
-        let motion_url = format_url(&peek.url);
+        // The same label the settled Peek bar shows, so a file Peek is not
+        // blank in motion.
+        let motion_url = page_identity::project_page_identity(&peek.url, peek.security_level).label;
         let motion_ink = theme.strip_ink(strip_surface);
         let motion_text = px((f32::from(theme.text.url_text) * motion_scale).max(1.0));
         // Controls sit centred on the margin between the card's right edge and
