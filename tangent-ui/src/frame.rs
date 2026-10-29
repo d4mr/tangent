@@ -1528,6 +1528,7 @@ impl BrowserFrame {
             ._subscriptions
             .push(cx.on_focus_lost(window, |this, window, cx| {
                 if this.chrome_keyboard {
+                    log::info!("chrome focus lost under the keyboard; the root takes it");
                     window.focus(&this.focus_handle, cx);
                 }
             }));
@@ -1918,6 +1919,7 @@ impl BrowserFrame {
             .context_stack()
             .iter()
             .any(|context| context.contains(components::CHROME_CONTROL));
+        log::info!("chrome keyboard: held={held} on_control={on_control}");
         if held && !on_control {
             window.blur(cx);
             window.focus_next(cx);
@@ -1940,6 +1942,7 @@ impl BrowserFrame {
         .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
         .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
         .on_action(cx.listener(|this, _: &ReleaseChromeFocus, window, cx| {
+            log::info!("chrome focus released");
             window.focus(&this.focus_handle, cx);
             this.bridge.emit(HostEvent::ChromeFocusReleased);
         }))

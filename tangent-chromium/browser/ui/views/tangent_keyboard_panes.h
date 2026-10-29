@@ -73,8 +73,9 @@ class TangentChromePane : public views::View {
 // The displayed page's stop. Focusing it gives the page the keyboard
 // (`focus_page`) inside the views focus change, so the record keeps naming
 // this stop while the page has the keyboard -- the contract views::WebView
-// keeps. TangentBrowserView lists it only while a page is displayed. Invisible
-// to accessibility: the page's own tree is the web contents'.
+// keeps. TangentBrowserView lists it only while a page is displayed. A
+// nameless pane to accessibility, focusable so Full Keyboard Access reaches
+// it; the page's own tree is the web contents'.
 class TangentPagePane : public views::View {
   METADATA_HEADER(TangentPagePane, views::View)
 

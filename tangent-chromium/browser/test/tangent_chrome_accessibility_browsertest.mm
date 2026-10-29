@@ -230,6 +230,10 @@ IN_PROC_BROWSER_TEST_F(TangentChromeAccessibilityTest,
       ShowPageWithHistory(first, GURL("data:text/html,two"));
   ASSERT_TRUE(contents);
   ASSERT_TRUE(contents->GetController().CanGoBack());
+  // Full Keyboard Access, which a keyboard or VoiceOver user is likely to
+  // have on: views then focuses only accessibility-focusable views. Set here
+  // rather than read from this Mac's System Settings.
+  view_->GetFocusManager()->SetKeyboardAccessible(true);
   // GPUI knows the page can go back once its Back button is enabled. The
   // enabled button is a node of its own (it becomes a chrome control), so
   // each poll reads the tree afresh.
@@ -282,19 +286,17 @@ IN_PROC_BROWSER_TEST_F(TangentChromeAccessibilityTest,
   bool page_has_keyboard = false;
   {
     base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Seconds(10));
-    page_has_keyboard = base::test::RunUntil([&] {
-      return PageHasTheKeyboard();
-    });
+    page_has_keyboard =
+        base::test::RunUntil([&] { return PageHasTheKeyboard(); });
   }
   if (!page_has_keyboard) {
     id chrome_node = view_->chrome_pane()->GetNativeViewAccessible().Get();
     id gpui_focus = [chrome_node accessibilityFocusedUIElement];
     FAIL() << "Escape left views focus on " << FocusedViewName()
            << "; GPUI focus: "
-           << base::SysNSStringToUTF8(
-                  [NSString stringWithFormat:@"%@ %@",
-                                             [gpui_focus accessibilityRole],
-                                             [gpui_focus accessibilityLabel]]);
+           << base::SysNSStringToUTF8([NSString
+                  stringWithFormat:@"%@ %@", [gpui_focus accessibilityRole],
+                                   [gpui_focus accessibilityLabel]]);
   }
 
   // F6 enters the chrome again, and pane cycling on from it reaches the page.

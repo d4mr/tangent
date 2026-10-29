@@ -3,8 +3,10 @@
 
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 
+#include <string>
 #include <utility>
 
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
@@ -87,7 +89,13 @@ TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page)
     : focus_page_(std::move(focus_page)) {
   SetFocusBehavior(FocusBehavior::ALWAYS);
   SetCanProcessEventsWithinSubtree(false);
-  GetViewAccessibility().SetIsIgnored(true);
+  // With Full Keyboard Access on, views focuses only accessibility-focusable
+  // views (RequestFocus and pane cycling both), and an ignored view is never
+  // one: the page would be unreachable. A nameless pane says nothing; the
+  // page's own tree is the web contents', under the transplant host.
+  GetViewAccessibility().SetRole(ax::mojom::Role::kPane);
+  GetViewAccessibility().SetName(
+      std::u16string(), ax::mojom::NameFrom::kAttributeExplicitlyEmpty);
   // Clearing native focus would take first responder back from the page
   // this stop just gave it to.
   set_suppress_default_focus_handling();
