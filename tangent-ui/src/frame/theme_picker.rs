@@ -12,6 +12,7 @@
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
 use crate::oklch::{self};
+use crate::state::SpaceThemePreview;
 use crate::theme::{PRESETS, ThemePreset, preset_snap_hues};
 use std::time::Instant;
 
@@ -218,24 +219,12 @@ fn knob_display_angle(g: f32) -> f32 {
 /// Free function because both the picker and the frame (sidebar accent) need
 /// it without reaching into each other.
 fn active_space_theme_in(state: &RefCell<WindowState>) -> Option<SpaceTheme> {
-    let active = state.borrow().active_space_id?;
-    BROWSER.with(|browser| {
-        let browser = browser.borrow();
-        browser
-            .spaces
-            .iter()
-            .find(|space| space.id == active)
-            .map(|space| space.theme.clone())
-    })
+    let state = state.borrow();
+    let active = state.active_space_id?;
+    state.presented_space(active).map(|space| space.theme)
 }
 
 impl BrowserFrame {
-    /// Toggle the picker popover for this window. One-line delegate so the
-    /// space/settings menus (`menus.rs`) keep calling through the frame.
-    pub(super) fn toggle_theme_picker(&mut self, cx: &mut Context<Self>) {
-        self.theme_picker.update(cx, |picker, cx| picker.toggle(cx));
-    }
-
     /// Host-driven space-menu entry point. It names the menu's target space, so
     /// an inactive rail item can be themed without changing viewport
     /// presentation.
@@ -268,6 +257,62 @@ impl BrowserFrame {
     }
 }
 
+/// The picker field's dot grid for one (side, saturation): offsets from the
+/// field centre and each dot's tint, computed once per change.
+struct FieldDots {
+    side: f32,
+    saturation: f32,
+    dots: Vec<(f32, f32, gpui::Hsla)>,
+}
+
+impl FieldDots {
+    /// The cached grid when it matches, else a recomputed one stored in its
+    /// place.
+    fn for_field(cached: &mut Option<FieldDots>, side: f32, saturation: f32) -> &FieldDots {
+        let stale = cached
+            .as_ref()
+            .is_none_or(|dots| dots.side != side || dots.saturation != saturation);
+        if stale {
+            *cached = Some(FieldDots::compute(side, saturation));
+        }
+        cached.as_ref().expect("filled above")
+    }
+
+    fn compute(side: f32, saturation: f32) -> FieldDots {
+        let radius = side * 0.5;
+        let travel_radius = (radius - FIELD_INSET).max(1.0);
+        let step = 10.0_f32;
+        let dots_each_side = (radius / step).ceil() as i32;
+        let mut dots = Vec::new();
+        for row in -dots_each_side..=dots_each_side {
+            for col in -dots_each_side..=dots_each_side {
+                let dx = col as f32 * step;
+                let dy = row as f32 * step;
+                let distance = dx.hypot(dy);
+                if distance > radius - 5.0 {
+                    continue;
+                }
+                let fade = (1.0 - distance / radius).powf(0.55);
+                let rho = (distance / travel_radius).clamp(0.0, 1.0);
+                let theta = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let tint = oklch::constrain(oklch::puck_lightness(rho), saturation, theta)
+                    .to_hsla()
+                    .alpha(0.10 + 0.25 * fade);
+                dots.push((dx, dy, tint));
+            }
+        }
+        FieldDots {
+            side,
+            saturation,
+            dots,
+        }
+    }
+}
+
+/// The space theme editor, one per window. Edits land in this window's
+/// [`WindowState::space_theme_preview`] and reach the catalog only through the
+/// host (`space_theme_changed`), which re-pushes the committed theme to every
+/// window.
 pub(super) struct ThemePickerView {
     /// Shared per-window state — read for `active_space_id`. Never the root
     /// entity handle: the root may update this view, never the reverse.
@@ -292,6 +337,10 @@ pub(super) struct ThemePickerView {
     drag: Option<PickerDrag>,
     /// Paint-probe-written control bounds (see [`PickerBounds`]).
     bounds: Rc<RefCell<PickerBounds>>,
+    /// The field's dots for the last (side, saturation) painted. The field is
+    /// a pure function of those two; recomputing ~1,000 gamut-mapped colours
+    /// on every paint was per-frame work while the picker animated.
+    field_dots: Rc<RefCell<Option<FieldDots>>>,
     /// The picker's local manifold position (see [`Working`]). Re-synced from
     /// the stored seed on open and when the active space changes.
     working: Option<Working>,
@@ -331,6 +380,7 @@ impl ThemePickerView {
             target: None,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
+            field_dots: Rc::new(RefCell::new(None)),
             working: None,
             snapped_hue: None,
             appearance_overridden: false,
@@ -348,28 +398,11 @@ impl ThemePickerView {
         self.open
     }
 
-    /// Toggle the picker popover.
-    pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.open {
-            self.open = false;
-            self.reset_transients();
-            cx.emit(ThemePickerEvent::VisibilityChanged);
-        } else {
-            let active_space_id = self.state.borrow().active_space_id;
-            if let Some(space_id) = active_space_id {
-                self.open_for_space(space_id, cx);
-                return;
-            }
-        }
-        cx.notify();
-    }
-
     pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid, cx: &mut Context<Self>) {
-        let exists =
-            BROWSER.with(|browser| browser.borrow().spaces.iter().any(|s| s.id == space_id));
-        if !exists {
+        if self.state.borrow().presented_space(space_id).is_none() {
             return;
         }
+        self.drop_preview();
         self.open = true;
         self.target = Some(ThemePickerTarget::Space(space_id));
         self.appearance_overridden = false;
@@ -383,6 +416,7 @@ impl ThemePickerView {
         if !self.space_draft.borrow().is_open() {
             return;
         }
+        self.drop_preview();
         self.open = true;
         self.target = Some(ThemePickerTarget::Draft);
         self.appearance_overridden = false;
@@ -408,9 +442,16 @@ impl ThemePickerView {
         }
         self.open = false;
         self.target = None;
+        self.drop_preview();
         self.reset_transients();
         cx.emit(ThemePickerEvent::VisibilityChanged);
         cx.notify();
+    }
+
+    /// Forget this window's uncommitted theme edit: the window presents the
+    /// host's committed theme again.
+    fn drop_preview(&self) {
+        self.state.borrow_mut().space_theme_preview = None;
     }
 
     fn reset_transients(&mut self) {
@@ -450,23 +491,27 @@ impl ThemePickerView {
         };
     }
 
-    /// Mutate the active space's theme in place; returns the space id and the
-    /// resulting theme so callers can serialize a `space_theme_changed` event.
-    /// `None` when there is no active space.
+    /// Edit the target's theme: a space's lands in this window's preview, a
+    /// draft's in the draft controller. Returns the space id and the resulting
+    /// theme so callers can serialize a `space_theme_changed` event. `None`
+    /// when the target is gone.
     fn edit_target_space_theme(
         &self,
         edit: impl FnOnce(&mut SpaceTheme),
     ) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
         let target = self.working.as_ref().map(|w| w.target).or(self.target)?;
         match target {
-            ThemePickerTarget::Space(target) => BROWSER.with(|browser| {
-                let mut browser = browser.borrow_mut();
-                let space = browser.spaces.iter_mut().find(|space| space.id == target)?;
-                edit(&mut space.theme);
-                let glass = space.theme.translucency.clamp(0.0, 1.0);
-                space.theme.translucency = glass;
-                Some((Some(target), space.theme.clone()))
-            }),
+            ThemePickerTarget::Space(target) => {
+                let mut state = self.state.borrow_mut();
+                let mut theme = state.presented_space(target)?.theme;
+                edit(&mut theme);
+                theme.translucency = theme.translucency.clamp(0.0, 1.0);
+                state.space_theme_preview = Some(SpaceThemePreview {
+                    space_id: target,
+                    theme: theme.clone(),
+                });
+                Some((Some(target), theme))
+            }
             ThemePickerTarget::Draft => {
                 let mut controller = self.space_draft.borrow_mut();
                 let changed = controller.edit(|draft| {
@@ -482,14 +527,11 @@ impl ThemePickerView {
     /// The menu-target space's theme (a clone).
     fn target_space_theme(&self) -> Option<SpaceTheme> {
         match self.target? {
-            ThemePickerTarget::Space(target) => BROWSER.with(|browser| {
-                browser
-                    .borrow()
-                    .spaces
-                    .iter()
-                    .find(|space| space.id == target)
-                    .map(|space| space.theme.clone())
-            }),
+            ThemePickerTarget::Space(target) => self
+                .state
+                .borrow()
+                .presented_space(target)
+                .map(|space| space.theme),
             ThemePickerTarget::Draft => self
                 .space_draft
                 .borrow()
@@ -1306,40 +1348,25 @@ impl ThemePickerView {
     ) -> impl IntoElement + use<> {
         let active = working.active_pos();
         let s = active.s;
+        let field_dots = self.field_dots.clone();
         let dots = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let side = bounds.size.width.min(bounds.size.height);
                 let centre =
                     gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
-                let radius: f32 = (side * 0.5).into();
-                let travel_radius = (radius - FIELD_INSET).max(1.0);
-                let step = 10.0_f32;
-                let dots_each_side = (radius / step).ceil() as i32;
-                for row in -dots_each_side..=dots_each_side {
-                    for col in -dots_each_side..=dots_each_side {
-                        let dx = col as f32 * step;
-                        let dy = row as f32 * step;
-                        let distance = dx.hypot(dy);
-                        if distance > radius - 5.0 {
-                            continue;
-                        }
-                        let fade = (1.0 - distance / radius).powf(0.55);
-                        let rho = (distance / travel_radius).clamp(0.0, 1.0);
-                        let theta = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-                        let tint = oklch::constrain(oklch::puck_lightness(rho), s, theta)
-                            .to_hsla()
-                            .alpha(0.10 + 0.25 * fade);
-                        let origin = gpui::point(centre.x + px(dx - 0.8), centre.y + px(dy - 0.8));
-                        window.paint_quad(gpui::quad(
-                            gpui::Bounds::new(origin, gpui::size(px(1.6), px(1.6))),
-                            px(0.8),
-                            tint,
-                            0.0,
-                            gpui::transparent_black(),
-                            gpui::BorderStyle::default(),
-                        ));
-                    }
+                let mut cached = field_dots.borrow_mut();
+                let dots = FieldDots::for_field(&mut cached, side.into(), s);
+                for &(dx, dy, tint) in &dots.dots {
+                    let origin = gpui::point(centre.x + px(dx - 0.8), centre.y + px(dy - 0.8));
+                    window.paint_quad(gpui::quad(
+                        gpui::Bounds::new(origin, gpui::size(px(1.6), px(1.6))),
+                        px(0.8),
+                        tint,
+                        0.0,
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
                 }
             },
         )
@@ -2219,5 +2246,26 @@ mod tests {
         close(seeds[0].l, 0.41);
         close(seeds[0].s, 0.63);
         close(seeds[0].h_deg, 271.0);
+    }
+}
+
+#[cfg(test)]
+mod field_dots_tests {
+    use super::FieldDots;
+
+    /// the field's ~1,000 gamut-mapped dots were recomputed on every
+    /// paint. They are a pure function of (side, saturation).
+    #[test]
+    fn the_field_recomputes_only_when_its_inputs_change() {
+        let mut cached = None;
+        let first = FieldDots::for_field(&mut cached, 240.0, 0.6).dots.as_ptr();
+        let again = FieldDots::for_field(&mut cached, 240.0, 0.6).dots.as_ptr();
+        assert_eq!(first, again, "an unchanged field was recomputed");
+
+        let resaturated = FieldDots::for_field(&mut cached, 240.0, 0.3).dots.clone();
+        assert_eq!(resaturated, FieldDots::compute(240.0, 0.3).dots);
+        let resized = FieldDots::for_field(&mut cached, 200.0, 0.3).dots.clone();
+        assert_eq!(resized, FieldDots::compute(200.0, 0.3).dots);
+        assert_ne!(resaturated.len(), resized.len());
     }
 }
