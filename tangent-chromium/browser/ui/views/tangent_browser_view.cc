@@ -1443,13 +1443,7 @@ std::u16string TangentBrowserView::CustomTabTitleForTesting(
   return it == TabCustomTitles().end() ? std::u16string() : it->second;
 }
 
-void TangentBrowserView::BeginSavedFolderRenameForTesting(
-    workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
-}
-
-void TangentBrowserView::BeginSavedTabRenameForTesting(
+void TangentBrowserView::BeginSavedRenameForTesting(
     workspace::SavedTarget target) {
   menu_target_saved_ = std::move(target);
   ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
@@ -6710,27 +6704,28 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     }
     return TangentWorkspaceService::GetInstance()->Resolve(*menu_target_tab_);
   };
+  // The menu's extension, enabled in the profile the menu opened for.
+  const auto menu_extension = [this]() -> const extensions::Extension* {
+    Profile* profile = menu_target_extension_profile_.get();
+    extensions::ExtensionRegistry* registry =
+        profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+    return registry ? registry->enabled_extensions().GetByID(
+                          menu_target_extension_id_)
+                    : nullptr;
+  };
   switch (command_id) {
-    case kExtensionMenuTogglePin: {
-      Profile* profile = menu_target_extension_profile_.get();
-      ToolbarActionsModel* model =
-          profile ? ToolbarActionsModel::Get(profile) : nullptr;
-      if (model && model->HasAction(menu_target_extension_id_) &&
-          !model->IsActionForcePinned(menu_target_extension_id_)) {
+    case kExtensionMenuTogglePin:
+      if (IsCommandIdEnabled(command_id)) {
+        ToolbarActionsModel* model =
+            ToolbarActionsModel::Get(menu_target_extension_profile_.get());
         model->SetActionVisibility(
             menu_target_extension_id_,
             !model->IsActionPinned(menu_target_extension_id_));
       }
       return;
-    }
     case kExtensionMenuOptions: {
       Profile* profile = menu_target_extension_profile_.get();
-      extensions::ExtensionRegistry* registry =
-          profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
-      const extensions::Extension* extension =
-          registry ? registry->enabled_extensions().GetByID(
-                         menu_target_extension_id_)
-                   : nullptr;
+      const extensions::Extension* extension = menu_extension();
       content::WebContents* contents = EffectiveActiveWebContents();
       if (extension && contents && contents->GetBrowserContext() == profile &&
           extensions::OptionsPageInfo::HasOptionsPage(extension)) {
@@ -6748,16 +6743,11 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       return;
     }
     case kExtensionMenuRemove: {
-      Profile* profile = menu_target_extension_profile_.get();
-      extensions::ExtensionRegistry* registry =
-          profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
-      const extensions::Extension* extension =
-          registry ? registry->enabled_extensions().GetByID(
-                         menu_target_extension_id_)
-                   : nullptr;
-      if (profile && extension && GetWidget()) {
+      const extensions::Extension* extension = menu_extension();
+      if (extension && GetWidget()) {
         TangentExtensionUninstallHelper::Begin(
-            profile, GetWidget()->GetNativeWindow(), extension);
+            menu_target_extension_profile_.get(),
+            GetWidget()->GetNativeWindow(), extension);
       }
       return;
     }
@@ -6781,8 +6771,6 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
             gpui_handle_, menu_target_saved_->saved_id.value(),
             menu_target_saved_->profile_key.value(),
             menu_target_saved_->space_id.value());
-      } else {
-        return;
       }
       return;
     }

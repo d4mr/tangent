@@ -197,8 +197,7 @@ class TangentBrowserView : public BrowserView,
   void CopyTabContextLinkForTesting(workspace::TabTarget target);
   void CloseTabContextTargetForTesting(workspace::TabTarget target);
   std::u16string CustomTabTitleForTesting(workspace::TabTarget target);
-  void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
-  void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
+  void BeginSavedRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
   // The saved-folder menu's "Delete folder and N items…".
   void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
