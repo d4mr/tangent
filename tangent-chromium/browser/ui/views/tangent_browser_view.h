@@ -205,6 +205,8 @@ class TangentBrowserView : public BrowserView,
   void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
   void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
+  // The saved-folder menu's "Delete folder and N items…".
+  void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -288,6 +290,10 @@ class TangentBrowserView : public BrowserView,
   // every window shows the notice.
   static void ReportProfileDeletionRefused(const std::string& profile_key,
                                            ProfileDeletionRefusal reason);
+  // The workspace service could not establish the saved Spaces catalog:
+  // every regular viewport that has finished starting shows Tangent's alert
+  // (the rest show it as they finish).
+  static void SurfaceCatalogAuthorityFailureInEveryWindow();
   // Tangent refused an extension call (ReportExtensionRefusal). GPUI decides
   // whether the user hears about it.
   static void ReportExtensionRefusal(ExtensionRefusalFact fact);
@@ -559,8 +565,9 @@ class TangentBrowserView : public BrowserView,
   // operations can re-enter a half-built BrowserActions/page-action tree.
   void FinishStartupInitialization();
   // A durable catalog load failure leaves the workspace uninitialized. Every
-  // surviving regular viewport shows the same actionable, non-repair warning
-  // once; there is deliberately no continue-with-empty path.
+  // surviving regular viewport shows the same actionable, non-repair alert
+  // once (GPUI's own, a native sheet; GPUI keeps the once); there is
+  // deliberately no continue-with-empty path.
   void SurfaceCatalogAuthorityFailureIfNeeded();
   void InstallCustomLayoutManager();
 
@@ -786,6 +793,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedFolderContextRequested(const base::DictValue& event);
   void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
+  void OnEventSavedFolderDeleteConfirmed(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);
@@ -1013,7 +1021,6 @@ class TangentBrowserView : public BrowserView,
   // FinishStartupInitialization flips this once the surviving viewport shell
   // is known and the startup selection has been dispatched.
   bool startup_initialization_finished_ = false;
-  bool catalog_authority_failure_surfaced_ = false;
 
   // True from a press forwarded to GPUI until its release: while set, EVERY
   // mouse event is forwarded regardless of location, so GPUI sees the full

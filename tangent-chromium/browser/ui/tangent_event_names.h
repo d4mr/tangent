@@ -61,6 +61,7 @@ inline constexpr std::string_view kReadingListOpen = "reading_list_open";
 inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
 inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_context_requested";
 inline constexpr std::string_view kSavedFolderCreate = "saved_folder_create";
+inline constexpr std::string_view kSavedFolderDeleteConfirmed = "saved_folder_delete_confirmed";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
 inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
@@ -101,7 +102,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 84> kAll = {
+inline constexpr std::array<std::string_view, 85> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
@@ -147,6 +148,7 @@ inline constexpr std::array<std::string_view, 84> kAll = {
     kReadingListRemove,
     kSavedFolderContextRequested,
     kSavedFolderCreate,
+    kSavedFolderDeleteConfirmed,
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
     kSavedTabActivated,

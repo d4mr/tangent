@@ -102,7 +102,9 @@ TEST_F(TangentLoginHandlerTest, PublishesTheChallengeAsFacts) {
 TEST_F(TangentLoginHandlerTest, ASecureChallengerIsNotFlagged) {
   auto handler = Show(GURL("https://a.test/private"), GURL("https://a.test/"));
   EXPECT_FALSE(Facts().not_private);
-  EXPECT_EQ(Facts().origin, "a.test");  // The cryptographic scheme is elided.
+  // LoginHandler::GetDialogStrings shows the scheme (SchemeDisplay::SHOW,
+  // FormatUrlForSecurityDisplay's default), https included.
+  EXPECT_EQ(Facts().origin, "https://a.test");
 }
 
 TEST_F(TangentLoginHandlerTest, AProxyIsNamedWithItsScheme) {

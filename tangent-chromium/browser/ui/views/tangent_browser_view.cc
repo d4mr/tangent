@@ -71,7 +71,6 @@
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
-#include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -1497,6 +1496,12 @@ void TangentBrowserView::BeginSavedTabRenameForTesting(
   ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
 }
 
+void TangentBrowserView::DeleteSavedFolderWithContentsForTesting(
+    workspace::SavedTarget target) {
+  menu_target_saved_ = std::move(target);
+  ExecuteCommand(kSavedFolderMenuDeleteWithContents, /*event_flags=*/0);
+}
+
 void TangentBrowserView::BeginSavedFolderIconPickerForTesting(
     workspace::SavedTarget target) {
   menu_target_saved_ = std::move(target);
@@ -1791,17 +1796,13 @@ void TangentBrowserView::FinishStartupInitialization() {
 }
 
 void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
-  if (catalog_authority_failure_surfaced_ || !GetWidget() ||
+  if (!startup_initialization_finished_ ||
       !TangentWorkspaceService::GetInstance()
            ->catalog_authority_unestablished()) {
     return;
   }
-  catalog_authority_failure_surfaced_ = true;
-  // Tangent draws it: a standing notice in every window's top bar (owned
-  // surfaces; the stock message box was a Chromium surface Tangent did not
-  // draw).
 #if BUILDFLAG(IS_MAC)
-  CatalogUnreadableGpuiMac();
+  CatalogUnavailableGpuiMac(gpui_handle_);
 #endif
 }
 
@@ -3465,6 +3466,23 @@ void TangentBrowserView::OnEventSavedFolderIconChanged(
         folder_id.is_valid()) {
       resolved.bridge->SetFolderIcon(space_id, folder_id, *value);
     }
+  }
+}
+
+void TangentBrowserView::OnEventSavedFolderDeleteConfirmed(
+    const base::DictValue& event) {
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
+  if (!target) {
+    return;
+  }
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(*target);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target->space_id.value());
+  const base::Uuid folder_id =
+      base::Uuid::ParseLowercase(target->saved_id.value());
+  if (resolved.bridge && resolved.node && resolved.node->is_folder() &&
+      space_id.is_valid() && folder_id.is_valid()) {
+    resolved.bridge->DeleteFolderWithContents(space_id, folder_id);
   }
 }
 
@@ -5286,6 +5304,26 @@ void TangentBrowserView::ReportProfileDeletionRefused(
 #endif
 }
 
+void TangentBrowserView::SurfaceCatalogAuthorityFailureInEveryWindow() {
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled() ||
+        GetInternalBrowserRole(window->GetSessionID().id()) !=
+            InternalBrowserRole::kNone) {
+      continue;
+    }
+    Browser* browser = tangent::BrowserForInterface(window);
+    BrowserView* browser_view =
+        browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+    auto* tangent_view =
+        browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
+                     : nullptr;
+    if (tangent_view && tangent_view->has_gpui_bridge()) {
+      tangent_view->SurfaceCatalogAuthorityFailureIfNeeded();
+    }
+  }
+}
+
 void TangentBrowserView::ReportExtensionRefusal(ExtensionRefusalFact fact) {
 #if BUILDFLAG(IS_MAC)
   ExtensionRefusedGpuiMac(fact);
@@ -7093,51 +7131,21 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       }
       return;
     }
-    case kSavedFolderMenuDeleteWithContents: {
-      if (!menu_target_saved_) {
+    case kSavedFolderMenuDeleteWithContents:
+      // Tangent asks first, in its own alert;
+      // only its Delete comes back, as saved_folder_delete_confirmed.
+      if (!menu_target_saved_ ||
+          !TangentWorkspaceService::GetInstance()->Resolve(
+              *menu_target_saved_)) {
         return;
       }
-      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
-          *menu_target_saved_);
-      const base::Uuid space_id =
-          base::Uuid::ParseLowercase(menu_target_saved_->space_id.value());
-      const base::Uuid folder_id =
-          base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
-      const std::optional<TangentSavedTabBridge::FolderInfo> info =
-          resolved && space_id.is_valid() && folder_id.is_valid()
-              ? resolved.bridge->GetFolderInfo(space_id, folder_id)
-              : std::nullopt;
-      if (!info || !GetWidget()) {
-        return;
-      }
-      std::u16string message = u"Delete “";
-      message.append(info->title);
-      message.append(u"” and all ");
-      message.append(base::NumberToString16(info->descendant_count));
-      message.append(u" items inside it?");
-      chrome::ShowQuestionMessageBoxAsync(
-          GetWidget()->GetNativeWindow(), u"Delete folder and contents?",
-          message,
-          base::BindOnce(
-              [](workspace::SavedTarget target,
-                 chrome::MessageBoxResult result) {
-                if (result != chrome::MESSAGE_BOX_RESULT_YES) {
-                  return;
-                }
-                const auto resolved =
-                    TangentWorkspaceService::GetInstance()->Resolve(target);
-                const base::Uuid space_id =
-                    base::Uuid::ParseLowercase(target.space_id.value());
-                const base::Uuid folder_id =
-                    base::Uuid::ParseLowercase(target.saved_id.value());
-                if (resolved && space_id.is_valid() && folder_id.is_valid()) {
-                  resolved.bridge->DeleteFolderWithContents(space_id,
-                                                            folder_id);
-                }
-              },
-              *menu_target_saved_));
+#if BUILDFLAG(IS_MAC)
+      ConfirmSavedFolderDeleteGpuiMac(
+          gpui_handle_, menu_target_saved_->saved_id.value(),
+          menu_target_saved_->profile_key.value(),
+          menu_target_saved_->space_id.value());
+#endif
       return;
-    }
     case kTabMenuRename: {
       const auto target = resolve_menu_tab();
       if (target) {

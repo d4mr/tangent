@@ -1487,23 +1487,32 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
     }
 }
 
-/// The saved Spaces catalog could not be read this launch. One-way for the
-/// process (a repeat is a no-op): every window's top bar shows it until the
-/// next launch.
+/// The saved Spaces catalog could not be established this run: the host left
+/// TangentSpaces.json untouched and creates or saves no Spaces until relaunch.
+/// The host carries the fact to each window; the chrome presents its own alert
+/// there, a native sheet, once per window. OK is its only answer and it decides
+/// nothing, so nothing goes back.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_catalog_unreadable() {
-    ffi_guard(
-        "tangent_gpui_catalog_unreadable",
-        || (),
-        || {
-            let changed = BROWSER.with(|browser| {
-                !std::mem::replace(&mut browser.borrow_mut().catalog_unreadable, true)
-            });
-            if changed {
-                frame::notify_all_windows();
-            }
-        },
-    )
+pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_void) {
+    ffi_guard("tangent_gpui_window_catalog_unavailable", || (), || {
+        let Some(entry) = window_from(handle) else {
+            return;
+        };
+        if entry.state.borrow().catalog_alert_presented {
+            return;
+        }
+        // Presented outside every borrow: attaching a sheet moves key status,
+        // which reaches the host and can call back in.
+        #[cfg(target_os = "macos")]
+        let presented = unsafe {
+            alerts::present_sheet(entry.window.ns_view(), &alerts::catalog_unavailable(), |_| {})
+        };
+        #[cfg(not(target_os = "macos"))]
+        let presented = false;
+        if presented {
+            entry.state.borrow_mut().catalog_alert_presented = true;
+        }
+    })
 }
 
 /// Replace one window's singular Peek projection. Null clears only projection;
@@ -2861,6 +2870,66 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
     }
 }
 
+/// The user chose "Delete folder and N items…" in the host's native folder
+/// menu. The chrome asks in its own alert, a native sheet in its own words,
+/// naming the folder and counting its items from this window's saved
+/// projection. Only Delete answers, as saved_folder_delete_confirmed; a folder
+/// this window does not show asks nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_confirm_saved_folder_delete(
+    handle: *mut c_void,
+    folder_id: *const c_char,
+    profile_key: *const c_char,
+    space_id: *const c_char,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_confirm_saved_folder_delete",
+            || (),
+            || {
+                let Some(entry) = window_from(handle) else {
+                    return;
+                };
+                let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
+                    return;
+                };
+                let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let Some(target) = parse_saved_target(profile_key, space_id, folder_id) else {
+                    return;
+                };
+                let Some((title, items)) = entry.state.borrow().saved_folder_contents(&target)
+                else {
+                    log::warn!("confirm_saved_folder_delete: the window does not show that folder");
+                    return;
+                };
+                // Presented outside every borrow: attaching a sheet moves key
+                // status, which reaches the host and can call back in.
+                #[cfg(target_os = "macos")]
+                {
+                    let alert = alerts::delete_folder_with_contents(&title, items);
+                    let window_id = handle as usize as u64;
+                    alerts::present_sheet(entry.window.ns_view(), &alert, move |answer| {
+                        if answer != Some(0) {
+                            return;
+                        }
+                        // The window can close while its sheet is up.
+                        let Some(entry) = frame::window_entry(window_id) else {
+                            return;
+                        };
+                        frame::HostBridge::for_window(entry.state.clone()).emit(
+                            crate::host_event::HostEvent::SavedFolderDeleteConfirmed { target },
+                        );
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (target, title, items);
+            },
+        )
+    }
+}
+
 /// Open the theme picker for the space named by a native Space menu. The host
 /// call is deferred through the same panic and re-entrancy firewall as the
 /// palette and icon picker.
@@ -3079,8 +3148,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xf65a_af18_cf88_f87e,
     0x8134_a170_71dd_31a5,
-    0x32c9_7804_5e07_7ba4,
-    0x142c_c23a_061e_ff13,
+    0xbb28_8f04_2bfc_bb28,
+    0x1165_e8c5_bd26_cbe6,
 ];
 
 #[cfg(test)]

@@ -34,6 +34,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
@@ -148,7 +149,9 @@
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/events/test/cocoa_test_event_utils.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -1089,6 +1092,96 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(moved_folder->GetMetaInfo("tangent.icon", &moved_icon))
       << "a rejected stale picker target must not follow a same-profile UUID "
          "outside its captured space";
+  ExpectSystemInvariants();
+}
+
+// "Delete folder and N items…" asks first, in Tangent's own alert: a native
+// sheet in GPUI's words, never a Views dialog. Only its Delete deletes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletingAFolderWithContentsAsksInTangentsAlert) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const base::Uuid space = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> folder_id =
+      bridge->CreateFolder(space, "Test space", u"Recipes");
+  ASSERT_TRUE(folder_id);
+  bookmarks::BookmarkModel *model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const bookmarks::BookmarkNode *folder = model->GetNodeByUuid(
+      *folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(folder, nullptr);
+  model->AddURL(folder, 0, u"Soup", GURL("https://soup.example/"));
+  model->AddURL(folder, 1, u"Bread", GURL("https://bread.example/"));
+  SelectSpace(space_id);
+  const workspace::SavedTarget target{
+      workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
+      workspace::SavedId(folder_id->AsLowercaseString())};
+
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto says = [](NSView *view, NSString *text, auto &self) -> bool {
+    if ([view isKindOfClass:[NSTextField class]] &&
+        [[(NSTextField *)view stringValue] isEqualToString:text]) {
+      return true;
+    }
+    for (NSView *child in view.subviews) {
+      if (self(child, text, self)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto alert_sheet = [&]() -> NSWindow * {
+    NSWindow *sheet = window.attachedSheet;
+    return sheet && says(sheet.contentView,
+                         @"Delete “Recipes” and the 2 items inside it?", says)
+               ? sheet
+               : nil;
+  };
+  const auto press = [&](NSString *title) {
+    const auto find = [](NSView *view, NSString *title,
+                         auto &self) -> NSButton * {
+      if ([view isKindOfClass:[NSButton class]] &&
+          [[(NSButton *)view title] isEqualToString:title]) {
+        return (NSButton *)view;
+      }
+      for (NSView *child in view.subviews) {
+        if (NSButton *button = self(child, title, self)) {
+          return button;
+        }
+      }
+      return nil;
+    };
+    NSButton *button = find(alert_sheet().contentView, title, find);
+    ASSERT_NE(button, nil) << base::SysNSStringToUTF8(title);
+    [button performClick:nil];
+  };
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }))
+      << "the menu choice never reached the window as Tangent's alert";
+  EXPECT_EQ(
+      views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(alert_sheet())),
+      nullptr)
+      << "the confirmation is a Views dialog, not a native one";
+  press(@"Cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(bridge->GetFolderInfo(space, *folder_id))
+      << "Cancel deleted the folder";
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }));
+  press(@"Delete");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !bridge->GetFolderInfo(space, *folder_id); }))
+      << "Delete did not delete the folder";
+  EXPECT_FALSE(window.attachedSheet);
   ExpectSystemInvariants();
 }
 

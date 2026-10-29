@@ -152,8 +152,6 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
 // observes the fact, and no native alert opens over its window.
 void SetExtensionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
-void SetCatalogUnreadablePushCallbackForTesting(
-    base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -308,9 +306,9 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
 // Tangent refused an extension call. GPUI decides whether the user hears about
 // it; on macOS that is a native alert.
 void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
-// The saved Spaces catalog could not be read this launch. Process-global and
-// idempotent; GPUI owns the wording and every window shows it.
-void CatalogUnreadableGpuiMac();
+// The saved Spaces catalog could not be established this run. GPUI presents
+// its own alert on the window, once.
+void CatalogUnavailableGpuiMac(uintptr_t handle);
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
@@ -683,6 +681,12 @@ void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
                                        const std::string& profile_key,
                                        const std::string& space_id);
+// The user chose to delete a saved folder and its contents: GPUI asks in
+// Tangent's own alert and answers saved_folder_delete_confirmed.
+void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
+                                     const std::string& folder_id,
+                                     const std::string& profile_key,
+                                     const std::string& space_id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 // `generation` echoes the palette_query the suggestions answer; GPUI drops a

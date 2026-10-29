@@ -169,6 +169,7 @@ impl RefusalAlert {
             title: self.title(),
             message: "Tangent doesn't support that yet.".into(),
             buttons: vec!["OK".into(), "Send Feedback…".into()],
+            destructive: false,
         }
     }
 }
@@ -388,6 +389,7 @@ mod tests {
                 title: "Tab Saver tried to open a new window".into(),
                 message: "Tangent doesn't support that yet.".into(),
                 buttons: vec!["OK".into(), "Send Feedback…".into()],
+                destructive: false,
             }
         );
         assert_eq!(alert.notice().buttons[SEND_FEEDBACK], "Send Feedback…");

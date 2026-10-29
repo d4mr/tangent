@@ -520,7 +520,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
   TANGENT_GPUI_API_MEMBER(extension_refused);
-  TANGENT_GPUI_API_MEMBER(catalog_unreadable);
+  TANGENT_GPUI_API_MEMBER(window_catalog_unavailable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -553,6 +553,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_space_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
+  TANGENT_GPUI_API_MEMBER(window_confirm_saved_folder_delete);
   TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
@@ -620,8 +621,6 @@ base::NoDestructor<
     g_profile_deletion_refused_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
     g_extension_refused_push_callback_for_testing;
-base::NoDestructor<base::RepeatingClosure>
-    g_catalog_unreadable_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
 base::NoDestructor<
@@ -791,7 +790,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
       TANGENT_GPUI_SYMBOL(extension_refused),
-      TANGENT_GPUI_SYMBOL(catalog_unreadable),
+      TANGENT_GPUI_SYMBOL(window_catalog_unavailable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -824,6 +823,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_rename),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
+      TANGENT_GPUI_SYMBOL(window_confirm_saved_folder_delete),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename),
@@ -898,7 +898,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
-        0x32c978045e077ba4ull, 0x142cc23a061eff13ull,
+        0xbb288f042bfcbb28ull, 0x1165e8c5bd26cbe6ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2129,12 +2129,6 @@ void SetExtensionRefusedPushCallbackForTesting(
   *g_extension_refused_push_callback_for_testing = std::move(callback);
 }
 
-void SetCatalogUnreadablePushCallbackForTesting(
-    base::RepeatingClosure callback) {
-  CHECK_IS_TEST();
-  *g_catalog_unreadable_push_callback_for_testing = std::move(callback);
-}
-
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
   CHECK_IS_TEST();
@@ -2319,14 +2313,11 @@ void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
       fact.tangent_version.c_str(), fact.user_data_dir.value().c_str());
 }
 
-void CatalogUnreadableGpuiMac() {
-  if (!GpuiBridgeReady()) {
+void CatalogUnavailableGpuiMac(uintptr_t handle) {
+  if (!handle) {
     return;
   }
-  g_api.catalog_unreadable();
-  if (*g_catalog_unreadable_push_callback_for_testing) {
-    g_catalog_unreadable_push_callback_for_testing->Run();
-  }
+  g_api.window_catalog_unavailable(reinterpret_cast<void*>(handle));
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,
@@ -2908,6 +2899,18 @@ void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                                 folder_id.c_str(),
                                                 profile_key.c_str(),
                                                 space_id.c_str());
+  }
+}
+
+void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
+                                     const std::string& folder_id,
+                                     const std::string& profile_key,
+                                     const std::string& space_id) {
+  if (handle) {
+    g_api.window_confirm_saved_folder_delete(reinterpret_cast<void*>(handle),
+                                             folder_id.c_str(),
+                                             profile_key.c_str(),
+                                             space_id.c_str());
   }
 }
 

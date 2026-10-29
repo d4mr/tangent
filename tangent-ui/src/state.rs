@@ -671,12 +671,6 @@ pub fn profile_deletion_refused_message(
     }
 }
 
-/// The standing notice while the saved Spaces catalog is unreadable. It
-/// names the code to report, because the cause is never something the user
-/// can fix from inside Tangent.
-pub const CATALOG_UNREADABLE_MESSAGE: &str = "Saved Spaces are unavailable this session. \
-     Quit Tangent and report TANGENT-CATALOG-UNREADABLE";
-
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -813,9 +807,6 @@ pub struct BrowserState {
     /// The latest profile deletion the host cancelled, shown once per
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
-    /// The host could not read the saved Spaces catalog this launch. Set once,
-    /// never cleared: every window's top bar keeps saying so.
-    pub catalog_unreadable: bool,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,
@@ -948,6 +939,9 @@ impl Seal {
 
 /// Per-window viewport state.
 pub struct WindowState {
+    /// This window has presented the catalog-unavailable alert
+    /// (`tangent_gpui_window_catalog_unavailable`); it presents it once.
+    pub catalog_alert_presented: bool,
     /// Whether this window refuses Tangent's durable surfaces, and the one
     /// space it presents once sealed. Only ever tightens.
     pub seal: Seal,
@@ -1205,6 +1199,7 @@ impl WindowState {
         content_bounds_callback: Option<ContentBoundsCallback>,
     ) -> Self {
         Self {
+            catalog_alert_presented: false,
             seal: Seal::Open,
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
@@ -1520,6 +1515,23 @@ impl WindowState {
     /// consumers (see `collapsed_saved_folders`).
     pub fn visible_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
         visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
+    }
+
+    /// A saved folder's title and how many rows its subtree holds, read from
+    /// this window's projection (the host pushes each space depth-first, so
+    /// the subtree is the run of deeper rows after the folder). `None` when
+    /// this window does not show that folder.
+    pub fn saved_folder_contents(&self, target: &SavedTarget) -> Option<(String, usize)> {
+        let index = self
+            .saved_tabs
+            .iter()
+            .position(|row| row.is_folder && row.target == *target)?;
+        let folder = &self.saved_tabs[index];
+        let items = self.saved_tabs[index + 1..]
+            .iter()
+            .take_while(|row| row.space_id() == folder.space_id() && row.depth > folder.depth)
+            .count();
+        Some((folder.title.clone(), items))
     }
 
     /// Resolve a Saved-section insertion slot (0..=visible rows len, from
@@ -3337,6 +3349,33 @@ mod today_section_tests {
             .insert(state.saved_tabs[0].key().clone());
         assert!(state.visible_saved_rows(space())[0].collapsed);
         assert!(!state.visible_saved_rows(other_space())[0].collapsed);
+    }
+
+    #[test]
+    fn a_folders_contents_are_the_deeper_rows_after_it_in_its_own_space() {
+        let mut outer = row_in_profile(1, space(), None, false, profile_a());
+        outer.is_folder = true;
+        outer.title = "Outer".into();
+        let mut inner = row_in_profile(2, space(), None, false, profile_a());
+        inner.is_folder = true;
+        inner.depth = 1;
+        let mut leaf = row_in_profile(3, space(), None, false, profile_a());
+        leaf.depth = 2;
+        let sibling = row_in_profile(4, space(), None, false, profile_a());
+        let mut elsewhere = row_in_profile(5, other_space(), None, false, profile_a());
+        elsewhere.depth = 1;
+        let state = window(Vec::new(), vec![outer, inner, leaf, sibling, elsewhere]);
+
+        let target = |id: u128, space_id| SavedTarget::new(profile_a(), space_id, Uuid::from_u128(id));
+        assert_eq!(state.saved_folder_contents(&target(1, space())), Some(("Outer".into(), 2)));
+        assert_eq!(state.saved_folder_contents(&target(2, space())).map(|c| c.1), Some(1));
+        // Not a folder, not this space, not this profile: nothing to confirm.
+        assert_eq!(state.saved_folder_contents(&target(3, space())), None);
+        assert_eq!(state.saved_folder_contents(&target(1, other_space())), None);
+        assert_eq!(
+            state.saved_folder_contents(&SavedTarget::new(profile_b(), space(), Uuid::from_u128(1))),
+            None
+        );
     }
 }
 

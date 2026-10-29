@@ -778,11 +778,12 @@ void tangent_gpui_extension_refused(uint8_t kind,
                                     const char* arguments_json,
                                     const char* tangent_version,
                                     const char* user_data_dir);
-/* The saved Spaces catalog could not be read this launch
- * (TANGENT-CATALOG-UNREADABLE): nothing creates or saves Spaces until a
- * restart. One-way for the process; the host may repeat it. GPUI owns the
- * wording, and every window's top bar shows it for the rest of the session. */
-void tangent_gpui_catalog_unreadable(void);
+/* The saved Spaces catalog could not be established this run: the host left
+ * TangentSpaces.json untouched and creates or saves no Spaces until
+ * relaunch. The chrome presents its own alert on the window, a native sheet
+ * in its own words, once per window; nothing
+ * comes back. */
+void tangent_gpui_window_catalog_unavailable(void* window);
 
 /* ===== Window state from the host: scalars ===== */
 
@@ -1014,6 +1015,14 @@ void tangent_gpui_window_begin_saved_folder_icon_picker(
     const char* folder_id,
     const char* profile_key,
     const char* space_id);
+/* The user chose "Delete folder and N items…" for a saved folder in the
+ * host's native menu. The chrome asks in its own alert, a native sheet in its
+ * own words, from its saved projection; only
+ * Delete answers, as saved_folder_delete_confirmed. */
+void tangent_gpui_window_confirm_saved_folder_delete(void* window,
+                                                     const char* folder_id,
+                                                     const char* profile_key,
+                                                     const char* space_id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,
