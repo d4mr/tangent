@@ -328,7 +328,6 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
                 is_audible: tab.audible,
                 is_muted: false,
                 split_group: 0,
-                is_reader: false,
                 space_id: space_id(0),
             })
             .collect()
