@@ -137,10 +137,11 @@ struct TopBarProjection {
     sidebar_collapsed: bool,
     pinned_actions: Vec<crate::state::ExtensionAction>,
     page_actions_visible: bool,
-    /// Whether the centre names anything at all. Not on an empty space:
-    /// Landing's own field is the one place to type there, and the bar
-    /// saying "Search or enter address" above it said it twice.
-    url_shown: bool,
+    /// Whether there is a page to name and act on. Not on an empty space:
+    /// Landing's own field is the one place to type there (the bar saying
+    /// "Search or enter address" above it said it twice), and reload and the
+    /// site menu would act on nothing.
+    page_shown: bool,
     url_interactive: bool,
     reload_enabled: bool,
 }
@@ -162,7 +163,7 @@ impl TopBarProjection {
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
-            url_shown: true,
+            page_shown: true,
             url_interactive: false,
             reload_enabled: false,
         }
@@ -375,7 +376,7 @@ fn project_top_bar(
             .cloned()
             .collect(),
         page_actions_visible: true,
-        url_shown: !state.empty_state,
+        page_shown: !state.empty_state,
         url_interactive: true,
         reload_enabled: true,
     }
@@ -852,7 +853,7 @@ impl Render for TopBar {
             sidebar_collapsed,
             pinned_actions,
             page_actions_visible,
-            url_shown,
+            page_shown,
             url_interactive,
             reload_enabled,
         } = projection;
@@ -1199,7 +1200,7 @@ impl Render for TopBar {
                     .children(expand)
                     .child(back)
                     .child(forward)
-                    .child(reload)
+                    .children(page_shown.then_some(reload))
             })
             // Stealth URL: quiet text sized to its own content, brightening
             // on hover; clicking opens the palette in Navigate mode.
@@ -1210,7 +1211,7 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(url_shown.then(|| {
+                    .children(page_shown.then(|| {
                         let mut url_bar = div()
                             .id("url-bar")
                             .group("url-pill")
@@ -1606,7 +1607,7 @@ impl Render for TopBar {
                         }
                         button
                     }))
-                    .child({
+                    .children(page_shown.then(|| {
                         let mut button = components::chrome_control(
                             &theme,
                             components::icon_button_ink(
@@ -1633,7 +1634,7 @@ impl Render for TopBar {
                             button = button.bg(ink.active_fill);
                         }
                         button
-                    })
+                    }))
             }));
 
         // Host notice: a glass pill at the window's top-right, just below the
@@ -1755,15 +1756,15 @@ mod tests {
         assert!(!draft.reload_enabled);
     }
 
-    /// On an empty space the centre is blank: Landing's field below is the
-    /// one place to type, so the bar names no page and offers no field.
+    /// On an empty space the centre is blank (Landing's field below is the
+    /// one place to type) and reload and the site menu are gone: no page.
     #[test]
     fn an_empty_space_leaves_the_centre_blank() {
         let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
         state.url_text = "https://tangent.place/".into();
-        assert!(project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        assert!(project_top_bar(&state, false, TopBarSource::Window).page_shown);
         state.empty_state = true;
-        assert!(!project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        assert!(!project_top_bar(&state, false, TopBarSource::Window).page_shown);
     }
 
     /// The zoom the host pushes is the page the viewport shows: the
