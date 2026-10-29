@@ -241,15 +241,21 @@ gn gen "$BUILD_DIR"
 #   fails fast on instead of piling on;
 # - a capped job count (TANGENT_BUILD_JOBS, default 8), which also
 #   bounds clang's memory;
-# - lowered priority: nice plus the macOS utility QoS clamp, so the UI and
-#   everything interactive always win the CPU.
+# - lowered priority: nice, so the UI and everything interactive win the CPU.
+#   The macOS utility QoS clamp is opt-in (TANGENT_BUILD_QOS=utility): it holds
+#   each clang near 40% of a core, and with one build per machine nice alone
+#   keeps the Mac responsive.
 BUILD_JOBS="${TANGENT_BUILD_JOBS:-8}"
+BUILD_PRIORITY=(nice -n 10)
+if [ "${TANGENT_BUILD_QOS:-}" = "utility" ]; then
+    BUILD_PRIORITY+=(taskpolicy -c utility)
+fi
 
 if [ "$dry_run" -eq 1 ]; then
     echo "Dry run: counting the steps Siso would run for ${BUILD_TARGETS[*]}..."
     DRY_RUN_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-dry-run.log"
     set +e
-    nice -n 10 taskpolicy -c utility \
+    "${BUILD_PRIORITY[@]}" \
         autoninja -n -j "$BUILD_JOBS" -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$DRY_RUN_LOG"
     dry_status=${PIPESTATUS[0]}
     set -e
@@ -270,9 +276,9 @@ fi
 # restore these mtimes instead of rebuilding (point-chromium-tree.py, rule a).
 python3 "$SCRIPT_DIR/point-chromium-tree.py" --record
 
-echo "Building ${BUILD_TARGETS[*]} with -j $BUILD_JOBS at low priority (start: $(date))..."
+echo "Building ${BUILD_TARGETS[*]} with -j $BUILD_JOBS at nice 10 (start: $(date))..."
 set +e
-nice -n 10 taskpolicy -c utility \
+"${BUILD_PRIORITY[@]}" \
     autoninja -j "$BUILD_JOBS" -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$BUILD_LOG"
 build_status=${PIPESTATUS[0]}
 set -e
