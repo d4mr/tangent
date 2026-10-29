@@ -5226,6 +5226,645 @@ EDITS = [
         "  }\n",
         "bool is_close_committed() const {",
     ),
+    # Contract: windowless open gateway.
+    # Opens that name no window (docs/tab-model.md). Stock code that opens a
+    # tab for a profile without naming a window chose the window by profile:
+    # a viewport shell (which holds no tabs) or a hidden space host (whose
+    # tabs are never seen). Every such open now goes through ONE gateway,
+    # tangent::RouteWindowlessOpen: the space a window shows for that
+    # profile, inserted in the background, presented by the workspace. With
+    # no such window the open is refused, never given a new window.
+    (
+        "chrome/browser/ui/navigator/browser_navigator.cc",
+        '#include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"\n',
+        '#include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    # An Incognito open of a page Incognito cannot show reopens it for the
+    # regular profile: a windowless open of that profile, routed below, not
+    # a window found or created here.
+    (
+        "chrome/browser/ui/navigator/browser_navigator.cc",
+        "    params->disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
+        "    params->browser = GetOrCreateBrowser(\n"
+        "        profile, params->user_gesture, params->should_trigger_session_restore);\n",
+        "    params->disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
+        "    // Tangent: the regular profile's open goes through the windowless-open\n"
+        "    // gateway in NavigateImpl.\n"
+        "    params->initiating_profile = profile;\n"
+        "    params->browser = nullptr;\n",
+        "the regular profile's open goes through the windowless-open",
+    ),
+    (
+        "chrome/browser/ui/navigator/browser_navigator.cc",
+        "  if (!AdjustNavigateParamsForURL(params)) {\n"
+        "    return nullptr;\n"
+        "  }\n",
+        "  if (!AdjustNavigateParamsForURL(params)) {\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "\n"
+        "  // Tangent: a tab open whose window stock would choose by profile (no\n"
+        "  // Browser, a viewport shell, or one that cannot hold tabs) goes through\n"
+        "  // the one windowless-open gateway. It re-enters Navigate() with the\n"
+        "  // space's host, which is not routed again.\n"
+        "  if (tangent::IsWindowlessTabOpen(*params, WindowCanOpenTabs(*params))) {\n"
+        "    return tangent::RouteWindowlessOpen(params);\n"
+        "  }\n",
+        "tangent::RouteWindowlessOpen(params);",
+    ),
+    # Searching by Browser profile, the window finders never pick a space
+    # host or a viewport shell. On macOS IsOnCurrentWorkspace() is true for a
+    # hidden host, so the stock filter never skipped one.
+    (
+        "chrome/browser/ui/browser_window/internal/profile_browser_collection.cc",
+        '#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"\n',
+        '#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/profile_browser_collection.cc",
+        "    if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n"
+        "        browser->IsDeleteScheduled()) {\n"
+        "      return true;\n"
+        "    }\n",
+        "    if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n"
+        "        browser->IsDeleteScheduled() ||\n"
+        "        tangent::IsNeverATabTarget(browser)) {\n"
+        "      return true;\n"
+        "    }\n",
+        "tangent::IsNeverATabTarget(browser)) {",
+    ),
+    (
+        "chrome/browser/extensions/browser_window_util.cc",
+        '#include "extensions/buildflags/buildflags.h"\n',
+        '#include "extensions/buildflags/buildflags.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/extensions/browser_window_util.cc",
+        "  if (restrict_to_normal_browsers &&\n"
+        "      browser.GetType() != BrowserWindowInterface::TYPE_NORMAL) {\n"
+        "    return false;\n"
+        "  }\n",
+        "  if (restrict_to_normal_browsers &&\n"
+        "      (browser.GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n"
+        "       tangent::IsNeverATabTarget(&browser))) {\n"
+        "    return false;\n"
+        "  }\n",
+        "tangent::IsNeverATabTarget(&browser))) {",
+    ),
+    # Contract: profile's window shows it (FindTabbedBrowser, GetLastActiveNormalBrowserWithProfile).
+    # A profile's window is the window that SHOWS it: a viewport shell found
+    # by its committed space's profile (tab work sent to it goes through the
+    # gateway). Only then the stock search, which skips hosts and shells.
+    (
+        "chrome/browser/ui/browser_window/internal/profile_browser_collection.cc",
+        "BrowserWindowInterface* ProfileBrowserCollection::FindTabbedBrowser(\n"
+        "    bool match_original_profiles) {\n",
+        "BrowserWindowInterface* ProfileBrowserCollection::FindTabbedBrowser(\n"
+        "    bool match_original_profiles) {\n"
+        '  // Tangent: the window that shows this profile (docs/tab-model.md "Opens\n'
+        '  // that name no window").\n'
+        "  if (BrowserWindowInterface* shown = tangent::WindowShowingProfile(\n"
+        "          &*profile_, match_original_profiles)) {\n"
+        "    return shown;\n"
+        "  }\n",
+        "tangent::WindowShowingProfile(\n"
+"          &*profile_, match_original_profiles)",
+    ),
+    (
+        "chrome/browser/extensions/browser_window_util.cc",
+        "BrowserWindowInterface* GetLastActiveNormalBrowserWithProfile(\n"
+        "    Profile& profile,\n"
+        "    bool include_incognito_or_parent) {\n",
+        "BrowserWindowInterface* GetLastActiveNormalBrowserWithProfile(\n"
+        "    Profile& profile,\n"
+        "    bool include_incognito_or_parent) {\n"
+        '  // Tangent: the window that shows this profile (docs/tab-model.md "Opens\n'
+        '  // that name no window").\n'
+        "  if (BrowserWindowInterface* shown = tangent::WindowShowingProfile(\n"
+        "          &profile, include_incognito_or_parent)) {\n"
+        "    return shown;\n"
+        "  }\n",
+        "tangent::WindowShowingProfile(\n"
+"          &profile, include_incognito_or_parent)",
+    ),
+    # Contract: windowless open gateway (window.open).
+    # window.open from an extension page with no window showing its profile:
+    # Navigate() chooses, so a tab is refused by the gateway and a popup or a
+    # new window is Navigate()'s own. No window is created to hold a tab.
+    (
+        "chrome/browser/extensions/chrome_extension_host_delegate.cc",
+        '#include "chrome/browser/ui/prefs/prefs_tab_helper.h"\n',
+        '#include "chrome/browser/ui/prefs/prefs_tab_helper.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/extensions/chrome_extension_host_delegate.cc",
+        "  // Otherwise we need to create a browser.\n"
+        "  if (GetBrowserWindowCreationStatusForProfile(*profile) !=\n"
+        "      BrowserWindowInterface::CreationStatus::kOk) {\n"
+        "    // No active browser and can't create a new one. Bail.\n"
+        "    return;\n"
+        "  }\n"
+        "\n"
+        "  BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,\n"
+        "                                   *profile, user_gesture);\n"
+        "#if BUILDFLAG(IS_ANDROID)\n"
+        "  // Android creates windows asynchronously.\n"
+        "  auto callback = base::BindOnce(\n"
+        "      &ChromeExtensionHostDelegate::NavigateBrowser, weak_factory_.GetWeakPtr(),\n"
+        "      /*browser_created=*/true, std::move(web_contents), target_url,\n"
+        "      extension_id, disposition, window_features, user_gesture);\n"
+        "  CreateBrowserWindow(std::move(params), std::move(callback));\n"
+        "  return;\n"
+        "#else\n"
+        "  // Other platforms create windows synchronously.\n"
+        "  browser = CreateBrowserWindow(std::move(params));\n"
+        "  CHECK(browser);\n"
+        "  NavigateBrowser(/*browser_created=*/true, std::move(web_contents), target_url,\n"
+        "                  extension_id, disposition, window_features, user_gesture,\n"
+        "                  browser);\n"
+        "#endif  // BUILDFLAG(IS_ANDROID)\n"
+        "}\n",
+        "  // Tangent: no window is created to hold an extension page's window.open.\n"
+        "  // Navigate() chooses: a tab goes through the windowless-open gateway\n"
+        '  // (docs/tab-model.md "Opens that name no window"), and a popup or new\n'
+        "  // window is created by Navigate() itself.\n"
+        "  if (GetBrowserWindowCreationStatusForProfile(*profile) !=\n"
+        "      BrowserWindowInterface::CreationStatus::kOk) {\n"
+        "    return;\n"
+        "  }\n"
+        "#if BUILDFLAG(IS_ANDROID)\n"
+        "  BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,\n"
+        "                                   *profile, user_gesture);\n"
+        "  auto callback = base::BindOnce(\n"
+        "      &ChromeExtensionHostDelegate::NavigateBrowser, weak_factory_.GetWeakPtr(),\n"
+        "      /*browser_created=*/true, std::move(web_contents), target_url,\n"
+        "      extension_id, disposition, window_features, user_gesture);\n"
+        "  CreateBrowserWindow(std::move(params), std::move(callback));\n"
+        "#else\n"
+        "  NavigateParams params(static_cast<BrowserWindowInterface*>(nullptr),\n"
+        "                        std::move(web_contents));\n"
+        "  params.initiating_profile = profile;\n"
+        "  if (disposition == WindowOpenDisposition::NEW_POPUP) {\n"
+        "    params.app_id = extension_id;\n"
+        "  }\n"
+        "  params.disposition = disposition;\n"
+        "  params.window_features = window_features;\n"
+        "  params.window_action = NavigateParams::WindowAction::kShowWindow;\n"
+        "  params.user_gesture = user_gesture;\n"
+        "  Navigate(&params);\n"
+        "#endif  // BUILDFLAG(IS_ANDROID)\n"
+        "}\n",
+        "no window is created to hold an extension page",
+    ),
+    # Contract: windowless open gateway (openOptionsPage).
+    # runtime.openOptionsPage with no window showing the profile goes through
+    # the gateway (Navigate()), which opens a window on the profile's
+    # last-used space for it. Stock creates no window here.
+    (
+        "chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
+        '#include "chrome/browser/extensions/browser_window_util.h"\n',
+        '#include "chrome/browser/extensions/browser_window_util.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
+        "#else\n"
+        "    // Other platforms create windows synchronously. Fallthrough and open\n"
+        "    // the options page afterwards.\n"
+        "    browser = CreateBrowserWindow(std::move(params));\n"
+        "    CHECK(browser);\n"
+        "#endif\n"
+        "  }\n",
+        "#else\n"
+        "    // Tangent: no window is created for an options page here. Its open\n"
+        "    // goes through the windowless-open gateway, which opens a window on\n"
+        "    // `profile`'s last-used space when none shows it (docs/tab-model.md\n"
+        '    // "Opens that name no window").\n'
+        "    NavigateParams tangent_params(\n"
+        "        profile, extensions::OptionsPageInfo::GetOptionsPage(extension),\n"
+        "        ui::PAGE_TRANSITION_LINK);\n"
+        "    tangent_params.disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
+        "    Navigate(&tangent_params);\n"
+        "    std::move(callback).Run(true);\n"
+        "    return;\n"
+        "#endif\n"
+        "  }\n",
+        "no window is created for an options page here. Its open",
+    ),
+    # Contract: windowless open gateway (options page from Incognito).
+    # An Incognito window's options page for a spanning extension opens for
+    # the regular profile: a windowless open of that profile, never a window
+    # found or created by ScopedTabbedBrowserDisplayer.
+    (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
+        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
+        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
+    ),
+    (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        "  BrowserWindowInterface* browser_to_use = GetBrowser();\n"
+        "  std::optional<chrome::ScopedTabbedBrowserDisplayer> displayer;\n"
+        "  if (profile()->IsOffTheRecord() && !IncognitoInfo::IsSplitMode(extension)) {\n"
+        "    displayer.emplace(profile()->GetOriginalProfile());\n"
+        "    browser_to_use = displayer->browser_window_interface();\n"
+        "  }\n",
+        "  BrowserWindowInterface* browser_to_use = GetBrowser();\n"
+        "  if (profile()->IsOffTheRecord() && !IncognitoInfo::IsSplitMode(extension)) {\n"
+        "    // Tangent: a windowless open of the regular profile (docs/tab-model.md\n"
+        '    // "Opens that name no window"); no window is found or created for it.\n'
+        "    Profile* regular = profile()->GetOriginalProfile();\n"
+        "    NavigateParams params(regular, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);\n"
+        "    params.disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
+        "    params.path_behavior = open_in_tab ? NavigateParams::RESPECT\n"
+        "                                       : NavigateParams::IGNORE_AND_NAVIGATE;\n"
+        "    Navigate(&params);\n"
+        "    return true;\n"
+        "  }\n",
+        "a windowless open of the regular profile (docs/tab-model.md",
+    ),
+    # Contract: logical active tab (search.query).
+    # search.query from a background context searches in the current logical
+    # window's active tab, as every extension read of "the active tab"
+    # (docs/tab-model.md, Extensions); never a shell's empty strip or a hidden
+    # host's physical active index.
+    (
+        "chrome/browser/extensions/api/search/search_api.cc",
+        '#include "extensions/buildflags/buildflags.h"\n',
+        '#include "extensions/buildflags/buildflags.h"\n'
+        '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
+        "tangent/browser/extensions/extension_api_adapter.h",
+    ),
+    (
+        "chrome/browser/extensions/api/search/search_api.cc",
+        "      browser =\n"
+        "          ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser(\n"
+        "              /*match_original_profiles=*/\n"
+        "              include_incognito_information());\n"
+        "      if (!browser) {\n"
+        '        return RespondNow(Error("No active browser."));\n'
+        "      }\n"
+        "      web_contents = browser->GetTabStripModel()->GetActiveWebContents();\n",
+        "      // Tangent: the current logical window's active tab.\n"
+        "      web_contents = tangent::TangentExtensionApi::LogicalActiveContents(\n"
+        "          tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
+        "              profile, include_incognito_information()));\n"
+        "      if (!web_contents) {\n"
+        '        return RespondNow(Error("No active browser."));\n'
+        "      }\n",
+        "the current logical window's active tab.",
+    ),
+    # Contract: windowless open gateway (app launch).
+    # An app launched into a tab opens through the gateway: the space a window
+    # shows for the profile, else a window opened on its last-used space. No
+    # window is found or activated for it, and the stock tabbed-Browser search (which could
+    # return a hidden host) is gone.
+    (
+        "chrome/browser/ui/extensions/application_launch.cc",
+        '#include "chrome/common/url_constants.h"\n',
+        '#include "chrome/common/url_constants.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/ui/extensions/application_launch.cc",
+        "// Returns the most recently activated tabbed (TYPE_NORMAL) browser for\n"
+        "// `profile`, filtered by `display_id` when it is not kInvalidDisplayId.\n"
+        "// Browsers scheduled for deletion are excluded.\n"
+        "BrowserWindowInterface* FindTabbedBrowser(Profile* profile,\n"
+        "                                          int64_t display_id) {\n"
+        "  BrowserWindowInterface* match = nullptr;\n"
+        "  ProfileBrowserCollection::GetForProfile(profile)->ForEach(\n"
+        "      [&match, display_id](BrowserWindowInterface* browser) {\n"
+        "        if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n"
+        "            browser->IsDeleteScheduled()) {\n"
+        "          return true;\n"
+        "        }\n"
+        "        if (display_id != display::kInvalidDisplayId &&\n"
+        "            display::Screen::Get()\n"
+        "                    ->GetDisplayNearestWindow(\n"
+        "                        browser->GetWindow()->GetNativeWindow())\n"
+        "                    .id() != display_id) {\n"
+        "          return true;\n"
+        "        }\n"
+        "        match = browser;\n"
+        "        return false;  // stop iterating\n"
+        "      },\n"
+        "      BrowserCollection::Order::kActivation);\n"
+        "  return match;\n"
+        "}\n"
+        "\n",
+        "// Tangent: the tabbed-Browser search is gone; app tabs open through the\n"
+        "// windowless-open gateway.\n"
+        "\n",
+        "the tabbed-Browser search is gone; app tabs open through the",
+    ),
+    (
+        "chrome/browser/ui/extensions/application_launch.cc",
+        "  BrowserWindowInterface* browser =\n"
+        "      FindTabbedBrowser(profile, launch_params.display_id);\n"
+        "  WebContents* contents = nullptr;\n"
+        "  if (browser) {\n"
+        "    // For existing browser, ensure its window is shown and activated.\n"
+        "    browser->GetWindow()->Show();\n"
+        "    browser->GetWindow()->Activate();\n"
+        "  } else {\n"
+        "    // No browser for this profile, need to open a new one.\n"
+        "    if (GetBrowserWindowCreationStatusForProfile(*profile) !=\n"
+        "        BrowserWindowInterface::CreationStatus::kOk) {\n"
+        "      return contents;\n"
+        "    }\n"
+        "\n"
+        "    // TODO(erg): AppLaunchParams should pass user_gesture from the extension\n"
+        "    // system to here.\n"
+        "    browser = CreateBrowserWindow(BrowserWindowCreateParams(\n"
+        "        BrowserWindowInterface::TYPE_NORMAL, profile, true));\n"
+        "    browser->GetWindow()->Show();\n"
+        "    // There's no current tab in this browser window, so add a new one.\n"
+        "    disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;\n"
+        "  }\n"
+        "\n"
+        "  extensions::LaunchType launch_type =\n"
+        "      extensions::GetLaunchType(ExtensionPrefs::Get(profile), extension);\n"
+        "\n"
+        "  int add_type = AddTabTypes::ADD_ACTIVE;\n"
+        "  if (launch_type == extensions::LaunchType::kPinned) {\n"
+        "    add_type |= AddTabTypes::ADD_PINNED;\n"
+        "  }\n"
+        "\n"
+        "  ui::PageTransition transition = ui::PAGE_TRANSITION_AUTO_BOOKMARK;\n"
+        "  NavigateParams params(browser, url, transition);\n"
+        "  params.tabstrip_add_types = add_type;\n"
+        "  params.disposition = disposition;\n"
+        "  if (auto nav_launch_params =\n"
+        "          MaybeGetLaunchParams(launch_params, extension, url)) {\n"
+        "    params.web_app_navigation_data.emplace();\n"
+        "    params.web_app_navigation_data->SetLaunchParams(\n"
+        "        std::move(*nav_launch_params));\n"
+        "  }\n"
+        "\n"
+        "  if (disposition == WindowOpenDisposition::CURRENT_TAB) {\n"
+        "    WebContents* existing_tab =\n"
+        "        browser->GetTabStripModel()->GetActiveWebContents();\n"
+        "    TabStripModel* model = browser->GetTabStripModel();\n"
+        "    int tab_index = model->GetIndexOfWebContents(existing_tab);\n"
+        "\n"
+        "    existing_tab->OpenURL(\n"
+        "        content::OpenURLParams::CreateBrowserInitiated(\n"
+        "            url, disposition, transition,\n"
+        "            content::Referrer::SanitizeForRequest(\n"
+        "                url,\n"
+        "                content::Referrer(existing_tab->GetURL(),\n"
+        "                                  network::mojom::ReferrerPolicy::kDefault))),\n"
+        "        /*navigation_handle_callback=*/{});\n"
+        "    // Reset existing_tab as OpenURL() may have clobbered it.\n"
+        "    existing_tab = browser->GetTabStripModel()->GetActiveWebContents();\n"
+        "    if (params.tabstrip_add_types & AddTabTypes::ADD_PINNED) {\n"
+        "      model->SetTabPinned(tab_index, true);\n"
+        "      // Pinning may have moved the tab.\n"
+        "      tab_index = model->GetIndexOfWebContents(existing_tab);\n"
+        "    }\n"
+        "    if (params.tabstrip_add_types & AddTabTypes::ADD_ACTIVE) {\n"
+        "      model->ActivateTabAt(\n"
+        "          tab_index, TabStripUserGestureDetails(\n"
+        "                         TabStripUserGestureDetails::GestureType::kOther));\n"
+        "    }\n"
+        "\n"
+        "    contents = existing_tab;\n"
+        "  } else {\n"
+        "    Navigate(&params);\n"
+        "    contents = params.navigated_or_inserted_contents;\n"
+        "  }\n"
+        "\n"
+        "#if BUILDFLAG(IS_CHROMEOS)\n"
+        "  // In ChromeOS, extensions::LaunchType::kFullscreen launches in the\n"
+        "  // OpenApplicationWindow function i.e. it should not reach here.\n"
+        "  DCHECK(launch_type != extensions::LaunchType::kFullscreen);\n"
+        "#else\n"
+        "  // TODO(skerner):  If we are already in full screen mode, and the user set the\n"
+        "  // app to open as a regular or pinned tab, what should happen? Today we open\n"
+        "  // the tab, but stay in full screen mode.  Should we leave full screen mode in\n"
+        "  // this case?\n"
+        "  if (launch_type == extensions::LaunchType::kFullscreen &&\n"
+        "      !browser->GetWindow()->IsFullscreen()) {\n"
+        "    chrome::ToggleFullscreenMode(browser, /*user_initiated=*/false);\n"
+        "  }\n"
+        "#endif  // BUILDFLAG(IS_CHROMEOS)\n"
+        "  return contents;\n"
+        "}\n"
+        "\n"
+        "WebContents* OpenEnabledApplicationHelper(",
+        "  // Tangent: the app's tab opens through the windowless-open gateway\n"
+        '  // (docs/tab-model.md "Opens that name no window"): in the space a window\n'
+        "  // shows for `profile` (else a window opened on its last-used space),\n"
+        "  // presented there. No window is activated and no tab is navigated in\n"
+        "  // place; an app's pinned or fullscreen launch type does not apply to a\n"
+        "  // space's tab.\n"
+        "  NavigateParams params(profile, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);\n"
+        "  params.disposition = disposition;\n"
+        "  if (auto nav_launch_params =\n"
+        "          MaybeGetLaunchParams(launch_params, extension, url)) {\n"
+        "    params.web_app_navigation_data.emplace();\n"
+        "    params.web_app_navigation_data->SetLaunchParams(\n"
+        "        std::move(*nav_launch_params));\n"
+        "  }\n"
+        "  Navigate(&params);\n"
+        "  return params.navigated_or_inserted_contents;\n"
+        "}\n"
+        "\n"
+        "WebContents* OpenEnabledApplicationHelper(",
+        "the app's tab opens through the windowless-open gateway",
+    ),
+    # Contract: windowless open gateway (install UI).
+    # Install UI never finds or creates a window, and never puts a tab in a
+    # viewport shell (stock added a blank tab to an empty "visible" Browser).
+    # Its dialogs anchor to the tab a window displays for the profile; the
+    # apps page is a windowless open.
+    (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        "BrowserWindowInterface* FindOrCreateVisibleBrowser(Profile* profile) {\n"
+        "  chrome::ScopedTabbedBrowserDisplayer displayer(profile);\n"
+        "  BrowserWindowInterface* browser = displayer.browser_window_interface();\n"
+        "  if (browser->GetTabStripModel()->count() == 0) {\n"
+        "    chrome::AddTabAt(browser, GURL(), -1, true);\n"
+        "  }\n"
+        "  return browser;\n"
+        "}\n"
+        "\n",
+        "// Tangent: no window is found or created for install UI.\n"
+        "\n",
+        "no window is found or created for install UI.",
+    ),
+    (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        "  Profile* current_profile = profile->GetOriginalProfile();\n"
+        "  BrowserWindowInterface* browser_window =\n"
+        "      FindOrCreateVisibleBrowser(current_profile);\n"
+        "  CHECK(browser_window);\n"
+        "  NavigateParams params(GetSingletonTabNavigateParams(\n"
+        "      browser_window, GURL(chrome::kChromeUIAppsURL)));\n"
+        "  Navigate(&params);\n"
+        "#endif\n"
+        "}\n",
+        '  // Tangent: a windowless open of the apps page (docs/tab-model.md "Opens\n'
+        '  // that name no window").\n'
+        "  NavigateParams params(profile->GetOriginalProfile(),\n"
+        "                        GURL(chrome::kChromeUIAppsURL),\n"
+        "                        ui::PAGE_TRANSITION_AUTO_BOOKMARK);\n"
+        "  params.disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
+        "  params.user_gesture = true;\n"
+        "  Navigate(&params);\n"
+        "#endif\n"
+        "}\n",
+        "a windowless open of the apps page",
+    ),
+    (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        "  Profile* current_profile = profile()->GetOriginalProfile();\n"
+        "  BrowserWindowInterface* browser_window =\n"
+        "      FindOrCreateVisibleBrowser(current_profile);\n"
+        "  CHECK(browser_window);\n"
+        "\n"
+        "  if (!extension->is_app()) {\n"
+        "    SkBitmap icon_to_use = icon ? *icon : SkBitmap();\n"
+        "    extensions::TriggerPostInstallDialog(\n"
+        "        profile(), extension, icon_to_use,\n"
+        "        base::BindOnce(\n"
+        "            [](BrowserWindowInterface* bwi) {\n"
+        "              return bwi->GetActiveTabInterface()->GetContents();\n"
+        "            },\n"
+        "            browser_window),\n",
+        "  Profile* current_profile = profile()->GetOriginalProfile();\n"
+        "\n"
+        "  if (!extension->is_app()) {\n"
+        "    SkBitmap icon_to_use = icon ? *icon : SkBitmap();\n"
+        "    // Tangent: the dialog anchors to the tab a window displays for the\n"
+        "    // profile when it opens; with none it is not shown.\n"
+        "    extensions::TriggerPostInstallDialog(\n"
+        "        profile(), extension, icon_to_use,\n"
+        "        base::BindOnce(&tangent::DisplayedContentsForProfile,\n"
+        "                       current_profile),\n",
+        "base::BindOnce(&tangent::DisplayedContentsForProfile,",
+    ),
+    (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        "  BrowserWindowInterface* const browser =\n"
+        "      ProfileBrowserCollection::GetForProfile(profile())\n"
+        "          ->GetLastActiveBrowser();\n"
+        "  if (!browser) {  // Can be nullptr in unittests.\n"
+        "    return;\n"
+        "  }\n"
+        "  tabs::TabInterface* const tab = browser->GetTabStripModel()->GetActiveTab();\n",
+        "  // Tangent: the tab a window displays for this profile.\n"
+        "  content::WebContents* const displayed =\n"
+        "      tangent::DisplayedContentsForProfile(profile());\n"
+        "  tabs::TabInterface* const tab =\n"
+        "      displayed ? tabs::TabInterface::MaybeGetFromContents(displayed)\n"
+        "                : nullptr;\n",
+        "tangent::DisplayedContentsForProfile(profile());",
+    ),
+    # Contract: windowless open gateway (link from another app).
+    # A link opened from another app (Tangent as the default browser) is a
+    # windowless open of the profile: each URL lands in the space a window shows
+    # for it, else one window opened on its last-used space for them all. No
+    # tab is put in a viewport shell.
+    (
+        "chrome/browser/app_controller_mac.mm",
+        '#include "chrome/browser/ui/startup/startup_tab.h"\n',
+        '#include "chrome/browser/ui/startup/startup_tab.h"\n'
+        '#include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"\n'
+        '#include "chrome/browser/profiles/profile_io_data.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n'
+        '#include "components/custom_handlers/protocol_handler_registry.h"\n'
+        '#include "url/origin.h"\n',
+        '#include "chrome/browser/profiles/profile_io_data.h"\n'
+'#include "chrome/browser/ui/navigator/browser_navigator.h"',
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "  // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser\n"
+        "  // window, not in PWA/app windows which cannot accept new tabs.\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();\n"
+        "  int startupIndex = TabStripModel::kNoTab;\n"
+        "  content::WebContents* startupContent = nullptr;\n"
+        "  if (browser && browser->GetTabStripModel()->count() == 1) {\n"
+        "    // If there's only 1 tab and the tab is NTP, close this NTP tab and open all\n"
+        "    // startup urls in new tabs, because the omnibox will stay focused if we\n"
+        "    // load url in NTP tab.\n"
+        "    startupIndex = browser->GetTabStripModel()->active_index();\n"
+        "    startupContent = browser->GetTabStripModel()->GetActiveWebContents();\n"
+        "  } else if (!browser) {\n"
+        "    // if no browser window exists then create one with no tabs to be filled in.\n"
+        "    browser = CreateBrowserWindow(BrowserWindowCreateParams(profile, true));\n"
+        "    browser->GetWindow()->Show();\n"
+        "  }\n"
+        "\n"
+        "  // Various methods to open URLs that we get in a native fashion. We use\n"
+        "  // StartupBrowserCreator here because on the other platforms, URLs to open\n"
+        "  // come through the ProcessSingleton, and it calls StartupBrowserCreator. It's\n"
+        "  // best to bottleneck the openings through that for uniform handling.\n"
+        "  base::CommandLine dummy(base::CommandLine::NO_PROGRAM);\n"
+        "  chrome::startup::IsFirstRun first_run =\n"
+        "      first_run::IsChromeFirstRun() ? chrome::startup::IsFirstRun::kYes\n"
+        "                                    : chrome::startup::IsFirstRun::kNo;\n"
+        "  StartupBrowserCreatorImpl launch(base::FilePath(), dummy, first_run);\n"
+        "  launch.OpenTabsInBrowser(browser, chrome::startup::IsProcessStartup::kNo,\n"
+        "                           tabs, StartupBrowserCreatorImpl::TabOverWrite::kNo);\n"
+        "\n"
+        "  // This NTP check should be replaced once https://crbug.com/41261582 is fixed.\n"
+        "  if (startupIndex != TabStripModel::kNoTab &&\n"
+        "      (startupContent->GetVisibleURL() == chrome::kChromeUINewTabURL ||\n"
+        "       startupContent->GetVisibleURL() == chrome::kChromeUINewTabPageURL)) {\n"
+        "    browser->GetTabStripModel()->CloseWebContentsAt(startupIndex,\n"
+        "                                                    TabCloseTypes::CLOSE_NONE);\n"
+        "  }\n"
+        "}\n",
+        "  // Tangent: each URL is a windowless open of `profile` (docs/tab-model.md\n"
+        '  // "Opens that name no window"): the space a window shows for it, the\n'
+        "  // first URL in front, else one window the gateway opens for them.\n"
+        "  // As StartupBrowserCreatorImpl::OpenTabsInBrowser, a URL Chrome would\n"
+        "  // hand to an external handler is skipped (the handler could be us), and\n"
+        "  // an untrusted launch gets an opaque initiator.\n"
+        "  custom_handlers::ProtocolHandlerRegistry* registry =\n"
+        "      ProtocolHandlerRegistryFactory::GetForBrowserContext(profile);\n"
+        "  bool first_tab = true;\n"
+        "  for (const StartupTab& tab : tabs) {\n"
+        "    if (!ProfileIOData::IsHandledURL(tab.url) &&\n"
+        "        !(registry && registry->IsHandledProtocol(tab.url.GetScheme()))) {\n"
+        "      continue;\n"
+        "    }\n"
+        "    NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);\n"
+        "    if (tab.is_untrusted_launch) {\n"
+        "      params.initiator_origin = url::Origin();\n"
+        "    }\n"
+        "    params.disposition = first_tab ? WindowOpenDisposition::NEW_FOREGROUND_TAB\n"
+        "                                   : WindowOpenDisposition::NEW_BACKGROUND_TAB;\n"
+        "    Navigate(&params);\n"
+        "    first_tab = false;\n"
+        "  }\n"
+        "}\n",
+        "each URL is a windowless open of `profile` (docs/tab-model.md",
+    ),
 ]
 
 

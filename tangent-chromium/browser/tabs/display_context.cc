@@ -237,6 +237,13 @@ Browser* DisplayContextRegistry::ViewportBrowserById(
   return viewport ? tangent::BrowserForInterface(viewport) : nullptr;
 }
 
+bool DisplayContextRegistry::IsViewport(
+    const BrowserWindowInterface* browser) const {
+  return browser && std::ranges::any_of(entries_, [&](const Entry& entry) {
+           return entry.viewport.get() == browser;
+         });
+}
+
 DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
   PruneStaleEntries();
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
