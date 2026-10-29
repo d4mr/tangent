@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tangent_ui::agent::server::socket_target;
 use tangent_ui::agent::wire::{Decoder, encode};
 
 /// Pairing is answered by a person, so the first command waits long.
@@ -65,7 +66,9 @@ struct Cdp {
 
 impl Cdp {
     fn connect(socket: &PathBuf) -> Result<Self, String> {
-        let stream = UnixStream::connect(socket).map_err(|e| {
+        // The published path is a link to a socket in a short private
+        // directory; sun_path cannot hold most user-data paths.
+        let stream = UnixStream::connect(socket_target(socket)).map_err(|e| {
             format!("Tangent is not reachable at {} ({e}). Is Tangent running?", socket.display())
         })?;
         let waiting: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Arc::default();
