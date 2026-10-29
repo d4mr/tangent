@@ -56,6 +56,7 @@ mod drag_regions;
 mod history;
 mod landing;
 mod library;
+mod library_overview;
 mod menus;
 pub(crate) mod overlay_glass;
 mod page_identity;
@@ -1459,11 +1460,7 @@ impl BrowserFrame {
             )
         });
         // The sidebar (E5a): rail + tab strip + sections +
-        // library + account. It reads the root's window-wide
-        // pointer tap through a shared cell (its own hitbox
-        // only covers the sidebar).
-        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
-            Rc::new(std::cell::Cell::new(None));
+        // library + account.
         // The tab-drag machine's shared cell (E5b): the root
         // owns the state machine (drag.rs) and the always-on
         // window-level listeners; the sidebar's drop-zone
@@ -1480,7 +1477,6 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
-                last_mouse.clone(),
                 drag_ui.clone(),
                 swipe_ui.clone(),
                 drag_regions.clone(),
@@ -1491,12 +1487,23 @@ impl BrowserFrame {
                 cx,
             )
         });
+        // Library · Spaces: the full-window overview, a root-level layer.
+        // It shares the owned-surface claim cell to claim the page it covers.
+        let surfaces_ui = Rc::new(RefCell::new(surfaces::SurfacesUi::default()));
+        let spaces_overview = cx.new(|_| {
+            library_overview::SpacesOverview::new(
+                state.clone(),
+                theme_shared.clone(),
+                surfaces_ui.clone(),
+            )
+        });
         let mut frame = BrowserFrame {
             state,
             drag_ui,
             drag_regions,
             overlay_glass,
-            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
+            surfaces_ui,
+            spaces_overview,
             bridge,
             focus_handle,
             chrome_keyboard: false,
@@ -1520,7 +1527,6 @@ impl BrowserFrame {
             sidebar_clock: AnimClock::new(),
             theme_travel: None,
             keyboard_claim: KeyboardClaim::default(),
-            last_mouse,
             // The swipe cell, shared with the sidebar view
             // above (root = machine, view = sheet rendering).
             swipe_ui,
@@ -1582,6 +1588,7 @@ impl BrowserFrame {
                 &self.history_panel,
                 |_this, _panel, _event: &history::HistoryPanelEvent, cx| cx.notify(),
             ),
+            cx.subscribe(&self.spaces_overview, Self::on_overview_event),
             cx.subscribe_in(&self.palette, window, Self::on_palette_event),
             // Landing's launcher/result projection follows
             // the child-owned input query.
@@ -1645,6 +1652,46 @@ impl BrowserFrame {
             // same animated path as the chrome button.
             top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
         }
+    }
+
+    /// The Spaces overview picked a destination or dropped a tab.
+    fn on_overview_event(
+        &mut self,
+        _overview: Entity<library_overview::SpacesOverview>,
+        event: &library_overview::OverviewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        use library_overview::{OverviewEvent, OverviewItem};
+        match event {
+            OverviewEvent::Go { space, item } => {
+                // The switch is the ordinary one (its slide and theme flow
+                // untouched); the coordinator serializes the selection after
+                // it, so the row opens in the space it belongs to.
+                if self.state.borrow().active_space_id != Some(*space) {
+                    self.request_space_switch(*space, Some(cx));
+                }
+                match item {
+                    Some(OverviewItem::Tab(target)) => self.emit(HostEvent::TabSelected {
+                        target: target.clone(),
+                    }),
+                    Some(OverviewItem::Saved(target)) => {
+                        self.emit(HostEvent::SavedTabActivated {
+                            target: target.clone(),
+                        })
+                    }
+                    None => {}
+                }
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.close_downloads_panel(cx));
+            }
+            OverviewEvent::MoveTab { target, space } => {
+                self.emit(HostEvent::TabMovedToSpace {
+                    target: target.clone(),
+                    space_id: space.to_string(),
+                });
+            }
+        }
+        cx.notify();
     }
 
     fn on_sidebar_event(
@@ -2081,6 +2128,11 @@ pub struct BrowserFrame {
     /// delegates `open_history_panel` / key handling to it and re-renders on
     /// its `Closed` events via `_subscriptions`.
     history_panel: Entity<history::HistoryPanelView>,
+    /// Library · Spaces, the full-window overview (frame/library_overview.rs):
+    /// a child entity mounted over the page, under the surface cards. It
+    /// follows `WindowState::library` itself; the frame routes the Library's
+    /// keys to it while Spaces shows and acts on its events.
+    spaces_overview: Entity<library_overview::SpacesOverview>,
     /// The command palette, a child entity (E3 of the view decomposition):
     /// owns its mode/query/selection state, the production text input, and
     /// its own bloom clock, and renders itself (Empty while closed). The
@@ -2142,13 +2194,6 @@ pub struct BrowserFrame {
     theme_travel: Option<(std::time::Instant, Theme)>,
     /// The keyboard claim last sent to the host.
     keyboard_claim: KeyboardClaim,
-    /// Last window-local pointer position, written (no notify) by the root's
-    /// mouse-move tap — the root hitbox spans the window. Shared with the
-    /// sidebar view, whose downloads hover pump uses it to EVICT the sheet
-    /// when hover-false never fires (fast exits / teleporting synthetic
-    /// pointers). A plain Cell, not entity state: position taps must not
-    /// dirty anything.
-    last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     /// The continuous space-swipe gesture (T3, frame/swipe.rs): the root owns
     /// the state machine (the sidebar wrapper's scroll listener, release
     /// physics, commit flow, theme morph); the sidebar view holds a clone of
@@ -2861,9 +2906,20 @@ impl BrowserFrame {
                     .update(cx, |panel, cx| panel.handle_key(event, cx));
             }
             // The downloads library's search state lives on the sidebar view.
+            // Spaces is the root's overview layer; ⎋ and the section keys
+            // stay the Library's.
             KeyOwner::Downloads => {
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
+                let spaces = self.state.borrow().library.as_ref().is_some_and(|lib| {
+                    lib.section == crate::state::LibrarySection::Spaces
+                });
+                if spaces && key != "escape" && !event.keystroke.modifiers.platform {
+                    self.spaces_overview
+                        .update(cx, |overview, cx| overview.handle_key(event, cx));
+                } else {
+                    self.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.handle_downloads_key(event, window, cx)
+                    });
+                }
             }
             // Text editing is the gpui-component input's, reached through
             // dispatch_keystroke; the palette handles Escape and arrows.
@@ -3271,7 +3327,7 @@ impl BrowserFrame {
             let mut s = self.state.borrow_mut();
             let (done, animating) = match s.library.as_ref() {
                 Some(lib) => {
-                    let landed = lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) >= 1.0;
+                    let landed = lib.leg_progress(anim::PANEL_ENTER_MS) >= 1.0;
                     match lib.closing {
                         Some(_) => (landed, !landed),
                         None => (false, !landed),
@@ -3612,9 +3668,11 @@ impl BrowserFrame {
         let swipe_none = self.swipe_ui.borrow().is_none();
         let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
         let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+        let overview_visible = self.spaces_overview.read(cx).is_visible();
         let zones_enabled = state_terms_ok
             && !resizing
             && !layout.library_open
+            && !overview_visible
             && !slide_live
             && !self.site_menu_open
             && !palette_open
@@ -3733,11 +3791,6 @@ impl BrowserFrame {
         div()
             .id("browser-frame")
             .size_full()
-            // Position tap only — no notify; the sidebar view's downloads
-            // hover eviction reads it through the shared cell.
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
-                this.last_mouse.set(Some(event.position));
-            }))
             .font_family(".SystemUIFont")
             .text_xs()
             .text_color(theme.text_primary)
@@ -4468,7 +4521,7 @@ impl Render for BrowserFrame {
         // `zones_enabled` expression must be either derived from live
         // layout/state-machine facts each frame (modal Options with explicit
         // dismiss paths, gesture machines with always-registered window
-        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
+        // listeners, entity `is_open()`s) or a `Transient` (docs/idioms.md)
         // read through `is_live()`. A bare stored `bool`/`Option` whose
         // clear rides a skippable event is a review rejection — one such
         // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
@@ -4564,6 +4617,9 @@ impl Render for BrowserFrame {
             root = root.child(landing);
         }
 
+        // Library · Spaces covers the page; mounted before the surface layer
+        // so its claim probe paints ahead of that layer's claim assembler.
+        root = root.child(self.spaces_overview.clone());
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
         let root = root.child(self.render_surfaces(window, cx));

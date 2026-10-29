@@ -2983,6 +2983,14 @@ void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::string* space_id = event.FindString("space_id");
+  if (target && space_id) {
+    HandleTabMovedToSpace(std::move(*target), *space_id);
+  }
+}
+
 void TangentBrowserView::OnEventSpaceSelected(const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
     HandleSpaceSelected(*space_id);
@@ -4470,6 +4478,29 @@ void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
   model->CloseWebContentsAt(index,
                             TabCloseTypes::CLOSE_USER_GESTURE |
                                 TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+}
+
+void TangentBrowserView::HandleTabMovedToSpace(workspace::TabTarget command,
+                                               const std::string& space_id) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto target = service->Resolve(command);
+  // A favourite belongs to its profile, not to a space: nothing to move.
+  if (!target || !target.space_id || target.is_favorite ||
+      target.space_id->value() == space_id) {
+    return;
+  }
+  // The coordinator owns every precondition (one profile, no viewport
+  // claim, the durable row). A refusal leaves the old state authoritative,
+  // and the next projection shows the tab where it still is.
+  const std::optional<workspace::ExternalSavedRowMoveOutcome> outcome =
+      service->TryMoveTabBetweenSpacesSynchronously(
+          target.space_id->value(), space_id, command.tab_id.value(),
+          std::nullopt);
+  if (!outcome ||
+      *outcome != workspace::ExternalSavedRowMoveOutcome::kCommitted) {
+    LOG(WARNING) << "Tangent: tab move to space " << space_id << " refused ("
+                 << (outcome ? static_cast<int>(*outcome) : -1) << ")";
+  }
 }
 
 void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,

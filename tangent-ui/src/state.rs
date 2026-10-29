@@ -672,15 +672,11 @@ pub enum LibrarySection {
     Spaces,
 }
 
-/// The Library panel's fixed minimum width. The panel opens at `max(sidebar_width, LIBRARY_MIN_WIDTH)` —
-/// never narrower than this, never narrower than the sidebar.
-pub const LIBRARY_MIN_WIDTH: f32 = 300.0;
-
-/// One clock for every leg of the Library open/close animation: the width
-/// ease in [`WindowState::effective_sidebar_width`], the strip's slide
-/// (frame/sidebar.rs `lib_shift`), and the root's exit drain (frame.rs) all
-/// pace against this so the island reflow and the slide arrive together.
-pub const LIBRARY_SLIDE_MS: f32 = 160.0;
+/// The Library panel's minimum width: room for the rail plus a download's whole
+/// name at body size. The panel opens at `max(sidebar_width,
+/// LIBRARY_MIN_WIDTH)`, never narrower than this and never narrower than the
+/// sidebar.
+pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
 
 #[derive(Clone, Debug)]
 pub struct LibraryState {
@@ -710,15 +706,97 @@ impl LibraryState {
 }
 
 /// The open Downloads library panel's live state (its own search field).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DownloadsPanel {
     pub input: String,
-    /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
+    /// 0 = nothing armed; 1.. = 1-based index into the section's visible
+    /// items (Downloads rows, Media tiles).
     pub selection: usize,
-    /// Kind filter: 0=All 1=Images 2=Documents 3=Archives 4=Media 5=Other.
-    pub kind_filter: u8,
-    /// The Filter chip's menu is open.
+    /// The kind filter in force; `None` shows every download.
+    pub kind: Option<DownloadKind>,
+    /// The filter menu is open.
     pub filter_open: bool,
+}
+
+/// What a download is, for its thumbnail, its colour and the Library's kind
+/// chips. Read from the file name's extension first (the host's label is
+/// mime-derived and vaguer), then from the host's label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DownloadKind {
+    Image,
+    Video,
+    Audio,
+    Pdf,
+    Document,
+    Archive,
+    App,
+    Other,
+}
+
+impl DownloadKind {
+    pub fn of(row: &DownloadRow) -> Self {
+        Self::classify(&row.filename, &row.kind)
+    }
+
+    /// A file known only by its name (the live download).
+    pub fn of_name(filename: &str) -> Self {
+        Self::classify(filename, "")
+    }
+
+    fn classify(filename: &str, host_label: &str) -> Self {
+        let ext = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        Self::from_token(&ext)
+            .or_else(|| Self::from_token(&host_label.to_ascii_lowercase()))
+            .unwrap_or(Self::Other)
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "svg" | "bmp"
+            | "tif" | "tiff" | "ico" | "image" => Self::Image,
+            "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "video" | "movie" => Self::Video,
+            "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "aiff" | "audio" => {
+                Self::Audio
+            }
+            "pdf" => Self::Pdf,
+            "doc" | "docx" | "pages" | "txt" | "md" | "rtf" | "csv" | "tsv" | "xls" | "xlsx"
+            | "numbers" | "key" | "ppt" | "pptx" | "json" | "html" | "text" | "document" => {
+                Self::Document
+            }
+            "zip" | "rar" | "7z" | "gz" | "tgz" | "tar" | "xz" | "bz2" | "zip archive" => {
+                Self::Archive
+            }
+            "dmg" | "pkg" | "app" | "iso" | "exe" | "msi" | "disk image" => Self::App,
+            _ => return None,
+        })
+    }
+
+    /// Images and video: what the Media section shows.
+    pub fn is_media(self) -> bool {
+        matches!(self, Self::Image | Self::Video)
+    }
+
+    /// The kind chip's word.
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Image => "Images",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Pdf => "PDFs",
+            Self::Document => "Documents",
+            Self::Archive => "Archives",
+            Self::App => "Apps",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Chip order: the order people look for things in.
+    pub const ALL: [DownloadKind; 8] = [
+        Self::Pdf, Self::Image, Self::Document, Self::Video, Self::Audio, Self::Archive, Self::App, Self::Other,
+    ];
 }
 
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
@@ -1752,14 +1830,16 @@ impl WindowState {
         // sidebar it replaces. The width is TIME-DERIVED, like the strip
         // slide it accompanies (frame/sidebar.rs `lib_shift`): opening eases
         // `from_width -> target` and closing eases back toward the plain
-        // sidebar width on the same LIBRARY_SLIDE_MS ease-out clock, so the
-        // island reflow rides the exact mechanism the collapse ease uses (a
-        // width that changes every frame + per-frame report_content_bounds
-        // from the root render) and never snaps. The close leg lands exactly
+        // sidebar width on `anim::PANEL_ENTER_MS` (one clock for the width,
+        // the strip's slide and the exit drain), so the island reflow rides
+        // the exact mechanism the collapse ease uses (a width that changes
+        // every frame + per-frame report_content_bounds from the root
+        // render) and never snaps. The close leg lands exactly
         // on the non-library width the drain reveals at t = 1.
         if let Some(lib) = &self.library {
             let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let e = crate::frame::eased_out_cubic(lib.leg_progress(LIBRARY_SLIDE_MS));
+            let slide = lib.leg_progress(crate::frame::anim::PANEL_ENTER_MS);
+            let e = crate::frame::eased_out_cubic(slide);
             let width = match lib.closing {
                 None => lib.from_width + (target - lib.from_width) * e,
                 Some(_) => {

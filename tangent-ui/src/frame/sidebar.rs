@@ -23,7 +23,6 @@
 use super::*;
 use crate::host_event::HostEvent;
 use crate::theme::InkRole;
-use crate::transient::Transient;
 
 mod rows;
 
@@ -212,11 +211,6 @@ pub(super) struct SidebarView {
     /// pixels — cached so they aren't rescanned every frame.
     /// Cleared when it passes 256 entries.
     tile_palettes: std::collections::HashMap<u64, Vec<gpui::Hsla>>,
-    /// Last window-local pointer position, written by the ROOT's mouse-move
-    /// tap (the root hitbox spans the window; this view only covers the
-    /// sidebar). The downloads hover pump reads it to EVICT the sheet when
-    /// hover-false never fires.
-    pub(super) last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     /// Tab arrival: when a tab id first appears in this window's list,
     /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
     /// expire after the 140ms arrival; the whole map drives `list_clock`.
@@ -252,20 +246,6 @@ pub(super) struct SidebarView {
     /// The open Downloads library panel's search state. Nothing host-side
     /// writes it and only this view reads it.
     pub(super) downloads_panel: Option<crate::state::DownloadsPanel>,
-    /// Downloads hover-sheet entrance clock + its frame pump.
-    pub(super) dl_hover_clock: AnimClock,
-    /// Sheet visibility = chip-hover ∪ sheet-hover (+ a grace window when
-    /// both go dark, so the pointer can cross the gap between them). All
-    /// three are [`Transient`]s because their clear paths are
-    /// event-dependent (hover-false can be skipped by a teleporting
-    /// pointer — 37315f5's bug class): the zones are re-armed every hover
-    /// pump tick that proves the pointer inside chip ∪ sheet, so their TTL
-    /// only bounds a dead maintainer, and the gone-tombstone's TTL IS the
-    /// exit grace (`library::DL_HOVER_GRACE`) — expiry is structural, no
-    /// pump has to remember to drain it (the `dl_hover_gone` latch bug).
-    pub(super) dl_zone_hover: Transient<()>,
-    pub(super) dl_sheet_hover: Transient<()>,
-    pub(super) dl_hover_gone: Transient<()>,
     /// Library enter/exit slide clock (the strip sliding over/off the
     /// library beneath); the exit drains `WindowState::library` at t=1.
     lib_clock: AnimClock,
@@ -474,7 +454,6 @@ impl SidebarView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
-        last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
         drag_ui: Rc<RefCell<DragUi>>,
         swipe_ui: swipe::SwipeUi,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
@@ -485,7 +464,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let downloads_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search Downloads…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let downloads_search_subscription = cx.subscribe(
             &downloads_search,
             |this: &mut SidebarView, input, event, cx| match event {
@@ -514,7 +493,6 @@ impl SidebarView {
             bridge,
             drag_ui,
             tile_palettes: std::collections::HashMap::new(),
-            last_mouse,
             row_born: std::collections::HashMap::new(),
             known_tab_ids: std::collections::HashSet::new(),
             row_dying: std::collections::HashMap::new(),
@@ -528,10 +506,6 @@ impl SidebarView {
             rl_collapsed: false,
             rl_show_all: false,
             downloads_panel: None,
-            dl_hover_clock: AnimClock::new(),
-            dl_zone_hover: Transient::new(library::DL_HOVER_HOLD),
-            dl_sheet_hover: Transient::new(library::DL_HOVER_HOLD),
-            dl_hover_gone: Transient::new(library::DL_HOVER_GRACE),
             lib_clock: AnimClock::new(),
             space_accent: None,
             palette_mode: PaletteMode::Closed,
@@ -569,24 +543,17 @@ impl SidebarView {
     /// zones (frame/drag_regions.rs): while any is up, the root pushes the
     /// zones empty so a host-claimed rect can never steal its clicks.
     ///
-    /// INVARIANT (idioms.md "Transient UI state"): every term of this
-    /// predicate — like every term of the root's `zones_enabled`
-    /// expression — must be either derived from live layout/state-machine
-    /// facts (an open panel the user explicitly closes, a latch with a
-    /// dismiss backdrop) or a [`Transient`] read through
-    /// `is_live()`/`get()`. A bare stored `bool`/`Option` whose clear rides
-    /// an event that can be skipped is a review rejection: one missed
-    /// hover-false here latched the tombstone `Some` and pushed every
-    /// window-drag zone empty for the rest of the session
-    /// (the `dl_hover_gone` bug; before it, 37315f5).
+    /// INVARIANT: every term of this predicate — like every term of the root's
+    /// `zones_enabled` expression — must be either derived from live
+    /// layout/state-machine facts (an open panel the user explicitly closes, a
+    /// latch with a dismiss backdrop) or a `Transient` read through
+    /// `is_live()`/`get()`. A bare stored `bool`/`Option` whose clear rides an
+    /// event that can be skipped could stay `Some` and push every window-drag
+    /// zone empty for the rest of the session.
     pub(super) fn drag_zone_suppressed(&self) -> bool {
         // `downloads_panel` is an explicit open/close state machine (user
-        // click to open, Esc/close to drain). The three hover terms are
-        // Transients: TTL-bounded by construction.
+        // click to open, Esc/close to drain).
         self.downloads_panel.is_some()
-            || self.dl_zone_hover.is_live()
-            || self.dl_sheet_hover.is_live()
-            || self.dl_hover_gone.is_live()
     }
 
     /// The tokens for the surface being rendered RIGHT NOW: the per-column
@@ -2508,12 +2475,10 @@ impl Render for SidebarView {
             let animating = {
                 let s = self.state.borrow();
                 match s.library.as_ref() {
-                    Some(lib) => match lib.closing {
-                        // The shift computation drains at t>=1; stay live a
-                        // beat past 160 so that frame definitely renders.
-                        Some(_) => lib.leg_progress(170.0) < 1.0,
-                        None => lib.leg_progress(160.0) < 1.0,
-                    },
+                    // The clock's last tick (the one that reads landed)
+                    // still notifies, so the frame that drains at `>= 1.0`
+                    // always renders: one duration for both legs.
+                    Some(lib) => lib.leg_progress(anim::PANEL_ENTER_MS) < 1.0,
                     None => false,
                 }
             };
@@ -2525,7 +2490,7 @@ impl Render for SidebarView {
                         .borrow()
                         .library
                         .as_ref()
-                        .map(|lib| lib.leg_progress(170.0) < 1.0)
+                        .map(|lib| lib.leg_progress(anim::PANEL_ENTER_MS) < 1.0)
                         .unwrap_or(false)
                 });
             }
@@ -2534,6 +2499,18 @@ impl Render for SidebarView {
         // Cloned out (not borrowed inline): the chain below takes `&mut
         // self` for the column renders, so no state Ref may span it.
         let library = self.state.borrow().library.clone();
+        // The LIBRARY panel width (>= LIBRARY_MIN_WIDTH), which is also this
+        // view's laid-out width while the library exists (the root's inner
+        // wrapper widens to it — frame.rs): the strip slides the full layer
+        // width to clear the clip, on the same `anim::PANEL_ENTER_MS` clock
+        // as the width ease in `effective_sidebar_width`, so strip exit and
+        // island reflow arrive together. Both legs ease out; t >= 1 of the
+        // closing leg never renders (the root's drain removed it already).
+        let panel_w = f32::from(sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
+        let lib_shift = library.as_ref().map_or(0.0, |lib| {
+            let e = eased_out_cubic(lib.leg_progress(anim::PANEL_ENTER_MS));
+            panel_w * if lib.closing.is_some() { 1.0 - e } else { e }
+        });
         let media = self.state.borrow().media.clone();
         let fixed_footer_height = if sealed { 0.0 } else { SPACES_RAIL_HEIGHT }
             + if media.is_some() && !draft_presented {
@@ -2564,42 +2541,18 @@ impl Render for SidebarView {
             .child(div().absolute().inset_0().when(theme.grain > 0.0, |el| {
                 el.child(components::grain_overlay(&theme))
             }))
-            .when_some(library, |el, lib| el.child(self.render_library(&lib, cx)))
+            .when_some(library, |el, lib| {
+                el.child(
+                    div().absolute().top_0().bottom_0().left_0().w(px(lib_shift)).overflow_hidden().child(
+                        div().absolute().top_0().bottom_0().left_0().w(px(panel_w)).child(self.render_library(&lib, cx)),
+                    ),
+                )
+            })
             // Chrome layer, above the backdrop: the swipe sheet (the
             // space column(s)) over a FIXED spaces rail. The library
             // enter/exit adds its rightward translate to the whole layer,
             // exactly as it shifted the old single column.
             .child({
-                let lib_shift: f32 = {
-                    let s = self.state.borrow();
-                    // The LIBRARY panel width (>= LIBRARY_MIN_WIDTH), which
-                    // is also this view's laid-out width while the library
-                    // exists (the root's inner wrapper widens to it —
-                    // frame.rs): the strip must slide the full layer width
-                    // to clear the clip, and the slide rides the same
-                    // LIBRARY_SLIDE_MS clock as the width ease in
-                    // `effective_sidebar_width`, so strip exit and island
-                    // reflow arrive together.
-                    let w = f32::from(s.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
-                    let slide_ms = crate::state::LIBRARY_SLIDE_MS;
-                    match s.library.as_ref() {
-                        Some(lib) => match lib.closing {
-                            // t>=1 never renders: the root's top-of-
-                            // render drain removed it already.
-                            Some(_) => {
-                                let t = lib.leg_progress(slide_ms);
-                                // Strip arrives back: ease-out of the
-                                // return leg.
-                                w * (1.0 - eased_out_cubic(t))
-                            }
-                            None => {
-                                let t = lib.leg_progress(slide_ms);
-                                w * eased_out_cubic(t)
-                            }
-                        },
-                        None => 0.0,
-                    }
-                };
                 let w = f32::from(sidebar_width);
 
                 // The sheet: the space column(s), clipped above the rail.
@@ -2906,9 +2859,6 @@ impl Render for SidebarView {
                             }),
                     )
             })
-            // Downloads hover sheet: sidebar-level so it occludes the
-            // strip rows and stays interactive under the pointer.
-            .children(self.render_downloads_sheet(cx))
     }
 }
 

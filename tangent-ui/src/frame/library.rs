@@ -1,42 +1,26 @@
-//! Library and downloads panels — [`SidebarView`] surfaces (E5a), plus the
-//! root-side `open_library` delegate (opening the library must displace the
-//! HISTORY panel, a sibling entity only the root can reach).
+//! The Library — a [`SidebarView`] surface (E5a) that replaces the sidebar
+//! with its sections (Media / Downloads / Spaces) — plus the
+//! bottom-left button that opens it and the root-side `open_library`
+//! delegate (opening the library must displace the HISTORY panel, a sibling
+//! entity only the root can reach). Spaces is the root's full-window overview
+//! (frame/library_overview.rs).
 //!
-//! The Downloads panel's search state lives on the view
-//! (`SidebarView::downloads_panel`); the library open/close state stays in
-//! [`WindowState`] because `effective_sidebar_width` (state.rs) reads it —
-//! the library panel is `max(sidebar_width, LIBRARY_MIN_WIDTH)` wide, and opening/closing
-//! EASES the panel width between the sidebar's width and that target on the
-//! same clock as the strip slide, reflowing the island smoothly (the
-//! collapse mechanism). A collapsed/auto-hidden sidebar expands from its
-//! 8px edge to the full panel width for it.
+//! The search state lives on the view (`SidebarView::downloads_panel`); the
+//! library open/close state stays in [`WindowState`] because
+//! `effective_sidebar_width` (state.rs) reads it: the panel is
+//! `max(sidebar_width, LIBRARY_MIN_WIDTH)` wide and EASES between the
+//! sidebar's width and that target on the strip slide's clock, reflowing the
+//! island smoothly. A collapsed sidebar expands from its 8px edge.
 
 use super::*;
 use crate::host_event::HostEvent;
-
-/// The hover-exit grace window for the downloads chip/sheet pair: how long
-/// after the pointer leaves both zones the sheet stays alive (covering the
-/// 2-4px gap between them). This is the `dl_hover_gone` [`Transient`]'s TTL,
-/// so every reader — sheet visibility AND `drag_zone_suppressed` — shares
-/// the one bound by construction (reading the old bare tombstone unbounded
-/// latched the window-drag zones off for the rest of the session after a
-/// single pass over the chip).
-pub(super) const DL_HOVER_GRACE: std::time::Duration = std::time::Duration::from_millis(220);
-
-/// TTL for the ACTIVE hover zones (`dl_zone_hover`/`dl_sheet_hover`). These
-/// are actively-maintained states: the hover pump re-arms them every 16ms
-/// tick that proves the pointer inside chip ∪ sheet, so this TTL never ends
-/// a real hover — it only bounds the dead-maintainer case (pump stopped, or
-/// hover-false skipped with no position evidence), where the old bare bools
-/// could latch the sheet visible and the drag zones suppressed forever.
-/// 400ms = comfortably above any real pump hiccup, still one blink to
-/// recover.
-pub(super) const DL_HOVER_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+use crate::state::{DownloadKind, DownloadRow, DownloadsPanel, LibrarySection};
+use gpui::{Hsla, StyledImage};
 
 impl BrowserFrame {
     pub(super) fn open_library(
         &mut self,
-        section: crate::state::LibrarySection,
+        section: LibrarySection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -53,7 +37,7 @@ impl BrowserFrame {
 
 impl SidebarView {
     /// Immediate foreign displacement for the create-Space command. The FTUX
-    /// must use the ordinary sidebar width, not Library's animated 300px
+    /// must use the ordinary sidebar width, not Library's animated
     /// projection, and no downloads input may keep the host keyboard grab.
     pub(super) fn force_close_library_for_space_draft(&mut self, cx: &mut Context<Self>) {
         let was_open = {
@@ -74,19 +58,10 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        // Icon bob on sheet arrival (a 3px dip settling home).
-        let icon_lift = self
-            .dl_hover_clock
-            .started()
-            .filter(|_| self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live())
-            .map(|_| 3.0 * (1.0 - eased_out_cubic(self.dl_hover_clock.progress(200.0))))
-            .unwrap_or(0.0);
         Some(
             div()
                 .id("downloads-zone")
                 .group("downloads-zone")
-                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -94,358 +69,37 @@ impl SidebarView {
                 .rounded(theme.radius.md)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_dl_hover_zone(*hovered, false, cx);
-                }))
                 .on_mouse_down(
                     MouseButton::Left,
+                    // Routed through the root: opening the library first
+                    // displaces the history panel (a sibling entity).
                     cx.listener(|_, _, _, cx| {
-                        // Routed through the root: opening the library first
-                        // displaces the history panel (a sibling entity).
-                        cx.emit(SidebarEvent::OpenLibrary(
-                            crate::state::LibrarySection::Downloads,
-                        ));
+                        cx.emit(SidebarEvent::OpenLibrary(LibrarySection::Downloads))
                     }),
                 )
                 .child(
-                    div()
-                        .relative()
-                        .top(px(-icon_lift))
-                        .child(
-                            crate::icons::icon(
-                                crate::icons::SQUARE_LIBRARY,
-                                px(16.0),
-                                theme.text_secondary,
-                            )
-                            .group_hover("downloads-zone", |s| {
-                                s.text_color(theme.text_primary)
-                            }),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The sheet's hit rect (top y, sidebar width) — shared by the renderer
-    /// and the pump's eviction check so they can never disagree.
-    pub(super) fn dl_sheet_geometry(&self) -> (f32, f32) {
-        let state = self.state.borrow();
-        let sidebar_w = f32::from(state.effective_sidebar_width());
-        let win_h = state.height as f32;
-        let mut count = state.downloads_list.len().min(5);
-        if state.download.is_some() {
-            count += 1;
-        }
-        let sheet_h = 20.0 + count as f32 * 52.0 + 8.0;
-        (win_h - 40.0 - sheet_h, sidebar_w)
-    }
-
-    /// Hover bookkeeping shared by the chip and the sheet: visibility is the
-    /// union of both zones; when BOTH go dark the `DL_HOVER_GRACE` window
-    /// keeps the sheet alive across the 2-4px gap between chip and sheet.
-    ///
-    /// All three flags are [`crate::transient::Transient`]s (sidebar.rs):
-    /// hover-true arms, hover-false clears, and the pump below re-arms the
-    /// zones while the tracked pointer is provably inside chip ∪ sheet — so
-    /// a skipped hover-false (37315f5's teleporting-pointer class) is
-    /// TTL-bounded instead of latching the sheet and the drag-zone
-    /// suppression forever.
-    pub(super) fn set_dl_hover_zone(
-        &mut self,
-        hovered: bool,
-        is_sheet: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let was_visible = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
-        let zone = if is_sheet {
-            &mut self.dl_sheet_hover
-        } else {
-            &mut self.dl_zone_hover
-        };
-        if hovered {
-            zone.arm(());
-        } else {
-            zone.clear();
-        }
-        let now_visible = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
-        if now_visible {
-            self.dl_hover_gone.clear();
-            if !was_visible && self.dl_hover_clock.started().is_none() {
-                self.dl_hover_clock.stamp(cx);
-            }
-            // Pump frames for the entrance, to keep the live zones armed,
-            // and to fire the grace-expiry re-render after the pointer
-            // leaves both zones.
-            self.dl_hover_clock.ensure_running(cx, |frame| {
-                // Eviction: hover-false can be skipped entirely when the
-                // pointer exits fast — if the tracked position is outside
-                // chip ∪ sheet, force the zones dark ourselves. Inside, the
-                // position is positive evidence the hover is real: re-arm
-                // the live zones so an actively-maintained hover never
-                // expires under a resting pointer (the TTL only bounds the
-                // no-evidence case).
-                if (frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live())
-                    && let Some(pos) = frame.last_mouse.get()
-                {
-                    let (sheet_top, sidebar_w) = frame.dl_sheet_geometry();
-                    let x = f32::from(pos.x);
-                    let y = f32::from(pos.y);
-                    let inside = x >= 0.0 && x <= sidebar_w && y >= sheet_top - 8.0;
-                    if !inside {
-                        frame.dl_zone_hover.clear();
-                        frame.dl_sheet_hover.clear();
-                        frame.dl_hover_gone.arm(());
-                    } else {
-                        if frame.dl_zone_hover.is_live() {
-                            frame.dl_zone_hover.arm(());
-                        }
-                        if frame.dl_sheet_hover.is_live() {
-                            frame.dl_sheet_hover.arm(());
-                        }
-                    }
-                }
-                let hovering = frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live();
-                let grace = frame.dl_hover_gone.is_live();
-                if !hovering && !grace {
-                    // The tombstone already expired structurally (its TTL is
-                    // the grace); drain the slot and park the clock. Unlike
-                    // the old bare `Option<Instant>`, forgetting this drain
-                    // could no longer latch `drag_zone_suppressed()`.
-                    let _ = frame.dl_hover_gone.take_expired();
-                    frame.dl_hover_clock.clear_stamp();
-                }
-                hovering || grace
-            });
-        } else if was_visible {
-            self.dl_hover_gone.arm(());
-        }
-        if !now_visible && !self.dl_hover_gone.is_live() {
-            self.dl_hover_clock.clear_stamp();
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_downloads_sheet(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        // Visibility = live zones ∪ live exit-grace tombstone. The grace is
-        // the tombstone's own TTL (`DL_HOVER_GRACE`), so this can never
-        // disagree with `drag_zone_suppressed` again (it briefly did: 180ms
-        // here vs 220ms there).
-        let hovering = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
-        let grace = self.dl_hover_gone.is_live();
-        if !hovering && !grace {
-            return None;
-        }
-        let (active, persisted, sidebar_w, win_h) = {
-            let state = self.state.borrow();
-            (
-                state.download.clone(),
-                state.downloads_list.clone(),
-                f32::from(state.effective_sidebar_width()),
-                state.height as f32,
-            )
-        };
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let age_label = |sec: i64| -> String {
-            match sec.max(0) {
-                s if s < 60 => "just now".to_string(),
-                s if s < 3600 => {
-                    let m = s / 60;
-                    format!("{m} minute{} ago", if m == 1 { "" } else { "s" })
-                }
-                s if s < 86_400 => {
-                    let h = s / 3600;
-                    format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
-                }
-                s => {
-                    let d = s / 86_400;
-                    format!("{d} day{} ago", if d == 1 { "" } else { "s" })
-                }
-            }
-        };
-        // (thumb, name, subtitle, open-id) — newest first, live download leads.
-        type DownloadSheetEntry = (Option<crate::state::Png>, String, String, Option<u32>);
-        let mut entries: Vec<DownloadSheetEntry> = Vec::new();
-        if let Some(dl) = &active {
-            let status = if dl.state == 1 {
-                "Done".to_string()
-            } else if dl.progress >= 0.0 {
-                format!("{}%", (dl.progress * 100.0) as i32)
-            } else {
-                "downloading…".to_string()
-            };
-            entries.push((None, dl.filename.clone(), status, None));
-        }
-        for row in persisted.iter().take(5) {
-            if active.as_ref().is_some_and(|a| a.filename == row.filename) {
-                continue;
-            }
-            entries.push((
-                row.icon_png.clone(),
-                row.filename.clone(),
-                age_label(now_unix - row.time_unix_sec),
-                Some(row.id),
-            ));
-        }
-        if entries.is_empty() {
-            return None;
-        }
-        let elapsed = self.dl_hover_clock.elapsed_ms().unwrap_or(400.0);
-        let count = entries.len() as f32;
-        let rail_clear = 40.0;
-        let sheet_h = 20.0 + count * 52.0 + 8.0;
-        let sheet_top = win_h - rail_clear - sheet_h;
-
-        Some(
-            div()
-                .id("downloads-sheet")
-                .absolute()
-                .left(px(8.0))
-                .right(px(8.0))
-                .bottom(px(rail_clear))
-                .h(px(sheet_h))
-                .overflow_hidden()
-                .rounded(theme.radius.md)
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_dl_hover_zone(*hovered, true, cx);
-                }))
-                // Background continuity: the sidebar backdrop re-rendered at
-                // the sidebar's exact geometry, shifted so this clip shows
-                // the very slice the sheet sits over — gradient AND grain
-                // line up, so the sheet has no visible edge, only its items.
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(-8.0))
-                        .top(px(-sheet_top))
-                        .w(px(sidebar_w))
-                        .h(px(win_h))
-                        .child(components::space_backdrop(theme)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .flex()
-                        .flex_col_reverse()
-                        .pb(theme.space.sm)
-                        .px(theme.space.sm)
-                        .children(entries.iter().enumerate().map(
-                            |(ix, (png, name, sub, open_id))| {
-                                // Staggered rise from the rail; older rows dim
-                                // toward the sheet's top (reference image 2).
-                                let t = ((elapsed - ix as f32 * 35.0) / 160.0).clamp(0.0, 1.0);
-                                let e = eased_out_cubic(t);
-                                let depth_dim = match ix {
-                                    0..=2 => 1.0,
-                                    3 => 0.75,
-                                    4 => 0.5,
-                                    _ => 0.3,
-                                };
-                                let thumb: gpui::AnyElement = match png {
-                                    Some(png) => {
-                                        let image = png.clone();
-                                        img(image)
-                                            .size(px(34.0))
-                                            .rounded(theme.radius.sm)
-                                            .into_any_element()
-                                    }
-                                    None => div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(34.0))
-                                        .rounded(theme.radius.sm)
-                                        .bg(theme.surface_hover)
-                                        .child(crate::icons::icon(
-                                            crate::icons::DOWNLOAD,
-                                            px(15.0),
-                                            theme.text_secondary,
-                                        ))
-                                        .into_any_element(),
-                                };
-                                let open_id = *open_id;
-                                div()
-                                    .id(ElementId::Name(format!("dl-sheet-{ix}").into()))
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.space.md)
-                                    .h(px(52.0))
-                                    .px(theme.space.sm)
-                                    .rounded(theme.radius.sm)
-                                    .relative()
-                                    .top(px(16.0 * (1.0 - e)))
-                                    .opacity(e * depth_dim)
-                                    .when(open_id.is_some(), |row| {
-                                        row.cursor_pointer()
-                                            .hover(|s| s.bg(theme.surface_hover))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(id) = open_id {
-                                                        this.bridge
-                                                            .emit(HostEvent::DownloadsOpen { id });
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                    })
-                                    .child(thumb)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_col()
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_size(theme.text.sidebar_row)
-                                                    .text_color(theme.text_primary)
-                                                    .child(name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(theme.text.section_header)
-                                                    .text_color(theme.text_muted)
-                                                    .child(sub.clone()),
-                                            ),
-                                    )
-                            },
-                        )),
+                    crate::icons::icon(crate::icons::SQUARE_LIBRARY, px(16.0), theme.text_secondary)
+                        .group_hover("downloads-zone", |s| s.text_color(theme.text_primary)),
                 )
                 .into_any_element(),
         )
     }
 
     /// Open the Library: the tab strip slides right to reveal it. The
-    /// Downloads section seeds its search state and grabs keys — the host
-    /// runs the initial enumeration on downloads_opened. Reached through the
-    /// `BrowserFrame::open_library` delegate above (which displaces the
-    /// history panel first — the old silent `history_panel = None` clear
-    /// moved there).
+    /// search field is seeded and focused — the host runs the initial
+    /// enumeration on downloads_opened. Reached through the
+    /// `BrowserFrame::open_library` delegate above.
     pub(super) fn open_library(
         &mut self,
-        section: crate::state::LibrarySection,
+        section: LibrarySection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         {
             let mut s = self.state.borrow_mut();
-            // The width ease's starting point is whatever the panel column
-            // measures RIGHT NOW — the plain sidebar width normally, 8 for a
-            // collapsed/auto-hidden sidebar, or a mid-flight value on a
-            // reopen during the close slide — so the width never snaps.
+            // The width ease starts from whatever the panel column measures
+            // RIGHT NOW (the sidebar width, 8 when collapsed, or a mid-flight
+            // value on a reopen during the close slide), so it never snaps.
             let from_width = f32::from(s.effective_sidebar_width());
             s.library = Some(crate::state::LibraryState {
                 section,
@@ -455,41 +109,56 @@ impl SidebarView {
                 from_width,
             });
         }
-        self.downloads_panel = Some(crate::state::DownloadsPanel {
-            input: String::new(),
-            selection: 0,
-            kind_filter: 0,
-            filter_open: false,
-        });
+        self.downloads_panel = Some(DownloadsPanel::default());
+        // The rail's plate starts under the section it opened on.
+        self.lib_motion.rail.jump(section_index(section));
         self.reset_downloads_search(section, window, cx);
-        // First frame of the width ease (≈ from_width); the root render
-        // re-reports every frame while the open/close slide runs, so the
-        // island reflow tracks the eased width continuously.
+        // First frame of the width ease; the root render re-reports every
+        // frame while the slide runs, so the island reflow tracks it.
         WindowState::report_viewport_geometry(&self.state);
         self.bridge.emit(HostEvent::DownloadsOpened);
         cx.notify();
     }
 
-    /// Switch the open Library to another section (nav-rail click).
+    /// Switch the open Library to another section. A keyed switch (⌘1-3,
+    /// a keyboard press on the rail) lands at once; a click slides the
+    /// rail's plate there on the shared spring.
     pub(super) fn set_library_section(
         &mut self,
-        section: crate::state::LibrarySection,
+        section: LibrarySection,
+        keyed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        {
+        let changed = {
             let mut s = self.state.borrow_mut();
-            if let Some(lib) = s.library.as_mut() {
-                lib.section = section;
+            match s.library.as_mut() {
+                Some(lib) if lib.section != section => {
+                    lib.section = section;
+                    true
+                }
+                _ => false,
             }
+        };
+        if !changed {
+            return;
         }
-        // Fresh search per section visit (only Downloads consumes it).
+        // A fresh search per section visit.
         if let Some(p) = self.downloads_panel.as_mut() {
-            p.input.clear();
-            p.selection = 0;
+            *p = DownloadsPanel::default();
+        }
+        self.lib_motion.list_scroll = gpui::ScrollHandle::new();
+        if keyed {
+            self.lib_motion.rail.jump(section_index(section));
+        } else {
+            self.lib_motion.rail.set_target(section_index(section));
+            self.lib_motion.clock.start(cx, |view| {
+                let reduced = view.lib_motion.clock.reduced();
+                view.lib_motion.rail.step(std::time::Instant::now(), RAIL_SPRING, reduced)
+            });
         }
         self.reset_downloads_search(section, window, cx);
-        if section == crate::state::LibrarySection::Downloads {
+        if section != LibrarySection::Spaces {
             // Re-run the unfiltered enumeration on re-entry.
             self.bridge.emit(HostEvent::DownloadsQuery {
                 query: String::new(),
@@ -515,20 +184,23 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Empty the search field, and focus it when the Downloads section shows
-    /// it.
+    /// Empty the search field, and focus it where the section shows it.
+    /// Spaces has no field: typed keys belong to the overview.
     fn reset_downloads_search(
         &mut self,
-        section: crate::state::LibrarySection,
+        section: LibrarySection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.downloads_search.update(cx, |search, cx| {
             search.set_value("", window, cx);
-            if section == crate::state::LibrarySection::Downloads {
+            if section != LibrarySection::Spaces {
                 search.focus(window, cx);
             }
         });
+        if section == LibrarySection::Spaces {
+            window.blur(cx);
+        }
     }
 
     /// The search field's text changed: re-query the host.
@@ -545,774 +217,1140 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Enter in the search field: open the armed visible row and close.
-    pub(super) fn open_armed_download(&mut self, cx: &mut Context<Self>) {
-        let target = self.downloads_panel.as_ref().and_then(|p| {
-            armed_download_id(
-                &self.state.borrow().downloads_list,
-                p.kind_filter,
-                p.selection,
-            )
-        });
-        if let Some(id) = target {
-            self.bridge.emit(HostEvent::DownloadsOpen { id });
-            self.close_downloads_panel(cx);
+    /// The section on screen, while the Library is open.
+    fn library_section(&self) -> Option<LibrarySection> {
+        self.state.borrow().library.as_ref().map(|lib| lib.section)
+    }
+
+    /// The items the open section lists, in screen order: what the keyboard
+    /// arms and Enter opens. Downloads honours the kind filter; Media shows
+    /// images and video.
+    fn section_items(&self) -> Vec<DownloadRow> {
+        let state = self.state.borrow();
+        let rows = &state.downloads_list;
+        match self.library_section() {
+            Some(LibrarySection::Downloads) => {
+                let kind = self.downloads_panel.as_ref().and_then(|p| p.kind);
+                visible_downloads(rows, kind).cloned().collect()
+            }
+            Some(LibrarySection::Media) => media_rows(rows).cloned().collect(),
+            _ => Vec::new(),
         }
     }
 
-    /// Keystrokes while the Downloads panel is open: ↑↓ arm a row, ⎋ closes.
-    /// Text editing and Enter belong to the search [`InputState`].
-    pub(super) fn handle_downloads_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        if keystroke.key == "escape" {
-            self.close_downloads_panel(cx);
-            return;
+    /// Enter in the search field: open the armed item (the first one when
+    /// none is armed) and close.
+    pub(super) fn open_armed_download(&mut self, cx: &mut Context<Self>) {
+        let selection = self.downloads_panel.as_ref().map_or(0, |p| p.selection);
+        let items = self.section_items();
+        if let Some(id) = armed_download_id(&items, selection) {
+            self.open_download(id, cx);
         }
-        // The search field and the list exist only in the Downloads section;
-        // elsewhere they are hidden and a key must not reach them.
-        let in_downloads = self
-            .state
-            .borrow()
-            .library
-            .as_ref()
-            .is_some_and(|lib| lib.section == crate::state::LibrarySection::Downloads);
-        if !in_downloads {
-            return;
-        }
-        match keystroke.key.as_str() {
-            "down" => {
-                let filter = self.downloads_panel.as_ref().map_or(0, |p| p.kind_filter);
-                let n = visible_downloads(&self.state.borrow().downloads_list, filter).count();
-                if let Some(p) = self.downloads_panel.as_mut() {
-                    p.selection = (p.selection + 1).min(n);
-                }
+    }
+
+    fn open_download(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.bridge.emit(HostEvent::DownloadsOpen { id });
+        self.close_downloads_panel(cx);
+    }
+
+    fn set_filter(&mut self, kind: Option<DownloadKind>, open: bool, cx: &mut Context<Self>) {
+        if let Some(p) = self.downloads_panel.as_mut() {
+            if p.kind != kind {
+                p.selection = 0;
+                self.lib_motion.list_scroll = gpui::ScrollHandle::new();
             }
-            "up" => {
-                if let Some(p) = self.downloads_panel.as_mut() {
-                    p.selection = p.selection.saturating_sub(1);
-                }
-            }
-            _ => return,
+            p.kind = kind;
+            p.filter_open = open;
         }
         cx.notify();
     }
 
-    /// The Library: opened from the
-    /// bottom-left chip, it replaces the sidebar — the tab strip slides right
-    /// to reveal it. Left icon nav (Media / Downloads / Spaces,
-    /// labels under icons), content per section, and a ← back button
-    /// bottom-left that slides the strip home.
+    /// Keystrokes while the Library is open: ⎋ closes (the filter menu
+    /// first), ⌘1-3 switch sections, arrows arm an item (a grid moves in two
+    /// dimensions), ⌘⌫ removes the armed download. Text editing and Enter
+    /// belong to the search [`InputState`].
+    pub(super) fn handle_downloads_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        if key == "escape" {
+            match self.downloads_panel.as_ref().filter(|p| p.filter_open) {
+                Some(p) => self.set_filter(p.kind, false, cx),
+                None => self.close_downloads_panel(cx),
+            }
+            return;
+        }
+        if keystroke.modifiers.platform {
+            let section = match key {
+                "1" => Some(LibrarySection::Media),
+                "2" => Some(LibrarySection::Downloads),
+                "3" => Some(LibrarySection::Spaces),
+                _ => None,
+            };
+            if let Some(section) = section {
+                self.set_library_section(section, true, window, cx);
+                return;
+            }
+        }
+        let Some(section) = self.library_section() else {
+            return;
+        };
+        let items = self.section_items();
+        let count = items.len();
+        let columns = if section == LibrarySection::Media { MEDIA_COLUMNS } else { 1 } as isize;
+        let Some(panel) = self.downloads_panel.as_mut() else {
+            return;
+        };
+        let current = panel.selection;
+        // Left/right move the caret while there is text to edit.
+        let grid_keys = columns > 1 && panel.input.is_empty();
+        let next = match key {
+            "down" => step_selection(current, columns, count),
+            "up" => step_selection(current, -columns, count),
+            "right" if grid_keys => step_selection(current, 1, count),
+            "left" if grid_keys => step_selection(current, -1, count),
+            "backspace" if keystroke.modifiers.platform && current > 0 => {
+                if let Some(id) = armed_download_id(&items, current) {
+                    self.bridge.emit(HostEvent::DownloadsRemove { id });
+                }
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        panel.selection = next;
+        if next > 0 && section == LibrarySection::Downloads {
+            // Bring the armed row into view; the list interleaves day
+            // headers, so map the row to its child index.
+            let kind = panel.kind;
+            let child = list_child_index(&self.state.borrow().downloads_list, kind, local_now(), next - 1);
+            self.lib_motion.list_scroll.scroll_to_item(child);
+        }
+        cx.notify();
+    }
+
+    /// The Library: it replaces the sidebar
+    /// as the tab strip slides right. A rail of sections on the left, the
+    /// section's content beside it, and a ← back button bottom-left that
+    /// slides the strip home. Spaces is drawn by the root's overview layer
+    /// over the whole window; the panel leaves that area empty.
     pub(super) fn render_library(
         &self,
         lib: &crate::state::LibraryState,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use crate::state::LibrarySection as S;
         let theme = self.theme.borrow().clone();
         let theme = &theme;
-        let section = lib.section;
-        let panel = self.downloads_panel.clone();
-
-        // ---- left icon nav ------------------------------------------------
-        // Icon-over-caption rhythm mirrors `components::menu_action_tile`
-        // (the house shape for this pattern): 15px glyph over a
-        // `section_header` caption with a `space.xs` gap, on a
-        // `MENU_TILE_H` plate.
-        let nav_item = |label: &'static str,
-                        glyph: &'static str,
-                        target: S,
-                        current: S,
-                        theme: &Theme,
-                        cx: &mut Context<Self>| {
-            let selected = target == current;
+        let content = match lib.section {
+            LibrarySection::Downloads => self.render_library_downloads(theme, cx),
+            LibrarySection::Media => self.render_library_media(theme, cx),
+            LibrarySection::Spaces => div().into_any_element(),
+        };
+        let back = components::chrome_control(
+            theme,
             div()
-                .id(ElementId::Name(format!("lib-nav-{label}").into()))
+                .id("library-back")
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(theme.space.xs)
-                .w(px(56.0))
-                .h(px(components::MENU_TILE_H))
+                .size(px(28.0))
                 .rounded(theme.radius.md)
                 .cursor_pointer()
-                .when(selected, |el| el.bg(theme.surface_active))
-                .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                .hover(|s| s.bg(theme.surface_hover))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.set_library_section(target, window, cx);
-                    }),
-                )
-                .child(crate::icons::icon(
-                    glyph,
-                    px(15.0),
-                    if selected {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    },
-                ))
-                .child(
-                    div()
-                        .text_size(theme.text.section_header)
-                        .text_color(if selected {
-                            theme.text_primary
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(label),
-                )
-        };
-        let nav = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(theme.space.xs)
-            .pt(theme.space.md)
-            .px(theme.space.sm)
-            .child(nav_item(
-                "Media",
-                crate::icons::EXTERNAL,
-                S::Media,
-                section,
-                theme,
-                cx,
-            ))
-            .child(nav_item(
-                "Downloads",
-                crate::icons::DOWNLOAD,
-                S::Downloads,
-                section,
-                theme,
-                cx,
-            ))
-            .child(nav_item(
-                "Spaces",
-                crate::icons::PANEL_LEFT,
-                S::Spaces,
-                section,
-                theme,
-                cx,
-            ));
+                    cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
+                ),
+            components::activation(cx, |this, _, cx| this.close_downloads_panel(cx)),
+        )
+        .role(gpui::Role::Button)
+        .aria_label("Back to tabs")
+        .child(crate::icons::icon(crate::icons::CHEVRON_LEFT, px(16.0), theme.text_secondary));
 
-        // ---- section content ---------------------------------------------
-        let content: gpui::AnyElement = match section {
-            S::Downloads => self.render_library_downloads(panel.as_ref(), cx),
-            S::Spaces => self.render_library_spaces(cx),
-            S::Media => self.render_library_media(cx),
-        };
-
-        // ---- frame --------------------------------------------------------
         div()
             .absolute()
             .inset_0()
             .flex()
             .flex_col()
-            // Clear the traffic lights.
-            .pt(px(38.0))
+            .pt(px(TRAFFIC_LIGHTS_CLEAR))
             .child(
-                div().flex_1().flex().overflow_hidden().child(nav).child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .child(self.render_library_rail(lib.section, theme, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .pr(theme.space.lg)
+                            .child(content),
+                    ),
+            )
+            .child(div().flex().items_center().h(px(40.0)).px(theme.space.lg).child(back))
+            .into_any_element()
+    }
+
+    /// The section rail: glyph-over-caption items with ONE selection plate
+    /// that slides between them on the shared spring (a second click
+    /// mid-slide bends the motion). Glyph and caption share one ink.
+    fn render_library_rail(
+        &self,
+        section: LibrarySection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let plate_y = self.lib_motion.rail.value() * (RAIL_ITEM_H + RAIL_GAP);
+        let items = [
+            (LibrarySection::Media, "Media", "images"),
+            (LibrarySection::Downloads, "Downloads", "arrow-circle-down"),
+            (LibrarySection::Spaces, "Spaces", "squares-four"),
+        ];
+        div()
+            .id("library-rail")
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(RAIL_GAP))
+            .w(px(LIBRARY_RAIL_W))
+            .pt(theme.space.md)
+            .px(px(RAIL_INSET))
+            .role(gpui::Role::TabList)
+            .aria_label("Library")
+            .child(
+                div()
+                    .absolute()
+                    .left(px(RAIL_INSET))
+                    .right(px(RAIL_INSET))
+                    .top(theme.space.md + px(plate_y))
+                    .h(px(RAIL_ITEM_H))
+                    .child(crate::squircle::plate(px(10.0), Some(theme.surface_active), None)),
+            )
+            .children(items.into_iter().map(|(target, label, glyph)| {
+                let selected = target == section;
+                let ink = if selected { theme.text_primary } else { theme.text_muted };
+                components::chrome_control(
+                    theme,
+                    div()
+                        .id(ElementId::Name(format!("lib-nav-{label}").into()))
+                        .group("lib-nav")
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.0))
+                        .h(px(RAIL_ITEM_H))
+                        .rounded(px(10.0))
+                        .cursor_pointer()
+                        .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.set_library_section(target, false, window, cx);
+                            }),
+                        ),
+                    components::activation(cx, move |this, window, cx| {
+                        this.set_library_section(target, true, window, cx)
+                    }),
+                )
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(selected)
+                .text_color(ink)
+                .when(!selected, |el| el.group_hover("lib-nav", |s| s.text_color(theme.text_secondary)))
+                .child(crate::icons::space_icon(glyph, px(18.0), ink).when(!selected, |g| {
+                    g.group_hover("lib-nav", |s| s.text_color(theme.text_secondary))
+                }))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
+                        .child(label),
+                )
+            }))
+    }
+
+    /// The search pill shared by Downloads and Media (one field; the host
+    /// filters the one list both read), with a clear button while it has
+    /// text and an optional control beside it.
+    fn render_library_search(
+        &self,
+        trailing: Option<gpui::AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let has_text = self
+            .downloads_panel
+            .as_ref()
+            .is_some_and(|p| !p.input.is_empty());
+        let field = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .gap(theme.space.md)
+            .h(px(32.0))
+            .px(px(ALIGN_X))
+            .rounded(px(9.0))
+            .bg(theme.input_bg)
+            .overflow_hidden()
+            .child(crate::icons::icon(crate::icons::SEARCH, px(13.0), theme.text_muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.text_primary)
+                    .child(crate::components::caret_follows_text())
+                    .child(
+                        gpui_component::input::Input::new(&self.downloads_search)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .w_full(),
+                    ),
+            )
+            .when(has_text, |pill| {
+                pill.child(
+                    components::row_control(theme, "lib-search-clear", crate::icons::X, theme.text_muted)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.downloads_search
+                                    .update(cx, |search, cx| search.set_value("", window, cx));
+                            }),
+                        ),
+                )
+            });
+        div()
+            .flex_none()
+            .flex()
+            .gap(theme.space.sm)
+            .child(field)
+            .children(trailing)
+            .into_any_element()
+    }
+
+    /// The Filter pill beside search: names the kind in force and toggles
+    /// the kind menu.
+    fn render_filter_pill(&self, panel: &DownloadsPanel, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (kind, open) = (panel.kind, panel.filter_open);
+        div()
+            .id("lib-filter")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(32.0))
+            .px(px(10.0))
+            .rounded(px(9.0))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .bg(if kind.is_some() || open { theme.surface_active } else { theme.input_bg })
+            .text_color(if kind.is_some() { theme.text_primary } else { theme.text_secondary })
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_filter(kind, !open, cx);
+                }),
+            )
+            .role(gpui::Role::Button)
+            .aria_label("Filter downloads")
+            .child(crate::icons::space_icon(
+                "funnel",
+                px(13.0),
+                if kind.is_some() { theme.accent } else { theme.text_muted },
+            ))
+            .child(kind.map_or("Filter", DownloadKind::plural))
+            .into_any_element()
+    }
+
+    /// The kind menu under the Filter pill, on the shared glass: "All", then
+    /// every kind present with its count, the one in force checked. A click
+    /// outside closes it.
+    fn render_filter_menu(
+        &self,
+        counts: &[(DownloadKind, usize)],
+        total: usize,
+        current: Option<DownloadKind>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let entries = std::iter::once((None, total)).chain(counts.iter().map(|(k, n)| (Some(*k), *n)));
+        let rows = entries.map(|(pick, n)| {
+            let plate = match pick {
+                Some(kind) => kind_plate(kind, 20.0, theme),
+                None => glyph_plate("stack", (theme.surface_active, theme.text_secondary), 20.0),
+            };
+            div()
+                .id(ElementId::Name(format!("lib-kind-{pick:?}").into()))
+                .group("lib-kind")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(theme.space.md)
+                .h(px(32.0))
+                .px(theme.space.sm)
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(theme.text_primary)
+                .child(crate::squircle::hover_plate("lib-kind", theme.radius.sm, Some(theme.surface_hover), None))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_filter(pick, false, cx);
+                    }),
+                )
+                .child(plate)
+                .child(div().flex_1().child(pick.map_or("All downloads", DownloadKind::plural)))
+                .child(div().text_color(theme.text_muted).child(n.to_string()))
+                .child(div().w(px(14.0)).flex_none().when(current == pick, |c| {
+                    c.child(crate::icons::icon(crate::icons::CHECK, px(13.0), theme.accent))
+                }))
+        });
+        // The catcher spans the section; the menu stops its own presses.
+        components::dismiss_backdrop("lib-filter-dismiss")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.set_filter(current, false, cx)),
+            )
+            .child(
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
+                    .id("lib-filter-menu")
+                    .absolute()
+                    .top(px(38.0))
+                    .right_0()
+                    .w(px(212.0))
+                    .p(theme.space.xs)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// Library · Downloads: search and the kind filter, the live download,
+    /// then rows grouped by day under quiet headers.
+    fn render_library_downloads(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (downloads, active) = {
+            let state = self.state.borrow();
+            (state.downloads_list.clone(), state.download.clone())
+        };
+        let panel = self.downloads_panel.clone().unwrap_or_default();
+        let now = local_now();
+
+        // The filter offers only the kinds present, largest first: a kind
+        // with nothing in it would be a dead end.
+        let mut counts: Vec<(DownloadKind, usize)> = DownloadKind::ALL
+            .iter()
+            .map(|kind| (*kind, downloads.iter().filter(|r| DownloadKind::of(r) == *kind).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let filterable = counts.len() > 1;
+        let pill = filterable.then(|| self.render_filter_pill(&panel, theme, cx));
+        let menu = (filterable && panel.filter_open)
+            .then(|| self.render_filter_menu(&counts, downloads.len(), panel.kind, theme, cx));
+
+        // The live download leads, above the day groups.
+        let live = active.filter(|dl| dl.state != 1).map(|dl| {
+            let fraction = (dl.progress >= 0.0).then_some(dl.progress.clamp(0.0, 1.0));
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .mt(theme.space.md)
+                .p(px(ALIGN_X))
+                .rounded(px(10.0))
+                .bg(theme.surface_hover)
+                .child(kind_plate(DownloadKind::of_name(&dl.filename), 32.0, theme))
+                .child(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
                         .flex()
                         .flex_col()
-                        .overflow_hidden()
-                        .pl(theme.space.sm)
-                        .pr(theme.space.md)
-                        .child(content),
-                ),
+                        .gap(px(5.0))
+                        .child(name_line(dl.filename.clone(), theme))
+                        .child(progress_track(fraction, theme))
+                        .child(subtitle_line(
+                            fraction.map_or("Downloading…".into(), |f| format!("{}%", (f * 100.0).round() as i32)),
+                            theme,
+                        )),
+                )
+        });
+
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        let mut last_group: Option<DayGroup> = None;
+        for (ix, row) in visible_downloads(&downloads, panel.kind).enumerate() {
+            let when = LocalTime::of(row.time_unix_sec);
+            let group = DayGroup::of(&when, &now);
+            if last_group != Some(group) {
+                last_group = Some(group);
+                children.push(group_header(group.label(&now), ix == 0, theme));
+            }
+            let armed = panel.selection == ix + 1;
+            children.push(self.render_download_row(row, ix, armed, &when, &now, theme, cx));
+        }
+
+        let body = if !children.is_empty() {
+            div()
+                .id("lib-dl-list")
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&self.lib_motion.list_scroll)
+                .pb(theme.space.md)
+                .children(children)
+                .into_any_element()
+        } else if live.is_some() {
+            div().into_any_element()
+        } else if !panel.input.is_empty() {
+            no_match_state(&panel.input, theme)
+        } else {
+            empty_state(
+                [DownloadKind::Image, DownloadKind::Archive, DownloadKind::Pdf],
+                "No downloads yet",
+                "Anything you save from the web lands here, sorted by day and searchable.",
+                theme,
             )
-            // Bottom bar: ← back home (the strip slides back over).
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(36.0))
-                    .px(theme.space.md)
-                    .child(
-                        div()
-                            .id("library-back")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(theme.radius.md)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
-                            )
-                            .child(crate::icons::icon(
-                                crate::icons::CHEVRON_LEFT,
-                                px(16.0),
-                                theme.text_secondary,
-                            )),
-                    ),
-            )
+        };
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .relative()
+            .child(self.render_library_search(pill, theme, cx))
+            .children(live)
+            .child(body)
+            .children(menu)
             .into_any_element()
     }
 
-    /// Library · Downloads: search pill + Filter chip + age-grouped two-line
-    /// rows (filename / "kind from host"), hover ✕ remove, click opens.
-    pub(super) fn render_library_downloads(
+    /// One download: thumbnail, the name (middle-truncated so the extension
+    /// survives), and "Kind · host" (the time, when there is no host). Hover
+    /// reveals remove; press opens the file and closes the Library.
+    #[allow(clippy::too_many_arguments)]
+    fn render_download_row(
         &self,
-        panel: Option<&crate::state::DownloadsPanel>,
+        row: &DownloadRow,
+        ix: usize,
+        armed: bool,
+        when: &LocalTime,
+        now: &LocalTime,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        let downloads = self.state.borrow().downloads_list.clone();
-        let input = panel.map(|p| p.input.clone()).unwrap_or_default();
-        let selection = panel.map(|p| p.selection).unwrap_or(0);
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        let search_row = div()
-            .flex()
-            .items_center()
-            .gap(theme.space.sm)
-            .h(px(44.0))
-            .child(
-                // min_w(0) + overflow_hidden: the pill yields to the
-                // Filter chip at narrow widths and its text truncates
-                // instead of painting past the rounded edge.
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .h(theme.metrics.sidebar_row_height)
-                    .px(theme.space.md)
-                    .rounded(theme.radius.full)
-                    .bg(theme.input_bg)
-                    .overflow_hidden()
-                    .child(crate::icons::icon(
-                        crate::icons::SEARCH,
-                        px(13.0),
-                        theme.text_muted,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(theme.text.sidebar_row)
-                            .text_color(theme.text_primary)
-                            .child(crate::components::caret_follows_text())
-                            .child(
-                                gpui_component::input::Input::new(&self.downloads_search)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .w_full(),
-                            ),
-                    ),
-            )
-            // Filter chip: click opens a kind menu; an active filter tints
-            // the chip and shows its name.
-            .child({
-                let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
-                let filter_open = panel.map(|p| p.filter_open).unwrap_or(false);
-                let label = kind_filter_label(kind_filter);
-                let active = kind_filter != 0;
-                let mut chip = div()
-                    .id("lib-filter")
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .h(theme.metrics.sidebar_row_height)
-                    .px(theme.space.md)
-                    .rounded(theme.radius.full)
-                    .cursor_pointer()
-                    .whitespace_nowrap()
-                    .text_size(theme.text.sidebar_row)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(p) = this.downloads_panel.as_mut() {
-                                p.filter_open = !p.filter_open;
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(crate::icons::icon(
-                        crate::icons::SLIDERS,
-                        px(12.0),
-                        if active {
-                            theme.on_accent
-                        } else {
-                            theme.text_secondary
-                        },
-                    ))
-                    .child(label.to_string());
-                if active {
-                    chip = chip.bg(theme.accent).text_color(theme.on_accent);
-                } else {
-                    chip = chip.bg(theme.input_bg).text_color(theme.text_secondary);
-                }
-                if filter_open {
-                    chip = chip.child(
-                        components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
-                            .absolute()
-                            .top(px(34.0))
-                            .right_0()
-                            .w(px(130.0))
-                            .flex()
-                            .flex_col()
-                            .p(theme.space.xs)
-                            .children((0u8..=5).map(|k| {
-                                let selected = k == kind_filter;
-                                div()
-                                    .id(ElementId::Name(format!("lib-filter-{k}").into()))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(components::MENU_ROW_HEIGHT))
-                                    .px(theme.space.md)
-                                    .rounded(theme.radius.sm)
-                                    .text_size(px(components::MENU_ROW_TEXT))
-                                    .cursor_pointer()
-                                    .text_color(if selected {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .when(selected, |el| el.bg(theme.surface_active))
-                                    .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(p) = this.downloads_panel.as_mut() {
-                                                p.kind_filter = k;
-                                                p.filter_open = false;
-                                                p.selection = 0;
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(kind_filter_label(k))
-                            })),
-                    );
-                }
-                chip
-            });
-
-        // Age-grouped rows.
-        let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        let mut last_bucket: i64 = -999;
-        let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
-        for (ix, row_data) in visible_downloads(&downloads, kind_filter).enumerate() {
-            let age = (now_unix - row_data.time_unix_sec).max(0);
-            let (bucket, label) = match age {
-                a if a < 86_400 => (0, "Today".to_string()),
-                a if a < 2 * 86_400 => (1, "Yesterday".to_string()),
-                a if a < 7 * 86_400 => (2, "This week".to_string()),
-                a if a < 30 * 86_400 => (3, "This month".to_string()),
-                a => {
-                    let months = a / (30 * 86_400);
-                    (3 + months, format!("{months} months ago"))
-                }
-            };
-            if bucket != last_bucket {
-                last_bucket = bucket;
-                rows.push(
-                    div()
-                        .pt(theme.space.sm)
-                        .pb(theme.space.xs)
-                        .text_size(theme.text.section_header)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(label)
-                        .into_any_element(),
-                );
-            }
-            let armed = selection == ix + 1;
-            let id_open = row_data.id;
-            let id_remove = row_data.id;
-            let subtitle = if row_data.host.is_empty() {
-                row_data.kind.clone()
-            } else {
-                format!("{} from {}", row_data.kind, row_data.host)
-            };
-            let mono = row_data
-                .kind
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
-            let mut row = div()
-                .id(ElementId::Name(format!("lib-dl-{ix}").into()))
-                .group("dl-row")
-                .flex()
-                .items_center()
-                .h(px(46.0))
-                .px(px(6.0))
-                .rounded(theme.radius.sm)
-                .cursor_pointer()
-                .text_size(theme.text.sidebar_row)
+        let kind = DownloadKind::of(row);
+        let id = row.id;
+        let host = row.host.trim_start_matches("www.");
+        // The day header already says when; the time stands in only for a
+        // download with no host to name.
+        let place = if host.is_empty() { when.short_label(now) } else { host.to_string() };
+        components::chrome_control(
+            theme,
+            components::sidebar_row(ElementId::Name(format!("lib-dl-{ix}").into()), theme, armed)
+                .relative()
+                .flex_none()
+                .gap(px(10.0))
+                .h(px(48.0))
+                .mx(px(0.0))
+                .px(px(ALIGN_X))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        // A stray click under the open filter menu dismisses
-                        // the menu; it must not open a file.
-                        if let Some(p) = this.downloads_panel.as_mut()
-                            && p.filter_open
-                        {
-                            p.filter_open = false;
-                            cx.notify();
-                            return;
-                        }
-                        this.bridge.emit(HostEvent::DownloadsOpen { id: id_open });
-                        this.close_downloads_panel(cx);
+                    cx.listener(move |this, _, _, cx| this.open_download(id, cx)),
+                ),
+            components::activation(cx, move |this, _, cx| this.open_download(id, cx)),
+        )
+        .role(gpui::Role::Button)
+        .aria_label(row.filename.clone())
+        .child(file_thumb(row.icon_png.clone(), kind, 32.0, theme))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(name_line(row.filename.clone(), theme))
+                .child(subtitle_line(format!("{} · {place}", kind_label(kind, &row.kind)), theme)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .invisible()
+                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
+                .child(
+                    components::row_control(theme, "lib-dl-del", crate::icons::X, theme.text_muted)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.bridge.emit(HostEvent::DownloadsRemove { id });
+                                cx.notify();
+                            }),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
+    /// Library · Media: images and video as a two-column grid of real
+    /// thumbnails, newest first. Hover names the file; press opens it.
+    fn render_library_media(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (media, panel_w) = {
+            let state = self.state.borrow();
+            (
+                media_rows(&state.downloads_list).cloned().collect::<Vec<_>>(),
+                f32::from(state.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH),
+            )
+        };
+        let panel = self.downloads_panel.clone().unwrap_or_default();
+        let gap = 8.0;
+        let content_w = panel_w - LIBRARY_RAIL_W - f32::from(theme.space.lg);
+        let tile = ((content_w - gap) / MEDIA_COLUMNS as f32).floor();
+
+        let body = if !media.is_empty() {
+            div()
+                .id("lib-media-grid")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .py(theme.space.md)
+                .child(div().flex().flex_wrap().gap(px(gap)).children(
+                    media.iter().enumerate().map(|(ix, row)| {
+                        media_tile(row, ix, tile, panel.selection == ix + 1, theme, cx)
                     }),
-                )
-                .child({
-                    // Real file-type icon (NSWorkspace render) when the host
-                    // pushed one; kind monogram otherwise.
-                    let slot = div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.0))
-                        .mr(theme.space.md);
-                    if let Some(png) = &row_data.icon_png {
-                        let image = png.clone();
-                        slot.child(img(image).size(px(26.0)))
-                    } else {
-                        slot.rounded(theme.radius.sm)
-                            .bg(theme.surface_hover)
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child(mono)
-                    }
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_color(theme.text_primary)
-                                .child(row_data.filename.clone()),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(theme.text.section_header)
-                                .text_color(theme.text_muted)
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .ml(theme.space.sm)
-                        .flex()
-                        .items_center()
-                        .invisible()
-                        .group_hover("dl-row", |s| s.visible())
-                        .child(
-                            components::row_control(
-                                theme,
-                                "lib-dl-del",
-                                crate::icons::X,
-                                theme.text_muted,
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.bridge
-                                        .emit(HostEvent::DownloadsRemove { id: id_remove });
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                );
-            if armed {
-                row = row.bg(theme.surface_active);
-            } else {
-                row = row.hover(|s| s.bg(theme.surface_hover));
-            }
-            rows.push(row.into_any_element());
-        }
-
-        let empty = downloads.is_empty();
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(search_row)
-            .when(empty, |c| {
-                c.child(library_empty_state(
-                    theme,
-                    if input.is_empty() {
-                        "Files you download will appear here"
-                    } else {
-                        "No matching downloads"
-                    },
                 ))
-            })
-            .children(rows)
-            .into_any_element()
-    }
-
-    /// Library · Media: a thumbnail grid of downloaded images and video —
-    /// the host renders real 96px thumbnails for image files into icon_png.
-    /// Click opens the file. (v2 grows into page-media capture.)
-    pub(super) fn render_library_media(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        let media: Vec<crate::state::DownloadRow> = self
-            .state
-            .borrow()
-            .downloads_list
-            .iter()
-            .filter(|row| {
-                let k = row.kind.to_ascii_lowercase();
-                kind_matches_filter(&row.kind, 1)
-                    || k == "video"
-                    || ["mp4", "mov", "mkv", "webm"].contains(&k.as_str())
-            })
-            .cloned()
-            .collect();
-        if media.is_empty() {
-            return library_empty_state(theme, "Images and video you download will appear here");
-        }
+                .into_any_element()
+        } else if !panel.input.is_empty() {
+            no_match_state(&panel.input, theme)
+        } else {
+            empty_state(
+                [DownloadKind::Image, DownloadKind::Video, DownloadKind::Image],
+                "No images or video yet",
+                "Pictures and clips you download collect here as a contact sheet.",
+                theme,
+            )
+        };
         div()
             .flex_1()
-            .flex()
-            .flex_wrap()
-            .content_start()
-            .gap(theme.space.sm)
-            .pt(theme.space.sm)
-            .overflow_hidden()
-            .children(media.iter().enumerate().map(|(ix, row)| {
-                let id_open = row.id;
-                let tile = div()
-                    .id(ElementId::Name(format!("lib-media-{ix}").into()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(72.0))
-                    .rounded(theme.radius.md)
-                    .bg(theme.surface_hover)
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_active))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.bridge.emit(HostEvent::DownloadsOpen { id: id_open });
-                            this.close_downloads_panel(cx);
-                        }),
-                    );
-                if let Some(png) = &row.icon_png {
-                    let image = png.clone();
-                    tile.child(img(image).size(px(72.0)).rounded(theme.radius.md))
-                } else {
-                    tile.child(crate::icons::icon(
-                        crate::icons::DOWNLOAD,
-                        px(20.0),
-                        theme.text_muted,
-                    ))
-                }
-            }))
-            .into_any_element()
-    }
-
-    /// Library · Spaces: one row per space (icon + name); click switches and
-    /// closes the library.
-    pub(super) fn render_library_spaces(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        let spaces = self.state.borrow().presented_spaces();
-        div()
-            .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
-            .pt(theme.space.sm)
-            .overflow_hidden()
-            .children(spaces.iter().map(|space| {
-                let space_uuid = space.id;
-                let icon = if space.icon.trim().is_empty() {
-                    crate::space_icon::default_emoji(&space.id).to_string()
-                } else {
-                    space.icon.clone()
-                };
-                div()
-                    .id(ElementId::Name(format!("lib-space-{}", space.id).into()))
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .h(theme.metrics.sidebar_row_height)
-                    .px(px(6.0))
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(theme.text_secondary)
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.emit(SidebarEvent::RequestSpaceSwitch {
-                                space_id: space_uuid,
-                            });
-                            this.close_downloads_panel(cx);
-                        }),
-                    )
-                    .child(crate::space_icon::render(
-                        &icon,
-                        px(15.0),
-                        theme.text_secondary,
-                    ))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(space.name.clone()),
-                    )
-            }))
+            .child(self.render_library_search(None, theme, cx))
+            .child(body)
             .into_any_element()
     }
 }
 
-/// A library section's centered empty state: muted ink at the house menu
-/// text size ([`components::MENU_ROW_TEXT`], 13px), center-aligned and
-/// wrapping INSIDE the panel width — never clipped at its edge.
-fn library_empty_state(theme: &Theme, message: &'static str) -> gpui::AnyElement {
+/// The Library's own motion state, on the sidebar view.
+pub(super) struct LibraryMotion {
+    /// The rail's selection plate, in item units (0 = Media).
+    rail: Spring,
+    /// Ticks `rail` while it slides.
+    clock: AnimClock,
+    /// The Downloads list's scroll, so the keyboard can bring a row into view.
+    list_scroll: gpui::ScrollHandle,
+}
+
+impl Default for LibraryMotion {
+    fn default() -> Self {
+        LibraryMotion {
+            rail: Spring::at(1.0),
+            clock: AnimClock::new(),
+            list_scroll: gpui::ScrollHandle::new(),
+        }
+    }
+}
+
+/// The rail's width: the overview layer starts at its right edge.
+pub(super) const LIBRARY_RAIL_W: f32 = 76.0;
+/// The panel's top inset, clearing the traffic lights.
+pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;
+/// The rail's side inset: the widest caption ("Downloads") keeps ~7pt of
+/// plate on each side.
+const RAIL_INSET: f32 = 6.0;
+const RAIL_ITEM_H: f32 = 50.0;
+const RAIL_GAP: f32 = 4.0;
+/// The rail plate travels in item units, so it rests much closer in.
+const RAIL_SPRING: SpringConfig = SpringConfig { rest: 0.002, ..LAYOUT_SPRING };
+const MEDIA_COLUMNS: usize = 2;
+/// The content column's one inner edge: the search glyph, day headers and
+/// row thumbnails all start on it.
+const ALIGN_X: f32 = 8.0;
+
+/// Move a 1-based selection by `delta` within `count` items. From nothing
+/// armed, any move arms the first item.
+fn step_selection(current: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if current == 0 {
+        return 1;
+    }
+    (current as isize + delta).clamp(1, count as isize) as usize
+}
+
+/// A day header: a quiet label that files sit under, never louder than
+/// the names themselves.
+fn group_header(label: String, first: bool, theme: &Theme) -> gpui::AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .h(px(if first { 28.0 } else { 36.0 }))
+        .pb(px(5.0))
+        .px(px(ALIGN_X))
+        .text_size(px(10.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .child(label)
+        .into_any_element()
+}
+
+/// A file name at row size, middle-truncated so its extension survives.
+fn name_line(name: String, theme: &Theme) -> impl IntoElement {
+    div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+        .text_size(px(12.5))
+        .text_color(theme.text_primary)
+        .child(name)
+}
+
+fn subtitle_line(text: String, theme: &Theme) -> impl IntoElement {
+    div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(11.0))
+        .text_color(theme.text_muted)
+        .child(text)
+}
+
+/// A 3px progress track; `None` is an indeterminate stub.
+fn progress_track(fraction: Option<f32>, theme: &Theme) -> impl IntoElement {
+    div()
+        .relative()
+        .h(px(3.0))
+        .w_full()
+        .rounded(theme.radius.full)
+        .bg(theme.surface_active)
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .rounded(theme.radius.full)
+                .bg(theme.accent)
+                .w(gpui::relative(fraction.unwrap_or(0.18))),
+        )
+}
+
+/// The subtitle's kind word: the host's label when it is a real word, else
+/// the extension-derived kind.
+fn kind_label(kind: DownloadKind, host_label: &str) -> String {
+    match kind {
+        DownloadKind::Pdf => "PDF".into(),
+        DownloadKind::Image => "Image".into(),
+        DownloadKind::Video => "Video".into(),
+        DownloadKind::Audio => "Audio".into(),
+        DownloadKind::Archive => "Archive".into(),
+        DownloadKind::App => "Installer".into(),
+        DownloadKind::Document | DownloadKind::Other if !host_label.is_empty() => {
+            host_label.to_string()
+        }
+        DownloadKind::Document => "Document".into(),
+        DownloadKind::Other => "File".into(),
+    }
+}
+
+/// A file's thumbnail at `size`: an image's own pixels when the host sent
+/// them, else its typed plate. The host renders a real thumbnail only for
+/// images; for anything else it sends a 32px generic type icon, soft at 2x.
+fn file_thumb(png: Option<crate::state::Png>, kind: DownloadKind, size: f32, theme: &Theme) -> gpui::AnyElement {
+    match png.filter(|_| kind == DownloadKind::Image) {
+        Some(png) => img(png)
+            .flex_none()
+            .size(px(size))
+            .object_fit(gpui::ObjectFit::Contain)
+            .rounded(px(size * 0.16))
+            .into_any_element(),
+        None => kind_plate(kind, size, theme).into_any_element(),
+    }
+}
+
+/// A squircle plate in the kind's hue with its Phosphor glyph: the
+/// thumbnail when the host has none, and the vocabulary of the empty states.
+fn kind_plate(kind: DownloadKind, size: f32, theme: &Theme) -> gpui::Div {
+    glyph_plate(kind_glyph(kind), kind_colors(kind, theme), size)
+}
+
+fn glyph_plate(glyph: &'static str, (plate, ink): (Hsla, Hsla), size: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(size * 0.28))
+        .bg(plate)
+        .child(crate::icons::space_icon(glyph, px(size * 0.52), ink))
+}
+
+fn kind_glyph(kind: DownloadKind) -> &'static str {
+    match kind {
+        DownloadKind::Image => "file-image",
+        DownloadKind::Video => "file-video",
+        DownloadKind::Audio => "file-audio",
+        DownloadKind::Pdf => "file-pdf",
+        DownloadKind::Document => "file-text",
+        DownloadKind::Archive => "file-zip",
+        DownloadKind::App => "package",
+        DownloadKind::Other => "file",
+    }
+}
+
+/// One Media tile: a photo fills it edge to edge, a contact sheet; video and
+/// thumbnail-less files show their typed plate over their name. Hover lifts
+/// a photo's name over a scrim; the armed tile wears an accent ring.
+fn media_tile(
+    row: &DownloadRow,
+    ix: usize,
+    tile: f32,
+    armed: bool,
+    theme: &Theme,
+    cx: &mut Context<SidebarView>,
+) -> gpui::AnyElement {
+    let kind = DownloadKind::of(row);
+    let id = row.id;
+    let caption = |ink: Hsla| {
+        div()
+            .w_full()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+            .text_center()
+            .text_size(px(10.5))
+            .text_color(ink)
+            .child(row.filename.clone())
+    };
+    let (content, scrim) = match row.icon_png.clone().filter(|_| kind == DownloadKind::Image) {
+        Some(png) => (
+            // The tile's clip is rectangular: the photo carries its own corners.
+            img(png).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(12.0)).into_any_element(),
+            Some(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .rounded_b(px(12.0))
+                    .px(px(8.0))
+                    .pt(px(14.0))
+                    .pb(px(6.0))
+                    .bg(gpui::linear_gradient(
+                        180.0,
+                        gpui::linear_color_stop(gpui::black().opacity(0.0), 0.0),
+                        gpui::linear_color_stop(gpui::black().opacity(0.62), 1.0),
+                    ))
+                    .invisible()
+                    .group_hover("media-tile", |s| s.visible())
+                    .child(caption(gpui::white()).font_weight(gpui::FontWeight::MEDIUM)),
+            ),
+        ),
+        None => (
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .w_full()
+                .child(kind_plate(kind, tile * 0.36, theme))
+                .child(caption(theme.text_secondary))
+                .into_any_element(),
+            None,
+        ),
+    };
+    components::chrome_control(
+        theme,
+        div()
+            .id(ElementId::Name(format!("lib-media-{ix}").into()))
+            .group("media-tile")
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(tile))
+            .rounded(px(12.0))
+            .bg(theme.surface_hover)
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_active))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.open_download(id, cx)),
+            ),
+        components::activation(cx, move |this, _, cx| this.open_download(id, cx)),
+    )
+    .role(gpui::Role::Button)
+    .aria_label(row.filename.clone())
+    .child(content)
+    .children(scrim)
+    // The armed ring sits over the photo, so arming never moves it.
+    .when(armed, |t| {
+        t.child(div().absolute().inset_0().rounded(px(12.0)).border_2().border_color(theme.accent))
+    })
+    .into_any_element()
+}
+
+/// An empty section: a small fan of typed plates, then two lines that say
+/// what this place is for.
+fn empty_state(
+    kinds: [DownloadKind; 3],
+    title: &'static str,
+    body: &'static str,
+    theme: &Theme,
+) -> gpui::AnyElement {
+    let fan = [(-26.0, 10.0), (26.0, 10.0), (0.0, 0.0)];
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .px(theme.space.md)
+        .pb(px(40.0))
+        .child(div().relative().w(px(128.0)).h(px(96.0)).mb(px(12.0)).children(
+            kinds.into_iter().zip(fan).map(|(kind, (dx, dy))| {
+                div()
+                    .absolute()
+                    .left(px(36.0 + dx))
+                    .top(px(14.0 + dy))
+                    .rounded(px(16.0))
+                    .p(px(3.0))
+                    .bg(kind_colors(kind, theme).0)
+                    .shadow(theme.panel_shadow())
+                    .child(kind_plate(kind, 50.0, theme))
+            }),
+        ))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_primary)
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(190.0))
+                .text_center()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.text_secondary)
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// A search with no results: say what was searched (the field's own ✕ is
+/// the way back).
+fn no_match_state(query: &str, theme: &Theme) -> gpui::AnyElement {
     div()
         .flex_1()
         .flex()
         .items_center()
         .justify_center()
+        .px(theme.space.md)
+        .pb(px(40.0))
         .overflow_hidden()
-        .px(theme.space.lg)
-        .child(
-            div()
-                .w_full()
-                .text_center()
-                .text_size(px(components::MENU_ROW_TEXT))
-                .text_color(theme.text_muted)
-                .child(message),
-        )
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(12.5))
+        .text_color(theme.text_muted)
+        .child(format!("Nothing matches “{}”", query.trim()))
         .into_any_element()
 }
 
-/// The download rows the Library shows under `filter`, in list order. The
-/// render and the keyboard both index this sequence, so the armed row is the
-/// row on screen, never an unfiltered neighbour.
+/// The download rows the Downloads section shows under the kind filter, in
+/// list order. The render and the keyboard both index this sequence, so the
+/// armed row is the row on screen, never a hidden neighbour.
 fn visible_downloads(
-    rows: &[crate::state::DownloadRow],
-    filter: u8,
-) -> impl Iterator<Item = &crate::state::DownloadRow> {
+    rows: &[DownloadRow],
+    kind: Option<DownloadKind>,
+) -> impl Iterator<Item = &DownloadRow> {
     rows.iter()
-        .filter(move |row| kind_matches_filter(&row.kind, filter))
+        .filter(move |row| kind.is_none_or(|k| DownloadKind::of(row) == k))
 }
 
-/// The download Enter opens: the armed visible row (1-based selection), or
-/// the first visible row when none is armed.
-fn armed_download_id(
-    rows: &[crate::state::DownloadRow],
-    filter: u8,
-    selection: usize,
-) -> Option<u32> {
-    visible_downloads(rows, filter)
-        .nth(selection.max(1) - 1)
-        .map(|row| row.id)
+/// The rows Media shows: images and video.
+fn media_rows(rows: &[DownloadRow]) -> impl Iterator<Item = &DownloadRow> {
+    rows.iter().filter(|row| DownloadKind::of(row).is_media())
 }
 
-/// Filter-chip labels for the Library's kind buckets.
-fn kind_filter_label(k: u8) -> &'static str {
-    match k {
-        1 => "Images",
-        2 => "Documents",
-        3 => "Archives",
-        4 => "Media",
-        5 => "Other",
-        _ => "Filter",
+/// The download Enter opens: the armed item (1-based selection), or the
+/// first when none is armed.
+fn armed_download_id(items: &[DownloadRow], selection: usize) -> Option<u32> {
+    items.get(selection.max(1) - 1).map(|row| row.id)
+}
+
+/// The list child index of visible row `row_ix`: rows interleave with one
+/// header per day group.
+fn list_child_index(
+    rows: &[DownloadRow],
+    kind: Option<DownloadKind>,
+    now: LocalTime,
+    row_ix: usize,
+) -> usize {
+    let mut child = 0;
+    let mut last = None;
+    for (ix, row) in visible_downloads(rows, kind).enumerate() {
+        let group = DayGroup::of(&LocalTime::of(row.time_unix_sec), &now);
+        if last != Some(group) {
+            last = Some(group);
+            child += 1;
+        }
+        if ix == row_ix {
+            return child;
+        }
+        child += 1;
+    }
+    child
+}
+
+/// A moment in local time: what grouping and labels need, from libc.
+#[derive(Clone, Copy, Debug)]
+struct LocalTime {
+    /// Days since the epoch in local time (so midnight is local midnight).
+    day: i64,
+    year: i32,
+    month: u32,
+    month_day: u32,
+    weekday: u32,
+    hour: u32,
+    minute: u32,
+}
+
+impl LocalTime {
+    fn of(unix_sec: i64) -> Self {
+        // SAFETY: `localtime_r` writes only into the `tm` it is given and
+        // reads the `time_t` it is given; both live on this stack frame.
+        let tm = unsafe {
+            let t: libc::time_t = unix_sec as libc::time_t;
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            tm
+        };
+        LocalTime {
+            day: (unix_sec + tm.tm_gmtoff as i64).div_euclid(86_400),
+            year: tm.tm_year + 1900,
+            month: tm.tm_mon as u32,
+            month_day: tm.tm_mday as u32,
+            weekday: tm.tm_wday as u32,
+            hour: tm.tm_hour as u32,
+            minute: tm.tm_min as u32,
+        }
+    }
+
+    /// "2:14 PM" within the week, "Sep 12" before it, "Sep 12, 2024" in an
+    /// earlier year.
+    fn short_label(&self, now: &LocalTime) -> String {
+        let month = MONTHS[self.month as usize % 12].get(..3).unwrap_or("");
+        if (0..7).contains(&(now.day - self.day)) {
+            let h = match self.hour % 12 { 0 => 12, h => h };
+            let meridiem = if self.hour < 12 { "AM" } else { "PM" };
+            format!("{h}:{:02} {meridiem}", self.minute)
+        } else if self.year == now.year {
+            format!("{month} {}", self.month_day)
+        } else {
+            format!("{month} {}, {}", self.month_day, self.year)
+        }
     }
 }
 
-/// Bucket membership for the Library's kind filter. Kind strings come from
-/// the host's DownloadKindLabel (mime-derived labels with an uppercased
-/// extension fallback), so match generously.
-fn kind_matches_filter(kind: &str, filter: u8) -> bool {
-    let k = kind.to_ascii_lowercase();
-    match filter {
-        0 => true,
-        1 => {
-            k == "image"
-                || ["png", "jpg", "jpeg", "gif", "webp", "heic", "svg"].contains(&k.as_str())
+fn local_now() -> LocalTime {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    LocalTime::of(now)
+}
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+const WEEKDAYS: [&str; 7] = [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+
+/// The day groups of the Downloads list, nearest first: the last week by
+/// name, then whole months.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DayGroup {
+    Today,
+    Yesterday,
+    /// 2-6 days ago: named by weekday.
+    Weekday(u32),
+    LastWeek,
+    Month { year: i32, month: u32 },
+}
+
+impl DayGroup {
+    fn of(when: &LocalTime, now: &LocalTime) -> Self {
+        match now.day - when.day {
+            i64::MIN..=0 => DayGroup::Today,
+            1 => DayGroup::Yesterday,
+            2..=6 => DayGroup::Weekday(when.weekday),
+            7..=13 => DayGroup::LastWeek,
+            _ => DayGroup::Month {
+                year: when.year,
+                month: when.month,
+            },
         }
-        2 => {
-            k == "pdf"
-                || k == "text"
-                || [
-                    "doc", "docx", "pages", "txt", "md", "csv", "xls", "xlsx", "key", "ppt", "pptx",
-                ]
-                .contains(&k.as_str())
-        }
-        3 => {
-            k == "zip archive"
-                || k == "disk image"
-                || ["zip", "dmg", "rar", "7z", "gz", "tar", "xz"].contains(&k.as_str())
-        }
-        4 => {
-            k == "audio"
-                || k == "video"
-                || ["mp3", "mp4", "mov", "mkv", "wav", "flac", "m4a", "webm"].contains(&k.as_str())
-        }
-        _ => {
-            // Other = none of the above buckets.
-            !(kind_matches_filter(kind, 1)
-                || kind_matches_filter(kind, 2)
-                || kind_matches_filter(kind, 3)
-                || kind_matches_filter(kind, 4))
+    }
+
+    fn label(&self, now: &LocalTime) -> String {
+        match *self {
+            DayGroup::Today => "Today".into(),
+            DayGroup::Yesterday => "Yesterday".into(),
+            DayGroup::Weekday(d) => WEEKDAYS[d as usize % 7].into(),
+            DayGroup::LastWeek => "Last week".into(),
+            DayGroup::Month { year, month } if year == now.year => {
+                MONTHS[month as usize % 12].into()
+            }
+            DayGroup::Month { year, month } => format!("{} {year}", MONTHS[month as usize % 12]),
         }
     }
 }
 
 #[cfg(test)]
-mod visible_download_tests {
-    use super::*;
-    use crate::state::DownloadRow;
-
-    fn row(id: u32, kind: &str) -> DownloadRow {
-        DownloadRow {
-            filename: format!("f{id}"),
-            kind: kind.into(),
-            host: String::new(),
-            time_unix_sec: 0,
-            id,
-            icon_png: None,
-        }
-    }
-
-    /// with the Images filter on, Enter on the first armed row opened
-    /// `downloads_list[0]`, a PDF hidden by the filter.
-    #[test]
-    fn enter_opens_the_armed_row_of_the_filtered_list() {
-        let rows = [row(1, "PDF"), row(2, "PNG"), row(3, "zip"), row(4, "jpg")];
-        assert_eq!(armed_download_id(&rows, 1, 0), Some(2));
-        assert_eq!(armed_download_id(&rows, 1, 1), Some(2));
-        assert_eq!(armed_download_id(&rows, 1, 2), Some(4));
-        assert_eq!(armed_download_id(&rows, 1, 3), None);
-        assert_eq!(armed_download_id(&rows, 0, 3), Some(3));
-        assert_eq!(visible_downloads(&rows, 1).count(), 2);
-    }
-}
+#[path = "library_tests.rs"]
+mod library_tests;

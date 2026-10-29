@@ -615,7 +615,7 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     app.chain(surfaces).collect()
 }
 
-fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
+pub(super) fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
     gpui::canvas(
         move |bounds, _window, _cx| {
             if let Ok(mut ui) = cell.try_borrow_mut() {
