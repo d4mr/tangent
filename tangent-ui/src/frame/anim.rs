@@ -52,6 +52,98 @@ pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion:
     (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0)
 }
 
+/// A damped spring for motion that must stay interruptible: retargeting
+/// mid-flight keeps the current position AND velocity, so a reversed motion
+/// turns around from where it is at the speed it had, never restarting from
+/// an end (Rauno Freiberg, "Invisible Details": interruptible, velocity
+/// carried). Parameters are Apple's: `response` is the undamped period in
+/// seconds, `damping_ratio` 1.0 is critical (no overshoot).
+///
+/// Time is the wall clock, integrated per [`Spring::step`] in fixed 4ms
+/// substeps (stable for any response above ~20ms), with one tick's gap
+/// capped so a stalled frame does not fling the value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spring {
+    value: f32,
+    velocity: f32,
+    target: f32,
+    stiffness: f32,
+    damping: f32,
+    /// Distance and speed under which the motion has arrived, in the value's
+    /// own units.
+    epsilon: f32,
+    last: Option<Instant>,
+}
+
+impl Spring {
+    pub(crate) fn at(value: f32, epsilon: f32) -> Self {
+        Spring {
+            value,
+            velocity: 0.0,
+            target: value,
+            stiffness: 0.0,
+            damping: 0.0,
+            epsilon,
+            last: None,
+        }
+    }
+
+    pub(crate) fn value(&self) -> f32 {
+        self.value
+    }
+
+    pub(crate) fn target(&self) -> f32 {
+        self.target
+    }
+
+    pub(crate) fn is_settled(&self) -> bool {
+        self.last.is_none()
+    }
+
+    /// Head for `target` from wherever the value is, carrying its velocity.
+    pub(crate) fn retarget(&mut self, target: f32, response: f32, damping_ratio: f32) {
+        let omega = std::f32::consts::TAU / response.max(0.016);
+        self.stiffness = omega * omega;
+        self.damping = 2.0 * damping_ratio * omega;
+        self.target = target;
+        if self.last.is_none() && (self.value - target).abs() > self.epsilon {
+            self.last = Some(Instant::now());
+        }
+    }
+
+    /// Jump to `value` at rest (Reduce Motion, or a first measurement).
+    pub(crate) fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+        self.last = None;
+    }
+
+    /// Advance to `now`. False once the value has arrived and stopped.
+    pub(crate) fn step(&mut self, now: Instant) -> bool {
+        let Some(last) = self.last else {
+            return false;
+        };
+        const SUBSTEP: f32 = 0.004;
+        let mut remaining = now.saturating_duration_since(last).as_secs_f32().min(1.0 / 30.0);
+        while remaining > 0.0 {
+            let h = remaining.min(SUBSTEP);
+            let accel = -self.stiffness * (self.value - self.target) - self.damping * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+            remaining -= h;
+        }
+        self.last = Some(now);
+        if (self.value - self.target).abs() < self.epsilon
+            && self.velocity.abs() < self.epsilon * 10.0
+        {
+            self.snap(self.target);
+            return false;
+        }
+        true
+    }
+}
+
 /// Tick interval for animation frame pumps.
 const FRAME_MS: u64 = 16;
 
@@ -211,7 +303,60 @@ impl AnimClock {
 
 #[cfg(test)]
 mod tests {
-    use super::AnimClock;
+    use super::{AnimClock, Spring};
+    use std::time::{Duration, Instant};
+
+    /// Run `spring` for `ms` milliseconds of 16ms ticks starting at `t`.
+    fn run(spring: &mut Spring, t: &mut Instant, ms: u64) {
+        for _ in 0..ms / 16 {
+            *t += Duration::from_millis(16);
+            spring.step(*t);
+        }
+    }
+
+    #[test]
+    fn a_spring_arrives_and_rests() {
+        let mut spring = Spring::at(0.0, 0.001);
+        spring.retarget(1.0, 0.3, 0.85);
+        let mut t = Instant::now();
+        run(&mut spring, &mut t, 1000);
+        assert!(spring.is_settled());
+        assert_eq!(spring.value(), 1.0);
+    }
+
+    #[test]
+    fn a_reversed_spring_turns_around_from_where_it_is() {
+        let mut spring = Spring::at(0.0, 0.001);
+        spring.retarget(1.0, 0.3, 0.85);
+        let mut t = Instant::now();
+        run(&mut spring, &mut t, 96);
+        let (midway, rising) = (spring.value(), spring.velocity);
+        assert!(midway > 0.05 && midway < 0.95, "{midway}");
+        assert!(rising > 0.0);
+        spring.retarget(0.0, 0.22, 1.0);
+        // The frame after the reversal continues from where it was (no jump,
+        // no restart from 1) and still carries its outward momentum: it ends
+        // above where the same reversal from rest would.
+        let mut from_rest = Spring::at(midway, 0.001);
+        from_rest.retarget(0.0, 0.22, 1.0);
+        let mut rest_t = t;
+        run(&mut spring, &mut t, 16);
+        run(&mut from_rest, &mut rest_t, 16);
+        assert!((spring.value() - midway).abs() < 0.05, "{} vs {midway}", spring.value());
+        assert!(spring.value() > from_rest.value(), "{} <= {}", spring.value(), from_rest.value());
+        run(&mut spring, &mut t, 1000);
+        assert!(spring.is_settled());
+        assert_eq!(spring.value(), 0.0);
+    }
+
+    #[test]
+    fn a_stalled_frame_does_not_fling_the_value() {
+        let mut spring = Spring::at(0.0, 0.001);
+        spring.retarget(1.0, 0.3, 0.85);
+        let t = Instant::now() + Duration::from_secs(5);
+        spring.step(t);
+        assert!(spring.value() < 0.5, "{}", spring.value());
+    }
     use gpui::{AppContext as _, TestAppContext};
 
     struct Holder {
