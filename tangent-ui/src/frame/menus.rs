@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::anim::{AnimClock, Spring, eased_out_cubic};
+use super::anim::{AnimClock, Spring, SpringConfig, eased_out_cubic};
 use super::*;
 use gpui::{AnyElement, Div, Hsla, Pixels, SharedString, Stateful};
 use crate::host_event::{HostEvent, SiteControlAction};
@@ -55,9 +55,12 @@ const CHIP: f32 = 28.0;
 /// Open: a quick response with a whisper of overshoot. Close: faster and
 /// critically damped, so dismissal never bounces. Height: settles without
 /// visible overshoot.
-const OPEN: (f32, f32) = (0.34, 0.78);
-const CLOSE: (f32, f32) = (0.22, 1.0);
-const HEIGHT: (f32, f32) = (0.30, 0.92);
+const OPEN: SpringConfig = SpringConfig::new(0.34, 0.78);
+const CLOSE: SpringConfig = SpringConfig::new(0.22, 1.0);
+const HEIGHT: SpringConfig = SpringConfig {
+    rest: 0.25,
+    ..SpringConfig::new(0.30, 0.92)
+};
 /// The knob's travel after a toggle Chromium confirmed.
 const TOGGLE_MS: f32 = 200.0;
 
@@ -81,10 +84,13 @@ pub(super) struct SiteMenu {
     open: bool,
     /// The current opening. The host's facts and every write carry it.
     generation: u64,
-    /// 0 = folded into the button, 1 = open.
+    /// 0 = folded into the button, 1 = open; moving on `presence_feel`.
     presence: Spring,
-    /// The body's height, chasing its painted natural height.
+    presence_feel: SpringConfig,
+    /// The body's height, chasing its painted natural height
+    /// (`body_target`).
     body: Spring,
+    body_target: f32,
     /// The natural body height the last paint measured.
     measured: Rc<Cell<f32>>,
     clock: AnimClock,
@@ -99,8 +105,10 @@ impl SiteMenu {
         SiteMenu {
             open: false,
             generation: 0,
-            presence: Spring::at(0.0, 0.002),
-            body: Spring::at(0.0, 0.25),
+            presence: Spring::at(0.0),
+            presence_feel: OPEN,
+            body: Spring::at(0.0),
+            body_target: 0.0,
             measured: Rc::new(Cell::new(0.0)),
             clock: AnimClock::new(),
             security_open: false,
@@ -114,7 +122,7 @@ impl SiteMenu {
 
     /// Open, or still folding away.
     pub(super) fn is_visible(&self) -> bool {
-        self.open || !self.presence.is_settled() || self.presence.value() > 0.0
+        self.open || !self.presence.is_at_rest() || self.presence.value() > 0.0
     }
 
     /// Start folding away. False if it was not open.
@@ -124,17 +132,19 @@ impl SiteMenu {
         }
         self.open = false;
         if reduce_motion {
-            self.presence.snap(0.0);
+            self.presence.jump(0.0);
         } else {
-            self.presence.retarget(0.0, CLOSE.0, CLOSE.1);
+            self.presence_feel = CLOSE;
+            self.presence.set_target(0.0);
         }
         true
     }
 
     fn step(&mut self) -> bool {
         let now = Instant::now();
-        let presence = self.presence.step(now);
-        let body = self.body.step(now);
+        let reduce = self.clock.reduced();
+        let presence = self.presence.step(now, self.presence_feel, reduce);
+        let body = self.body.step(now, HEIGHT, reduce);
         let toggle = self
             .toggled
             .is_some_and(|(_, at)| at.elapsed().as_secs_f32() * 1000.0 < TOGGLE_MS);
@@ -234,10 +244,11 @@ impl BrowserFrame {
         menu.security_open = false;
         menu.toggled = None;
         if cx.reduce_motion() {
-            menu.presence.snap(1.0);
+            menu.presence.jump(1.0);
         } else {
             // From wherever a fold-away left it, carrying its velocity.
-            menu.presence.retarget(1.0, OPEN.0, OPEN.1);
+            menu.presence_feel = OPEN;
+            menu.presence.set_target(1.0);
         }
         let generation = menu.generation;
         self.animate_site_menu(cx);
@@ -260,16 +271,18 @@ impl BrowserFrame {
             return;
         }
         let measured = menu.measured.get();
-        if measured <= 0.0 || (measured - menu.body.target()).abs() < 0.5 {
+        if measured <= 0.0 || (measured - menu.body_target).abs() < 0.5 {
             return;
         }
         // The first measurement of an opening lands while the panel is still
         // a button: take it as is, there is nothing to animate from.
         if menu.body.value() <= 0.0 || menu.presence.value() < 0.1 || cx.reduce_motion() {
-            menu.body.snap(measured);
+            menu.body_target = measured;
+            menu.body.jump(measured);
             return;
         }
-        menu.body.retarget(measured, HEIGHT.0, HEIGHT.1);
+        menu.body_target = measured;
+        menu.body.set_target(measured);
         self.animate_site_menu(cx);
     }
 
@@ -459,7 +472,7 @@ impl BrowserFrame {
                     cx,
                     |this, _, cx| {
                         this.site_control(SiteControlAction::ReadingList);
-                        cx.notify();
+                        this.close_transient_ui(cx);
                     },
                 )
                 .aria_toggled(if saved {
@@ -542,6 +555,8 @@ impl BrowserFrame {
             title,
             theme,
             cx,
+            // The menu stays up, the tile spinning, until the popup shows:
+            // the host then closes it (or at once when there is no popup).
             move |this, _, cx| {
                 let Some(bounds) = bounds.get() else {
                     return;
@@ -1366,6 +1381,11 @@ mod tests {
     fn the_menu_folds_away_visibly_and_reduce_motion_ends_it_at_once(cx: &mut gpui::TestAppContext) {
         let (cx, _) = mount(cx, |_| {});
         with_frame(cx, |frame, _, cx| frame.toggle_site_menu(cx));
+        // One frame of growth, so there is a panel to fold away.
+        with_frame(cx, |frame, _, _| {
+            frame.site_menu.step();
+            assert!(frame.site_menu.presence.value() > 0.0);
+        });
         with_frame(cx, |frame, _, cx| {
             frame.close_transient_ui(cx);
             assert!(!frame.site_menu.is_open());
