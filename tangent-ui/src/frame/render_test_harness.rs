@@ -112,6 +112,9 @@ pub struct FixtureTab {
     pub loading: bool,
     #[serde(default)]
     pub audible: bool,
+    /// The fixture space it lives in (an index into `spaces`); 0 by default.
+    #[serde(default)]
+    pub space: usize,
 }
 
 #[derive(Deserialize, Clone)]
@@ -134,6 +137,7 @@ impl Default for Fixture {
             url: url.into(),
             loading: false,
             audible: false,
+            space: 0,
         };
         Self {
             width: 1440.0,
@@ -382,7 +386,7 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
                 is_muted: false,
                 split_group: 0,
                 is_reader: false,
-                space_id: space_id(0),
+                space_id: space_id(tab.space),
             })
             .collect()
     };
