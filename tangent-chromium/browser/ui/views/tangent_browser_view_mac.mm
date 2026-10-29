@@ -607,6 +607,15 @@ TangentGpuiApi g_api;
 bool GpuiBridgeReady() {
   return g_dylib_handle != nullptr;
 }
+
+// One per-window FFI call; a zero handle (no bridge) makes it a no-op.
+template <typename Fn, typename... Args>
+void CallWindow(uintptr_t handle, Fn TangentGpuiApi::* fn, Args&&... args) {
+  if (handle) {
+    (g_api.*fn)(reinterpret_cast<void*>(handle), std::forward<Args>(args)...);
+  }
+}
+
 base::NoDestructor<base::RepeatingCallback<void(double)>>
     g_backing_scale_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
@@ -1641,19 +1650,14 @@ void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
                                   const std::string& tab_uuid,
                                   const std::string& title,
                                   const std::vector<uint8_t>& favicon_png) {
-  if (!handle) {
-    return;
-  }
-  g_api.window_set_remote_active(
-      reinterpret_cast<void*>(handle), profile_key.c_str(), tab_uuid.c_str(),
-      title.c_str(), favicon_png.empty() ? nullptr : favicon_png.data(),
-      favicon_png.size());
+  CallWindow(handle, &TangentGpuiApi::window_set_remote_active,
+             profile_key.c_str(), tab_uuid.c_str(), title.c_str(),
+             favicon_png.empty() ? nullptr : favicon_png.data(),
+             favicon_png.size());
 }
 
 void WindowClearGhostGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_clear_ghost(reinterpret_cast<void*>(handle));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_clear_ghost);
 }
 
 namespace {
@@ -1752,15 +1756,11 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 }
 
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
-  if (handle) {
-    g_api.window_set_active(reinterpret_cast<void*>(handle), active);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_active, active);
 }
 
 void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {
-  if (handle) {
-    g_api.window_set_appearance(reinterpret_cast<void*>(handle), dark);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_appearance, dark);
 }
 
 void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface) {
@@ -2322,10 +2322,7 @@ void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
 }
 
 void CatalogUnavailableGpuiMac(uintptr_t handle) {
-  if (!handle) {
-    return;
-  }
-  g_api.window_catalog_unavailable(reinterpret_cast<void*>(handle));
+  CallWindow(handle, &TangentGpuiApi::window_catalog_unavailable);
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,
@@ -2439,9 +2436,7 @@ void SetReadingListGpuiMac(
 }
 
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
-  if (handle) {
-    g_api.window_set_active_space(reinterpret_cast<void*>(handle), space_id);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_active_space, space_id);
 }
 
 void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
@@ -2458,35 +2453,26 @@ void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,
     SpaceSelectionRequestOutcome outcome) {
-  if (handle) {
-    g_api.window_set_space_selection_request_result(
-        reinterpret_cast<void*>(handle), space_id.c_str(),
-        static_cast<uint8_t>(outcome));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_space_selection_request_result,
+             space_id.c_str(), static_cast<uint8_t>(outcome));
 }
 
 void SetSidebarWidthGpuiMac(uintptr_t handle, double width) {
-  if (handle) {
-    g_api.window_set_sidebar_width(reinterpret_cast<void*>(handle), width);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_sidebar_width, width);
 }
 
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,
                         bool can_go_forward) {
-  if (handle) {
-    g_api.window_set_nav_state(reinterpret_cast<void*>(handle), can_go_back,
-                               can_go_forward);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_nav_state, can_go_back,
+             can_go_forward);
 }
 
 void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
                                       bool loading,
                                       bool is_reload) {
-  if (handle) {
-    g_api.window_set_displayed_loading(reinterpret_cast<void*>(handle), loading,
-                                       is_reload);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_displayed_loading, loading,
+             is_reload);
 }
 
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
@@ -2501,31 +2487,23 @@ void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
-  if (handle) {
-    g_api.window_set_local_hour(reinterpret_cast<void*>(handle), hour);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_local_hour, hour);
 }
 
 void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba) {
-  if (handle) {
-    g_api.window_set_url_bar_color(reinterpret_cast<void*>(handle), rgba);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_url_bar_color, rgba);
 }
 
 void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen) {
-  if (handle) {
-    g_api.window_set_fullscreen(reinterpret_cast<void*>(handle), fullscreen);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_fullscreen, fullscreen);
 }
 
 void WindowSetDownloadGpuiMac(uintptr_t handle,
                               const std::string& filename,
                               float progress,
                               uint8_t state) {
-  if (handle) {
-    g_api.window_set_download(reinterpret_cast<void*>(handle), filename.c_str(),
-                              progress, state);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_download, filename.c_str(),
+             progress, state);
 }
 
 void WindowSetMediaGpuiMac(uintptr_t handle,
@@ -2570,28 +2548,21 @@ void WindowSetPageGpuiMac(uintptr_t handle,
 }
 
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_space_rename(reinterpret_cast<void*>(handle),
-                                    space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_space_rename,
+             space_id.c_str());
 }
 
 void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
                                       uint64_t generation,
                                       const std::string* error) {
-  if (handle) {
-    g_api.window_set_space_draft_result(reinterpret_cast<void*>(handle),
-                                        generation,
-                                        error ? error->c_str() : nullptr);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_space_draft_result, generation,
+             error ? error->c_str() : nullptr);
 }
 
 void WindowOpenProfileCreationGpuiMac(uintptr_t handle,
                                       const std::string& space_id) {
-  if (handle) {
-    g_api.window_open_profile_creation(reinterpret_cast<void*>(handle),
-                                       space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_profile_creation,
+             space_id.c_str());
 }
 
 void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
@@ -2599,51 +2570,38 @@ void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
                                            const std::string* profile_key,
                                            const std::string* profile_name,
                                            const std::string* error) {
-  if (handle) {
-    g_api.window_set_profile_creation_result(
-        reinterpret_cast<void*>(handle), generation,
-        profile_key ? profile_key->c_str() : nullptr,
-        profile_name ? profile_name->c_str() : nullptr,
-        error ? error->c_str() : nullptr);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_profile_creation_result,
+             generation, profile_key ? profile_key->c_str() : nullptr,
+             profile_name ? profile_name->c_str() : nullptr,
+             error ? error->c_str() : nullptr);
 }
 
 void BeginTabRenameGpuiMac(uintptr_t handle,
                            const std::string& tab_id,
                            const std::string& profile_key) {
-  if (handle) {
-    g_api.window_begin_tab_rename(reinterpret_cast<void*>(handle),
-                                  tab_id.c_str(), profile_key.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_tab_rename, tab_id.c_str(),
+             profile_key.c_str());
 }
 
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
                                    const std::string& profile_key,
                                    const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_folder_rename(
-        reinterpret_cast<void*>(handle), folder_id.c_str(),
-        profile_key.c_str(), space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_folder_rename,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& saved_id,
                                 const std::string& profile_key,
                                 const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_tab_rename(
-        reinterpret_cast<void*>(handle), saved_id.c_str(),
-        profile_key.c_str(), space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_tab_rename,
+             saved_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
-  if (handle) {
-    g_api.window_open_palette(reinterpret_cast<void*>(handle),
-                              static_cast<uint8_t>(mode));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_palette,
+             static_cast<uint8_t>(mode));
 }
 
 namespace {
@@ -2839,9 +2797,7 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id) {
 }
 
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held) {
-  if (handle) {
-    g_api.window_set_chrome_keyboard(reinterpret_cast<void*>(handle), held);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_chrome_keyboard, held);
 }
 
 gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
@@ -2857,54 +2813,38 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
 }
 
 void WindowClosePaletteGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_close_palette(reinterpret_cast<void*>(handle));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_close_palette);
 }
 
 void WindowCloseTransientUiGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_close_transient_ui(reinterpret_cast<void*>(handle));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_close_transient_ui);
 }
 
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
                                  const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_space_icon_picker(reinterpret_cast<void*>(handle),
-                                         space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_space_icon_picker,
+             space_id.c_str());
 }
 
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
                                        const std::string& profile_key,
                                        const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_folder_icon_picker(reinterpret_cast<void*>(handle),
-                                                folder_id.c_str(),
-                                                profile_key.c_str(),
-                                                space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_folder_icon_picker,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& folder_id,
                                      const std::string& profile_key,
                                      const std::string& space_id) {
-  if (handle) {
-    g_api.window_confirm_saved_folder_delete(reinterpret_cast<void*>(handle),
-                                             folder_id.c_str(),
-                                             profile_key.c_str(),
-                                             space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_confirm_saved_folder_delete,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
-  if (handle) {
-    g_api.window_open_theme_picker(reinterpret_cast<void*>(handle),
-                                   space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_theme_picker,
+             space_id.c_str());
 }
 
 void SetPaletteSuggestionsGpuiMac(
