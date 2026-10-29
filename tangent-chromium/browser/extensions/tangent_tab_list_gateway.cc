@@ -122,19 +122,12 @@ bool TangentTabListGateway::ActivateThroughWorkspace(tabs::TabInterface* tab) {
   std::string error;
   const std::optional<bool> activated = TangentExtensionApi::ActivateLogicalTab(
       contents, tab_strip_->profile(), /*include_incognito=*/true, &error);
-  if (!activated) {
-    Refuse(ExtensionRefusalKind::kUnresolved, kUnresolved);
-    return false;
+  if (activated.value_or(false)) {
+    return true;
   }
-  if (!*activated) {
-    if (error.empty()) {
-      Refuse(ExtensionRefusalKind::kUnresolved, kUnresolved);
-    } else {
-      Refuse(ExtensionRefusalKind::kUnresolved, error);
-    }
-    return false;
-  }
-  return true;
+  Refuse(ExtensionRefusalKind::kUnresolved,
+         activated && !error.empty() ? std::string_view(error) : kUnresolved);
+  return false;
 }
 
 tabs::TabInterface* TangentTabListGateway::PresentOrRollBack(

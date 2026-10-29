@@ -100,7 +100,8 @@ bool WillDispatchTabValue(
 void Broadcast(Profile* profile,
                extensions::events::HistogramValue histogram,
                const std::string& name,
-               base::ListValue args) {
+               base::ListValue args,
+               extensions::Event::WillDispatchCallback will_dispatch = {}) {
   extensions::EventRouter* router = extensions::EventRouter::Get(profile);
   if (!router) {
     return;
@@ -108,6 +109,7 @@ void Broadcast(Profile* profile,
   auto event = std::make_unique<extensions::Event>(histogram, name,
                                                    std::move(args), profile);
   event->user_gesture = extensions::EventRouter::UserGestureState::kNotEnabled;
+  event->will_dispatch_callback = std::move(will_dispatch);
   router->BroadcastEvent(std::move(event));
 }
 
@@ -117,17 +119,11 @@ void BroadcastTabValue(Profile* profile,
                        content::WebContents* contents,
                        bool created,
                        std::set<std::string> changed_properties = {}) {
-  extensions::EventRouter* router = extensions::EventRouter::Get(profile);
-  if (!router || !contents) {
-    return;
+  if (contents) {
+    Broadcast(profile, histogram, name, base::ListValue(),
+              base::BindRepeating(&WillDispatchTabValue, contents->GetWeakPtr(),
+                                  created, std::move(changed_properties)));
   }
-  auto event = std::make_unique<extensions::Event>(histogram, name,
-                                                   base::ListValue(), profile);
-  event->user_gesture = extensions::EventRouter::UserGestureState::kNotEnabled;
-  event->will_dispatch_callback =
-      base::BindRepeating(&WillDispatchTabValue, contents->GetWeakPtr(),
-                          created, std::move(changed_properties));
-  router->BroadcastEvent(std::move(event));
 }
 
 void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
@@ -242,22 +238,17 @@ void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
                     extensions::api::tabs::OnHighlighted::kEventName,
                     extensions::api::tabs::OnHighlighted::Create(info));
         }
+        constexpr std::pair<LogicalTabChange, const char*> kProperties[] = {
+            {LogicalTabChange::kPinned, "pinned"},
+            {LogicalTabChange::kGroup, "groupId"},
+            {LogicalTabChange::kSplit, "splitViewId"},
+            {LogicalTabChange::kOpener, "openerTabId"}};
         std::set<std::string> changed;
-        if (std::ranges::find(event.tab_changes, LogicalTabChange::kPinned) !=
-            event.tab_changes.end()) {
-          changed.insert("pinned");
-        }
-        if (std::ranges::find(event.tab_changes, LogicalTabChange::kGroup) !=
-            event.tab_changes.end()) {
-          changed.insert("groupId");
-        }
-        if (std::ranges::find(event.tab_changes, LogicalTabChange::kSplit) !=
-            event.tab_changes.end()) {
-          changed.insert("splitViewId");
-        }
-        if (std::ranges::find(event.tab_changes, LogicalTabChange::kOpener) !=
-            event.tab_changes.end()) {
-          changed.insert("openerTabId");
+        for (const auto& [change, property] : kProperties) {
+          if (std::ranges::find(event.tab_changes, change) !=
+              event.tab_changes.end()) {
+            changed.insert(property);
+          }
         }
         if (!changed.empty()) {
           BroadcastTabValue(profile, extensions::events::TABS_ON_UPDATED,
@@ -271,10 +262,8 @@ void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
   }
 }
 
-std::optional<TopologyViewportId> ParseViewportId(const std::string& value) {
-  base::Uuid uuid = base::Uuid::ParseLowercase(value);
-  return uuid.is_valid() ? std::make_optional(TopologyViewportId(uuid))
-                         : std::nullopt;
+bool IsViewportId(const std::string& value) {
+  return base::Uuid::ParseLowercase(value).is_valid();
 }
 
 std::optional<SpaceUuid> ParseSpaceId(const std::string& value) {
@@ -409,7 +398,6 @@ class ProductionProjectionSource final
       for (int i = 0; i < model->count(); ++i) {
         ExtensionTopology::DerivedTabFacts facts;
         facts.contents = model->GetWebContentsAt(i);
-        facts.is_favorite = false;
         tabs::TabInterface* tab = model->GetTabAtIndex(i);
         facts.pinned = model->IsTabPinned(i);
         facts.highlighted = model->IsTabSelected(i);
@@ -453,10 +441,6 @@ class ProductionProjectionSource final
       ExtensionTopology::DerivedTabFacts facts;
       facts.contents = instance;
       facts.is_favorite = true;
-      facts.pinned = false;
-      facts.highlighted = false;
-      facts.group_id = std::nullopt;
-      facts.split_id = std::nullopt;
       if (favorites_index != TabStripModel::kNoTab) {
         if (tabs::TabInterface* opener =
                 favorites_model->GetOpenerOfTabAt(favorites_index)) {
@@ -660,6 +644,19 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
   return std::nullopt;
 }
 
+// Logical window `window_id`, when `profile` may see it.
+std::optional<LogicalWindowSnapshot> VisibleWindow(Profile* profile,
+                                                   int window_id,
+                                                   bool include_incognito) {
+  std::optional<LogicalWindowSnapshot> window =
+      ExtensionTopology::GetInstance()->WindowById(LogicalWindowId(window_id));
+  if (window &&
+      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
+    return std::nullopt;
+  }
+  return window;
+}
+
 // The mutation executor for a space logical window is the space's live host
 // tabs.create({windowId}) creates in that space's host — committed by a
 // viewport or not — window-scoped tab operations command that model, and
@@ -690,6 +687,14 @@ WindowController* ProxyControllerForWindow(
   return nullptr;
 }
 
+// True, filling `error`, when `verdict` refuses.
+bool IsRefused(const TabListVerdict& verdict, std::string* error) {
+  if (verdict.disposition == TabListDisposition::kRefuse && error) {
+    *error = std::string(verdict.refusal);
+  }
+  return verdict.disposition == TabListDisposition::kRefuse;
+}
+
 SpaceProxyMetadataCache& ProxyMetadataCache() {
   static base::NoDestructor<SpaceProxyMetadataCache> cache;
   return *cache;
@@ -718,7 +723,7 @@ ExtensionTopologyMutationBarrier::~ExtensionTopologyMutationBarrier() {
 
 // static
 bool TangentExtensionApi::Present(const std::string& viewport_id) {
-  if (!ParseViewportId(viewport_id)) {
+  if (!IsViewportId(viewport_id)) {
     return false;
   }
   EnsureEventBridgeInstalled();
@@ -729,8 +734,7 @@ bool TangentExtensionApi::Present(const std::string& viewport_id) {
 
 // static
 void TangentExtensionApi::UnmountViewport(const std::string& viewport_id) {
-  std::optional<TopologyViewportId> viewport = ParseViewportId(viewport_id);
-  if (!viewport) {
+  if (!IsViewportId(viewport_id)) {
     return;
   }
   EnsureEventBridgeInstalled();
@@ -821,16 +825,11 @@ bool TangentExtensionApi::IsRejectedTopologyMutation(
     std::string* error) {
   // A logical tab's physical owner is its space host, or the profile's
   // favorites host for the appended displayed favorite.
-  const TabListVerdict verdict = ClassifyTabListMutation(
-      tab.is_favorite ? TabListOwner::kFavoritesHost : TabListOwner::kSpaceHost,
-      mutation, tab_is_displayed);
-  if (verdict.disposition != TabListDisposition::kRefuse) {
-    return false;
-  }
-  if (error) {
-    *error = std::string(verdict.refusal);
-  }
-  return true;
+  return IsRefused(
+      ClassifyTabListMutation(tab.is_favorite ? TabListOwner::kFavoritesHost
+                                              : TabListOwner::kSpaceHost,
+                              mutation, tab_is_displayed),
+      error);
 }
 
 // static
@@ -838,18 +837,12 @@ bool TangentExtensionApi::ShouldRejectTabCreation(
     const BrowserWindowInterface& host,
     bool split,
     std::string* error) {
-  const TabListVerdict verdict = ClassifyTabListMutation(
-      TabListOwnerOf(host),
-      split ? TabListMutation::kCreateSplit
-            : TabListMutation::kOpenBackgroundTab,
-      /*tab_is_displayed=*/false);
-  if (verdict.disposition != TabListDisposition::kRefuse) {
-    return false;
-  }
-  if (error) {
-    *error = std::string(verdict.refusal);
-  }
-  return true;
+  return IsRefused(ClassifyTabListMutation(
+                       TabListOwnerOf(host),
+                       split ? TabListMutation::kCreateSplit
+                             : TabListMutation::kOpenBackgroundTab,
+                       /*tab_is_displayed=*/false),
+                   error);
 }
 
 // static
@@ -897,16 +890,12 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
 
   tangent::LogicalWindowId destination = tab->window_id;
   if (requested_window_id) {
-    std::optional<LogicalWindowSnapshot> requested_window;
-    if (*requested_window_id == extension_misc::kCurrentWindowId) {
-      requested_window = CurrentWindowSnapshot(requested, include_incognito);
-    } else {
-      requested_window =
-          topology->WindowById(tangent::LogicalWindowId(*requested_window_id));
-    }
-    if (!requested_window ||
-        !ProfileMatches(requested, requested_window->profile.get(),
-                        include_incognito)) {
+    const std::optional<LogicalWindowSnapshot> requested_window =
+        *requested_window_id == extension_misc::kCurrentWindowId
+            ? CurrentWindowSnapshot(requested, include_incognito)
+            : VisibleWindow(requested, *requested_window_id,
+                            include_incognito);
+    if (!requested_window) {
       // The source id is already recognized as Tangent. An unavailable
       // logical destination is therefore an explicit failure, never license
       // for stock tabs.move to detach it into a physical viewport tabstrip.
@@ -916,10 +905,8 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   }
   if (destination != tab->window_id) {
     const std::optional<LogicalWindowSnapshot> target_window =
-        topology->WindowById(destination);
-    if (!target_window ||
-        !ProfileMatches(requested, target_window->profile.get(),
-                        include_incognito)) {
+        VisibleWindow(requested, destination.value(), include_incognito);
+    if (!target_window) {
       return false;
     }
     const std::optional<size_t> target_index =
@@ -1037,10 +1024,7 @@ std::optional<bool> TangentExtensionApi::PreflightLogicalTabMoves(
   }
   if (requested_window_id &&
       *requested_window_id != extension_misc::kCurrentWindowId) {
-    const std::optional<LogicalWindowSnapshot> target =
-        topology->WindowById(tangent::LogicalWindowId(*requested_window_id));
-    if (!target ||
-        !ProfileMatches(requested, target->profile.get(), include_incognito)) {
+    if (!VisibleWindow(requested, *requested_window_id, include_incognito)) {
       if (error) {
         *error = "The target Tangent space is unavailable.";
       }
@@ -1133,13 +1117,8 @@ WindowController* TangentExtensionApi::ResolveWindow(Profile* profile,
                                                      int window_id,
                                                      bool include_incognito) {
   EnsureEventBridgeInstalled();
-  auto window = ExtensionTopology::GetInstance()->WindowById(
-      tangent::LogicalWindowId(window_id));
-  if (!window ||
-      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
-    return nullptr;
-  }
-  return ControllerForWindow(*window);
+  auto window = VisibleWindow(profile, window_id, include_incognito);
+  return window ? ControllerForWindow(*window) : nullptr;
 }
 
 // static
@@ -1165,11 +1144,8 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
     base::OnceCallback<void(bool)> callback) {
   EnsureEventBridgeInstalled();
   const std::optional<LogicalWindowSnapshot> window =
-      ExtensionTopology::GetInstance()->WindowById(
-          tangent::LogicalWindowId(window_id));
-  if (!window ||
-      !ProfileMatches(profile, window->profile.get(), include_incognito) ||
-      ControllerForWindow(*window)) {
+      VisibleWindow(profile, window_id, include_incognito);
+  if (!window || ControllerForWindow(*window)) {
     return false;
   }
   const std::string space_id = window->space_id.value().AsLowercaseString();
@@ -1202,10 +1178,7 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
                                                    bool include_incognito,
                                                    std::string* error) {
   EnsureEventBridgeInstalled();
-  auto window = ExtensionTopology::GetInstance()->WindowById(
-      tangent::LogicalWindowId(window_id));
-  if (!window ||
-      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
+  if (!VisibleWindow(profile, window_id, include_incognito)) {
     return false;
   }
   // Every Tangent logical window IS a space window (window = Space), and
@@ -1262,13 +1235,10 @@ bool TangentExtensionApi::ShouldRejectWindowUpdate(Profile* profile,
                                                    bool include_incognito,
                                                    std::string* error) {
   EnsureEventBridgeInstalled();
-  const std::optional<LogicalWindowSnapshot> window =
-      window_id == extension_misc::kCurrentWindowId
-          ? CurrentWindowSnapshot(profile, include_incognito)
-          : ExtensionTopology::GetInstance()->WindowById(
-                tangent::LogicalWindowId(window_id));
-  if (!window ||
-      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
+  // The current window is always one `profile` may see.
+  if (!(window_id == extension_misc::kCurrentWindowId
+            ? CurrentWindowSnapshot(profile, include_incognito)
+            : VisibleWindow(profile, window_id, include_incognito))) {
     return false;
   }
   if (error) {
@@ -1428,25 +1398,18 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
                      : window->IsFullscreen() ? "fullscreen"
                      : window->IsMaximized()  ? "maximized"
                                               : "normal";
-    value.Set("alwaysOnTop", metadata.always_on_top);
-    value.Set("left", metadata.bounds.x());
-    value.Set("top", metadata.bounds.y());
-    value.Set("width", metadata.bounds.width());
-    value.Set("height", metadata.bounds.height());
-    value.Set("state", metadata.state);
     RecordProxyMetadata(space_key, std::move(metadata));
-  } else if (const ProxyMetadata* cached = ProxyMetadataCache().Find(space_key);
-             cached) {
-    // A committed-viewport-less (background) space reports its last proxy's
-    // bounds with focused=false. A space never yet
-    // presented by any viewport reports no bounds, like an ownerless window
-    // today.
-    value.Set("alwaysOnTop", cached->always_on_top);
-    value.Set("left", cached->bounds.x());
-    value.Set("top", cached->bounds.y());
-    value.Set("width", cached->bounds.width());
-    value.Set("height", cached->bounds.height());
-    value.Set("state", cached->state);
+  }
+  // The cache answers for the proxy just recorded, and for a background space
+  // with its last proxy's bounds and focused=false. A space never yet presented
+  // reports no bounds, like an ownerless window.
+  if (const ProxyMetadata* proxy = ProxyMetadataCache().Find(space_key)) {
+    value.Set("alwaysOnTop", proxy->always_on_top);
+    value.Set("left", proxy->bounds.x());
+    value.Set("top", proxy->bounds.y());
+    value.Set("width", proxy->bounds.width());
+    value.Set("height", proxy->bounds.height());
+    value.Set("state", proxy->state);
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);
@@ -1472,19 +1435,14 @@ base::ListValue TangentExtensionApi::CreateAllWindowValues(
   if (!profile) {
     return result;
   }
-  for (const LogicalWindowSnapshot& window :
-       ExtensionTopology::GetInstance()->WindowsForProfile(profile)) {
-    result.Append(CreateWindowValue(window.id.value(), extension, populate_tabs,
-                                    context));
-  }
-  if (include_incognito && profile->HasPrimaryOTRProfile()) {
-    Profile* otr = profile->GetPrimaryOTRProfile(/*create_if_needed=*/false);
-    if (otr) {
-      for (const LogicalWindowSnapshot& window :
-           ExtensionTopology::GetInstance()->WindowsForProfile(otr)) {
-        result.Append(CreateWindowValue(window.id.value(), extension,
-                                        populate_tabs, context));
-      }
+  Profile* otr = include_incognito && profile->HasPrimaryOTRProfile()
+                     ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)
+                     : nullptr;
+  for (Profile* candidate : {profile, otr}) {
+    for (const LogicalWindowSnapshot& window :
+         ExtensionTopology::GetInstance()->WindowsForProfile(candidate)) {
+      result.Append(CreateWindowValue(window.id.value(), extension,
+                                      populate_tabs, context));
     }
   }
   return result;
