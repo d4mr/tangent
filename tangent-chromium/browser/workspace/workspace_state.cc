@@ -543,7 +543,9 @@ bool WorkspaceState::IsCanonicalSpaceIcon(std::string_view icon) {
 
 // static
 bool WorkspaceState::IsValidSpaceName(std::string_view name) {
-  return !name.empty() && name.size() <= kMaxSpaceNameBytes;
+  // Empty is a valid durable name and round-trips: refusing it here would also
+  // make every catalog holding one unreadable.
+  return name.size() <= kMaxSpaceNameBytes;
 }
 
 // static

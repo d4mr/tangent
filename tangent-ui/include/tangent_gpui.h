@@ -753,6 +753,12 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
 void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
+/* The saved Spaces catalog could not be read this launch
+ * (TANGENT-CATALOG-UNREADABLE): nothing creates or saves Spaces until a
+ * restart. One-way for the process; the host may repeat it. GPUI owns the
+ * wording, and every window's top bar shows it for the rest of the session. */
+void tangent_gpui_catalog_unreadable(void);
+
 /* ===== Window state from the host: scalars ===== */
 
 /* Which profile-scoped tab this window is viewing (16 UUID bytes plus the

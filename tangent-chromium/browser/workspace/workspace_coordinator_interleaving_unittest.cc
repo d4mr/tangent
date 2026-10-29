@@ -384,8 +384,7 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
                        bool favorite,
-                       std::optional<std::string> target_folder_id,
-                       std::optional<size_t> target_index) override {
+                       std::optional<SavedRowPlacement> placement) override {
     favorite_ = favorite;
     return true;
   }
