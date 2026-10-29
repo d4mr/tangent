@@ -836,10 +836,9 @@ impl SidebarView {
                                 } else {
                                     space.icon.clone()
                                 };
-                                // Identity hue on the hovered entry and on the
-                                // active one: one coloured mark at rest, which
-                                // names where you are without a smear of every
-                                // space's colour.
+                                // Identity hue on the icon only while hovered
+                                //; at rest the active
+                                // space's colour is its dot's alone.
                                 rail_entry_visual(
                                     &icon,
                                     layout,
@@ -848,7 +847,7 @@ impl SidebarView {
                                         &space.theme,
                                         theme,
                                         activity,
-                                        rail_hovered == Some(space.id) || activity > 0.0,
+                                        rail_hovered == Some(space.id),
                                     ),
                                     activity,
                                     theme.radius.full,
