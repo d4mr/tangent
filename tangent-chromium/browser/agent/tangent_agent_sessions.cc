@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "components/embedder_support/user_agent_utils.h"
+#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info_with_user_agent.h"
 #include "content/public/browser/browser_thread.h"
@@ -40,6 +41,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/url_constants.h"
 #include "v8/include/v8-version-string.h"
@@ -241,20 +243,27 @@ class TangentAgentSessions::Client : public content::DevToolsAgentHostClient {
   bool attached_ = false;
 };
 
-// What every session on one tab shares, released with the last of them
-//: the capturer handle that renders the hidden
-// tab as foreground, and an internal session that keeps focus emulated.
+// What every session on one tab shares, released with the last of them: the
+// capturer handle that renders the hidden tab as foreground, the performance
+// manager's actuation vote that keeps its renderer at foreground priority, and
+// an internal session that keeps focus emulated.
 // Focus emulation is one bool per widget, so no client may own it; the
 // endpoint answers clients' focus calls itself and never forwards them.
 class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
  public:
   Hold(scoped_refptr<content::DevToolsAgentHost> host,
        content::WebContents* contents)
-      : host_(std::move(host)) {
+      : host_(std::move(host)), contents_(contents->GetWeakPtr()) {
     // The size floor: the tab's last displayed size, else the default.
     gfx::Size floor = contents->GetContainerBounds().size();
     if (floor.IsEmpty()) {
       floor = gfx::Size(kDefaultFloorWidth, kDefaultFloorHeight);
+      // A contents that has never been displayed has never been in a window,
+      // so its view is 0x0. Its own compositor then has an empty surface that
+      // the display never draws, and every copy of it (Page.captureScreenshot)
+      // waits forever. Give the view the floor. Nothing else sizes a detached
+      // view; the viewport's presentation sizes it when it claims the tab.
+      contents->Resize(gfx::Rect(floor));
     }
     // stay_hidden=false makes the page visible and painting while
     // GetVisibility() stays HIDDEN; stay_awake=false takes no display wake
@@ -262,6 +271,14 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
     capturer_ = contents->IncrementCapturerCount(floor, /*stay_hidden=*/false,
                                                  /*stay_awake=*/false,
                                                  /*is_activity=*/true);
+    // The capturer makes the page visible, but process priority is the
+    // performance manager's vote, and its visibility voter reads
+    // GetVisibility(), which stays HIDDEN. Without this the renderer runs at
+    // best-effort priority and its timers starve under load. Chromium's
+    // vote for an AI agent driving a background tab is exactly this one.
+    performance_manager::PageLiveStateDecorator::SetGlicActuationState(
+        contents,
+        performance_manager::GlicActuationState::kActuatingOnBackgroundTab);
     attached_ = host_->AttachClient(this);
     if (attached_) {
       static constexpr std::string_view kFocus =
@@ -274,6 +291,12 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
   ~Hold() override {
     if (attached_) {
       host_->DetachClient(this);
+    }
+    // Safe while the contents is being destroyed: the setter ignores a page
+    // whose node is already gone.
+    if (contents_) {
+      performance_manager::PageLiveStateDecorator::SetGlicActuationState(
+          contents_.get(), performance_manager::GlicActuationState::kNone);
     }
   }
 
@@ -291,6 +314,7 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
 
  private:
   const scoped_refptr<content::DevToolsAgentHost> host_;
+  const base::WeakPtr<content::WebContents> contents_;
   base::ScopedClosureRunner capturer_;
   bool attached_ = false;
 };

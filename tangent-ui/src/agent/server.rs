@@ -28,6 +28,25 @@ pub const WRITE_QUEUE: usize = 4096;
 /// `sockaddr_un.sun_path` on macOS.
 pub const MAX_SOCKET_PATH: usize = 103;
 
+/// Where the socket itself is bound. `<user-data>/Tangent/agent/endpoint.sock`
+/// often does not fit in `sun_path` (the test launcher's user-data dirs never
+/// do, nor a long home or a custom `--user-data-dir`), so the socket lives in
+/// a fresh private directory here and the user-data path is a symlink to it:
+/// Chromium's ProcessSingleton pattern. Clients read the link before
+/// connecting ([`socket_target`]).
+const SOCKET_DIR_TEMPLATE: &str = "/tmp/tangent-agent.XXXXXX";
+const SOCKET_DIR_PREFIX: &str = "tangent-agent.";
+const SOCKET_NAME: &str = "endpoint.sock";
+
+/// The path a client connects to for the endpoint published at `path`: the
+/// link's target, or `path` itself when it is not a link.
+pub fn socket_target(path: &Path) -> PathBuf {
+    match std::fs::read_link(path) {
+        Ok(target) => path.parent().map_or(target.clone(), |dir| dir.join(&target)),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 /// Effects C++ executes on the UI thread. Implementations must be callable
 /// from the endpoint's core thread and post the work to the UI thread.
 pub trait Host: Send + 'static {
@@ -83,7 +102,6 @@ impl Server {
 
 #[derive(Debug)]
 pub enum StartError {
-    SocketPathTooLong(PathBuf),
     Io(PathBuf, std::io::Error),
     Store(String),
 }
@@ -91,11 +109,6 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SocketPathTooLong(p) => write!(
-                f,
-                "agent socket path {} is longer than {MAX_SOCKET_PATH} bytes; use a shorter user data directory",
-                p.display()
-            ),
             Self::Io(p, e) => write!(f, "agent endpoint at {}: {e}", p.display()),
             Self::Store(e) => f.write_str(e),
         }
@@ -140,37 +153,95 @@ pub fn start(
     Ok(Server { tx, ui })
 }
 
-fn bind(path: &Path) -> Result<UnixListener, StartError> {
-    if path.as_os_str().len() > MAX_SOCKET_PATH {
-        return Err(StartError::SocketPathTooLong(path.to_path_buf()));
-    }
-    let io = |e| StartError::Io(path.to_path_buf(), e);
-    let dir = path.parent().expect("socket path has a parent");
+/// Bind the socket in a new private directory and publish it at `link`.
+fn bind(link: &Path) -> Result<UnixListener, StartError> {
+    use std::os::unix::fs::PermissionsExt;
+    let io = |e| StartError::Io(link.to_path_buf(), e);
+    let dir = link.parent().expect("socket link has a parent");
     std::fs::create_dir_all(dir).map_err(io)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // The directory is owner-only before the socket exists, so there
-        // is no window in which another user can connect.
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
-    }
-    // A socket left by a previous run is removed; anything else at the path
-    // is not ours to delete.
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        use std::os::unix::fs::FileTypeExt;
-        if !meta.file_type().is_socket() {
-            return Err(io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "a non-socket file is in the way",
-            )));
+    // Owner-only before the link exists, so no other user can swap it.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+    remove_previous(link).map_err(io)?;
+
+    let socket_dir = private_socket_dir().map_err(io)?;
+    let socket = socket_dir.join(SOCKET_NAME);
+    let published = (|| {
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        // Renamed into place, so a client never reads a half-made link.
+        let staged = dir.join(".endpoint.sock.new");
+        match std::fs::remove_file(&staged) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
-        std::fs::remove_file(path).map_err(io)?;
+        std::os::unix::fs::symlink(&socket, &staged)?;
+        std::fs::rename(&staged, link)?;
+        Ok(listener)
+    })();
+    if published.is_err() {
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(&socket_dir);
     }
-    let listener = UnixListener::bind(path).map_err(io)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+    published.map_err(io)
+}
+
+/// A fresh directory only this user can enter (mkdtemp makes it 0700).
+fn private_socket_dir() -> std::io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut template = std::ffi::CString::new(SOCKET_DIR_TEMPLATE)
+        .expect("template has no NUL")
+        .into_bytes_with_nul();
+    // SAFETY: `template` is a writable NUL-terminated buffer mkdtemp fills in.
+    let made = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+    if made.is_null() {
+        return Err(std::io::Error::last_os_error());
     }
-    Ok(listener)
+    template.pop();
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&template)))
+}
+
+/// What a previous run left at `link`: its link, and the socket and private
+/// directory the link names when this code made them. A socket from the old
+/// layout is removed too. Anything else is not ours to delete.
+fn remove_previous(link: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let kind = match std::fs::symlink_metadata(link) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?.file_type(),
+    };
+    if kind.is_socket() {
+        return std::fs::remove_file(link);
+    }
+    if !kind.is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "a file that is not the endpoint's link is in the way",
+        ));
+    }
+    if let Some(old_dir) = owned_socket_dir(&std::fs::read_link(link)?) {
+        let old_socket = old_dir.join(SOCKET_NAME);
+        if std::fs::symlink_metadata(&old_socket).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = std::fs::remove_file(&old_socket);
+        }
+        let _ = std::fs::remove_dir(old_dir);
+    }
+    std::fs::remove_file(link)
+}
+
+/// The directory of `target` when it is one [`private_socket_dir`] made: a
+/// real directory named `/tmp/tangent-agent.*`, owned by this user.
+fn owned_socket_dir(target: &Path) -> Option<&Path> {
+    use std::os::unix::fs::MetadataExt;
+    if target.file_name()? != SOCKET_NAME {
+        return None;
+    }
+    let dir = target.parent()?;
+    let named = dir.parent()? == Path::new("/tmp")
+        && dir.file_name()?.to_str()?.starts_with(SOCKET_DIR_PREFIX);
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    // SAFETY: getuid has no preconditions.
+    let ours = meta.is_dir() && meta.uid() == unsafe { libc::getuid() };
+    (named && ours).then_some(dir)
 }
 
 fn accept_loop(
@@ -357,6 +428,15 @@ mod tests {
         dir
     }
 
+    /// Removes a test's user-data dir and the private socket directory its
+    /// link names.
+    fn remove_endpoint(dir: &Path, link: &Path) {
+        let socket = socket_target(link);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(socket.parent().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn config(dir: &Path) -> Config {
         Config {
             product: "Tangent".into(),
@@ -383,7 +463,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
 
-        let mut client = UnixStream::connect(&socket).unwrap();
+        let mut client = UnixStream::connect(socket_target(&socket)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         client.write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0").unwrap();
         let ui = server.ui();
@@ -397,7 +477,7 @@ mod tests {
         let refusal = read_message(&mut client);
         assert!(refusal["error"]["message"].as_str().unwrap().contains("declined"), "{refusal}");
         assert!(ui.lock().unwrap().prompts.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        remove_endpoint(&dir, &socket);
     }
 
     #[test]
@@ -413,7 +493,7 @@ mod tests {
             Arc::new(|_| false),
         )
         .unwrap();
-        let mut client = UnixStream::connect(&socket).unwrap();
+        let mut client = UnixStream::connect(socket_target(&socket)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let ui = server.ui();
         let prompt = (0..500)
@@ -428,12 +508,87 @@ mod tests {
         client.write_all(b"{\"id\":2,\"method\":\"Browser.getVersion\"}\0").unwrap();
         assert_eq!(read_message(&mut client)["result"]["product"], "Tangent");
         assert_eq!(ui.lock().unwrap().grants.len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        remove_endpoint(&dir, &socket);
     }
 
     #[test]
-    fn socket_paths_that_do_not_fit_are_refused_explicitly() {
-        let long = PathBuf::from(format!("/tmp/{}/endpoint.sock", "x".repeat(120)));
-        assert!(matches!(bind(&long), Err(StartError::SocketPathTooLong(_))));
+    fn a_long_user_data_dir_still_gets_an_endpoint() {
+        // The test launcher's user-data dirs, a long home or a custom
+        // --user-data-dir: the published path does not fit in sun_path.
+        let root = short_temp_dir();
+        let dir = root.join("x".repeat(100));
+        let paths = Paths::in_user_data(&dir);
+        let link = paths.socket.clone();
+        assert!(link.as_os_str().len() > MAX_SOCKET_PATH);
+        let (effects_tx, _effects) = mpsc::channel();
+        let server = start(
+            paths,
+            config(&dir),
+            Box::new(RecordingHost(Mutex::new(effects_tx))),
+            Arc::new(|_| false),
+        )
+        .expect("a long user-data dir still gets an endpoint");
+
+        let socket = socket_target(&link);
+        assert_ne!(socket, link, "the published path is a link to the socket");
+        assert!(socket.as_os_str().len() <= MAX_SOCKET_PATH, "{}", socket.display());
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        let meta = std::fs::symlink_metadata(&socket).unwrap();
+        assert!(meta.file_type().is_socket());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let socket_dir = std::fs::symlink_metadata(socket.parent().unwrap()).unwrap();
+        assert_eq!(socket_dir.permissions().mode() & 0o777, 0o700);
+        assert_eq!(socket_dir.uid(), unsafe { libc::getuid() });
+
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client.write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0").unwrap();
+        let ui = server.ui();
+        let prompted = (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            !ui.lock().unwrap().prompts.is_empty()
+        });
+        assert!(prompted, "the client reached the endpoint");
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(socket.parent().unwrap());
+    }
+
+    #[test]
+    fn a_restart_replaces_the_link_and_removes_what_the_last_run_made() {
+        let root = short_temp_dir();
+        let link = Paths::in_user_data(&root).socket;
+        let first = bind(&link).unwrap();
+        let old = socket_target(&link);
+        drop(first);
+        let _second = bind(&link).unwrap();
+        let new = socket_target(&link);
+        assert_ne!(old, new);
+        assert!(!old.parent().unwrap().exists(), "the last run's directory is removed");
+        assert!(UnixStream::connect(&new).is_ok());
+        std::fs::remove_file(&new).unwrap();
+        std::fs::remove_dir(new.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_link_is_left_alone() {
+        let root = short_temp_dir();
+        let link = Paths::in_user_data(&root).socket;
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(&link, b"not ours").unwrap();
+        assert!(matches!(bind(&link), Err(StartError::Io(..))));
+        assert_eq!(std::fs::read(&link).unwrap(), b"not ours");
+        // A link to somewhere this code did not make is replaced, but the
+        // place it names is not touched.
+        std::fs::remove_file(&link).unwrap();
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(SOCKET_NAME), &link).unwrap();
+        let _listener = bind(&link).unwrap();
+        assert!(elsewhere.is_dir());
+        let socket = socket_target(&link);
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir(socket.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
