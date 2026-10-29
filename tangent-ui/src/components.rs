@@ -23,6 +23,64 @@ use gpui::{
 
 use crate::theme::{InkRole, Theme};
 
+/// The key context every keyboard-reachable chrome control carries.
+/// While one holds focus, Enter and Space activate it, Tab and Shift-Tab move
+/// to the next or previous control, and Escape hands focus back to the page.
+pub(crate) const CHROME_CONTROL: &str = "ChromeControl";
+
+gpui::actions!(
+    chrome,
+    [
+        /// Activate the focused chrome control (Enter or Space).
+        Activate,
+        /// Move keyboard focus to the next chrome control (Tab).
+        FocusNextControl,
+        /// Move keyboard focus to the previous chrome control (Shift-Tab).
+        FocusPreviousControl,
+        /// Hand keyboard focus from the chrome back to the page (Escape).
+        ReleaseChromeFocus,
+    ]
+);
+
+/// Make `element` a keyboard-reachable chrome control that runs `activate`
+/// when a screen reader presses it or Enter or Space arrives while it holds
+/// keyboard focus. Pointer handlers stay the caller's: a press often does more
+/// than activate (a tab row also arms a drag).
+pub(crate) fn chrome_control(
+    element: Stateful<Div>,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let activate = std::rc::Rc::new(activate);
+    let from_keyboard = activate.clone();
+    element
+        .tab_index(0)
+        .key_context(CHROME_CONTROL)
+        .on_action(move |_: &Activate, window, cx| from_keyboard(window, cx))
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            activate(window, cx)
+        })
+}
+
+/// A screen reader's press, as a view method, for a control that is not a
+/// keyboard stop of its own (a tab row's close button: the row is the stop).
+pub(crate) fn a11y_press<V: 'static>(
+    cx: &Context<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
+    let activate = activation(cx, f);
+    move |_, window, cx| activate(window, cx)
+}
+
+/// [`chrome_control`]'s activation as a view method, the way `cx.listener`
+/// wraps pointer handlers.
+pub(crate) fn activation<V: 'static>(
+    cx: &Context<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let listener = cx.listener(move |view, _: &(), window, cx| f(view, window, cx));
+    move |window, cx| listener(&(), window, cx)
+}
+
 // =============================================================================
 // Space backdrop: multi-stop gradient + grain
 // =============================================================================
@@ -762,6 +820,7 @@ pub fn icon_button_small(
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     icon_name: &'static str,
     theme: &Theme,
     enabled: bool,
@@ -782,6 +841,9 @@ pub fn icon_button_ink(
     }
     let button = div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .aria_disabled(!enabled)
         .group(group)
         .flex()
         .items_center()
@@ -809,6 +871,7 @@ pub fn nav_buttons_ink(
 ) -> Div {
     let mut back = icon_button_ink(
         "nav-back",
+        "Back",
         crate::icons::CHEVRON_LEFT,
         theme,
         back_enabled,
@@ -816,6 +879,7 @@ pub fn nav_buttons_ink(
     );
     let mut forward = icon_button_ink(
         "nav-forward",
+        "Forward",
         crate::icons::CHEVRON_RIGHT,
         theme,
         forward_enabled,
@@ -823,6 +887,7 @@ pub fn nav_buttons_ink(
     );
     let reload = icon_button_ink(
         "nav-reload",
+        if is_loading { "Stop" } else { "Reload" },
         if is_loading {
             crate::icons::X
         } else {

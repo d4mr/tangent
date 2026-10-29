@@ -758,6 +758,8 @@ impl SidebarView {
 
         let mut button = div()
             .id("new-tab")
+            .role(gpui::Role::Button)
+            .aria_label("New Tab")
             .flex_none()
             .flex()
             .items_center()
@@ -777,6 +779,12 @@ impl SidebarView {
                     cx.emit(SidebarEvent::OpenPalette(PaletteMode::NewTab));
                 }),
             );
+        button = components::chrome_control(
+            button,
+            components::activation(cx, |_, _, cx| {
+                cx.emit(SidebarEvent::OpenPalette(PaletteMode::NewTab))
+            }),
+        );
 
         if is_active {
             button = button
@@ -1556,11 +1564,22 @@ impl SidebarView {
         let close_id = tab.key.clone();
         let title = tab.title.clone();
         let tab_for_drag = tab.clone();
+        let select_key = tab.key.clone();
 
-        let mut tab_element = components::sidebar_row(
-            ElementId::Name(format!("tab-{}", tab.key.uuid()).into()),
-            &theme,
-            is_active,
+        let mut tab_element = components::chrome_control(
+            components::sidebar_row(
+                ElementId::Name(format!("tab-{}", tab.key.uuid()).into()),
+                &theme,
+                is_active,
+            )
+            .role(gpui::Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(is_active),
+            components::activation(cx, move |this, _, _| {
+                this.bridge.emit(HostEvent::TabSelected {
+                    target: select_key.clone(),
+                })
+            }),
         )
         // Group comes from `sidebar_row` (SIDEBAR_ROW_GROUP) — the squircle
         // hover plate and the close control both key off it.
@@ -1670,6 +1689,7 @@ impl SidebarView {
         // (also on mouse_down) does not fire — same guard the close button uses.
         if tab.is_audible || tab.is_muted {
             let mute_id = tab.key.clone();
+            let a11y_mute_id = tab.key.clone();
             let audio_icon = if tab.is_muted {
                 crate::icons::VOLUME_X
             } else {
@@ -1680,6 +1700,20 @@ impl SidebarView {
                     .id(ElementId::Name(
                         format!("tab-audio-{}", tab.key.uuid()).into(),
                     ))
+                    .role(gpui::Role::Button)
+                    .aria_label(if tab.is_muted {
+                        format!("Unmute {}", tab.title)
+                    } else {
+                        format!("Mute {}", tab.title)
+                    })
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        components::a11y_press(cx, move |this, _, _| {
+                            this.bridge.emit(HostEvent::TabMuteToggled {
+                                target: a11y_mute_id.clone(),
+                            });
+                        }),
+                    )
                     .group("tab-audio-ctl")
                     .flex()
                     .items_center()
@@ -1708,6 +1742,18 @@ impl SidebarView {
                 .id(ElementId::Name(
                     format!("tab-close-{}", tab.key.uuid()).into(),
                 ))
+                // Not a keyboard stop of its own: the row is. A screen reader
+                // still reaches and presses it.
+                .role(gpui::Role::Button)
+                .aria_label(format!("Close {}", tab.title))
+                .on_a11y_action(gpui::AccessibleAction::Click, {
+                    let close_id = close_id.clone();
+                    components::a11y_press(cx, move |this, _, _| {
+                        this.bridge.emit(HostEvent::TabClosed {
+                            target: close_id.clone(),
+                        });
+                    })
+                })
                 .group("tab-close-ctl")
                 .flex()
                 .items_center()
@@ -1717,8 +1763,8 @@ impl SidebarView {
                 .size(px(18.0))
                 .ml(theme.space.sm)
                 .rounded(theme.radius.sm)
-                .invisible()
-                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
+                .opacity(0.0)
+                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.opacity(1.0))
                 .hover(|s| s.bg(theme.surface_hover))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2075,10 +2121,13 @@ impl SidebarView {
             if bottom_target != self.hairline_bottom.0 {
                 self.hairline_bottom = (bottom_target, now);
             }
+            let reduce_motion = cx.reduce_motion();
             let fade = |(visible, since): (bool, std::time::Instant)| {
-                let t = eased_out_cubic(
-                    (since.elapsed().as_secs_f32() * 1000.0 / HAIRLINE_FADE_MS).min(1.0),
-                );
+                let t = eased_out_cubic(super::motion_progress(
+                    since,
+                    HAIRLINE_FADE_MS,
+                    reduce_motion,
+                ));
                 if visible { t } else { 1.0 - t }
             };
             let fading = |view: &SidebarView| {
@@ -2587,6 +2636,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
+        let reduce_motion = cx.reduce_motion();
         {
             // Today list. While a List drag hovers it, a
             // thin line marks the insertion slot.
@@ -2626,7 +2676,7 @@ impl SidebarView {
                 .row_dying
                 .values()
                 .map(|(died, ix, tab)| {
-                    let t = (died.elapsed().as_secs_f32() * 1000.0 / 100.0).min(1.0);
+                    let t = super::motion_progress(*died, 100.0, reduce_motion);
                     (*ix, t, tab.clone())
                 })
                 .collect();
@@ -2713,7 +2763,7 @@ impl SidebarView {
                 let born = self
                     .row_born
                     .get(&tab.key)
-                    .map(|born| (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0));
+                    .map(|born| super::motion_progress(*born, 140.0, reduce_motion));
                 match born {
                     Some(t) if t < 1.0 => {
                         let e = eased_out_cubic(t);
@@ -2743,6 +2793,9 @@ impl SidebarView {
             // treats everything below the zone's top, clipped by the
             // scroll viewport, as the Today target.
             div()
+                .id("tab-list")
+                .role(gpui::Role::TabList)
+                .aria_label("Tabs")
                 .relative()
                 .flex_none()
                 .flex()
@@ -2785,6 +2838,7 @@ fn draft_column_slot(width: gpui::Pixels, left: f32) -> gpui::Stateful<gpui::Div
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reduce_motion = cx.reduce_motion();
         // (The library exit-slide drain runs at the top of the ROOT render —
         // the root paints every window redraw, while this view unmounts
         // whenever the sidebar hides. By the time this render runs, a
@@ -2913,7 +2967,7 @@ impl Render for SidebarView {
                     return None;
                 }
                 let from_space = spaces.iter().find(|space| space.id == from_id).cloned()?;
-                let t = (started.elapsed().as_secs_f32() * 1000.0 / super::SPACE_SLIDE_MS).min(1.0);
+                let t = super::motion_progress(started, super::SPACE_SLIDE_MS, reduce_motion);
                 (t < 1.0).then(|| (from_space, dir, eased_out_cubic(t)))
             })
         };
@@ -2924,8 +2978,7 @@ impl Render for SidebarView {
                 if slide.from == slide.to {
                     return None;
                 }
-                let t = (slide.started.elapsed().as_secs_f32() * 1000.0 / super::SPACE_SLIDE_MS)
-                    .min(1.0);
+                let t = super::motion_progress(slide.started, super::SPACE_SLIDE_MS, reduce_motion);
                 (t < 1.0).then(|| (slide, eased_out_cubic(t)))
             })
         };
@@ -3028,8 +3081,8 @@ impl Render for SidebarView {
                     Some(lib) => match lib.closing {
                         // The shift computation drains at t>=1; stay live a
                         // beat past 160 so that frame definitely renders.
-                        Some(closing) => closing.elapsed().as_millis() < 170,
-                        None => lib.opened_at.elapsed().as_millis() < 160,
+                        Some(_) => lib.leg_progress(170.0) < 1.0,
+                        None => lib.leg_progress(160.0) < 1.0,
                     },
                     None => false,
                 }
@@ -3042,11 +3095,7 @@ impl Render for SidebarView {
                         .borrow()
                         .library
                         .as_ref()
-                        .map(|lib| {
-                            lib.closing
-                                .map(|c| c.elapsed().as_millis() < 170)
-                                .unwrap_or(lib.opened_at.elapsed().as_millis() < 170)
-                        })
+                        .map(|lib| lib.leg_progress(170.0) < 1.0)
                         .unwrap_or(false)
                 });
             }
@@ -3065,6 +3114,12 @@ impl Render for SidebarView {
 
         div()
             .id("sidebar-view")
+            .role(gpui::Role::Navigation)
+            .aria_label("Sidebar")
+            // The second keyboard group, after the top bar's toolbar.
+            .tab_group()
+            .tab_index(1)
+            .tab_stop(false)
             .relative()
             .size_full()
             // Grain backdrop, behind everything. The frame GRADIENT under
@@ -3101,16 +3156,14 @@ impl Render for SidebarView {
                         Some(lib) => match lib.closing {
                             // t>=1 never renders: the root's top-of-
                             // render drain removed it already.
-                            Some(closing) => {
-                                let t =
-                                    (closing.elapsed().as_secs_f32() * 1000.0 / slide_ms).min(1.0);
+                            Some(_) => {
+                                let t = lib.leg_progress(slide_ms);
                                 // Strip arrives back: ease-out of the
                                 // return leg.
                                 w * (1.0 - eased_out_cubic(t))
                             }
                             None => {
-                                let t = (lib.opened_at.elapsed().as_secs_f32() * 1000.0 / slide_ms)
-                                    .min(1.0);
+                                let t = lib.leg_progress(slide_ms);
                                 w * eased_out_cubic(t)
                             }
                         },

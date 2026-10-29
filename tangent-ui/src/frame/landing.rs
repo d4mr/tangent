@@ -359,11 +359,7 @@ impl BrowserFrame {
         let launcher_op = if input.is_empty() { 1.0 } else { 0.0 };
 
         // Arrival clocks.
-        let elapsed_ms = self
-            .landing_clock
-            .started()
-            .map(|a| a.elapsed().as_millis() as f32)
-            .unwrap_or(1000.0);
+        let elapsed_ms = self.landing_clock.elapsed_ms().unwrap_or(1000.0);
         let ease = eased_out_cubic;
         let group_t = ease((elapsed_ms / 160.0).min(1.0));
 

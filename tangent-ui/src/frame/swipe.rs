@@ -103,6 +103,9 @@ pub(crate) struct SpaceSwipe {
     pub wheel_driven: bool,
     /// When the commit was emitted; anchors [`COMMIT_HOLD_TIMEOUT_MS`].
     pub committed_at: Option<Instant>,
+    /// Reduce Motion, read when the gesture began: the finger still drives
+    /// the sheet (direct manipulation), but the release lands at once.
+    pub reduce_motion: bool,
 }
 
 impl SpaceSwipe {
@@ -169,6 +172,22 @@ pub(crate) fn spring_step(progress: f32, target: f32, velocity: &mut f32, dt: f3
     let carried = progress + *velocity * dt;
     *velocity *= (-dt * VELOCITY_DECAY).exp();
     carried + (target - carried) * (1.0 - (-dt * SPRING_RATE).exp())
+}
+
+/// One settle tick that honours Reduce Motion: with motion reduced the sheet
+/// lands on its target in a single step instead of springing there.
+pub(crate) fn settle_step(
+    progress: f32,
+    target: f32,
+    velocity: &mut f32,
+    dt: f32,
+    reduce_motion: bool,
+) -> f32 {
+    if reduce_motion {
+        *velocity = 0.0;
+        return target;
+    }
+    spring_step(progress, target, velocity, dt)
 }
 
 /// The settle has arrived (within [`SETTLE_EPSILON`] of its target).
@@ -336,7 +355,7 @@ impl BrowserFrame {
                 self.swipe_armed = Some(now);
             }
             SwipeAction::Resume => {
-                if self.begin_space_swipe(false) {
+                if self.begin_space_swipe(false, cx.reduce_motion()) {
                     cx.notify();
                 }
             }
@@ -363,7 +382,7 @@ impl BrowserFrame {
                 // The armed fingers-down gesture's first strong-horizontal
                 // move: begin for real (native-phase path).
                 self.swipe_armed = None;
-                if self.begin_space_swipe(false) {
+                if self.begin_space_swipe(false, cx.reduce_motion()) {
                     self.apply_swipe_move(dx, now);
                     self.swipe_clock
                         .ensure_running(cx, |frame| frame.swipe_tick());
@@ -374,7 +393,7 @@ impl BrowserFrame {
                 // Mouse-wheel fallback (no Started/Ended bracket): the first
                 // strong-horizontal move after real silence begins a wheel-
                 // driven gesture; the clock's silence check releases it.
-                if self.begin_space_swipe(true) {
+                if self.begin_space_swipe(true, cx.reduce_motion()) {
                     self.apply_swipe_move(dx, now);
                     self.swipe_clock
                         .ensure_running(cx, |frame| frame.swipe_tick());
@@ -396,7 +415,7 @@ impl BrowserFrame {
     /// sheet), restart fresh over a landed commit (fast serial swipes), or
     /// create a new one anchored at the active space with both neighbor
     /// themes resolved ONCE. Returns whether a drag is now in flight.
-    fn begin_space_swipe(&mut self, wheel_driven: bool) -> bool {
+    fn begin_space_swipe(&mut self, wheel_driven: bool, reduce_motion: bool) -> bool {
         if self.space_draft.borrow().is_presented() {
             return false;
         }
@@ -411,6 +430,7 @@ impl BrowserFrame {
                     // spring-back resumes in place, themes intact.
                     swipe.phase = SwipePhase::Dragging;
                     swipe.wheel_driven = wheel_driven;
+                    swipe.reduce_motion = reduce_motion;
                     swipe.last_event = Instant::now();
                     return true;
                 }
@@ -458,6 +478,7 @@ impl BrowserFrame {
             last_event: Instant::now(),
             wheel_driven,
             committed_at: None,
+            reduce_motion,
         });
         true
     }
@@ -569,8 +590,13 @@ impl BrowserFrame {
                             .as_secs_f32()
                             .min(MAX_TICK_DT);
                         swipe.last_event = now;
-                        swipe.progress =
-                            spring_step(swipe.progress, target, &mut swipe.velocity, dt);
+                        swipe.progress = settle_step(
+                            swipe.progress,
+                            target,
+                            &mut swipe.velocity,
+                            dt,
+                            swipe.reduce_motion,
+                        );
                         match swipe.committed {
                             // Spring-back: clear on arrival.
                             None => {
@@ -676,6 +702,21 @@ impl BrowserFrame {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reduce_motion_lands_the_settle_in_one_step() {
+        let mut velocity = 2.0;
+        assert_eq!(
+            super::settle_step(0.4, 1.0, &mut velocity, 0.016, true),
+            1.0
+        );
+        assert_eq!(velocity, 0.0);
+
+        let mut velocity = 2.0;
+        let moving = super::settle_step(0.4, 1.0, &mut velocity, 0.016, false);
+        assert!(moving > 0.4 && moving < 1.0, "{moving}");
+    }
+
     use super::*;
 
     struct TestRng(u64);

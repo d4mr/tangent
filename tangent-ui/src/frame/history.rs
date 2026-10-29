@@ -195,7 +195,7 @@ impl HistoryPanelView {
             (s.history.clone(), s.history_midnight_unix_sec)
         };
         // Bloom: opacity 0→1 + rise 6px over 120ms.
-        let t = (panel.opened_at.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
+        let t = super::motion_progress(panel.opened_at, 120.0, cx.reduce_motion());
         let e = eased_out_cubic(t);
         let selection = panel.selection;
 

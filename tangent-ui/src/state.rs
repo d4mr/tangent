@@ -606,11 +606,26 @@ pub struct LibraryState {
     pub section: LibrarySection,
     pub opened_at: std::time::Instant,
     pub closing: Option<std::time::Instant>,
+    /// Reduce Motion, read when the leg in flight began: the width ease is
+    /// read from geometry that has no app to ask.
+    pub reduce_motion: bool,
     /// The effective sidebar width at the moment the library opened — the
     /// width ease's starting point ([`WindowState::effective_sidebar_width`]
     /// animates it toward `max(sidebar_width, LIBRARY_MIN_WIDTH)`). Captured
     /// mid-animation on a reopen, so the width never snaps.
     pub from_width: f32,
+}
+
+impl LibraryState {
+    /// Linear progress of the slide leg in flight (opening, or closing once
+    /// armed) against `duration_ms`.
+    pub fn leg_progress(&self, duration_ms: f32) -> f32 {
+        crate::frame::motion_progress(
+            self.closing.unwrap_or(self.opened_at),
+            duration_ms,
+            self.reduce_motion,
+        )
+    }
 }
 
 /// The open Downloads library panel's live state (its own search field).
@@ -1313,19 +1328,11 @@ impl WindowState {
         // on the non-library width the drain reveals at t = 1.
         if let Some(lib) = &self.library {
             let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let ease = |since: std::time::Instant| {
-                crate::frame::eased_out_cubic(
-                    (since.elapsed().as_secs_f32() * 1000.0 / LIBRARY_SLIDE_MS).min(1.0),
-                )
-            };
+            let e = crate::frame::eased_out_cubic(lib.leg_progress(LIBRARY_SLIDE_MS));
             let width = match lib.closing {
-                None => {
-                    let e = ease(lib.opened_at);
-                    lib.from_width + (target - lib.from_width) * e
-                }
-                Some(closing) => {
+                None => lib.from_width + (target - lib.from_width) * e,
+                Some(_) => {
                     let back = f32::from(self.base_sidebar_width());
-                    let e = ease(closing);
                     target + (back - target) * e
                 }
             };
@@ -1618,6 +1625,7 @@ mod sealed_window_tests {
             section: LibrarySection::Spaces,
             opened_at: std::time::Instant::now(),
             closing: None,
+            reduce_motion: false,
             from_width: 200.0,
         });
 
