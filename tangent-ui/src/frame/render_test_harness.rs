@@ -20,7 +20,7 @@
 use super::*;
 use crate::state::{BROWSER, LibrarySection, PeekPresentationReport, Png, ProfileKey, Space, Tab, TabKey};
 use crate::theme::{PRESETS, SpaceTheme};
-use gpui::{VisualTestAppContext, WindowBackgroundAppearance};
+use gpui::{Pixels, SharedString, VisualTestAppContext, WindowBackgroundAppearance};
 use image::{Rgba, RgbaImage};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -145,10 +145,16 @@ impl Default for Fixture {
             ],
             active_tab: 1,
             downloads: [
-                ("Q3 roadmap.pdf", "PDF Document", "docs.example.com", 4),
+                // Kinds in the host's vocabulary, which the Library's
+                // section and filter matching read.
+                ("Q3 roadmap.pdf", "PDF", "docs.example.com", 4),
+                ("lisbon-trams.jpg", "Image", "travel.example.com", 12),
+                ("alfama-at-dusk.png", "Image", "photos.example.com", 26),
                 ("tangent-build-0412.zip", "Zip Archive", "github.com", 38),
-                ("lisbon-trams.jpg", "JPEG Image", "travel.example.com", 190),
-                ("Invoice 2026-10.pdf", "PDF Document", "billing.example.com", 1500),
+                ("tram-28-ride.mov", "Video", "video.example.com", 95),
+                ("belem-tower.heic", "Image", "photos.example.com", 190),
+                ("Invoice 2026-10.pdf", "PDF", "billing.example.com", 1500),
+                ("miradouro.webp", "Image", "travel.example.com", 1520),
             ]
             .iter()
             .map(|(filename, kind, host, minutes_ago)| FixtureDownload {
@@ -302,8 +308,40 @@ fn favicon(index: usize) -> Png {
             (coverage * 255.0) as u8,
         ]);
     }
+    png(icon)
+}
+
+/// A 96px stand-in for the host's real image/video thumbnail: a dusk sky,
+/// a sun and two hills, its hues derived from the index.
+fn thumbnail(index: usize) -> Png {
+    const SIZE: u32 = 96;
+    let hue = (index as f32 * 0.29).fract();
+    let to_rgba = |color: gpui::Hsla| {
+        let color = gpui::Rgba::from(color);
+        Rgba([(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, 255])
+    };
+    let mut photo = RgbaImage::new(SIZE, SIZE);
+    for (x, y, pixel) in photo.enumerate_pixels_mut() {
+        let (fx, fy) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+        let far = 0.62 + 0.08 * (fx * 7.0 + index as f32).sin();
+        let near = 0.78 + 0.06 * (fx * 4.0 + 1.3 * index as f32).cos();
+        let sun = ((fx - 0.68).powi(2) + (fy - 0.42).powi(2)).sqrt() < 0.09;
+        *pixel = to_rgba(if fy > near {
+            gpui::hsla((hue + 0.33).fract(), 0.35, 0.22, 1.0)
+        } else if fy > far {
+            gpui::hsla((hue + 0.5).fract(), 0.3, 0.38, 1.0)
+        } else if sun {
+            gpui::hsla((hue + 0.1).fract(), 0.9, 0.82, 1.0)
+        } else {
+            gpui::hsla(hue, 0.55, 0.42 + 0.3 * fy, 1.0)
+        });
+    }
+    png(photo)
+}
+
+fn png(image: RgbaImage) -> Png {
     let mut bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(icon)
+    image::DynamicImage::ImageRgba8(image)
         .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
         .expect("encoding an in-memory PNG cannot fail");
     Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
@@ -352,7 +390,10 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
             host: download.host.clone(),
             time_unix_sec: now - download.minutes_ago * 60,
             id: n as u32 + 1,
-            icon_png: Some(favicon(n + 20)),
+            icon_png: Some(match download.kind.as_str() {
+                "Image" | "Video" => thumbnail(n),
+                _ => favicon(n + 20),
+            }),
         })
         .collect();
     state.media = fixture
@@ -802,4 +843,113 @@ pub fn load_fixture(path: Option<&Path>) -> anyhow::Result<Fixture> {
         None => Ok(Fixture::default()),
         Some(path) => Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?),
     }
+}
+
+// ---- before | after sheets (scripts/compare-surface.sh) --------------------
+
+struct Sheet {
+    title: SharedString,
+    sides: [(SharedString, Arc<gpui::Image>); 2],
+    /// One image's size in logical px.
+    size: gpui::Size<Pixels>,
+}
+
+const SHEET_GAP: f32 = 24.0;
+const SHEET_HEADER: f32 = 56.0;
+const SHEET_LABEL: f32 = 28.0;
+
+impl Render for Sheet {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let size = self.size;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(SHEET_GAP))
+            .gap(px(12.0))
+            .bg(gpui::rgb(0x16161a))
+            .text_color(gpui::rgb(0xececf1))
+            .child(div().h(px(SHEET_HEADER - 12.0)).text_size(px(20.0)).child(self.title.clone()))
+            .child(div().flex().gap(px(SHEET_GAP)).children(self.sides.iter().map(|(label, image)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(SHEET_LABEL))
+                            .text_size(px(15.0))
+                            .text_color(gpui::rgb(0xa1a1aa))
+                            .child(label.clone()),
+                    )
+                    .child(gpui::img(image.clone()).w(size.width).h(size.height))
+            })))
+    }
+}
+
+fn read_png(path: &Path) -> anyhow::Result<(Arc<gpui::Image>, RgbaImage)> {
+    let bytes = std::fs::read(path)?;
+    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
+    Ok((Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)), decoded))
+}
+
+/// Pair every PNG in `before` with the same name in `after` and write a
+/// labelled before | after sheet for each into `out`.
+pub fn compose(before: &Path, after: &Path, labels: [String; 2], out: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(out)?;
+    let mut names: Vec<_> = std::fs::read_dir(before)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+        .filter(|name| name.to_string_lossy().ends_with(".png") && after.join(name).is_file())
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        anyhow::bail!("no PNG name is in both {} and {}", before.display(), after.display());
+    }
+    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
+    let mut cx = VisualTestAppContext::new(platform);
+    let mut written = Vec::new();
+    for name in names {
+        let (before_image, before_pixels) = read_png(&before.join(&name))?;
+        let (after_image, after_pixels) = read_png(&after.join(&name))?;
+        let same = before_pixels == after_pixels;
+        // The renders came from this machine's display, so its backing
+        // scale maps their pixels back to points.
+        let probe = cx.update(|cx| cx.open_window(window_options(100.0, 100.0), |_, cx| cx.new(|_| gpui::Empty)))?;
+        let scale = cx.update_window(probe.into(), |_, window, _| {
+            let scale = window.scale_factor();
+            window.remove_window();
+            scale
+        })?;
+        let width = before_pixels.width().max(after_pixels.width()) as f32 / scale;
+        let height = before_pixels.height().max(after_pixels.height()) as f32 / scale;
+        let stem = name.to_string_lossy().trim_end_matches(".png").to_string();
+        let title = if same { format!("{stem} \u{2014} no pixel change") } else { stem.clone() };
+        let sheet_width = width * 2.0 + SHEET_GAP * 3.0;
+        let sheet_height = height + SHEET_HEADER + SHEET_LABEL + SHEET_GAP * 2.0;
+        let sheet = Sheet {
+            title: title.into(),
+            sides: [
+                (labels[0].clone().into(), before_image),
+                (labels[1].clone().into(), after_image),
+            ],
+            size: gpui::size(px(width), px(height)),
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(window_options(sheet_width as f64, sheet_height as f64), |_, cx| cx.new(|_| sheet))
+        })?;
+        // Images decode on the executor: draw, let it decode, draw again.
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            cx.run_until_parked();
+        }
+        let image = cx.update_window(window.into(), |_, window, _| window.render_to_image())??;
+        cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+        let path = out.join(format!("{stem}.png"));
+        image.save(&path)?;
+        written.push(path);
+    }
+    Ok(written)
 }
