@@ -46,6 +46,8 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 
+#[cfg(test)]
+mod a11y_tests;
 mod anim;
 mod drag;
 mod drag_regions;
@@ -65,7 +67,9 @@ mod theme_picker;
 mod top_bar;
 mod underlay;
 
-pub(crate) use anim::{AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out};
+pub(crate) use anim::{
+    AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out, motion_progress,
+};
 pub(crate) use space_ftux::ProfileCreationTarget;
 pub(crate) use underlay::UnderlayFacts;
 
@@ -303,6 +307,24 @@ pub fn window_entry(handle: u64) -> Option<WindowEntry> {
 /// the selector flags. Embedding-specific by design: do NOT move it into the
 /// gpui-component fork, where native (untranslated) key events would make
 /// ctrl-chords mean something else.
+/// Chrome keyboard focus: Tab and Shift-Tab walk the chrome's tab
+/// stops; Escape hands keyboard focus back to the page.
+pub(crate) fn bind_chrome_focus_keys(cx: &mut App) {
+    use crate::components::{
+        Activate, CHROME_CONTROL, FocusNextControl, FocusPreviousControl, ReleaseChromeFocus,
+    };
+    use gpui::KeyBinding;
+
+    const CONTEXT: Option<&str> = Some(CHROME_CONTROL);
+    cx.bind_keys([
+        KeyBinding::new("enter", Activate, CONTEXT),
+        KeyBinding::new("space", Activate, CONTEXT),
+        KeyBinding::new("tab", FocusNextControl, CONTEXT),
+        KeyBinding::new("shift-tab", FocusPreviousControl, CONTEXT),
+        KeyBinding::new("escape", ReleaseChromeFocus, CONTEXT),
+    ]);
+}
+
 fn bind_host_translated_input_keys(cx: &mut App) {
     use gpui::KeyBinding;
     use gpui_component::input::{
@@ -355,6 +377,17 @@ pub(crate) fn dispatch_keystroke(entry: &WindowEntry, keystroke: gpui::Keystroke
     .flatten()
 }
 
+/// Re-read the system's Reduce Motion setting into the app. gpui-base reads
+/// it once at init and macOS posts it nowhere a windowless reader can hear,
+/// but the switch lives in System Settings, which takes focus from Tangent:
+/// a window coming back to the front is when a change can have happened.
+/// An app-owned override (`set_reduce_motion`) is left alone by gpui-base.
+pub(crate) fn reread_reduce_motion() {
+    run_or_defer(|| {
+        with_app(gpui_base::apply_system_reduce_motion);
+    });
+}
+
 pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     // Hold a DispatchGuard across the app.update so DISPATCH_DEPTH > 0 for its
     // whole duration. Without this, a host-initiated push that runs OUTSIDE a
@@ -399,7 +432,11 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
         let state = entry.state.borrow();
         (state.width, state.height)
     };
-    platform.set_next_parent_view(parent_view, entry.window.scale_factor());
+    platform.set_next_parent_view(
+        parent_view,
+        entry.window.scale_factor(),
+        crate::embedded_window::Surface::Underlay,
+    );
     let state = entry.state.clone();
     let theme = entry.theme_shared.clone();
     // Same one-time raw open as `create_window`: the host attaches at window
@@ -630,6 +667,7 @@ pub fn create_window(
                 .run_embedded(|cx| {
                     gpui_component::init(cx);
                     bind_host_translated_input_keys(cx);
+                    bind_chrome_focus_keys(cx);
                     // init defaults the component theme to LIGHT; our chrome
                     // is dark — without this the Input caret/selection render
                     // near-black on the dark palette.
@@ -639,7 +677,11 @@ pub fn create_window(
         }
         let (app, platform) = app_slot.as_ref().expect("initialized above");
 
-        platform.set_next_parent_view(parent_view, scale_factor);
+        platform.set_next_parent_view(
+            parent_view,
+            scale_factor,
+            crate::embedded_window::Surface::Chrome,
+        );
 
         let state_for_view = state.clone();
         let gpui_window = app.update(|cx: &mut App| {
@@ -658,417 +700,7 @@ pub fn create_window(
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let focus_handle = cx.focus_handle();
-                    cx.new(|cx| {
-                        let bridge = HostBridge {
-                            state: state_for_view.clone(),
-                        };
-                        let overlay_glass =
-                            Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
-                        // BrowserFrame owns the ephemeral create-space command
-                        // controller. Children receive only a shared view/edit
-                        // reference; it never enters WindowState/BROWSER.
-                        let space_draft =
-                            Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
-                        let profile_creation = Rc::new(RefCell::new(
-                            space_ftux::ProfileCreationController::default(),
-                        ));
-                        // Child entities get the shared window state, the
-                        // shared theme cell, and a bridge clone — never the
-                        // root entity handle (root→child updates only).
-                        let theme_picker = cx.new(|_| {
-                            theme_picker::ThemePickerView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                overlay_glass.clone(),
-                                space_draft.clone(),
-                            )
-                        });
-                        // Live picker edits mutate the active space's theme
-                        // directly; the frame re-resolves its chrome tokens on
-                        // render, so it must repaint on the picker's Edited
-                        // events (a child notify alone doesn't dirty the root).
-                        let theme_picker_subscription = cx.subscribe(
-                            &theme_picker,
-                            |_this: &mut BrowserFrame,
-                             _picker,
-                             _event: &theme_picker::ThemePickerEvent,
-                             cx| {
-                                cx.notify();
-                            },
-                        );
-                        let history_panel = cx.new(|_| {
-                            history::HistoryPanelView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                            )
-                        });
-                        let history_panel_subscription = cx.subscribe(
-                            &history_panel,
-                            |_this: &mut BrowserFrame,
-                             _panel,
-                             _event: &history::HistoryPanelEvent,
-                             cx| {
-                                cx.notify();
-                            },
-                        );
-                        // The command palette owns the production text input
-                        // (and its InputEvent subscription) plus the palette's
-                        // mode/query/selection state and bloom clock.
-                        let palette = cx.new(|cx| {
-                            palette::PaletteView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                overlay_glass.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        let palette_subscription = cx.subscribe_in(
-                            &palette,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _palette,
-                             event: &palette::PaletteEvent,
-                             window,
-                             cx| match event {
-                                // Cross-region commands execute on the root
-                                // (sidebar, history panel, library, clipboard).
-                                palette::PaletteEvent::RunCommand(label) => {
-                                    this.run_palette_command(label, window, cx)
-                                }
-                                // The root paints the New Tab button's active
-                                // state — a child notify alone doesn't dirty it.
-                                palette::PaletteEvent::Changed => cx.notify(),
-                                palette::PaletteEvent::Closed => cx.notify(),
-                            },
-                        );
-                        // Landing is a real page, so its production new-tab
-                        // input is a separate child entity from the modal
-                        // palette. It shares only the host event contract.
-                        let landing_input = cx.new(|cx| {
-                            landing::LandingInputView::new(
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                focus_handle.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        // Space identity search uses the same production input
-                        // component as the command palette: native caret,
-                        // selection, clipboard, cursor movement, and IME.
-                        let icon_picker_input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder("Search 1,500+ icons…")
-                        });
-                        let space_name_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
-                        let profile_name_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
-                        let profile_name_input_subscription = cx.subscribe(
-                            &profile_name_input,
-                            |this: &mut BrowserFrame, _input, event, cx| match event {
-                                InputEvent::Change => cx.notify(),
-                                InputEvent::PressEnter { .. } => {
-                                    this.submit_profile_creation(cx);
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            },
-                        );
-                        let space_name_input_subscription = cx.subscribe(&space_name_input, {
-                            let space_draft = space_draft.clone();
-                            move |_this: &mut BrowserFrame, input, event, cx| match event {
-                                InputEvent::Change => {
-                                    let value = input.read(cx).value().to_string();
-                                    space_draft.borrow_mut().edit(|draft| draft.name = value);
-                                    cx.notify();
-                                }
-                                InputEvent::PressEnter { .. } => {
-                                    _this.submit_space_draft(cx);
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            }
-                        });
-                        let icon_picker_input_subscription = cx.subscribe(
-                            &icon_picker_input,
-                            |this: &mut BrowserFrame, input, event, cx| match event {
-                                InputEvent::Change => {
-                                    let value = input.read(cx).value().to_string();
-                                    this.state.borrow_mut().icon_picker_query = value;
-                                    cx.notify();
-                                }
-                                InputEvent::PressEnter { .. } => {
-                                    if let Some(value) = this.first_filtered_space_icon() {
-                                        this.choose_icon(&value, cx);
-                                    }
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            },
-                        );
-                        // The window-drag dead-zone probe cell (frame/
-                        // drag_regions.rs): the top bar writes its cluster
-                        // bounds, the sidebar its first-content top, the
-                        // root the toggle-button bounds + per-frame flags;
-                        // the root's last paint probe assembles and pushes.
-                        let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-                        let favicon_cache =
-                            FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
-                        // The top bar owns the loading-pill clock and renders
-                        // the gutter + URL strip; the root keeps only the
-                        // positioned wrapper.
-                        let top_bar = cx.new(|_| {
-                            top_bar::TopBar::new(
-                                state_for_view.clone(),
-                                space_draft.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                drag_regions.clone(),
-                                favicon_cache.clone(),
-                                top_bar::TopBarSource::Window,
-                            )
-                        });
-                        // Its probe cell is NOT the window bar's. Both bars
-                        // write the same probe slots, so sharing one cell let
-                        // whichever painted last clobber the other: the Peek
-                        // bar's strip/cluster bounds published WINDOW-drag
-                        // zones over Peek chrome and stripped the window
-                        // bar's own exclusions. The assembler reads only
-                        // `drag_regions`; this cell is a write-only sink that
-                        // exists so the shared component keeps its probes.
-                        let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-                        let peek_bar = cx.new(|_| {
-                            top_bar::TopBar::new(
-                                state_for_view.clone(),
-                                space_draft.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                peek_drag_regions,
-                                favicon_cache.clone(),
-                                top_bar::TopBarSource::Peek,
-                            )
-                        });
-                        let landing_input_subscription = cx.subscribe(
-                            &landing_input,
-                            |_this: &mut BrowserFrame,
-                             _input,
-                             _event: &landing::LandingInputEvent,
-                             cx| {
-                                // Landing's launcher/result projection follows
-                                // the child-owned input query.
-                                cx.notify();
-                            },
-                        );
-                        // Window-aware subscription: opening the palette moves
-                        // focus into its input, which needs `&mut Window`.
-                        let top_bar_subscription = cx.subscribe_in(
-                            &top_bar,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _bar,
-                             event: &top_bar::TopBarEvent,
-                             window,
-                             cx| match event {
-                                top_bar::TopBarEvent::OpenPalette => {
-                                    this.open_palette(PaletteMode::Navigate, window, cx)
-                                }
-                                // The site-menu overlay stays root-owned
-                                // (menus.rs); flip it here and mirror the new
-                                // state back so the button renders held.
-                                top_bar::TopBarEvent::ToggleSiteMenu => {
-                                    this.toggle_site_menu(cx);
-                                    let held = this.site_menu_open;
-                                    this.top_bar
-                                        .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
-                                }
-                                // The collapsed strip's inline expand button:
-                                // same animated path as the chrome button.
-                                top_bar::TopBarEvent::ToggleSidebar => {
-                                    this.toggle_sidebar_animated(cx)
-                                }
-                            },
-                        );
-                        // The sidebar (E5a): rail + tab strip + sections +
-                        // library + account. It shares the favicon decode
-                        // cache with the root (menus.rs renders extension
-                        // icons through `cached_image`) and reads the root's
-                        // window-wide pointer tap through a shared cell (its
-                        // own hitbox only covers the sidebar).
-                        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
-                            Rc::new(std::cell::Cell::new(None));
-                        // The tab-drag machine's shared cell (E5b): the root
-                        // owns the state machine (drag.rs) and the always-on
-                        // window-level listeners; the sidebar's drop-zone
-                        // probes and insert-line rendering share the cell.
-                        let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
-                        // The continuous space-swipe cell (T3/T4): the root
-                        // owns the gesture machine (frame/swipe.rs); the
-                        // sidebar view holds a clone to render the live
-                        // two-column sheet. Created before the sidebar entity
-                        // so both ends share one cell.
-                        let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
-                        let sidebar = cx.new(|_| {
-                            SidebarView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                favicon_cache.clone(),
-                                last_mouse.clone(),
-                                drag_ui.clone(),
-                                swipe_ui.clone(),
-                                drag_regions.clone(),
-                                space_draft.clone(),
-                                space_name_input.clone(),
-                            )
-                        });
-                        // Window-aware subscription: opening the palette moves
-                        // focus into its input, which needs `&mut Window`.
-                        let sidebar_subscription = cx.subscribe_in(
-                            &sidebar,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _sidebar,
-                             event: &SidebarEvent,
-                             window,
-                             cx| match event {
-                                SidebarEvent::OpenPalette(mode) => {
-                                    this.open_palette(*mode, window, cx)
-                                }
-                                // The library displaces the history panel (a
-                                // sibling entity) — the root delegate closes
-                                // it first, then opens the library in the view.
-                                SidebarEvent::OpenLibrary(section) => {
-                                    this.open_library(*section, cx)
-                                }
-                                // Root-owned menus close BEFORE the host event
-                                // is queued — same relative order as when the
-                                // row lived on the root.
-                                SidebarEvent::TabContextRequested { target } => {
-                                    this.close_transient_ui(cx);
-                                    this.emit(HostEvent::TabContextRequested {
-                                        target: target.clone(),
-                                    });
-                                }
-                                // The tab-drag state machine is root-owned
-                                // (drag.rs, over the shared DragUi cell);
-                                // rows hand the payload up.
-                                SidebarEvent::BeginTabDrag {
-                                    identity,
-                                    title,
-                                    url,
-                                    favicon_png,
-                                    source,
-                                    position,
-                                } => {
-                                    this.begin_tab_drag(
-                                        identity.clone(),
-                                        title,
-                                        url,
-                                        favicon_png.clone(),
-                                        *source,
-                                        *position,
-                                    );
-                                    cx.notify();
-                                }
-                                SidebarEvent::OpenSpaceDraft => this.open_space_draft(window, cx),
-                                SidebarEvent::CancelSpaceDraft => {
-                                    this.discard_space_draft(cx);
-                                }
-                                SidebarEvent::SubmitSpaceDraft => this.submit_space_draft(cx),
-                                SidebarEvent::OpenDraftIconPicker => this.open_icon_picker(
-                                    crate::state::IconPickerTarget::Draft,
-                                    window,
-                                    cx,
-                                ),
-                                SidebarEvent::OpenDraftThemePicker => {
-                                    this.open_theme_picker_for_draft(cx)
-                                }
-                                SidebarEvent::OpenNewProfile => {
-                                    let draft_generation = this.space_draft.borrow().generation();
-                                    if let Some(draft_generation) = draft_generation {
-                                        this.open_profile_creation(
-                                            space_ftux::ProfileCreationTarget::Draft {
-                                                draft_generation,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                                SidebarEvent::RequestSpaceSwitch { space_id, source } => {
-                                    this.request_space_switch(*space_id, *source, Some(cx))
-                                }
-                            },
-                        );
-                        BrowserFrame {
-                            state: state_for_view.clone(),
-                            drag_ui,
-                            drag_regions,
-                            overlay_glass,
-                            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
-                            bridge,
-                            focus_handle,
-                            theme: initial_theme,
-                            theme_shared,
-                            theme_picker,
-                            history_panel,
-                            palette,
-                            landing_input,
-                            icon_picker_input,
-                            space_name_input,
-                            profile_name_input,
-                            top_bar,
-                            peek_bar,
-                            sidebar,
-                            space_draft,
-                            profile_creation,
-                            rebind_notice: None,
-                            _subscriptions: vec![
-                                theme_picker_subscription,
-                                history_panel_subscription,
-                                palette_subscription,
-                                landing_input_subscription,
-                                icon_picker_input_subscription,
-                                space_name_input_subscription,
-                                profile_name_input_subscription,
-                                top_bar_subscription,
-                                sidebar_subscription,
-                            ],
-                            slide_clock: AnimClock::new(),
-                            sidebar_clock: AnimClock::new(),
-                            theme_travel: None,
-                            last_mouse,
-                            favicon_cache,
-                            // The swipe cell, shared with the sidebar view
-                            // above (root = machine, view = sheet rendering).
-                            swipe_ui,
-                            swipe_clock: AnimClock::new(),
-                            swipe_scroll_last: None,
-                            swipe_armed: None,
-                            landing_clock: AnimClock::new(),
-                            peek_clock: AnimClock::new(),
-                            peek_recede_from: 0.0,
-                            peek_recede_to: 0.0,
-                            peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
-                            peek_recede_ease_in: false,
-                            peek_close: None,
-                            peek_open_clock: AnimClock::new(),
-                            peek_open_generation: 0,
-                            peek_origin_image: None,
-                            peek_first_frame_logged: 0,
-                            last_presentation: None,
-                            prev_empty_state: false,
-                            ghost_morph: None,
-                            prev_as_tile: false,
-                            site_menu_open: false,
-                            extension_pending_id: None,
-                            space_menu_pos: None,
-                        }
-                    })
+                    BrowserFrame::build(state_for_view, theme_shared, initial_theme, window, cx)
                 },
             )
             .map_err(|e| format!("failed to open embedded window: {e:?}"))
@@ -1123,6 +755,427 @@ pub fn destroy_window(handle: u64) {
                 .ok();
         }
     });
+}
+
+impl BrowserFrame {
+    /// Move keyboard focus into the chrome, onto its first tab stop.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the host's focus-chrome entry point lands with the PX-5 C++ splice"
+        )
+    )]
+    pub(crate) fn focus_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        window.focus_next(cx);
+    }
+
+    /// The root's handlers for keyboard focus moving between chrome controls
+    /// and back to the page (the bindings are [`bind_chrome_focus_keys`]).
+    fn chrome_focus_actions(
+        root: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        use crate::components::{FocusNextControl, FocusPreviousControl, ReleaseChromeFocus};
+        root.on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &ReleaseChromeFocus, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.bridge.emit(HostEvent::ChromeFocusReleased);
+            }))
+    }
+
+    /// Build the root view and its child entities. `create_window` calls this
+    /// inside `open_window`; tests mount the real chrome with it in a GPUI
+    /// test window.
+    pub(crate) fn build(
+        state_for_view: Rc<RefCell<WindowState>>,
+        theme_shared: Rc<RefCell<Theme>>,
+        initial_theme: Theme,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<BrowserFrame> {
+        let focus_handle = cx.focus_handle();
+        cx.new(|cx| {
+            let bridge = HostBridge {
+                state: state_for_view.clone(),
+            };
+            let overlay_glass = Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
+            // BrowserFrame owns the ephemeral create-space command
+            // controller. Children receive only a shared view/edit
+            // reference; it never enters WindowState/BROWSER.
+            let space_draft = Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
+            let profile_creation = Rc::new(RefCell::new(
+                space_ftux::ProfileCreationController::default(),
+            ));
+            // Child entities get the shared window state, the
+            // shared theme cell, and a bridge clone — never the
+            // root entity handle (root→child updates only).
+            let theme_picker = cx.new(|_| {
+                theme_picker::ThemePickerView::new(
+                    state_for_view.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    overlay_glass.clone(),
+                    space_draft.clone(),
+                )
+            });
+            // Live picker edits mutate the active space's theme
+            // directly; the frame re-resolves its chrome tokens on
+            // render, so it must repaint on the picker's Edited
+            // events (a child notify alone doesn't dirty the root).
+            let theme_picker_subscription = cx.subscribe(
+                &theme_picker,
+                |_this: &mut BrowserFrame, _picker, _event: &theme_picker::ThemePickerEvent, cx| {
+                    cx.notify();
+                },
+            );
+            let history_panel = cx.new(|_| {
+                history::HistoryPanelView::new(
+                    state_for_view.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                )
+            });
+            let history_panel_subscription = cx.subscribe(
+                &history_panel,
+                |_this: &mut BrowserFrame, _panel, _event: &history::HistoryPanelEvent, cx| {
+                    cx.notify();
+                },
+            );
+            // The command palette owns the production text input
+            // (and its InputEvent subscription) plus the palette's
+            // mode/query/selection state and bloom clock.
+            let palette = cx.new(|cx| {
+                palette::PaletteView::new(
+                    state_for_view.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    overlay_glass.clone(),
+                    window,
+                    cx,
+                )
+            });
+            let palette_subscription = cx.subscribe_in(
+                &palette,
+                window,
+                |this: &mut BrowserFrame, _palette, event: &palette::PaletteEvent, window, cx| {
+                    match event {
+                        // Cross-region commands execute on the root
+                        // (sidebar, history panel, library, clipboard).
+                        palette::PaletteEvent::RunCommand(label) => {
+                            this.run_palette_command(label, window, cx)
+                        }
+                        // The root paints the New Tab button's active
+                        // state — a child notify alone doesn't dirty it.
+                        palette::PaletteEvent::Changed => cx.notify(),
+                        palette::PaletteEvent::Closed => cx.notify(),
+                    }
+                },
+            );
+            // Landing is a real page, so its production new-tab
+            // input is a separate child entity from the modal
+            // palette. It shares only the host event contract.
+            let landing_input = cx.new(|cx| {
+                landing::LandingInputView::new(
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    focus_handle.clone(),
+                    window,
+                    cx,
+                )
+            });
+            // Space identity search uses the same production input
+            // component as the command palette: native caret,
+            // selection, clipboard, cursor movement, and IME.
+            let icon_picker_input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Search 1,500+ icons…"));
+            let space_name_input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+            let profile_name_input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
+            let profile_name_input_subscription = cx.subscribe(
+                &profile_name_input,
+                |this: &mut BrowserFrame, _input, event, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => {
+                        this.submit_profile_creation(cx);
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+            let space_name_input_subscription = cx.subscribe(&space_name_input, {
+                let space_draft = space_draft.clone();
+                move |_this: &mut BrowserFrame, input, event, cx| match event {
+                    InputEvent::Change => {
+                        let value = input.read(cx).value().to_string();
+                        space_draft.borrow_mut().edit(|draft| draft.name = value);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        _this.submit_space_draft(cx);
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                }
+            });
+            let icon_picker_input_subscription = cx.subscribe(
+                &icon_picker_input,
+                |this: &mut BrowserFrame, input, event, cx| match event {
+                    InputEvent::Change => {
+                        let value = input.read(cx).value().to_string();
+                        this.state.borrow_mut().icon_picker_query = value;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(value) = this.first_filtered_space_icon() {
+                            this.choose_icon(&value, cx);
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+            // The window-drag dead-zone probe cell (frame/
+            // drag_regions.rs): the top bar writes its cluster
+            // bounds, the sidebar its first-content top, the
+            // root the toggle-button bounds + per-frame flags;
+            // the root's last paint probe assembles and pushes.
+            let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+                Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+            let favicon_cache =
+                FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
+            // The top bar owns the loading-pill clock and renders
+            // the gutter + URL strip; the root keeps only the
+            // positioned wrapper.
+            let top_bar = cx.new(|_| {
+                top_bar::TopBar::new(
+                    state_for_view.clone(),
+                    space_draft.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    drag_regions.clone(),
+                    favicon_cache.clone(),
+                    top_bar::TopBarSource::Window,
+                )
+            });
+            // Its probe cell is NOT the window bar's. Both bars
+            // write the same probe slots, so sharing one cell let
+            // whichever painted last clobber the other: the Peek
+            // bar's strip/cluster bounds published WINDOW-drag
+            // zones over Peek chrome and stripped the window
+            // bar's own exclusions. The assembler reads only
+            // `drag_regions`; this cell is a write-only sink that
+            // exists so the shared component keeps its probes.
+            let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+                Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+            let peek_bar = cx.new(|_| {
+                top_bar::TopBar::new(
+                    state_for_view.clone(),
+                    space_draft.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    peek_drag_regions,
+                    favicon_cache.clone(),
+                    top_bar::TopBarSource::Peek,
+                )
+            });
+            let landing_input_subscription = cx.subscribe(
+                &landing_input,
+                |_this: &mut BrowserFrame, _input, _event: &landing::LandingInputEvent, cx| {
+                    // Landing's launcher/result projection follows
+                    // the child-owned input query.
+                    cx.notify();
+                },
+            );
+            // Window-aware subscription: opening the palette moves
+            // focus into its input, which needs `&mut Window`.
+            let top_bar_subscription = cx.subscribe_in(
+                &top_bar,
+                window,
+                |this: &mut BrowserFrame, _bar, event: &top_bar::TopBarEvent, window, cx| {
+                    match event {
+                        top_bar::TopBarEvent::OpenPalette => {
+                            this.open_palette(PaletteMode::Navigate, window, cx)
+                        }
+                        // The site-menu overlay stays root-owned
+                        // (menus.rs); flip it here and mirror the new
+                        // state back so the button renders held.
+                        top_bar::TopBarEvent::ToggleSiteMenu => {
+                            this.toggle_site_menu(cx);
+                            let held = this.site_menu_open;
+                            this.top_bar
+                                .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
+                        }
+                        // The collapsed strip's inline expand button:
+                        // same animated path as the chrome button.
+                        top_bar::TopBarEvent::ToggleSidebar => this.toggle_sidebar_animated(cx),
+                    }
+                },
+            );
+            // The sidebar (E5a): rail + tab strip + sections +
+            // library + account. It shares the favicon decode
+            // cache with the root (menus.rs renders extension
+            // icons through `cached_image`) and reads the root's
+            // window-wide pointer tap through a shared cell (its
+            // own hitbox only covers the sidebar).
+            let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
+                Rc::new(std::cell::Cell::new(None));
+            // The tab-drag machine's shared cell (E5b): the root
+            // owns the state machine (drag.rs) and the always-on
+            // window-level listeners; the sidebar's drop-zone
+            // probes and insert-line rendering share the cell.
+            let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
+            // The continuous space-swipe cell (T3/T4): the root
+            // owns the gesture machine (frame/swipe.rs); the
+            // sidebar view holds a clone to render the live
+            // two-column sheet. Created before the sidebar entity
+            // so both ends share one cell.
+            let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
+            let sidebar = cx.new(|_| {
+                SidebarView::new(
+                    state_for_view.clone(),
+                    theme_shared.clone(),
+                    bridge.clone(),
+                    favicon_cache.clone(),
+                    last_mouse.clone(),
+                    drag_ui.clone(),
+                    swipe_ui.clone(),
+                    drag_regions.clone(),
+                    space_draft.clone(),
+                    space_name_input.clone(),
+                )
+            });
+            // Window-aware subscription: opening the palette moves
+            // focus into its input, which needs `&mut Window`.
+            let sidebar_subscription = cx.subscribe_in(
+                &sidebar,
+                window,
+                |this: &mut BrowserFrame, _sidebar, event: &SidebarEvent, window, cx| match event {
+                    SidebarEvent::OpenPalette(mode) => this.open_palette(*mode, window, cx),
+                    // The library displaces the history panel (a
+                    // sibling entity) — the root delegate closes
+                    // it first, then opens the library in the view.
+                    SidebarEvent::OpenLibrary(section) => this.open_library(*section, cx),
+                    // Root-owned menus close BEFORE the host event
+                    // is queued — same relative order as when the
+                    // row lived on the root.
+                    SidebarEvent::TabContextRequested { target } => {
+                        this.close_transient_ui(cx);
+                        this.emit(HostEvent::TabContextRequested {
+                            target: target.clone(),
+                        });
+                    }
+                    // The tab-drag state machine is root-owned
+                    // (drag.rs, over the shared DragUi cell);
+                    // rows hand the payload up.
+                    SidebarEvent::BeginTabDrag {
+                        identity,
+                        title,
+                        url,
+                        favicon_png,
+                        source,
+                        position,
+                    } => {
+                        this.begin_tab_drag(
+                            identity.clone(),
+                            title,
+                            url,
+                            favicon_png.clone(),
+                            *source,
+                            *position,
+                        );
+                        cx.notify();
+                    }
+                    SidebarEvent::OpenSpaceDraft => this.open_space_draft(window, cx),
+                    SidebarEvent::CancelSpaceDraft => {
+                        this.discard_space_draft(cx);
+                    }
+                    SidebarEvent::SubmitSpaceDraft => this.submit_space_draft(cx),
+                    SidebarEvent::OpenDraftIconPicker => {
+                        this.open_icon_picker(crate::state::IconPickerTarget::Draft, window, cx)
+                    }
+                    SidebarEvent::OpenDraftThemePicker => this.open_theme_picker_for_draft(cx),
+                    SidebarEvent::OpenNewProfile => {
+                        let draft_generation = this.space_draft.borrow().generation();
+                        if let Some(draft_generation) = draft_generation {
+                            this.open_profile_creation(
+                                space_ftux::ProfileCreationTarget::Draft { draft_generation },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    SidebarEvent::RequestSpaceSwitch { space_id, source } => {
+                        this.request_space_switch(*space_id, *source, Some(cx))
+                    }
+                },
+            );
+            BrowserFrame {
+                state: state_for_view.clone(),
+                drag_ui,
+                drag_regions,
+                overlay_glass,
+                surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
+                bridge,
+                focus_handle,
+                theme: initial_theme,
+                theme_shared,
+                theme_picker,
+                history_panel,
+                palette,
+                landing_input,
+                icon_picker_input,
+                space_name_input,
+                profile_name_input,
+                top_bar,
+                peek_bar,
+                sidebar,
+                space_draft,
+                profile_creation,
+                rebind_notice: None,
+                _subscriptions: vec![
+                    theme_picker_subscription,
+                    history_panel_subscription,
+                    palette_subscription,
+                    landing_input_subscription,
+                    icon_picker_input_subscription,
+                    space_name_input_subscription,
+                    profile_name_input_subscription,
+                    top_bar_subscription,
+                    sidebar_subscription,
+                ],
+                slide_clock: AnimClock::new(),
+                sidebar_clock: AnimClock::new(),
+                theme_travel: None,
+                last_mouse,
+                favicon_cache,
+                // The swipe cell, shared with the sidebar view
+                // above (root = machine, view = sheet rendering).
+                swipe_ui,
+                swipe_clock: AnimClock::new(),
+                swipe_scroll_last: None,
+                swipe_armed: None,
+                landing_clock: AnimClock::new(),
+                peek_clock: AnimClock::new(),
+                peek_recede_from: 0.0,
+                peek_recede_to: 0.0,
+                peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
+                peek_recede_ease_in: false,
+                peek_close: None,
+                peek_open_clock: AnimClock::new(),
+                peek_open_generation: 0,
+                peek_origin_image: None,
+                peek_first_frame_logged: 0,
+                last_presentation: None,
+                prev_empty_state: false,
+                ghost_morph: None,
+                prev_as_tile: false,
+                site_menu_open: false,
+                extension_pending_id: None,
+                space_menu_pos: None,
+            }
+        })
+    }
 }
 
 /// The chrome→host event pipe, cloneable so child entities can emit without
@@ -2381,15 +2434,14 @@ impl Render for BrowserFrame {
         let library_open = {
             let (done, animating, open) = {
                 let mut s = self.state.borrow_mut();
-                let slide_ms = crate::state::LIBRARY_SLIDE_MS as u128;
                 let (done, animating) = match s.library.as_ref() {
-                    Some(lib) => match lib.closing {
-                        Some(closing) => {
-                            let done = closing.elapsed().as_millis() >= slide_ms;
-                            (done, !done)
+                    Some(lib) => {
+                        let landed = lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) >= 1.0;
+                        match lib.closing {
+                            Some(_) => (landed, !landed),
+                            None => (false, !landed),
                         }
-                        None => (false, lib.opened_at.elapsed().as_millis() < slide_ms),
-                    },
+                    }
                     None => (false, false),
                 };
                 if done {
@@ -2418,8 +2470,7 @@ impl Render for BrowserFrame {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
                 Some(slide) => {
-                    let t =
-                        (slide.started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
+                    let t = motion_progress(slide.started, SPACE_SLIDE_MS, cx.reduce_motion());
                     if t >= 1.0 {
                         state.space_slide = None;
                         (
@@ -2700,7 +2751,7 @@ impl Render for BrowserFrame {
                             from
                         }
                     };
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
+                    let t = motion_progress(started, SPACE_SLIDE_MS, cx.reduce_motion());
                     let eased = eased_out_cubic(t);
                     Theme::lerp(&from, &target_theme, eased)
                 }
@@ -2788,11 +2839,14 @@ impl Render for BrowserFrame {
             // below — push the zones empty (deduped) so no host-claimed rect
             // can steal clicks over the fullscreen content.
             drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
-            return div()
-                .id("browser-frame")
-                .size_full()
-                .track_focus(&self.focus_handle)
-                .on_key_down(cx.listener(Self::on_key_down));
+            return Self::chrome_focus_actions(
+                div()
+                    .id("browser-frame")
+                    .size_full()
+                    .track_focus(&self.focus_handle)
+                    .on_key_down(cx.listener(Self::on_key_down)),
+                cx,
+            );
         }
 
         let edge = theme.metrics.edge_padding;
@@ -2977,7 +3031,7 @@ impl Render for BrowserFrame {
             )
         };
 
-        let mut root = div()
+        let root = div()
             .id("browser-frame")
             .size_full()
             // Position tap only — no notify; the sidebar view's downloads
@@ -3275,6 +3329,7 @@ impl Render for BrowserFrame {
                         ),
                 )
             });
+        let mut root = Self::chrome_focus_actions(root, cx);
 
         if draft_open {
             // The viewport presents the draft theme's Landing material at its
@@ -3352,7 +3407,7 @@ impl Render for BrowserFrame {
         // Landing arrival edge: when the empty state first appears, arm the
         // arrival clock (greeting settle + tile stagger).
         if empty_state && !self.prev_empty_state {
-            self.landing_clock.stamp();
+            self.landing_clock.stamp(cx);
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
@@ -3481,7 +3536,7 @@ impl Render for BrowserFrame {
             }
             let tile_ness = match self.ghost_morph {
                 Some((started, target)) => {
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
+                    let t = motion_progress(started, 120.0, cx.reduce_motion());
                     let eased = eased_out_cubic(t);
                     if target { eased } else { 1.0 - eased }
                 }

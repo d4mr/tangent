@@ -23,6 +23,17 @@ use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use raw_window_handle as rwh;
 use raw_window_handle::HasWindowHandle;
 
+/// Which of a browser window's two GPUI surfaces an embedded window is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// The overlay in front of the web contents: every control a person or a
+    /// screen reader can reach.
+    Chrome,
+    /// The frame fill behind the web contents. It paints nothing a screen
+    /// reader could use, so it never exposes an accessibility tree.
+    Underlay,
+}
+
 /// The host-provided NSView, wrapped as a wgpu surface target.
 ///
 /// Send/Sync are required by wgpu's surface-target bounds. The pointer is only
@@ -122,6 +133,13 @@ pub struct EmbeddedWindowInner {
     /// there is nothing useful left for this surface to do. `fire_frame`
     /// reports it so the host can stop its frame timer.
     poisoned: Cell<bool>,
+    surface: Surface,
+    /// VoiceOver's view of the chrome: AccessKit dynamically subclasses the
+    /// host NSView so its `accessibilityChildren`, hit test and focused
+    /// element answer from GPUI's tree. Only the chrome surface has one. It
+    /// retains the view, so teardown drops it (`clear_callbacks`) to give the
+    /// host its view back.
+    a11y: RefCell<Option<accesskit_macos::SubclassingAdapter>>,
 }
 
 impl EmbeddedWindowInner {
@@ -300,6 +318,16 @@ impl EmbeddedWindowInner {
     /// Host reports focus/active changes.
     pub fn set_active(&self, active: bool) {
         self.state.borrow_mut().is_active = active;
+        // Release the borrow before raising: an assistive client may query
+        // the tree back through the adapter.
+        let a11y_events = self
+            .a11y
+            .borrow_mut()
+            .as_mut()
+            .and_then(|adapter| adapter.update_view_focus_state(active));
+        if let Some(events) = a11y_events {
+            events.raise();
+        }
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(callback) = taken {
@@ -319,6 +347,56 @@ impl EmbeddedWindowInner {
     /// half-destroyed window.
     pub fn clear_callbacks(&self) {
         *self.callbacks.borrow_mut() = Callbacks::default();
+        // Restores the view's own class and releases it.
+        drop(self.a11y.borrow_mut().take());
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        if self.surface != Surface::Chrome {
+            return;
+        }
+        // SAFETY: `ns_view` is the live host NSView (the host guarantees it
+        // outlives this window), and this runs on the main thread while the
+        // window opens, before any assistive client has asked for it.
+        let adapter = unsafe {
+            accesskit_macos::SubclassingAdapter::new(
+                self.ns_view.0.as_ptr(),
+                A11yActivation(callbacks.activation),
+                A11yAction(callbacks.action),
+            )
+        };
+        *self.a11y.borrow_mut() = Some(adapter);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        let a11y_events = self
+            .a11y
+            .borrow_mut()
+            .as_mut()
+            .and_then(|adapter| adapter.update_if_active(|| tree_update));
+        if let Some(events) = a11y_events {
+            events.raise();
+        }
+    }
+}
+
+/// GPUI's activation callback as AccessKit's handler: it answers with a bare
+/// root and asks GPUI for a frame, whose full tree follows.
+struct A11yActivation(Box<dyn Fn() -> Option<gpui::accesskit::TreeUpdate> + Send>);
+
+impl gpui::accesskit::ActivationHandler for A11yActivation {
+    fn request_initial_tree(&mut self) -> Option<gpui::accesskit::TreeUpdate> {
+        (self.0)()
+    }
+}
+
+/// GPUI's action callback as AccessKit's handler: it queues the request for
+/// GPUI's next turn rather than dispatching inside the AppKit call.
+struct A11yAction(Box<dyn Fn(gpui::accesskit::ActionRequest) + Send>);
+
+impl gpui::accesskit::ActionHandler for A11yAction {
+    fn do_action(&mut self, request: gpui::accesskit::ActionRequest) {
+        (self.0)(request);
     }
 }
 
@@ -367,6 +445,7 @@ impl TangentEmbeddedWindow {
         gpu_context: &GpuContext,
         ns_view: NonNull<c_void>,
         scale_factor: f32,
+        surface: Surface,
         display: Option<Rc<dyn PlatformDisplay>>,
     ) -> anyhow::Result<(Self, Rc<EmbeddedWindowInner>)> {
         let ns_view = NsViewHandle(ns_view);
@@ -416,6 +495,8 @@ impl TangentEmbeddedWindow {
             // Force the very first tick to render+present.
             present_failed: Cell::new(true),
             poisoned: Cell::new(false),
+            surface,
+            a11y: RefCell::new(None),
         });
 
         Ok((
@@ -592,6 +673,18 @@ impl PlatformWindow for TangentEmbeddedWindow {
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner.callbacks.borrow_mut().appearance_changed = Some(callback);
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        self.inner.a11y_init(callbacks);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        self.inner.a11y_tree_update(tree_update);
+    }
+
+    fn a11y_update_window_bounds(&self) {
+        // AppKit asks the view for its frame; nothing to push.
     }
 
     fn draw(&self, scene: &Scene) {

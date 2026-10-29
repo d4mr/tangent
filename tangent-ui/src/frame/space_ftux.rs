@@ -642,10 +642,11 @@ impl SidebarView {
 
     fn render_space_illustration(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme.borrow().clone();
-        let t = eased_out_cubic(
-            (self.illustration_hover_started.elapsed().as_secs_f32() * 1000.0 / 200.0)
-                .clamp(0.0, 1.0),
-        );
+        let t = eased_out_cubic(super::motion_progress(
+            self.illustration_hover_started,
+            200.0,
+            cx.reduce_motion(),
+        ));
         let open = if self.illustration_hovered {
             t
         } else {

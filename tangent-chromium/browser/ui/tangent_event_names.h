@@ -16,6 +16,7 @@
 
 namespace tangent::events {
 
+inline constexpr std::string_view kChromeFocusReleased = "chrome_focus_released";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
@@ -102,7 +103,8 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 85> kAll = {
+inline constexpr std::array<std::string_view, 86> kAll = {
+    kChromeFocusReleased,
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,

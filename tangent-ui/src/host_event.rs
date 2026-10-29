@@ -173,6 +173,11 @@ pub enum HostEvent {
     NavForward,
     NavReload,
 
+    // --- Chrome keyboard focus ---
+    /// Escape handed keyboard focus from a chrome control back to the page:
+    /// the host stops forwarding keys and focuses the web contents.
+    ChromeFocusReleased,
+
     // --- Palette ---
     PaletteClosed,
     PaletteOpened,

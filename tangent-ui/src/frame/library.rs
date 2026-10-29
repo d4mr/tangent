@@ -79,10 +79,7 @@ impl SidebarView {
             .dl_hover_clock
             .started()
             .filter(|_| self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live())
-            .map(|since| {
-                let t = (since.elapsed().as_secs_f32() * 1000.0 / 200.0).clamp(0.0, 1.0);
-                3.0 * (1.0 - eased_out_cubic(t))
-            })
+            .map(|_| 3.0 * (1.0 - eased_out_cubic(self.dl_hover_clock.progress(200.0))))
             .unwrap_or(0.0);
         Some(
             div()
@@ -167,7 +164,7 @@ impl SidebarView {
         if now_visible {
             self.dl_hover_gone.clear();
             if !was_visible && self.dl_hover_clock.started().is_none() {
-                self.dl_hover_clock.stamp();
+                self.dl_hover_clock.stamp(cx);
             }
             // Pump frames for the entrance, to keep the live zones armed,
             // and to fire the grace-expiry re-render after the pointer
@@ -293,11 +290,7 @@ impl SidebarView {
         if entries.is_empty() {
             return None;
         }
-        let elapsed = self
-            .dl_hover_clock
-            .started()
-            .map(|since| since.elapsed().as_secs_f32() * 1000.0)
-            .unwrap_or(400.0);
+        let elapsed = self.dl_hover_clock.elapsed_ms().unwrap_or(400.0);
         let count = entries.len() as f32;
         let rail_clear = 40.0;
         let sheet_h = 20.0 + count * 52.0 + 8.0;
@@ -450,6 +443,7 @@ impl SidebarView {
                 section,
                 opened_at: std::time::Instant::now(),
                 closing: None,
+                reduce_motion: cx.reduce_motion(),
                 from_width,
             });
         }
@@ -507,6 +501,7 @@ impl SidebarView {
                 && lib.closing.is_none()
             {
                 lib.closing = Some(std::time::Instant::now());
+                lib.reduce_motion = cx.reduce_motion();
             }
         }
         self.downloads_panel = None;

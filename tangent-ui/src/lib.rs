@@ -2170,6 +2170,9 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
         || (),
         || {
             if let Some(handle) = window_from(handle) {
+                if active {
+                    frame::reread_reduce_motion();
+                }
                 handle.window.set_active(active);
             }
         },

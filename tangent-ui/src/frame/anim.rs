@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Task};
+use gpui::{App, Context, Task};
 
 /// The house easing: cubic ease-out. Input is clamped to `0..=1`.
 pub(crate) fn eased_out_cubic(t: f32) -> f32 {
@@ -41,6 +41,17 @@ pub(crate) fn eased_spring_out(t: f32) -> f32 {
     damped(t) / damped(1.0)
 }
 
+/// Linear progress `0..=1` of a hand-timed motion that began at `started`
+/// and runs `duration_ms`. Every chrome motion reads its time through here or
+/// through an [`AnimClock`], so Reduce Motion has one meaning everywhere: the
+/// motion reads finished and its first frame is its end state.
+pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 1.0;
+    }
+    (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0)
+}
+
 /// Tick interval for animation frame pumps.
 const FRAME_MS: u64 = 16;
 
@@ -58,6 +69,10 @@ const FRAME_MS: u64 = 16;
 /// task from inside itself.
 pub(crate) struct AnimClock {
     started: Option<Instant>,
+    /// This run honours Reduce Motion (read from the app when it started):
+    /// [`AnimClock::progress`] reads finished, so the first frame shows the
+    /// end state and the loop's next tick ends it.
+    reduced: bool,
     /// Cleared by the loop itself on exit so [`AnimClock::is_running`] stays
     /// accurate after a self-stop (the task can't reach its owning field).
     running: Rc<Cell<bool>>,
@@ -68,6 +83,7 @@ impl AnimClock {
     pub(crate) fn new() -> Self {
         AnimClock {
             started: None,
+            reduced: false,
             running: Rc::new(Cell::new(false)),
             task: None,
         }
@@ -80,6 +96,7 @@ impl AnimClock {
         live: impl FnMut(&mut T) -> bool + 'static,
     ) {
         self.started = Some(Instant::now());
+        self.reduced = cx.reduce_motion();
         self.spawn(FRAME_MS, cx, live);
     }
 
@@ -91,7 +108,9 @@ impl AnimClock {
         cx: &mut Context<T>,
         live: impl FnMut(&mut T) -> bool + 'static,
     ) {
+        // A custom cadence is a blink, not motion: Reduce Motion leaves it.
         self.started = Some(Instant::now());
+        self.reduced = false;
         self.spawn(interval_ms, cx, live);
     }
 
@@ -113,6 +132,7 @@ impl AnimClock {
         self.task = None;
         self.running.set(false);
         self.started = None;
+        self.reduced = false;
     }
 
     /// True while the spawned loop is still ticking (self-stops count).
@@ -120,13 +140,34 @@ impl AnimClock {
         self.task.is_some() && self.running.get()
     }
 
+    /// True when this run honours the system's Reduce Motion setting: it
+    /// shows its end state at once instead of moving.
+    pub(crate) fn reduced(&self) -> bool {
+        self.reduced
+    }
+
     pub(crate) fn started(&self) -> Option<Instant> {
         self.started
     }
 
-    /// Stamp "now" without touching the task.
-    pub(crate) fn stamp(&mut self) {
+    /// Stamp "now" without touching the task, reading Reduce Motion for
+    /// this run as [`AnimClock::start`] does.
+    pub(crate) fn stamp(&mut self, cx: &App) {
         self.started = Some(Instant::now());
+        self.reduced = cx.reduce_motion();
+    }
+
+    /// Milliseconds since the stamp, for arrivals that stagger several
+    /// pieces off one clock. A reduced run reads as long finished, so every
+    /// piece is already home.
+    pub(crate) fn elapsed_ms(&self) -> Option<f32> {
+        self.started.map(|started| {
+            if self.reduced {
+                f32::INFINITY
+            } else {
+                started.elapsed().as_secs_f32() * 1000.0
+            }
+        })
     }
 
     /// Clear the stamp without touching the task.
@@ -138,7 +179,7 @@ impl AnimClock {
     /// reads 1.0 ("animation finished") so rest-state renders need no branch.
     pub(crate) fn progress(&self, duration_ms: f32) -> f32 {
         self.started
-            .map(|started| (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0))
+            .map(|started| motion_progress(started, duration_ms, self.reduced))
             .unwrap_or(1.0)
     }
 
@@ -179,5 +220,38 @@ impl AnimClock {
                 }
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnimClock;
+    use gpui::{AppContext as _, TestAppContext};
+
+    struct Holder {
+        clock: AnimClock,
+    }
+
+    fn started_clock(cx: &mut TestAppContext, reduce_motion: bool) -> (bool, f32) {
+        cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+        let holder = cx.new(|_| Holder {
+            clock: AnimClock::new(),
+        });
+        holder.update(cx, |holder, cx| {
+            holder.clock.start(cx, |_| true);
+            (holder.clock.reduced(), holder.clock.progress(300.0))
+        })
+    }
+
+    #[gpui::test]
+    fn reduce_motion_shows_the_end_state_at_once(cx: &mut TestAppContext) {
+        assert_eq!(started_clock(cx, true), (true, 1.0));
+    }
+
+    #[gpui::test]
+    fn without_reduce_motion_the_clock_animates(cx: &mut TestAppContext) {
+        let (reduced, progress) = started_clock(cx, false);
+        assert!(!reduced);
+        assert!(progress < 1.0, "{progress}");
     }
 }
