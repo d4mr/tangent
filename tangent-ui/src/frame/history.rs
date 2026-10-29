@@ -235,7 +235,8 @@ impl HistoryPanelView {
                 };
                 rows.push(
                     div()
-                        .px(px(14.0))
+                        // On the rows' leading edge: row inset plus row padding.
+                        .px(theme.space.md + theme.space.lg)
                         .pt(theme.space.sm)
                         .pb(theme.space.xs)
                         .text_size(theme.text.section_header)
@@ -245,7 +246,10 @@ impl HistoryPanelView {
                         .into_any_element(),
                 );
             }
-            let armed = selection == ix + 1;
+            // With nothing armed, Enter opens the first visit
+            // (`open_armed`), so the first visit looks armed: Enter always
+            // acts on the row that looks selected.
+            let armed = selection == ix + 1 || (selection == 0 && ix == 0);
             let url_open = entry.url.clone();
             let url_del = entry.url.clone();
             let host = entry.host.clone();
@@ -259,18 +263,21 @@ impl HistoryPanelView {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default();
-            let mut row = div()
-                .id(ElementId::Name(format!("hist-{ix}").into()))
+            // The command bar's row language (components::list_row): the
+            // pointer arms the row it moves over, so keyboard and mouse share
+            // the one highlight, and the armed row is the solid fill.
+            let arm = ix + 1;
+            let row = components::list_row(theme, format!("hist-{ix}"), armed)
                 .group("hist-row")
                 .relative()
-                .flex()
-                .items_center()
-                .h(px(34.0))
-                .mx(theme.space.xs)
-                .px(px(10.0))
-                .rounded(theme.radius.sm)
-                .cursor_pointer()
-                .text_size(theme.text.sidebar_row)
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(panel) = this.panel.as_mut()
+                        && panel.selection != arm
+                    {
+                        panel.selection = arm;
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -283,32 +290,26 @@ impl HistoryPanelView {
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_center()
                         .size(px(16.0))
-                        .mr(theme.space.md)
                         .rounded_full()
-                        .bg(theme.surface_hover)
+                        .bg(if armed {
+                            components::list_armed_ink().opacity(0.16)
+                        } else {
+                            theme.surface_hover
+                        })
                         .text_size(theme.text.section_header)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
+                        .text_color(components::list_row_quiet(theme, armed))
                         .child(mono),
                 )
-                .child(div().flex_shrink_1().min_w_0().max_w(px(300.0)).truncate().text_color(theme.text_secondary).child(title))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .ml(theme.space.sm)
-                        .truncate()
-                        .text_size(theme.text.section_header)
-                        .text_color(theme.text_muted)
-                        .child(host),
-                )
+                .child(components::list_row_title(theme, &title, &panel.input, armed))
+                .child(components::list_row_detail(theme, host, armed).flex_1())
                 .child(
                     div()
                         .flex_none()
-                        .ml(theme.space.sm)
                         .flex()
                         .items_center()
                         .invisible()
@@ -318,7 +319,7 @@ impl HistoryPanelView {
                                 theme,
                                 "hist-del",
                                 crate::icons::X,
-                                theme.text_muted,
+                                components::list_row_quiet(theme, armed),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -331,11 +332,6 @@ impl HistoryPanelView {
                             ),
                         ),
                 );
-            if armed {
-                row = row.bg(theme.surface_active);
-            } else {
-                row = row.hover(|s| s.bg(theme.surface_hover));
-            }
             rows.push(row.into_any_element());
         }
 
@@ -374,7 +370,7 @@ impl HistoryPanelView {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .py(theme.space.xs)
+                            .py(theme.space.md)
                             .border_t_1()
                             .border_color(theme.border)
                             .overflow_hidden()
@@ -413,8 +409,8 @@ impl HistoryPanelView {
     }
 }
 
-/// The palette's footer grammar: Lucide glyphs and words, never unicode
-/// key symbols (the font has no Escape glyph).
+/// History's footer: Lucide glyphs and words, never unicode key symbols (the
+/// font has no Escape glyph).
 fn key_hints(theme: &Theme) -> gpui::Div {
     let hint = |keys: Vec<gpui::AnyElement>, label: &'static str| {
         div().flex().items_center().gap(theme.space.sm).child(div().flex().items_center().gap(theme.space.xs).children(keys)).child(label)

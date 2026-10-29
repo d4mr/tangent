@@ -4480,6 +4480,50 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+// The bar's reload button sends the verb it shows. While it still shows the
+// arrow (the first half-second of a load, while the twirl runs) a click must
+// reload; only its stop X stops. The host used to re-decide from IsLoading(),
+// so a reload click that landed just after a load began silently stopped it.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TheReloadButtonReloadsWhileLoadingAndOnlyStopStops) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest &)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        return std::make_unique<net::test_server::HungResponse>();
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+  const std::string tab_id = AddTab(space_host, /*foreground=*/true);
+  SelectTab(tab_id);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents *displayed =
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          view_->viewport_id());
+  ASSERT_NE(displayed, nullptr);
+  displayed->GetController().LoadURL(embedded_test_server()->GetURL("/hung"),
+                                     content::Referrer(),
+                                     ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(base::test::RunUntil([&] { return displayed->IsLoading(); }));
+
+  const uint64_t before_reload = view_->displayed_reload_starts_for_testing();
+  view_->OnGpuiEvent(TypedEvent("nav_reload"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->displayed_reload_starts_for_testing() > before_reload;
+  })) << "a reload click on a loading page must reload, not stop";
+  EXPECT_TRUE(displayed->IsLoading());
+
+  view_->OnGpuiEvent(TypedEvent("nav_stop"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !displayed->IsLoading(); }))
+      << "the stop X must stop the load";
+  ExpectSystemInvariants();
+}
+
 // Projection cost must scale LINEARLY in windows, not quadratically. Every
 // internal host already owns one headless TangentBrowserView whose BrowserView
 // base observes that host's strip. Before 96f98a8, each visible viewport also

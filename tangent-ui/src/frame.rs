@@ -2276,11 +2276,10 @@ impl BrowserFrame {
             }
             WindowCommand::ToggleSidebar => self.toggle_sidebar_animated(cx),
             WindowCommand::NewSpace => self.open_space_draft(window, cx),
+            // The bar owns the one copy path, so the keyboard's copy is
+            // confirmed exactly where the pill's own button confirms it.
             WindowCommand::CopyCurrentUrl => {
-                let url = self.state.borrow().url_text.clone();
-                if !url.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                }
+                self.top_bar.update(cx, |bar, cx| bar.copy_url(cx));
             }
             WindowCommand::History => self.open_history_panel(window, cx),
             WindowCommand::Downloads => {
@@ -3958,6 +3957,18 @@ impl BrowserFrame {
                 root.child(
                     div()
                         .id("sidebar-toggle")
+                        // Pressable by a screen reader. Not a Tab stop: ⌘S is
+                        // its keyboard, and a stop here would sit at the END
+                        // of the chrome's walk, after the last tab.
+                        .role(gpui::Role::Button)
+                        .aria_label("Hide sidebar")
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            components::a11y_press(cx, |this, _, cx| {
+                                this.toggle_sidebar_animated(cx)
+                            }),
+                        )
+                        .group("sidebar-toggle")
                         .absolute()
                         .left(px(84.0))
                         .top(px(5.0))
@@ -3968,15 +3979,21 @@ impl BrowserFrame {
                         .rounded(theme.radius.sm)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.surface_hover))
+                        // Held in the same frame as the press, like the
+                        // traffic lights beside it.
+                        .active(|s| s.bg(theme.surface_active))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| this.toggle_sidebar_animated(cx)),
                         )
-                        .child(crate::icons::icon(
-                            crate::icons::PANEL_LEFT,
-                            px(15.0),
-                            theme.text_muted,
-                        ))
+                        .child(
+                            crate::icons::icon(
+                                crate::icons::PANEL_LEFT,
+                                px(15.0),
+                                theme.text_muted,
+                            )
+                            .group_hover("sidebar-toggle", |s| s.text_color(theme.text_secondary)),
+                        )
                         // Drag-zone probe: the control cluster's right/bottom
                         // edges (traffic lights + this button share the row)
                         // bound the sidebar-top drag zone; cleared by the

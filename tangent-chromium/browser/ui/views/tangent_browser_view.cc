@@ -3609,17 +3609,23 @@ void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
+  // The bar sends the verb it shows: reload here, nav_stop for its stop X.
+  // Re-deciding from IsLoading() turned a reload click that landed just
+  // after a load began into a stop the button never showed.
   content::WebContents* active = EffectivePageWebContents();
   if (!active) {
     return;
   }
-  if (active->IsLoading()) {
-    active->Stop();
-  } else {
-    active->GetController().Reload(content::ReloadType::NORMAL,
-                                   /*check_for_repost=*/true);
-  }
+  active->GetController().Reload(content::ReloadType::NORMAL,
+                                 /*check_for_repost=*/true);
   SyncTabsToGpui();
+}
+
+void TangentBrowserView::OnEventNavStop(const base::DictValue&) {
+  if (content::WebContents* active = EffectivePageWebContents()) {
+    active->Stop();
+    SyncTabsToGpui();
+  }
 }
 
 void TangentBrowserView::OnEventPeekDismissed(
@@ -3668,6 +3674,13 @@ void TangentBrowserView::OnEventPeekNavReload(const base::DictValue& event) {
   if (content::NavigationController* controller =
           AttachedPeekController(event)) {
     controller->Reload(content::ReloadType::NORMAL, /*check_for_repost=*/true);
+  }
+}
+
+void TangentBrowserView::OnEventPeekNavStop(const base::DictValue& event) {
+  // AttachedPeekController's identity check: a stale stop is dropped.
+  if (AttachedPeekController(event)) {
+    AttachedPeekPage()->contents->Stop();
   }
 }
 
