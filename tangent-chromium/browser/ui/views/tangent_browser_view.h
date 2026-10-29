@@ -391,12 +391,6 @@ class TangentBrowserView : public BrowserView,
   // RemoteActive overlay: GPUI owns the empty island after another viewport
   // takes this presentation's claim.
   bool ghost_active() const { return ghost_active_; }
-  // True only across the synchronous detach/insert that transfers a tab to
-  // another Tangent viewport. Browser::TabStripEmpty consults this so the
-  // donor cannot enter Chromium's irreversible pending-delete lifecycle in
-  // the middle of a handoff, even if its GPUI/ghost state changes during the
-  // tab-strip observer fan-out.
-  bool tab_handoff_in_progress() const { return tab_handoff_in_progress_; }
   // True once the GPUI bridge for this window is live (a handle exists).
   // Gates the no-NTP empty-state keep-open so a bridgeless window still closes.
   bool has_gpui_bridge() const { return gpui_handle_ != 0; }
@@ -928,15 +922,7 @@ class TangentBrowserView : public BrowserView,
   // Request a re-projection of every window. Coalesced: many requests inside
   // one task run as a single pass (see the definition).
   static void SyncTabsToAllWindows();
-  // The pass itself. Tests that must observe the result without draining the
-  // task queue can call this directly.
-  static void SyncTabsToAllWindowsNow();
   static void SyncSavedTabsToAllWindows();
-
-  // Re-pushes geometry + state to a window fronted by a cross-profile space
-  // switch (it may have been hidden with stale geometry, or be brand new
-  // with the default sidebar width).
-  void ResyncAfterSpaceSwitch(int sidebar_width);
 
   // Layout placeholder marking where the GPUI NSView (managed in the mac
   // bridge) lives; paints nothing itself.
@@ -1002,10 +988,6 @@ class TangentBrowserView : public BrowserView,
   // observation is the one owner that drives the coalesced all-window tab
   // projection. Visible viewports never subscribe to other hosts' models.
   bool tab_strip_projection_sync_pending_ = false;
-
-  // Structural keep-alive for the synchronous model detach/insert performed
-  // by the shared-tab-pool handoff. See tab_handoff_in_progress().
-  bool tab_handoff_in_progress_ = false;
 
   // True for internal (space-host) Browsers: this window must never be
   // ordered into the window server or become key. Creation-time role

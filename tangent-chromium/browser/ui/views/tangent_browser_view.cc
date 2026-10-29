@@ -5271,12 +5271,6 @@ void TangentBrowserView::SyncTabsToAllWindows() {
 }
 
 // static
-void TangentBrowserView::SyncTabsToAllWindowsNow() {
-  RunAllWindowProjectionFanout(/*sync_tabs=*/true, /*sync_saved=*/false,
-                               /*sync_peeks=*/false);
-}
-
-// static
 void TangentBrowserView::SyncSavedTabsToAllWindows() {
   ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
                                     /*saved_dirty=*/true);
@@ -7339,33 +7333,6 @@ void TangentBrowserView::CloseExtensionPopup() {
   extension_popup_action_id_.clear();
 }
 
-void TangentBrowserView::ResyncAfterSpaceSwitch(int sidebar_width) {
-  // Defer one task: called synchronously from the space-switch callback the
-  // view still reports its PRE-handoff size, so GPUI reflowed the island for
-  // the old frame (web content bled past the island's right edge — the
-  // "weird width" bug). After the SetBounds/Activate effects unwind,
-  // width()/height() are the real post-handoff size.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> view, int sidebar_width) {
-            if (!view || !view->gpui_handle_) {
-              return;
-            }
-            if (sidebar_width > 0) {
-              SetSidebarWidthGpuiMac(view->gpui_handle_, sidebar_width);
-            }
-            ResizeGpuiBridgeMac(view->gpui_handle_, view->GetWidget(),
-                                view->width(), view->height());
-            view->SyncTabsToGpui();
-            view->SyncPeeksToGpui();
-            view->SyncSavedTabsToGpui();
-            view->SyncSpaceWindowStateToGpui();
-            view->InvalidateLayout();
-          },
-          weak_factory_.GetWeakPtr(), sidebar_width));
-}
-
 void TangentBrowserView::HandleSavedTabRemoved(
     workspace::SavedTarget target) {
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
@@ -7540,30 +7507,6 @@ void TangentBrowserView::PollTestInput() {
       if (json_start != std::string::npos) {
         OnGpuiEvent(line.substr(json_start + 1));
       }
-      continue;
-    }
-    // Aimed Phase-7 semantic probes. These deliberately call the same thin
-    // handlers as GPUI's HostEvents, but accept durable ids obtained from the
-    // dump below so seeded scripts can replay the exact transition.
-    if (parts[0] == "favorite-toggle" && parts.size() == 5) {
-      workspace::SavedTarget target{
-          workspace::ProfileKey(parts[1]), workspace::SpaceId(parts[2]),
-          workspace::SavedId(parts[3])};
-      if (parts[4] == "1" || parts[4] == "true") {
-        HandleSavedTabFavoriteChanged(std::move(target), true);
-      } else if (parts[4] == "0" || parts[4] == "false") {
-        HandleSavedTabFavoriteChanged(std::move(target), false);
-      }
-      continue;
-    }
-    if (parts[0] == "split-create" && parts.size() == 3) {
-      HandleSplitCreate(workspace::TabTarget{workspace::ProfileKey(parts[1]),
-                                             workspace::TabId(parts[2])});
-      continue;
-    }
-    if (parts[0] == "split-dissolve" && parts.size() == 3) {
-      HandleSplitClose(workspace::TabTarget{workspace::ProfileKey(parts[1]),
-                                            workspace::TabId(parts[2])});
       continue;
     }
     if (parts[0] == "invariants") {
