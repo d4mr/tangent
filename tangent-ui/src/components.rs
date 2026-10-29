@@ -23,6 +23,69 @@ use gpui::{
 
 use crate::theme::{InkRole, Theme};
 
+/// The key context every keyboard-reachable chrome control carries.
+/// While one holds focus, Enter and Space activate it.
+pub(crate) const CHROME_CONTROL: &str = "ChromeControl";
+
+/// The key context the frame's root carries while the host's keyboard focus
+/// is on the chrome. Tab and Shift-Tab move to the next or previous
+/// control and Escape hands focus back to the page, even when the control
+/// that had focus has gone away.
+pub(crate) const CHROME_KEYBOARD: &str = "ChromeKeyboard";
+
+gpui::actions!(
+    chrome,
+    [
+        /// Activate the focused chrome control (Enter or Space).
+        Activate,
+        /// Move keyboard focus to the next chrome control (Tab).
+        FocusNextControl,
+        /// Move keyboard focus to the previous chrome control (Shift-Tab).
+        FocusPreviousControl,
+        /// Hand keyboard focus from the chrome back to the page (Escape).
+        ReleaseChromeFocus,
+    ]
+);
+
+/// Make `element` a keyboard-reachable chrome control that runs `activate`
+/// when a screen reader presses it or Enter or Space arrives while it holds
+/// keyboard focus. Pointer handlers stay the caller's: a press often does more
+/// than activate (a tab row also arms a drag).
+pub(crate) fn chrome_control(
+    element: Stateful<Div>,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let activate = std::rc::Rc::new(activate);
+    let from_keyboard = activate.clone();
+    element
+        .tab_index(0)
+        .key_context(CHROME_CONTROL)
+        .on_action(move |_: &Activate, window, cx| from_keyboard(window, cx))
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            activate(window, cx)
+        })
+}
+
+/// A screen reader's press, as a view method, for a control that is not a
+/// keyboard stop of its own (a tab row's close button: the row is the stop).
+pub(crate) fn a11y_press<V: 'static>(
+    cx: &Context<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
+    let activate = activation(cx, f);
+    move |_, window, cx| activate(window, cx)
+}
+
+/// [`chrome_control`]'s activation as a view method, the way `cx.listener`
+/// wraps pointer handlers.
+pub(crate) fn activation<V: 'static>(
+    cx: &Context<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let listener = cx.listener(move |view, _: &(), window, cx| f(view, window, cx));
+    move |window, cx| listener(&(), window, cx)
+}
+
 // =============================================================================
 // Space backdrop: multi-stop gradient + grain
 // =============================================================================
@@ -256,6 +319,26 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
 /// Callers position it, then may override the parts their surface tunes
 /// (`.bg(..)`, `.rounded(..)`, `.overflow_hidden()`) — chained setters
 /// replace the base values.
+/// Placed just before a gpui-component `Input`, inside the element that sets
+/// its text colour: paints the input's caret in that same ink.
+///
+/// The component paints its caret from one process-wide theme global, read
+/// at paint time. Siblings paint in order, so this zero-size probe sets the
+/// global from the inherited text style immediately before its own input
+/// paints, and every input's caret matches the text it sits in, whatever
+/// surface, window or theme it is on.
+pub fn caret_follows_text() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        |_, _, window, cx| {
+            let ink = window.text_style().color;
+            gpui_component::Theme::global_mut(cx).caret = ink;
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 pub fn menu_surface(theme: &Theme) -> Div {
     let glass = menu_glass(theme);
     let mut shadows = theme.panel_shadow();
@@ -762,6 +845,7 @@ pub fn icon_button_small(
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     icon_name: &'static str,
     theme: &Theme,
     enabled: bool,
@@ -782,6 +866,9 @@ pub fn icon_button_ink(
     }
     let button = div()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .aria_disabled(!enabled)
         .group(group)
         .flex()
         .items_center()
@@ -798,56 +885,6 @@ pub fn icon_button_ink(
     }
 }
 
-/// [`nav_buttons`] with strip ink (P0-2 legibility on light pages).
-pub fn nav_buttons_ink(
-    theme: &Theme,
-    back_enabled: bool,
-    forward_enabled: bool,
-    is_loading: bool,
-    handlers: NavHandlers,
-    ink: crate::theme::StripInk,
-) -> Div {
-    let mut back = icon_button_ink(
-        "nav-back",
-        crate::icons::CHEVRON_LEFT,
-        theme,
-        back_enabled,
-        ink,
-    );
-    let mut forward = icon_button_ink(
-        "nav-forward",
-        crate::icons::CHEVRON_RIGHT,
-        theme,
-        forward_enabled,
-        ink,
-    );
-    let reload = icon_button_ink(
-        "nav-reload",
-        if is_loading {
-            crate::icons::X
-        } else {
-            crate::icons::ROTATE_CW
-        },
-        theme,
-        true,
-        ink,
-    )
-    .on_mouse_down(MouseButton::Left, handlers.on_reload);
-    if back_enabled {
-        back = back.on_mouse_down(MouseButton::Left, handlers.on_back);
-    }
-    if forward_enabled {
-        forward = forward.on_mouse_down(MouseButton::Left, handlers.on_forward);
-    }
-    div()
-        .flex()
-        .items_center()
-        .gap(theme.space.xs)
-        .child(back)
-        .child(forward)
-        .child(reload)
-}
-
 pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
     div()
         .flex()
@@ -860,148 +897,9 @@ pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div
         .child(label.into())
 }
 
-/// Muted section label ("PINNED", "TODAY").
-pub fn section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(24.0))
-        .px(theme.space.md)
-        .text_size(theme.text.section_header)
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text_muted)
-        .child(label.into())
-}
-
-/// Hairline separator between sidebar sections.
-pub fn separator(theme: &Theme) -> Div {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .my(theme.space.sm)
-        .bg(theme.border)
-}
-
-pub fn url_pill(
-    id: impl Into<ElementId>,
-    theme: &Theme,
-    display_text: impl Into<SharedString>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(22.0))
-        .px(theme.space.md)
-        .flex()
-        .items_center()
-        .rounded(theme.radius.full)
-        .bg(theme.url_pill_bg)
-        .cursor_pointer()
-        .text_size(theme.text.url_text)
-        .text_color(theme.text_secondary)
-        .overflow_hidden()
-        .hover(|style| style.bg(theme.surface_hover).text_color(theme.text_primary))
-        .child(display_text.into())
-}
-
-/// Handler bundle for [`sidebar_header`] / [`nav_buttons`]; each is invoked
-/// on mouse-down of its control. Build with `cx.listener(...)` closures that
-/// emit [`crate::host_event::HostEvent::NavBack`] etc.
-type MouseHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
-
-pub struct NavHandlers {
-    pub on_back: MouseHandler,
-    pub on_forward: MouseHandler,
-    pub on_reload: MouseHandler,
-}
-
-/// Back / forward / reload cluster. Disabled directions render inert.
-pub fn nav_buttons(
-    theme: &Theme,
-    back_enabled: bool,
-    forward_enabled: bool,
-    handlers: NavHandlers,
-) -> Div {
-    let mut back = icon_button("nav-back", crate::icons::CHEVRON_LEFT, theme, back_enabled);
-    let mut forward = icon_button(
-        "nav-forward",
-        crate::icons::CHEVRON_RIGHT,
-        theme,
-        forward_enabled,
-    );
-    let reload = icon_button("nav-reload", crate::icons::ROTATE_CW, theme, true)
-        .on_mouse_down(MouseButton::Left, handlers.on_reload);
-    if back_enabled {
-        back = back.on_mouse_down(MouseButton::Left, handlers.on_back);
-    }
-    if forward_enabled {
-        forward = forward.on_mouse_down(MouseButton::Left, handlers.on_forward);
-    }
-    div()
-        .flex()
-        .items_center()
-        .gap(theme.space.xs)
-        .child(back)
-        .child(forward)
-        .child(reload)
-}
-
-pub fn sidebar_header(
-    theme: &Theme,
-    url_display: impl Into<SharedString>,
-    back_enabled: bool,
-    forward_enabled: bool,
-    handlers: NavHandlers,
-    on_url_click: MouseHandler,
-) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(theme.space.sm)
-        .h(px(36.0))
-        .px(theme.space.sm)
-        .child(nav_buttons(theme, back_enabled, forward_enabled, handlers))
-        .child(
-            url_pill("url-pill", theme, url_display).on_mouse_down(MouseButton::Left, on_url_click),
-        )
-}
-
 // =============================================================================
 // Tab drag-reorder
 // =============================================================================
-
-/// The floating preview GPUI renders under the cursor during a tab drag
-/// (`on_drag`'s constructor: `cx.new(|_| TabDragPreview { .. })`).
-pub struct TabDragPreview {
-    pub title: SharedString,
-    pub theme: Theme,
-}
-
-impl Render for TabDragPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .h(self.theme.metrics.sidebar_row_height)
-            .px(self.theme.space.md)
-            .rounded(self.theme.radius.sm)
-            .bg(self.theme.palette_bg)
-            .border_1()
-            .border_color(self.theme.border_strong)
-            .shadow(self.theme.panel_shadow())
-            .text_size(self.theme.text.sidebar_row)
-            .text_color(self.theme.text_primary)
-            .opacity(0.90)
-            .child(self.title.clone())
-    }
-}
-
-/// 2px accent insertion line shown between rows while a tab drag hovers a
-/// boundary.
-pub fn drop_indicator(theme: &Theme) -> Div {
-    div().w_full().h(px(2.0)).rounded(px(1.0)).bg(theme.accent)
-}
 
 pub fn insert_line(theme: &Theme) -> Div {
     div()

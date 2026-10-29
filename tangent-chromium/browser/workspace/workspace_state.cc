@@ -39,21 +39,9 @@ bool IsEmpty(const SavedId& id) {
 }
 
 bool IsValidTheme(const SpaceSeed& seed) {
-  const auto unit = [](double value) {
-    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
-  };
-  const auto color = [](const std::string& value) {
-    return value.size() == 7 && value.front() == '#' &&
-           std::ranges::all_of(value.substr(1), [](char digit) {
-             return (digit >= '0' && digit <= '9') ||
-                    (digit >= 'a' && digit <= 'f');
-           });
-  };
-  return seed.theme_colors.size() <= 3 &&
-         std::ranges::all_of(seed.theme_colors, color) &&
-         unit(seed.theme_grain) &&
-         (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
-         unit(seed.theme_translucency);
+  return WorkspaceState::IsValidSpaceTheme(seed.theme_colors, seed.theme_grain,
+                                           seed.theme_appearance,
+                                           seed.theme_translucency);
 }
 
 // A viewport that loses its committed space also loses its displayed
@@ -229,6 +217,26 @@ Status WorkspaceState::AddSpaceForTesting(SpaceId space_id, ProfileKey profile_k
                   /*profile_exists=*/true);
 }
 
+Status WorkspaceState::CreateDetachedSpace(SpaceSeed seed,
+                                           bool profile_exists) {
+  if (spaces_.contains(seed.id)) {
+    return Status::kAlreadyExists;
+  }
+  if (!IsValidNewSpace(seed) || !profile_exists) {
+    return Status::kInvalidArgument;
+  }
+  SpaceId id = seed.id;
+  spaces_.emplace(
+      id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
+                      std::move(seed.name), std::move(seed.icon),
+                      std::move(seed.theme_colors), seed.theme_grain,
+                      seed.theme_appearance, seed.theme_translucency,
+                      std::nullopt});
+  space_order_.push_back(std::move(id));
+  BumpRevision();
+  return Status::kOk;
+}
+
 Status WorkspaceState::CreateSpaceForViewport(
     SpaceSeed seed,
     bool profile_exists,
@@ -266,8 +274,7 @@ Status WorkspaceState::ValidateCreateSpaceForViewport(
     bool profile_exists,
     const ViewportId& viewport_id,
     std::optional<HostHandle> host) const {
-  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || seed.name.empty() ||
-      !profile_exists || !IsValidTheme(seed) || spaces_.contains(seed.id)) {
+  if (!IsValidNewSpace(seed) || !profile_exists || spaces_.contains(seed.id)) {
     return spaces_.contains(seed.id) ? Status::kAlreadyExists
                                     : Status::kInvalidArgument;
   }
@@ -509,7 +516,8 @@ Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
-  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+  if (it->second.lifetime == SpaceLifetime::kEphemeral ||
+      !IsValidSpaceName(name)) {
     return Status::kInvalidArgument;
   }
   if (it->second.name == name) {
@@ -531,6 +539,44 @@ bool WorkspaceState::IsCanonicalSpaceIcon(std::string_view icon) {
   // Unnamespaced values are emoji selections. Any other namespace is an
   // unsupported durable shape, including the deleted lucide form.
   return !icon.contains(':');
+}
+
+// static
+bool WorkspaceState::IsValidSpaceName(std::string_view name) {
+  // Empty is a valid durable name and round-trips: refusing it here would also
+  // make every catalog holding one unreadable.
+  return name.size() <= kMaxSpaceNameBytes;
+}
+
+// static
+bool WorkspaceState::IsCanonicalThemeColor(std::string_view color) {
+  return color.size() == 7 && color.front() == '#' &&
+         std::ranges::all_of(color.substr(1), [](char digit) {
+           return (digit >= '0' && digit <= '9') ||
+                  (digit >= 'a' && digit <= 'f');
+         });
+}
+
+// static
+bool WorkspaceState::IsValidSpaceTheme(const std::vector<std::string>& colors,
+                                       double grain,
+                                       int appearance,
+                                       double translucency) {
+  const auto unit = [](double value) {
+    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+  };
+  return colors.size() <= kMaxThemeColors &&
+         std::ranges::all_of(colors, &IsCanonicalThemeColor) && unit(grain) &&
+         (appearance == 0 || appearance == 1) && unit(translucency);
+}
+
+// static
+bool WorkspaceState::IsValidNewSpace(const SpaceSeed& seed) {
+  return !IsEmpty(seed.id) && !IsEmpty(seed.profile_key) &&
+         IsValidSpaceName(seed.name) && !seed.icon.empty() &&
+         seed.icon.size() <= kMaxSpaceIconBytes &&
+         IsCanonicalSpaceIcon(seed.icon) && !seed.theme_colors.empty() &&
+         IsValidTheme(seed);
 }
 
 Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
@@ -988,6 +1034,29 @@ std::optional<PeekPlacement> WorkspaceState::PlacementForPeek(
   return std::nullopt;
 }
 
+const PeekRecord* WorkspaceState::LivePeekPlacedIn(
+    const ViewportId& viewport_id) const {
+  const auto viewport = viewports_.find(viewport_id);
+  if (viewport == viewports_.end() || !viewport->second.displayed ||
+      !viewport->second.committed_space_id) {
+    return nullptr;
+  }
+  const DisplayedTab* single =
+      std::get_if<DisplayedTab>(&*viewport->second.displayed);
+  const auto space = spaces_.find(*viewport->second.committed_space_id);
+  if (!single || !single->is_favorite || space == spaces_.end()) {
+    return nullptr;
+  }
+  const PeekRecord* record =
+      FindPeek(ProfileScopedAnchor{space->second.profile_key, single->tab_id});
+  if (!record || record->phase != PeekPhase::kLive) {
+    return nullptr;
+  }
+  const std::optional<PeekPlacement> placement =
+      PlacementForPeek(record->anchor);
+  return placement && placement->viewport_id == viewport_id ? record : nullptr;
+}
+
 Status WorkspaceState::CommitPromotedPeek(
     const ViewportId& source_viewport_id,
     const PeekTarget& target,
@@ -1291,10 +1360,32 @@ const DisplayedTab* WorkspaceState::RemoteActiveTab(
   if (!committed || remembered == viewport->last_displayed_by_space.end()) {
     return nullptr;
   }
-  const ViewportRecord* displaying =
-      DisplayingViewport(committed->profile_key, remembered->second.tab_id);
-  return displaying && displaying->id != viewport_id ? &remembered->second
-                                                     : nullptr;
+  return ClaimTransferSource(viewport_id, committed->profile_key,
+                             remembered->second.tab_id)
+             ? &remembered->second
+             : nullptr;
+}
+
+const ViewportRecord* WorkspaceState::ClaimTransferSource(
+    const ViewportId& viewport_id,
+    const ProfileKey& profile_key,
+    const TabId& tab_id) const {
+  const ViewportRecord* viewport = FindViewport(viewport_id);
+  const ViewportRecord* claimant = DisplayingViewport(profile_key, tab_id);
+  if (!viewport || !viewport->committed_space_id || !claimant ||
+      claimant->id == viewport_id) {
+    return nullptr;
+  }
+  // A favorite lives in the profile's favorites host, which every space of
+  // the profile presents from; any other tab lives in its space's host.
+  const bool favorite = std::ranges::any_of(
+      claimant->all_displayed_tabs(), [&tab_id](const DisplayedTab* displayed) {
+        return displayed->tab_id == tab_id && displayed->is_favorite;
+      });
+  return favorite ||
+                 claimant->committed_space_id == viewport->committed_space_id
+             ? claimant
+             : nullptr;
 }
 
 bool WorkspaceState::CheckInvariants(std::string* error) const {

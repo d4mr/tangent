@@ -39,6 +39,11 @@ class ReadingListBridge : public ReadingListModelObserver {
   // ReadingListModelObserver:
   void ReadingListModelLoaded(const ReadingListModel* model) override;
   void ReadingListDidApplyChanges(ReadingListModel* model) override;
+  // The model's profile can be destroyed while this bridge is alive (the
+  // window it serves presented a space whose profile was rebound or
+  // deleted). Stop observing then, so destruction never touches a freed
+  // model.
+  void ReadingListModelBeingShutdown(const ReadingListModel* model) override;
 
  private:
   ChangedClosure on_changed_;

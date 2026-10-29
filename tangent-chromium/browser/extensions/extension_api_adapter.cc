@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
@@ -35,8 +36,12 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_function.h"
 #include "extensions/common/constants.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/extension_topology.h"
+#include "tangent/browser/extensions/space_proxy_metadata_cache.h"
+#include "tangent/browser/extensions/tangent_tab_list_gateway.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -685,18 +690,20 @@ WindowController* ProxyControllerForWindow(
   return nullptr;
 }
 
-// Last-proxy window metadata per space, so a committed-viewport-less
-// (background) space keeps reporting its last proxy's bounds/state. Presentation METADATA only —
-// never membership, order, or selection, which stay derived.
-struct CachedProxyMetadata {
-  bool always_on_top = false;
-  gfx::Rect bounds;
-  std::string state;
-};
-
-std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
-  static base::NoDestructor<std::map<std::string, CachedProxyMetadata>> cache;
+SpaceProxyMetadataCache& ProxyMetadataCache() {
+  static base::NoDestructor<SpaceProxyMetadataCache> cache;
   return *cache;
+}
+
+// Records `space_key`'s last proxy metadata, bounded by the catalog.
+void RecordProxyMetadata(const std::string& space_key,
+                         ProxyMetadata metadata) {
+  std::set<std::string> live;
+  for (const workspace::SpaceRecord& record :
+       TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
+    live.insert(record.id.value());
+  }
+  ProxyMetadataCache().Record(space_key, std::move(metadata), live);
 }
 
 }  // namespace
@@ -778,11 +785,11 @@ bool TangentExtensionApi::ResolveTab(int tab_id,
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
+bool TangentExtensionApi::ShouldRejectTopologyMutation(
     int tab_id,
     content::BrowserContext* browser_context,
     bool include_incognito,
-    const std::string& operation,
+    TabListMutation mutation,
     std::string* error) {
   if (!browser_context) {
     return false;
@@ -793,64 +800,77 @@ bool TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
           ExtensionTabId(tab_id));
   Profile* requested = Profile::FromBrowserContext(browser_context);
   if (!tab ||
-      !ProfileMatches(requested, tab->profile.get(), include_incognito) ||
-      !IsUnsupportedFavoriteTopologyMutation(*tab, operation, error)) {
+      !ProfileMatches(requested, tab->profile.get(), include_incognito)) {
     return false;
   }
-  return true;
+  const bool displayed =
+      tab->profile &&
+      !TangentWorkspaceService::GetInstance()
+           ->DisplayingViewportId(
+               ProfileRuntimeKey(tab->profile.get()),
+               tab->tangent_tab_id.value().AsLowercaseString())
+           .empty();
+  return IsRejectedTopologyMutation(*tab, mutation, displayed, error);
 }
 
 // static
-bool TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
+bool TangentExtensionApi::IsRejectedTopologyMutation(
     const LogicalTabSnapshot& tab,
-    const std::string& operation,
+    TabListMutation mutation,
+    bool tab_is_displayed,
     std::string* error) {
-  std::optional<ExtensionTabOperation> classified_operation;
-  if (operation == "duplicate") {
-    classified_operation = ExtensionTabOperation::kDuplicate;
-  } else if (operation == "move") {
-    classified_operation = ExtensionTabOperation::kMove;
-  } else if (operation == "group") {
-    classified_operation = ExtensionTabOperation::kGroup;
-  } else if (operation == "ungroup") {
-    classified_operation = ExtensionTabOperation::kUngroup;
-  } else if (operation == "pin") {
-    classified_operation = ExtensionTabOperation::kPin;
-  } else if (operation == "highlight") {
-    classified_operation = ExtensionTabOperation::kHighlight;
-  }
-  if (!classified_operation ||
-      ClassifyTabOperation(tab, *classified_operation) !=
-          ExtensionOperationDisposition::kExplicitFailure) {
+  // A logical tab's physical owner is its space host, or the profile's
+  // favorites host for the appended displayed favorite.
+  const TabListVerdict verdict = ClassifyTabListMutation(
+      tab.is_favorite ? TabListOwner::kFavoritesHost : TabListOwner::kSpaceHost,
+      mutation, tab_is_displayed);
+  if (verdict.disposition != TabListDisposition::kRefuse) {
     return false;
   }
   if (error) {
-    *error = "Tangent favorite tabs do not support tabs." + operation +
-             "; the logical favorite was not modified.";
+    *error = std::string(verdict.refusal);
   }
   return true;
 }
 
 // static
-ExtensionOperationDisposition TangentExtensionApi::ClassifyTabOperation(
-    const LogicalTabSnapshot& tab,
-    ExtensionTabOperation operation) {
-  switch (operation) {
-    case ExtensionTabOperation::kMove:
-      return tab.is_favorite ? ExtensionOperationDisposition::kExplicitFailure
-                             : ExtensionOperationDisposition::kTranslate;
-    case ExtensionTabOperation::kDuplicate:
-    case ExtensionTabOperation::kGroup:
-    case ExtensionTabOperation::kUngroup:
-    case ExtensionTabOperation::kPin:
-    case ExtensionTabOperation::kHighlight:
-      return tab.is_favorite ? ExtensionOperationDisposition::kExplicitFailure
-                             : ExtensionOperationDisposition::kDelegate;
-    case ExtensionTabOperation::kReload:
-    case ExtensionTabOperation::kExecuteScriptEligibility:
-      return ExtensionOperationDisposition::kDelegate;
+bool TangentExtensionApi::ShouldRejectTabCreation(
+    const BrowserWindowInterface& host,
+    bool split,
+    std::string* error) {
+  const TabListVerdict verdict = ClassifyTabListMutation(
+      TabListOwnerOf(host),
+      split ? TabListMutation::kCreateSplit
+            : TabListMutation::kOpenBackgroundTab,
+      /*tab_is_displayed=*/false);
+  if (verdict.disposition != TabListDisposition::kRefuse) {
+    return false;
   }
-  NOTREACHED();
+  if (error) {
+    *error = std::string(verdict.refusal);
+  }
+  return true;
+}
+
+// static
+bool TangentExtensionApi::PresentCreatedTab(content::WebContents* contents,
+                                            std::string* error) {
+  Profile* profile =
+      contents ? Profile::FromBrowserContext(contents->GetBrowserContext())
+               : nullptr;
+  std::string activation_error;
+  const std::optional<bool> presented = ActivateLogicalTab(
+      contents, profile, /*include_incognito=*/true, &activation_error);
+  if (presented && *presented) {
+    return true;
+  }
+  if (error) {
+    *error = presented && !activation_error.empty()
+                 ? activation_error
+                 : "Tangent could not resolve the new tab's space; no tab "
+                   "was created.";
+  }
+  return false;
 }
 
 // static
@@ -1138,12 +1158,6 @@ int TangentExtensionApi::CurrentLogicalWindowId(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
-                                           bool include_incognito) {
-  return ResolveCurrentWindow(profile, include_incognito) != nullptr;
-}
-
-// static
 bool TangentExtensionApi::MaterializeLogicalWindow(
     Profile* profile,
     int window_id,
@@ -1169,9 +1183,14 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
             Browser* host = status == workspace::Status::kOk
                                 ? LiveSpaceHostById(space_id)
                                 : nullptr;
-            std::move(callback).Run(
-                host &&
-                ProfileOwnsRuntimeKey(host->GetProfile(), profile_key));
+            // The coordinator runs this inside its reducer, where a
+            // synchronous transaction (activating the new tab) is refused
+            // as busy. The caller re-resolves the window when it runs.
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(std::move(callback),
+                               host && ProfileOwnsRuntimeKey(host->GetProfile(),
+                                                             profile_key)));
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;
@@ -1201,16 +1220,39 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
-                                                   std::string* error) {
+bool TangentExtensionApi::ShouldRejectWindowCreate(
+    const ExtensionFunction& function,
+    bool popup,
+    bool moves_tab,
+    bool incognito,
+    std::string* error) {
+  Profile* profile = Profile::FromBrowserContext(function.browser_context());
+  std::string_view refusal;
+  ExtensionRefusalKind kind;
   if (!profile) {
+    return false;
+  } else if (incognito && !profile->IsOffTheRecord()) {
+    refusal =
+        "Tangent opens Incognito windows from the Tangent window; nothing was "
+        "changed.";
+    kind = ExtensionRefusalKind::kIncognitoWindow;
+  } else if (!popup) {
+    refusal =
+        "Tangent windows are spaces, created from the Tangent window; nothing "
+        "was changed.";
+    kind = ExtensionRefusalKind::kNewWindow;
+  } else if (moves_tab) {
+    refusal =
+        "Tangent tabs stay in their space; a popup window cannot take one; "
+        "nothing was changed.";
+    kind = ExtensionRefusalKind::kPopupTakesTab;
+  } else {
     return false;
   }
   if (error) {
-    *error =
-        "Tangent extensions cannot create physical windows; logical windows "
-        "are spaces.";
+    *error = std::string(refusal);
   }
+  ReportExtensionRefusal(function, kind);
   return true;
 }
 
@@ -1249,6 +1291,21 @@ int TangentExtensionApi::LogicalWindowId(content::WebContents* contents) {
   EnsureEventBridgeInstalled();
   auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
   return tab ? tab->window_id.value() : -1;
+}
+
+// static
+content::WebContents* TangentExtensionApi::LogicalActiveContents(
+    int window_id) {
+  EnsureEventBridgeInstalled();
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  const std::optional<LogicalWindowSnapshot> window =
+      topology->WindowById(tangent::LogicalWindowId(window_id));
+  if (!window || !window->active_tab) {
+    return nullptr;
+  }
+  const std::optional<LogicalTabSnapshot> tab =
+      topology->TabByExtensionId(*window->active_tab);
+  return tab ? tab->contents.get() : nullptr;
 }
 
 // static
@@ -1362,7 +1419,7 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
   if (WindowController* controller = ProxyControllerForWindow(*logical)) {
     // Physical proxy: the focused-most viewport committed to the space.
     ui::BaseWindow* window = controller->window();
-    CachedProxyMetadata metadata;
+    ProxyMetadata metadata;
     metadata.always_on_top =
         window->GetZOrderLevel() == ui::ZOrderLevel::kFloatingWindow;
     metadata.bounds = window->IsMinimized() ? window->GetRestoredBounds()
@@ -1377,19 +1434,19 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
     value.Set("width", metadata.bounds.width());
     value.Set("height", metadata.bounds.height());
     value.Set("state", metadata.state);
-    SpaceProxyMetadataCache()[space_key] = std::move(metadata);
-  } else if (auto cached = SpaceProxyMetadataCache().find(space_key);
-             cached != SpaceProxyMetadataCache().end()) {
+    RecordProxyMetadata(space_key, std::move(metadata));
+  } else if (const ProxyMetadata* cached = ProxyMetadataCache().Find(space_key);
+             cached) {
     // A committed-viewport-less (background) space reports its last proxy's
     // bounds with focused=false. A space never yet
     // presented by any viewport reports no bounds, like an ownerless window
     // today.
-    value.Set("alwaysOnTop", cached->second.always_on_top);
-    value.Set("left", cached->second.bounds.x());
-    value.Set("top", cached->second.bounds.y());
-    value.Set("width", cached->second.bounds.width());
-    value.Set("height", cached->second.bounds.height());
-    value.Set("state", cached->second.state);
+    value.Set("alwaysOnTop", cached->always_on_top);
+    value.Set("left", cached->bounds.x());
+    value.Set("top", cached->bounds.y());
+    value.Set("width", cached->bounds.width());
+    value.Set("height", cached->bounds.height());
+    value.Set("state", cached->state);
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);

@@ -233,6 +233,32 @@ TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest, DetachedSpaceCommitsWithoutAViewportOrHost) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  const SpaceSeed seed = Seed(1, 2, "Claude", "phosphor:robot");
+
+  EXPECT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/false),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.CreateDetachedSpace(Seed(1, 2, ""), /*profile_exists=*/true),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.revision(), before);
+  ASSERT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/true),
+            Status::kOk);
+  EXPECT_EQ(state.revision(), before + 1);
+  EXPECT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/true),
+            Status::kAlreadyExists);
+
+  const WorkspaceSnapshot snapshot = state.Snapshot();
+  ASSERT_EQ(snapshot.spaces.size(), 1u);
+  EXPECT_EQ(snapshot.spaces[0].name, "Claude");
+  EXPECT_FALSE(snapshot.spaces[0].host);
+  // No viewport moved: the user's view is not the agent's to change.
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
   WorkspaceState state;
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
@@ -253,6 +279,54 @@ TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
   EXPECT_EQ(snapshot.spaces.front().icon, "phosphor:briefcase");
   EXPECT_EQ(snapshot.viewports.front().committed_space_id, Space(1));
   EXPECT_FALSE(snapshot.viewports.front().displayed.has_value());
+  ExpectValid(state);
+}
+
+// The state must refuse whatever the durable parser refuses, or a committed
+// value would make the whole catalog unreadable on the next launch. One rule
+// judges both.
+TEST(WorkspaceStateTest, ACreateTheCatalogCouldNotReadBackIsRefused) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  for (SpaceSeed seed :
+       {Seed(1, 1, "Icon namespace", "lucide:briefcase"),
+        Seed(1, 1, std::string(WorkspaceState::kMaxSpaceNameBytes + 1, 'n'),
+             "phosphor:briefcase"),
+        Seed(1, 1, "No icon")}) {
+    EXPECT_EQ(state.CreateSpaceForViewport(seed, /*profile_exists=*/true,
+                                           Viewport(1), std::nullopt),
+              Status::kInvalidArgument)
+        << seed.name;
+  }
+  SpaceSeed upper_case = Seed(1, 1, "Upper-case hex", "phosphor:briefcase");
+  upper_case.theme_colors = {"#ABCDEF"};
+  EXPECT_EQ(state.CreateSpaceForViewport(upper_case, /*profile_exists=*/true,
+                                         Viewport(1), std::nullopt),
+            Status::kInvalidArgument);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+  EXPECT_EQ(state.revision(), before);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, ARenameTheCatalogCouldNotReadBackIsRefused) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  const std::string name = state.Snapshot().spaces.front().name;
+  EXPECT_EQ(
+      state.RenameSpace(
+          Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes + 1, 'n')),
+      Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot().spaces.front().name, name);
+  EXPECT_EQ(state.revision(), before);
+  EXPECT_EQ(state.RenameSpace(
+                Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes, 'n')),
+            Status::kOk);
+  // The empty name is durable and the parser reads it back, so a rename to it
+  // commits.
+  EXPECT_EQ(state.RenameSpace(Space(1), ""), Status::kOk);
+  EXPECT_EQ(state.Snapshot().spaces.front().name, "");
   ExpectValid(state);
 }
 
@@ -686,6 +760,49 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-3")), nullptr);
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-4")), nullptr);
   ExpectValid(state);
+}
+
+// The overlay never offers a tab another viewport displays from another space's
+// host, which this viewport's host cannot present. The overlay and the transfer
+// share ClaimTransferSource.
+TEST(WorkspaceStateTest, RemoteActiveNeedsAClaimantThisViewportCanTakeFrom) {
+  for (const DisplayedTab& remembered : {SpaceTab("tab-1"), Favorite("fav-1")}) {
+    WorkspaceState state;
+    ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+    ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
+    ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+    ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(1), Space(1)), remembered),
+              Status::kOk);
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(2), Space(1)), std::nullopt),
+              Status::kOk);
+    // Viewport 2 takes the tab; viewport 1 keeps it as its space's memory.
+    ASSERT_EQ(state.TransferDisplayedPresentation(Viewport(2), Viewport(1),
+                                                  remembered, remembered),
+              Status::kOk);
+    ASSERT_NE(state.RemoteActiveTab(Viewport(1)), nullptr);
+
+    // Viewport 2 moves to another space, still showing the tab.
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(2), Space(2)), remembered),
+              Status::kOk);
+    const ViewportRecord* source =
+        state.ClaimTransferSource(Viewport(1), Profile(1), remembered.tab_id);
+    if (remembered.is_favorite) {
+      // A favorite lives in the profile's favorites host, which both spaces
+      // present from, so it can still be taken back.
+      EXPECT_NE(source, nullptr);
+      EXPECT_NE(state.RemoteActiveTab(Viewport(1)), nullptr);
+    } else {
+      // A space tab now sits in a host viewport 1 cannot present from.
+      EXPECT_EQ(source, nullptr);
+      EXPECT_EQ(state.RemoteActiveTab(Viewport(1)), nullptr);
+      EXPECT_FALSE(state.Snapshot().remote_active.contains(Viewport(1)));
+    }
+    ExpectValid(state);
+  }
 }
 
 TEST(WorkspaceStateTest,

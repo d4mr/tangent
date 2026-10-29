@@ -54,6 +54,20 @@ struct SavedTarget {
   friend auto operator<=>(const SavedTarget&, const SavedTarget&) = default;
 };
 
+// Where a durable row lands in a space tree: the folder it moves into (empty =
+// the space root) and the sibling it lands in front of (nullopt = append). Both
+// are identities, resolved by the bridge when the move runs. An index composed
+// against the window's projection meant whatever row sat there at execution,
+// which an intent held behind a profile rebind or an extension's bookmark write
+// had already changed.
+struct SavedRowPlacement {
+  std::string folder_id;
+  std::optional<std::string> before_saved_id;
+
+  friend bool operator==(const SavedRowPlacement&,
+                         const SavedRowPlacement&) = default;
+};
+
 // Peek identity is profile-scoped because favourite identity is
 // profile-scoped. Space and viewport are deliberately absent: placement is
 // derived from the ordinary display claims below.
@@ -346,6 +360,10 @@ class WorkspaceState {
   // Convenience overload retained for browser-free tests and callers that do
   // not care about presentation metadata.
   Status AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key);
+  // A catalog row no viewport selects: an agent client's space. Validated like
+  // CreateSpaceForViewport's seed; the host binds later, through
+  // EnsureSpaceHost.
+  Status CreateDetachedSpace(SpaceSeed seed, bool profile_exists);
   // Final commit for the create-space coordinator operation. The catalog row
   // and viewport Landing commitment enter one revision or neither enters.
   Status CreateSpaceForViewport(SpaceSeed seed,
@@ -406,6 +424,26 @@ class WorkspaceState {
   // validation, and a bad icon blocking every later catalog write.
   static bool IsCanonicalSpaceIcon(std::string_view icon);
   static constexpr size_t kMaxSpaceIconBytes = 1024;
+
+  // The same holds for a space's name and theme, and for what a new space must
+  // carry. The create gesture, the coordinator, every state mutation and the
+  // durable parser call these; four copies had drifted. A rename had no length
+  // limit while the parser refused names over 1 KiB, and create never checked
+  // the icon namespace: either committed and persisted bytes that made the
+  // whole catalog unreadable on the next launch. The name limit is the parser's
+  // long-standing 1 KiB, so no catalog that reads today stops reading.
+  static constexpr size_t kMaxSpaceNameBytes = 1024;
+  static constexpr size_t kMaxThemeColors = 3;
+  static bool IsValidSpaceName(std::string_view name);
+  // `#rrggbb`, lower-case hex.
+  static bool IsCanonicalThemeColor(std::string_view color);
+  static bool IsValidSpaceTheme(const std::vector<std::string>& colors,
+                                double grain,
+                                int appearance,
+                                double translucency);
+  // A new durable space: ids, a valid name, a non-empty canonical icon and a
+  // valid theme with at least one color.
+  static bool IsValidNewSpace(const SpaceSeed& seed);
   Status SetSpaceTheme(const SpaceId& space_id,
                        std::vector<std::string> colors,
                        double grain,
@@ -508,10 +546,19 @@ class WorkspaceState {
   // the same space.
   const ViewportRecord* DisplayingViewport(const ProfileKey& profile_key,
                                            const TabId& tab_id) const;
+  // The other viewport `viewport_id` can take `tab_id` from by a claim
+  // transfer: it displays the tab from a host `viewport_id` also presents from
+  // (the same space's host, or the profile's favorites host). Null when no
+  // viewport displays it, `viewport_id` itself does, or the claimant shows a
+  // space tab of another space. The one predicate for both the transfer and the
+  // overlay that offers it.
+  const ViewportRecord* ClaimTransferSource(const ViewportId& viewport_id,
+                                            const ProfileKey& profile_key,
+                                            const TabId& tab_id) const;
   // "Active in another window": the tab a Landing viewport last displayed
-  // for its committed space, while another viewport displays it. Derived on
-  // every read from DisplayingViewport and the per-space memory, so no
-  // reducer has to clear it when the claimant moves on. Null otherwise.
+  // for its committed space, while ClaimTransferSource names a viewport it
+  // could be taken from. Derived on every read, so no reducer has to clear
+  // it when the claimant moves on. Null otherwise.
   const DisplayedTab* RemoteActiveTab(const ViewportId& viewport_id) const;
 
   // Peek's sole logical mutation gateway. Physical host/native effects are
@@ -529,6 +576,10 @@ class WorkspaceState {
   const PeekRecord* FindPeek(const PeekTarget& target) const;
   std::optional<PeekPlacement> PlacementForPeek(
       const ProfileScopedAnchor& anchor) const;
+  // The Live Peek placed in `viewport_id`: the Peek keyed to the favourite
+  // that viewport displays as a Single, when PlacementForPeek names this
+  // viewport. Its inverse, from the viewport's side; null while Opening.
+  const PeekRecord* LivePeekPlacedIn(const ViewportId& viewport_id) const;
 
   WorkspaceSnapshot Snapshot() const;
   bool CheckInvariants(std::string* error) const;

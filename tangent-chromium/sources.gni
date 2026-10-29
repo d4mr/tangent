@@ -18,10 +18,21 @@
 # chrome and fails with duplicate symbols.
 
 tangent_ui_sources = [
+  "//tangent/browser/agent/tangent_agent_bridge.h",
+  "//tangent/browser/agent/tangent_agent_sessions.cc",
+  "//tangent/browser/agent/tangent_agent_sessions.h",
   "//tangent/browser/extensions/extension_api_adapter.cc",
   "//tangent/browser/extensions/extension_api_adapter.h",
+  "//tangent/browser/extensions/extension_refusal.cc",
+  "//tangent/browser/extensions/extension_refusal.h",
   "//tangent/browser/extensions/extension_topology.cc",
   "//tangent/browser/extensions/extension_topology.h",
+  "//tangent/browser/extensions/space_proxy_metadata_cache.cc",
+  "//tangent/browser/extensions/space_proxy_metadata_cache.h",
+  "//tangent/browser/extensions/tab_list_mutation.cc",
+  "//tangent/browser/extensions/tab_list_mutation.h",
+  "//tangent/browser/extensions/tangent_tab_list_gateway.cc",
+  "//tangent/browser/extensions/tangent_tab_list_gateway.h",
   "//tangent/browser/reading_list/reading_list_bridge.cc",
   "//tangent/browser/reading_list/reading_list_bridge.h",
   "//tangent/browser/saved_tabs/tangent_saved_tab_bridge.cc",
@@ -32,12 +43,26 @@ tangent_ui_sources = [
   "//tangent/browser/session/tangent_window_tag_controller.h",
   "//tangent/browser/spaces/space_registry.cc",
   "//tangent/browser/spaces/space_registry.h",
+  "//tangent/browser/surfaces/tangent_content_chips.cc",
+  "//tangent/browser/surfaces/tangent_content_chips.h",
   "//tangent/browser/surfaces/tangent_device_chooser.cc",
   "//tangent/browser/surfaces/tangent_device_chooser.h",
+  "//tangent/browser/surfaces/tangent_download_warning.cc",
+  "//tangent/browser/surfaces/tangent_download_warning.h",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.h",
+  "//tangent/browser/surfaces/tangent_find_bar.cc",
+  "//tangent/browser/surfaces/tangent_find_bar.h",
+  "//tangent/browser/surfaces/tangent_infobars.cc",
+  "//tangent/browser/surfaces/tangent_infobars.h",
+  "//tangent/browser/surfaces/tangent_login_handler.cc",
+  "//tangent/browser/surfaces/tangent_login_handler.h",
+  "//tangent/browser/surfaces/tangent_password_save.cc",
+  "//tangent/browser/surfaces/tangent_password_save.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",
   "//tangent/browser/surfaces/tangent_permission_prompt.h",
+  "//tangent/browser/surfaces/tangent_sad_tab.cc",
+  "//tangent/browser/surfaces/tangent_sad_tab.h",
   "//tangent/browser/surfaces/tangent_surface.cc",
   "//tangent/browser/surfaces/tangent_surface.h",
   "//tangent/browser/surfaces/tangent_surface_audit.cc",
@@ -88,6 +113,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_favicon_controller.h",
   "//tangent/browser/ui/views/tangent_history_controller.cc",
   "//tangent/browser/ui/views/tangent_history_controller.h",
+  "//tangent/browser/ui/views/tangent_keyboard_panes.cc",
+  "//tangent/browser/ui/views/tangent_keyboard_panes.h",
   "//tangent/browser/ui/views/tangent_native_view_host.cc",
   "//tangent/browser/ui/views/tangent_native_view_host.h",
   "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.cc",
@@ -103,6 +130,9 @@ tangent_ui_sources = [
 ]
 
 tangent_ui_deps = [
+  # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
+  # lives in :impl, which //chrome/browser/ui already links.
+  "//chrome/browser/ui/login",
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/workspace:workspace_core",
 ]

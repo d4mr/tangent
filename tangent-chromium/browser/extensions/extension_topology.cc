@@ -297,22 +297,6 @@ std::vector<LogicalTabSnapshot> ExtensionTopology::TabsForWindow(
   return {};
 }
 
-void ExtensionTopology::ResetForTesting() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  weak_factory_.InvalidateWeakPtrs();
-  tab_lifetime_observers_.clear();
-  profile_observations_.RemoveAllObservations();
-  source_ = nullptr;
-  event_sink_.Reset();
-  tab_index_.clear();
-  tab_by_extension_id_.clear();
-  tab_by_contents_.clear();
-  window_index_.clear();
-  emit_diff_cache_.clear();
-  emit_suppression_depth_ = 0;
-  emit_dirty_ = false;
-}
-
 std::optional<ExtensionTopology::EmittedProjectionCache>
 ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
   if (!source_ || !IsValid(space_id)) {

@@ -255,8 +255,7 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
     return false;
   }
   if (context.owner_browser) {
-    if (context.owner_browser->IsDeleteScheduled() ||
-        context.owner_browser->capabilities()->IsAttemptingToCloseBrowser() ||
+    if (IsCloseCommitted(context.owner_browser) ||
         context.owner_browser->GetProfile() != context.profile ||
         (GetInternalBrowserRole(context.owner_browser->GetSessionID().id()) !=
              InternalBrowserRole::kSpace &&

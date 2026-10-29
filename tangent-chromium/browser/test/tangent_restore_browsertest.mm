@@ -7,6 +7,8 @@
 // (plus a test-only sidecar for UUIDs minted by Chromium). A same-process
 // write/read is not restart evidence.
 
+#import <Cocoa/Cocoa.h>
+
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -15,26 +17,40 @@
 #include <vector>
 
 #include "base/files/file_util.h"
+#include "base/path_service.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_split.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "chrome/browser/app_controller_mac.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_restore.h"
+#include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/sessions/core/session_id.h"
+#include "components/sessions/core/tab_restore_service.h"
+#include "components/sessions/core/tab_restore_types.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/session/tangent_tab_restore_scope.h"
+#include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -45,7 +61,9 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 namespace tangent {
@@ -271,10 +289,10 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
       const std::string& space_name,
       const GURL& url,
       const std::u16string& title,
-      const std::string& tab_id,
-      std::optional<size_t> position = std::nullopt) {
+      const std::string& tab_id) {
     return saved_->AddRow(base::Uuid::ParseLowercase(space_id), space_name, url,
-                          title, position, base::Uuid::ParseLowercase(tab_id));
+                          title, /*before=*/std::nullopt,
+                          base::Uuid::ParseLowercase(tab_id));
   }
 
   void SetFavorite(const std::string& space_id,
@@ -298,7 +316,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
   }
 
   void WaitForInitialProfileRestore() {
-    const std::string initial = service_->InitialSpaceId(profile_key_);
+    const std::string initial = service_->InitialSpaceId();
     ASSERT_FALSE(initial.empty());
     SelectSpace(initial);
     base::RunLoop().RunUntilIdle();
@@ -415,7 +433,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return service_->CommittedSpaceId(view_->viewport_id()) == kPathSpaceId;
   }));
-  EXPECT_EQ(service_->InitialSpaceId(profile_key_), kPathSpaceId);
+  EXPECT_EQ(service_->InitialSpaceId(), kPathSpaceId);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
@@ -459,7 +477,8 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(favorite_d);
   ASSERT_TRUE(second_e);
   SetFavorite(kSecondSpaceId, *favorite_d, kSavedTabD);
-  ASSERT_TRUE(saved_->ReorderFavorite(*favorite_d, 0));
+  ASSERT_TRUE(saved_->ReorderFavorite(
+      *favorite_d, TangentSavedTabBridge::InsertBefore(*favorite_a)));
 
   WriteOracle("TangentSavedRestartOracle.txt",
               {outer->AsLowercaseString(), inner->AsLowercaseString(),
@@ -688,6 +707,430 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   restored_ids.merge(second_ids);
   restored_ids.merge(favorite_ids);
   EXPECT_EQ(restored_ids, expected_ids);
+  ExpectCleanInvariants();
+}
+
+// Space hosts of this profile with `space_id` that are alive and not closing,
+// adopted or not.
+std::vector<Browser*> LiveSpaceHosts(Profile* profile,
+                                     const std::string& space_id) {
+  std::vector<Browser*> hosts;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    Browser* candidate =
+        window ? tangent::BrowserForInterface(window) : nullptr;
+    if (!candidate || candidate->GetProfile() != profile ||
+        candidate->IsDeleteScheduled()) {
+      continue;
+    }
+    const InternalBrowserInfo* info =
+        GetInternalBrowserInfo(candidate->GetSessionID().id());
+    if (info && info->role == InternalBrowserRole::kSpace &&
+        info->space_id == space_id) {
+      hosts.push_back(candidate);
+    }
+  }
+  return hosts;
+}
+
+// TM-1. Three launches over one user-data directory: a space host with tabs;
+// a launch whose catalog file is unreadable; then a launch with the file
+// repaired. The middle launch cannot judge the restored host, so it must keep
+// it, and the last launch must get the space back with its tabs.
+class TangentUnreadableCatalogRestoreBrowserTest
+    : public TangentRestoreBrowserTest {
+ protected:
+  // An unreadable catalog is Tangent's own alert: a native sheet on the window
+  // in GPUI's words, never a Views dialog, which strict surfaces would fail the
+  // test on.
+  NSWindow* BrowserNSWindow() {
+    return browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+  }
+
+  NSWindow* CatalogAlertSheet() {
+    NSWindow* sheet = BrowserNSWindow().attachedSheet;
+    return sheet && SheetSays(sheet.contentView,
+                              @"Saved Spaces are unavailable")
+               ? sheet
+               : nil;
+  }
+
+  static bool SheetSays(NSView* view, NSString* text) {
+    if ([view isKindOfClass:[NSTextField class]] &&
+        [[(NSTextField*)view stringValue] isEqualToString:text]) {
+      return true;
+    }
+    for (NSView* child in view.subviews) {
+      if (SheetSays(child, text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool SetUpUserDataDirectory() override {
+    base::FilePath user_data_dir;
+    if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+      return false;
+    }
+    const base::FilePath catalog = user_data_dir.Append("TangentSpaces.json");
+    const base::FilePath kept = user_data_dir.Append("TangentSpaces.json.tm1");
+    switch (GetTestPreCount()) {
+      case 1:
+        return base::CopyFile(catalog, kept) &&
+               base::WriteFile(catalog, "{\"spaces\": [unreadable");
+      case 0:
+        return base::CopyFile(kept, catalog);
+      default:
+        return true;
+    }
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
+                       PRE_PRE_RestoredHostsSurviveAnUnreadableCatalog) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, embedded_test_server()->GetURL("/kept/one"),
+         /*foreground=*/true);
+  AddTab(host, embedded_test_server()->GetURL("/kept/two"),
+         /*foreground=*/false);
+  ASSERT_EQ(TabPaths(host),
+            (std::vector<std::string>{"/kept/one", "/kept/two"}));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(CatalogAlertSheet());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
+                       PRE_RestoredHostsSurviveAnUnreadableCatalog) {
+  ASSERT_TRUE(service_->catalog_authority_unestablished());
+  ASSERT_TRUE(base::test::RunUntil([&] { return CatalogAlertSheet() != nil; }))
+      << "the catalog failure never reached the window as Tangent's alert";
+  NSWindow* sheet = CatalogAlertSheet();
+  EXPECT_EQ(views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(sheet)),
+            nullptr)
+      << "the alert is a Views dialog, not a native one";
+  [BrowserNSWindow() endSheet:sheet];
+  Profile* profile = browser()->GetProfile();
+  // Production replays the primary profile's session at startup; the harness
+  // does not, so run the same restore here.
+  ASSERT_FALSE(profile->restored_last_session());
+  SessionRestore::RestoreSession(
+      profile, /*browser=*/nullptr,
+      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER, {});
+  base::RunLoop().RunUntilIdle();
+
+  const std::vector<Browser*> hosts = LiveSpaceHosts(profile, kFirstSpaceId);
+  ASSERT_EQ(hosts.size(), 1u)
+      << "an unestablished catalog discarded the restored space host";
+  EXPECT_EQ(TabPaths(hosts.front()),
+            (std::vector<std::string>{"/kept/one", "/kept/two"}));
+  // Kept, not adopted: nothing in this launch presents or mutates it.
+  EXPECT_EQ(service_->SpaceHostBrowser(kFirstSpaceId), nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
+                       RestoredHostsSurviveAnUnreadableCatalog) {
+  ASSERT_FALSE(service_->catalog_authority_unestablished());
+  SelectSpace(kFirstSpaceId);
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
+  EXPECT_EQ(TabPaths(service_->SpaceHostBrowser(kFirstSpaceId)),
+            (std::vector<std::string>{"/kept/one", "/kept/two"}));
+  EXPECT_EQ(LiveSpaceHosts(browser()->GetProfile(), kFirstSpaceId).size(), 1u);
+  ExpectCleanInvariants();
+  EXPECT_FALSE(CatalogAlertSheet());
+}
+
+// Only a tab the user closed is history. Closing a host as a whole (here a
+// space host's window; in production quit, space delete, rebind or a discarded
+// record) must not turn its live tabs into closed-tab entries.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       HostTeardownRecordsNoClosedTabs) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, embedded_test_server()->GetURL("/closed/by-user"),
+         /*foreground=*/true);
+  AddTab(host, embedded_test_server()->GetURL("/open/one"),
+         /*foreground=*/false);
+  AddTab(host, embedded_test_server()->GetURL("/open/two"),
+         /*foreground=*/false);
+
+  sessions::TabRestoreService* journal =
+      TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(journal, nullptr);
+  journal->ClearEntries();
+  const auto space_entries = [&] {
+    size_t count = 0;
+    for (const auto& entry : journal->entries()) {
+      ++count;
+      EXPECT_EQ(entry->type, sessions::tab_restore::Type::TAB);
+      if (entry->type == sessions::tab_restore::Type::TAB) {
+        const auto& tab =
+            static_cast<const sessions::tab_restore::Tab&>(*entry);
+        auto tagged = tab.extra_data.find(kClosedTabSpaceKey);
+        EXPECT_TRUE(tagged != tab.extra_data.end() &&
+                    tagged->second == kFirstSpaceId);
+      }
+    }
+    return count;
+  };
+
+  // A user close of one tab is recorded, tagged with its space.
+  host->tab_strip_model()->CloseWebContentsAt(
+      0, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  ASSERT_EQ(space_entries(), 1u);
+
+  const base::WeakPtr<BrowserWindowInterface> closing = host->GetWeakPtr();
+  host->GetWindow()->Close();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !closing; }));
+  EXPECT_EQ(space_entries(), 1u)
+      << "closing the host recorded its live tabs as closed tabs";
+}
+
+// History › Recently Closed restores the entry it names into that entry's own
+// space host and shows it there, while the window is on another space. The
+// stock path restores into whichever tabbed Browser the profile finds first: a
+// hidden host of another space, or the viewport shell.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RecentlyClosedRestoresIntoItsOwnSpace) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  Browser* first = service_->SpaceHostBrowser(kFirstSpaceId);
+  SelectSpace(kSecondSpaceId);
+  Browser* second = service_->SpaceHostBrowser(kSecondSpaceId);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  AddTab(first, embedded_test_server()->GetURL("/first/open"),
+         /*foreground=*/true);
+  const std::string closed =
+      AddTab(second, embedded_test_server()->GetURL("/second/closed"),
+             /*foreground=*/true);
+  AddTab(second, embedded_test_server()->GetURL("/second/open"),
+         /*foreground=*/false);
+
+  sessions::TabRestoreService* journal =
+      TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(journal, nullptr);
+  journal->ClearEntries();
+  TabStripModel* second_model = second->tab_strip_model();
+  second_model->CloseWebContentsAt(
+      second_model->GetIndexOfWebContents(TangentTabId::FindInModel(
+          second_model, base::Uuid::ParseLowercase(closed))),
+      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  ASSERT_EQ(journal->entries().size(), 1u);
+  const SessionID entry = journal->entries().front()->id;
+
+  SelectSpace(kFirstSpaceId);
+  const int first_count = first->tab_strip_model()->count();
+  const int shell_count = browser()->tab_strip_model()->count();
+
+  app_controller_mac::TabRestorer::RestoreByID(browser()->GetProfile(), entry);
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedTabId(view_->viewport_id()) == closed;
+  })) << "the restored tab was not shown in the window";
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kSecondSpaceId);
+  EXPECT_NE(TangentTabId::FindInModel(second_model,
+                                      base::Uuid::ParseLowercase(closed)),
+            nullptr);
+  EXPECT_EQ(first->tab_strip_model()->count(), first_count);
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_count);
+  EXPECT_FALSE(second->GetWindow()->IsVisible());
+  EXPECT_TRUE(journal->entries().empty());
+  ExpectCleanInvariants();
+}
+
+// A favorite's identity belongs to its Favorites row. Closed-tab and crash
+// restore both admit identities through chrome::AddRestoredTab, which refuses a
+// favorite's identity in a space host and mints the tab afresh. Otherwise the
+// favorite would have a second, space-owned carrier.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RestoreRefusesAFavoritesIdentityInASpaceHost) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  const std::optional<base::Uuid> row = AddSavedRow(
+      kFirstSpaceId, kFirstSpaceName, GURL("https://favorite.example/"),
+      u"Favorite", base::Uuid::GenerateRandomV4().AsLowercaseString());
+  ASSERT_TRUE(row);
+  const std::vector<TangentSavedTabBridge::Row> before =
+      saved_->RowsForSpace(base::Uuid::ParseLowercase(kFirstSpaceId));
+  ASSERT_EQ(before.size(), 1u);
+  SetFavorite(kFirstSpaceId, *row, before.front().tab_id.AsLowercaseString());
+  const std::vector<TangentSavedTabBridge::Row> favorites =
+      saved_->FavoriteRows();
+  ASSERT_EQ(favorites.size(), 1u);
+  const std::string favorite = favorites.front().tab_id.AsLowercaseString();
+
+  const auto restore_into = [&](Browser* destination,
+                                const std::string& persisted) {
+    std::unique_ptr<content::WebContents> contents =
+        content::WebContents::Create(
+            content::WebContents::CreateParams(destination->GetProfile()));
+    const bool admitted = AdmitRestoredTabIdentity(
+        destination, contents.get(),
+        {{std::string(TangentTabId::kExtraDataKey), persisted}});
+    const base::Uuid* attached = TangentTabId::Get(contents.get());
+    return std::make_pair(admitted, attached ? attached->AsLowercaseString()
+                                             : std::string());
+  };
+  EXPECT_EQ(restore_into(host, favorite), std::make_pair(false, std::string()))
+      << "a space host admitted a favorite's identity";
+  const std::string ordinary =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  EXPECT_EQ(restore_into(host, ordinary), std::make_pair(true, ordinary));
+}
+
+// A favorite toggle that runs while an external bookmark move is still awaiting
+// its workspace receipt. The bridge withholds its published projection for that
+// whole window, so the favorite backend must not read its receipt back through
+// that projection.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       FavoriteToggleCommitsWhileAnExternalMoveIsPending) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  const std::string live_tab =
+      AddTab(host, embedded_test_server()->GetURL("/favorite/live"),
+             /*foreground=*/true);
+  const std::optional<base::Uuid> live_row =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  embedded_test_server()->GetURL("/favorite/live"),
+                  u"Live row", live_tab);
+  const std::optional<base::Uuid> moved_row =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  GURL("https://saved.example/moved"), u"Moved row",
+                  kSavedTabB);
+  const std::optional<base::Uuid> second_seed =
+      AddSavedRow(kSecondSpaceId, kSecondSpaceName,
+                  GURL("https://saved.example/seed"), u"Second seed",
+                  kSavedTabC);
+  ASSERT_TRUE(live_row);
+  ASSERT_TRUE(moved_row);
+  ASSERT_TRUE(second_seed);
+
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const bookmarks::BookmarkNode* moving = model->GetNodeByUuid(
+      *moved_row,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  const bookmarks::BookmarkNode* second_seed_node = model->GetNodeByUuid(
+      *second_seed,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(moving, nullptr);
+  ASSERT_NE(second_seed_node, nullptr);
+  // An external writer moves a row across spaces. Its completion is posted,
+  // so the bridge projection stays withheld for the rest of this task.
+  model->Move(moving, second_seed_node->parent(), 0);
+  ASSERT_FALSE(saved_->RowForSavedId(
+      base::Uuid::ParseLowercase(kFirstSpaceId), *live_row));
+
+  SetFavorite(kFirstSpaceId, *live_row, live_tab);
+
+  base::RunLoop().RunUntilIdle();
+  const std::optional<TangentSavedTabBridge::Row> favorite =
+      saved_->RowForSavedId(base::Uuid::ParseLowercase(kFirstSpaceId),
+                            *live_row);
+  ASSERT_TRUE(favorite);
+  EXPECT_TRUE(favorite->is_favorite);
+  ExpectCleanInvariants();
+}
+
+// Every durable visible window, by session id, with its view.
+std::vector<std::pair<SessionID, TangentBrowserView*>> VisibleViewports() {
+  std::vector<std::pair<SessionID, TangentBrowserView*>> views;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled() || IsInternalBrowser(window)) {
+      continue;
+    }
+    BrowserView* browser_view =
+        BrowserView::GetBrowserViewForBrowser(BrowserForInterface(window));
+    auto* view = browser_view
+                     ? views::AsViewClass<TangentBrowserView>(browser_view)
+                     : nullptr;
+    if (view) {
+      views.emplace_back(window->GetSessionID(), view);
+    }
+  }
+  return views;
+}
+
+// Two windows, each on its own space. The session must carry each window's
+// SpaceId, beside its bounds, through quit.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_EveryWindowRestoresOnItsOwnSpace) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+
+  Browser* second = BrowserForInterface(CreateBrowser(browser()->GetProfile()));
+  auto* second_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(second));
+  ASSERT_NE(second_view, nullptr);
+  if (second_view->viewport_id().empty()) {
+    second_view->InitializeWorkspaceViewportForTesting();
+  }
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second_view->viewport_id(), kSecondSpaceId,
+                        selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+
+  EXPECT_EQ(ViewportSessionSpace(browser()), kFirstSpaceId);
+  EXPECT_EQ(ViewportSessionSpace(second), kSecondSpaceId);
+}
+
+// Relaunch brings both windows back and each selects its own space; the startup
+// reduction keeps both.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       EveryWindowRestoresOnItsOwnSpace) {
+  // Production replays the primary profile's session at startup; the harness
+  // does not (its browser() is a runtime window), so run the same restore.
+  Profile* profile = browser()->GetProfile();
+  ASSERT_FALSE(profile->restored_last_session());
+  SessionRestore::RestoreSession(
+      profile, /*browser=*/nullptr,
+      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER, {});
+
+  // The restored windows are the ones carrying a session SpaceId.
+  const auto restored_viewports = [&] {
+    std::vector<std::pair<SessionID, TangentBrowserView*>> restored;
+    for (const auto& viewport : VisibleViewports()) {
+      if (service_->RestoredViewportSpace(viewport.first)) {
+        restored.push_back(viewport);
+      }
+    }
+    return restored;
+  };
+  const std::vector<std::pair<SessionID, TangentBrowserView*>> restored =
+      restored_viewports();
+  ASSERT_EQ(restored.size(), 2u)
+      << "a window came back without its session SpaceId";
+  std::set<std::string> restored_spaces;
+  for (const auto& [session_id, view] : restored) {
+    restored_spaces.insert(*service_->RestoredViewportSpace(session_id));
+    if (view->viewport_id().empty()) {
+      view->InitializeWorkspaceViewportForTesting();
+    }
+  }
+  EXPECT_EQ(restored_spaces,
+            (std::set<std::string>{kFirstSpaceId, kSecondSpaceId}));
+
+  // Each window's posted startup selection commits its own space.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const auto views = restored_viewports();
+    return views.size() == 2u && std::ranges::all_of(views, [&](const auto& v) {
+             return !v.second->viewport_id().empty() &&
+                    service_->CommittedSpaceId(v.second->viewport_id()) ==
+                        service_->RestoredViewportSpace(v.first).value_or("");
+           });
+  })) << "a restored window was culled or did not select its own space";
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(restored_viewports().size(), 2u);
   ExpectCleanInvariants();
 }
 

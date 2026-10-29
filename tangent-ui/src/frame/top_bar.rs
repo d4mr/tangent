@@ -17,8 +17,9 @@
 //! mirrors the site menu's open state into [`TopBar::set_site_menu_held`] so
 //! the button shows pressed while the overlay is up.
 
+use super::page_identity::{PageIdentity, SiteMarker, project_page_identity};
 use super::*;
-use crate::host_event::HostEvent;
+use crate::host_event::{AnchorRect, HostEvent, PageInfoSubject};
 
 /// Events the bar emits to its parent frame (`cx.subscribe_in` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -79,6 +80,12 @@ pub(super) struct TopBar {
     copied_at: Option<std::time::Instant>,
     /// Notify loop behind the copy feedback (morph + toast).
     copy_clock: AnimClock,
+    /// Host notice: the latest cancelled profile deletion. The window
+    /// bar shows each `BrowserState::profile_deletion_refused` generation
+    /// once, as a pill under the copy toast.
+    seen_refusal_generation: u64,
+    notice: Option<(String, std::time::Instant)>,
+    notice_clock: AnimClock,
     /// Last host load-start epoch consumed by the breathing pill.
     seen_loading_generation: u64,
     /// When the current load started. The reload glyph becomes a STOP X only
@@ -99,15 +106,21 @@ pub(super) struct TopBar {
     /// cluster bounds; the strip's dead space between them becomes window
     /// drag handles.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-    /// Shared content-keyed decode cache for host-pushed extension icons.
-    favicon_cache: FaviconCache,
     /// Whose page this bar shows. Set once at construction; the root builds
     /// one bar per source.
     source: TopBarSource,
 }
 
 struct TopBarProjection {
-    url_text: String,
+    /// The pill's label and security marker for the page this bar names.
+    page: PageIdentity,
+    /// Whether clicking the marker opens page info. Only the window bar's:
+    /// a Peek's bar offers no verbs on the page behind it, and its page info
+    /// would need the Peek's identity on the request.
+    marker_interactive: bool,
+    /// The whole URL, for assistive technology; the pill shows the trimmed
+    /// `page.label`.
+    address: String,
     can_go_back: bool,
     can_go_forward: bool,
     zoom: i32,
@@ -175,7 +188,9 @@ fn project_top_bar(
         // the preview act on the page behind it.
         let Some(peek) = state.peek.as_ref() else {
             return TopBarProjection {
-                url_text: String::new(),
+                page: PageIdentity::EMPTY,
+                marker_interactive: false,
+                address: String::new(),
                 can_go_back: false,
                 can_go_forward: false,
                 zoom: 100,
@@ -191,7 +206,9 @@ fn project_top_bar(
             };
         };
         return TopBarProjection {
-            url_text: format_url(&peek.url),
+            page: project_page_identity(&peek.url, peek.security_level),
+            marker_interactive: false,
+            address: peek.url.clone(),
             can_go_back: peek.can_go_back,
             can_go_forward: peek.can_go_forward,
             zoom: 100,
@@ -208,7 +225,9 @@ fn project_top_bar(
     }
     if draft_open {
         return TopBarProjection {
-            url_text: String::new(),
+            page: PageIdentity::EMPTY,
+            marker_interactive: false,
+            address: String::new(),
             can_go_back: false,
             can_go_forward: false,
             zoom: 100,
@@ -229,11 +248,17 @@ fn project_top_bar(
         .as_ref()
         .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
     TopBarProjection {
-        url_text: if state.empty_state {
+        page: if state.empty_state {
+            PageIdentity::EMPTY
+        } else {
+            project_page_identity(&state.url_text, state.security_level)
+        },
+        address: if state.empty_state {
             String::new()
         } else {
-            format_url(&state.url_text)
+            state.url_text.clone()
         },
+        marker_interactive: true,
         can_go_back: state.can_go_back,
         can_go_forward: state.can_go_forward,
         zoom: state.zoom_percent,
@@ -358,7 +383,6 @@ impl TopBar {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-        favicon_cache: FaviconCache,
         source: TopBarSource,
     ) -> Self {
         TopBar {
@@ -368,12 +392,21 @@ impl TopBar {
             theme,
             bridge,
             drag_regions,
-            favicon_cache,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
             copied_at: None,
             copy_clock: AnimClock::new(),
+            // A window opened after a cancellation does not replay it.
+            seen_refusal_generation: crate::state::BROWSER.with(|browser| {
+                browser
+                    .borrow()
+                    .profile_deletion_refused
+                    .as_ref()
+                    .map_or(0, |refused| refused.generation)
+            }),
+            notice: None,
+            notice_clock: AnimClock::new(),
             seen_loading_generation: 0,
             load_started_at: None,
             seen_reload_generation: 0,
@@ -402,24 +435,29 @@ impl TopBar {
         cx: &mut Context<Self>,
     ) -> Option<(f32, f32)> {
         if load_started {
-            self.pill_clock.stamp();
+            self.pill_clock.stamp(cx);
             self.pill_fade_out = None;
         }
         if active_is_loading {
             self.pill_fade_out = None;
             if self.pill_clock.started().is_none() {
-                self.pill_clock.stamp();
+                self.pill_clock.stamp(cx);
             }
         } else if self.pill_clock.started().is_some() && self.pill_fade_out.is_none() {
             self.pill_fade_out = Some(std::time::Instant::now());
         }
+        let reduced = self.pill_clock.reduced();
         if let Some(out) = self.pill_fade_out
-            && out.elapsed().as_millis() > 260
+            && (reduced || out.elapsed().as_millis() > 260)
         {
             self.pill_clock.clear_stamp();
             self.pill_fade_out = None;
         }
         let pill: Option<(f32, f32)> = self.pill_clock.started().map(|started| {
+            if reduced {
+                // Reduce Motion: a steady bar for as long as the page loads.
+                return (1.0, 0.32);
+            }
             let t = started.elapsed().as_secs_f32();
             let fade_in = (t * 5.0).min(1.0);
             let fade_out = self
@@ -430,11 +468,11 @@ impl TopBar {
             let frac = 0.32 + 0.10 * (t * 2.4).sin();
             (fade_in * fade_out, frac)
         });
-        if pill.is_some() {
+        if pill.is_none() {
+            self.pill_clock.stop();
+        } else if !reduced {
             self.pill_clock
                 .ensure_running(cx, |view| view.pill_clock.started().is_some());
-        } else {
-            self.pill_clock.stop();
         }
         pill
     }
@@ -477,6 +515,57 @@ impl TopBar {
         (glyph, Some((opacity, rise)))
     }
 
+    /// Host-notice state machine: takes a new refusal generation, then
+    /// returns `(text, opacity, rise_px)` for the pill until it fades. Long
+    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out. With no
+    /// transient notice, an unreadable catalog holds its standing notice.
+    fn notice_frame(&mut self, cx: &mut Context<Self>) -> Option<(String, f32, f32)> {
+        const TOTAL_S: f32 = 6.0;
+        if self.source == TopBarSource::Window {
+            let fresh = crate::state::BROWSER.with(|browser| {
+                let browser = browser.borrow();
+                browser
+                    .profile_deletion_refused
+                    .as_ref()
+                    .filter(|refused| refused.generation != self.seen_refusal_generation)
+                    .map(|refused| {
+                        (
+                            refused.generation,
+                            crate::state::profile_deletion_refused_message(
+                                refused,
+                                &browser.profiles,
+                            ),
+                        )
+                    })
+            });
+            if let Some((generation, text)) = fresh {
+                self.seen_refusal_generation = generation;
+                self.notice = Some((text, std::time::Instant::now()));
+            }
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= TOTAL_S)
+        {
+            self.notice = None;
+        }
+        let Some((text, at)) = &self.notice else {
+            self.notice_clock.stop();
+            return None;
+        };
+        let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
+        self.notice_clock
+            .ensure_running(cx, |view| view.notice.is_some());
+        let opacity = if t < 5.75 {
+            eased_out_cubic(t / 0.15)
+        } else {
+            1.0 - eased_out_cubic((t - 5.75) / 0.25)
+        };
+        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
+        Some((text, opacity, rise))
+    }
+
     fn held_angle(pressed: std::time::Instant) -> f32 {
         90.0 * eased_out_cubic(pressed.elapsed().as_secs_f32() / 0.5)
     }
@@ -502,6 +591,12 @@ impl TopBar {
     fn reload_frame(&mut self, new_epochs: u64, cx: &mut Context<Self>) -> Option<f32> {
         fn keep_running(view: &mut TopBar) -> bool {
             view.reload_pressed.is_some() || view.reload_release.is_some()
+        }
+        if cx.reduce_motion() {
+            // Reduce Motion: the glyph stays upright; the press still reloads.
+            self.reload_release = None;
+            self.reload_clock.stop();
+            return None;
         }
         if new_epochs > 0 && !keep_running(self) {
             // A reload this button did not initiate (Cmd+R, the menu, the
@@ -529,6 +624,18 @@ impl TopBar {
 
     /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
     /// a drag that leaves it): hand the wound angle to the tail.
+    /// Copy the whole URL (the same source the palette's "Copy Current URL"
+    /// uses), then morph link to check and raise the toast.
+    fn copy_url(&mut self, cx: &mut Context<Self>) {
+        let url = self.state.borrow().url_text.clone();
+        if url.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        self.copied_at = Some(std::time::Instant::now());
+        cx.notify();
+    }
+
     fn end_reload_press(&mut self, cx: &mut Context<Self>) {
         if let Some(pressed) = self.reload_pressed.take() {
             self.reload_release = Some((std::time::Instant::now(), Self::held_angle(pressed)));
@@ -567,7 +674,9 @@ impl Render for TopBar {
             )
         };
         let TopBarProjection {
-            url_text,
+            page,
+            marker_interactive,
+            address,
             can_go_back,
             can_go_forward,
             zoom,
@@ -581,6 +690,10 @@ impl Render for TopBar {
             url_interactive,
             reload_enabled,
         } = projection;
+        let PageIdentity {
+            label: url_text,
+            marker,
+        } = page;
 
         // A draft has no page feedback. Drop any in-flight pill/spin/copy
         // animation immediately, while consuming the host epochs privately so
@@ -613,6 +726,8 @@ impl Render for TopBar {
             let reload_angle = self.reload_frame(new_reload_epochs, cx);
             (pill, copy_glyph, copy_toast, reload_angle)
         };
+        // An app fact, not page feedback: it shows over a draft too.
+        let notice = self.notice_frame(cx);
 
         // Drag-zone probe hygiene: the copy-link button only exists when
         // there is a URL; clear its probe on the frames that don't build it
@@ -679,6 +794,13 @@ impl Render for TopBar {
         // The URL row is the page card's cap. Only its outer top corners round;
         // its bottom edge meets content as one square, gapless seam.
         let strip = div()
+            .id("top-bar")
+            .role(gpui::Role::Toolbar)
+            .aria_label(match self.source {
+                TopBarSource::Window => "Navigation",
+                TopBarSource::Peek => "Peek navigation",
+            })
+            .tab_group()
             .mt(strip_recede)
             .h(bar_height)
             .bg(strip_surface)
@@ -707,12 +829,16 @@ impl Render for TopBar {
             // left-padding clearance is needed anymore.
             .child({
                 let expand = sidebar_collapsed.then(|| {
-                    components::icon_button_ink(
-                        "sidebar-expand",
-                        crate::icons::PANEL_LEFT,
-                        &theme,
-                        true,
-                        ink,
+                    components::chrome_control(
+                        components::icon_button_ink(
+                            "sidebar-expand",
+                            "Show sidebar",
+                            crate::icons::PANEL_LEFT,
+                            &theme,
+                            true,
+                            ink,
+                        ),
+                        components::activation(cx, |_, _, cx| cx.emit(TopBarEvent::ToggleSidebar)),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -723,26 +849,36 @@ impl Render for TopBar {
                 });
                 let mut back = components::icon_button_ink(
                     "nav-back",
+                    "Back",
                     crate::icons::CHEVRON_LEFT,
                     &theme,
                     can_go_back,
                     ink,
                 );
                 if can_go_back {
-                    back = back.on_mouse_down(
+                    back = components::chrome_control(
+                        back,
+                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Back)),
+                    )
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Back)),
                     );
                 }
                 let mut forward = components::icon_button_ink(
                     "nav-forward",
+                    "Forward",
                     crate::icons::CHEVRON_RIGHT,
                     &theme,
                     can_go_forward,
                     ink,
                 );
                 if can_go_forward {
-                    forward = forward.on_mouse_down(
+                    forward = components::chrome_control(
+                        forward,
+                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Forward)),
+                    )
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Forward)),
                     );
@@ -791,6 +927,9 @@ impl Render for TopBar {
                 }
                 let mut reload = div()
                     .id("nav-reload")
+                    .role(gpui::Role::Button)
+                    .aria_label(if show_stop { "Stop" } else { "Reload" })
+                    .aria_disabled(!reload_enabled)
                     .group(group)
                     .flex()
                     .items_center()
@@ -799,6 +938,10 @@ impl Render for TopBar {
                     .rounded(theme.radius.sm)
                     .child(glyph);
                 if reload_enabled {
+                    reload = components::chrome_control(
+                        reload,
+                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Reload)),
+                    );
                     reload = reload
                         .cursor_pointer()
                         .hover(move |style| style.bg(ink.hover_fill))
@@ -889,8 +1032,8 @@ impl Render for TopBar {
                             //
                             // It writes the FULL url (WindowState.url_text —
                             // the same source the palette's "Copy Current URL"
-                            // uses; the pill shows the format_url-trimmed
-                            // host), then morphs link→check and raises the
+                            // uses; the pill shows page_identity's short
+                            // label), then morphs link→check and raises the
                             // toast.
                             .children((!url_text.is_empty()).then(|| {
                                 let group = "copy-link";
@@ -920,17 +1063,13 @@ impl Render for TopBar {
                                             // stop the click reaching the
                                             // palette-open handler underneath.
                                             cx.stop_propagation();
-                                            let url = this.state.borrow().url_text.clone();
-                                            if url.is_empty() {
-                                                return;
-                                            }
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                url,
-                                            ));
-                                            this.copied_at = Some(std::time::Instant::now());
-                                            cx.notify();
+                                            this.copy_url(cx);
                                         }),
                                     );
+                                let button = components::chrome_control(
+                                    button.role(gpui::Role::Button).aria_label("Copy link"),
+                                    components::activation(cx, |this, _, cx| this.copy_url(cx)),
+                                );
                                 match copy_glyph {
                                     // At rest: a plain link glyph with the
                                     // standard group-hover brighten.
@@ -969,8 +1108,80 @@ impl Render for TopBar {
                                     ),
                                 }
                             }))
-                            .child(
-                                div()
+                            // The security marker sits directly before the
+                            // label it qualifies. Words for the two warnings
+                            // (a glyph alone is easy to miss and says nothing
+                            // about why); the window bar's opens page info for
+                            // the page that bar names, hung from the marker.
+                            .children(marker.map(|marker| {
+                                let (glyph, color) = match marker {
+                                    SiteMarker::Secure => (crate::icons::LOCK, ink.muted),
+                                    SiteMarker::File => (crate::icons::FILE, ink.muted),
+                                    SiteMarker::NotSecure => {
+                                        (crate::icons::TRIANGLE_ALERT, ink.muted)
+                                    }
+                                    SiteMarker::Dangerous => {
+                                        (crate::icons::TRIANGLE_ALERT, ink.text)
+                                    }
+                                };
+                                let mut chip = div()
+                                    .id("site-marker")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .h(px(18.0))
+                                    .px(px(2.0))
+                                    .rounded(theme.radius.xs)
+                                    .child(crate::icons::icon(glyph, COPY_GLYPH, color))
+                                    .children(marker.label().map(|words| {
+                                        div()
+                                            .text_size(theme.text.url_text)
+                                            .text_color(color)
+                                            .child(words)
+                                    }));
+                                if marker_interactive {
+                                    chip = chip
+                                        .cursor_pointer()
+                                        .hover(move |style| style.bg(ink.hover_fill))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    // Inside the pill: keep the
+                                                    // click from opening the
+                                                    // palette underneath.
+                                                    cx.stop_propagation();
+                                                    const SIDE: f32 = 18.0;
+                                                    this.bridge.emit(
+                                                        HostEvent::SiteSettingsRequested {
+                                                            page: Some(PageInfoSubject::Window),
+                                                            anchor: Some(AnchorRect {
+                                                                x: (f32::from(event.position.x)
+                                                                    - SIDE / 2.0)
+                                                                    .round(),
+                                                                y: (f32::from(event.position.y)
+                                                                    - SIDE / 2.0)
+                                                                    .round(),
+                                                                w: SIDE,
+                                                                h: SIDE,
+                                                            }),
+                                                        },
+                                                    );
+                                                },
+                                            ),
+                                        );
+                                }
+                                chip
+                            }))
+                            .child({
+                                // The address as assistive technology reads
+                                // it: the whole URL, not the trimmed host.
+                                let mut text = div()
+                                    .id("url-text")
+                                    .role(gpui::Role::TextInput)
+                                    .aria_label("Address")
+                                    .aria_placeholder("Search or enter address")
                                     .min_w(px(0.0))
                                     .overflow_hidden()
                                     .text_size(theme.text.url_text)
@@ -979,8 +1190,20 @@ impl Render for TopBar {
                                         "Search or enter address".to_string()
                                     } else {
                                         url_text.clone()
-                                    }),
-                            );
+                                    });
+                                if !address.is_empty() {
+                                    text = text.aria_value(address.clone());
+                                }
+                                if url_interactive {
+                                    text = components::chrome_control(
+                                        text,
+                                        components::activation(cx, |_, _, cx| {
+                                            cx.emit(TopBarEvent::OpenPalette)
+                                        }),
+                                    );
+                                }
+                                text
+                            });
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
@@ -1025,6 +1248,8 @@ impl Render for TopBar {
                     .children((zoom != 100).then(|| {
                         div()
                             .id("zoom-indicator")
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Zoom {zoom}%, reset"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1042,14 +1267,33 @@ impl Render for TopBar {
                                 }),
                             )
                             .child(format!("{zoom}%"))
+                            .map(|button| {
+                                components::chrome_control(
+                                    button,
+                                    components::activation(cx, |this, _, _| {
+                                        this.bridge.emit(HostEvent::ZoomReset)
+                                    }),
+                                )
+                            })
                     }))
                     .child({
-                        let btn = components::icon_button_ink(
-                            "reader-toggle",
-                            crate::icons::BOOK_OPEN,
-                            &theme,
-                            true,
-                            ink,
+                        let btn = components::chrome_control(
+                            components::icon_button_ink(
+                                "reader-toggle",
+                                "Reader mode",
+                                crate::icons::BOOK_OPEN,
+                                &theme,
+                                true,
+                                ink,
+                            )
+                            .aria_toggled(if reader_active {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            }),
+                            components::activation(cx, |this, _, _| {
+                                this.bridge.emit(HostEvent::ReaderToggle)
+                            }),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1076,6 +1320,8 @@ impl Render for TopBar {
                         let button_size = 28.0;
                         let mut button = div()
                             .id(ElementId::Name(format!("pinned-ext-{}", action.id).into()))
+                            .role(gpui::Role::Button)
+                            .aria_label(action.title.clone())
                             .relative()
                             .flex()
                             .items_center()
@@ -1109,11 +1355,7 @@ impl Render for TopBar {
                                 }),
                             );
                         button = if let Some(png) = &action.icon_png {
-                            button.child(
-                                img(self.favicon_cache.get_or_insert(png))
-                                    .size(px(17.0))
-                                    .rounded(theme.radius.xs),
-                            )
+                            button.child(img(png.clone()).size(px(17.0)).rounded(theme.radius.xs))
                         } else {
                             button.child(crate::icons::icon(
                                 crate::icons::PUZZLE,
@@ -1143,12 +1385,19 @@ impl Render for TopBar {
                         button
                     }))
                     .child({
-                        let mut button = components::icon_button_ink(
-                            "site-menu",
-                            crate::icons::SLIDERS,
-                            &theme,
-                            true,
-                            ink,
+                        let mut button = components::chrome_control(
+                            components::icon_button_ink(
+                                "site-menu",
+                                "Site settings",
+                                crate::icons::SLIDERS,
+                                &theme,
+                                true,
+                                ink,
+                            )
+                            .aria_expanded(self.site_menu_held),
+                            components::activation(cx, |_, _, cx| {
+                                cx.emit(TopBarEvent::ToggleSiteMenu)
+                            }),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1201,6 +1450,41 @@ impl Render for TopBar {
                 )
         });
 
+        // Host notice: the same pill grammar, one row under the copy toast
+        // when both are up, with the info glyph instead of the check.
+        let notice_top = edge
+            + bar_height
+            + px(10.0)
+            + if toast.is_some() {
+                px(components::MENU_ROW_HEIGHT + 8.0)
+            } else {
+                px(0.0)
+            };
+        let notice = notice.map(|(text, opacity, rise)| {
+            div()
+                .absolute()
+                .top(notice_top - px(rise))
+                .right(px(12.0))
+                .opacity(opacity)
+                .child(
+                    components::menu_surface(&theme)
+                        .rounded(theme.radius.full)
+                        .h(px(components::MENU_ROW_HEIGHT))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .text_size(px(components::MENU_ROW_TEXT))
+                        .text_color(theme.text_primary)
+                        .child(crate::icons::icon(
+                            crate::icons::INFO,
+                            px(15.0),
+                            theme.text_secondary,
+                        ))
+                        .child(text),
+                )
+        });
+
         // The Peek bar has NO gutter: the Peek card's top edge IS its nav
         // bar. The window
         // bar keeps the frame gutter (loading pill) above its strip, and
@@ -1216,12 +1500,13 @@ impl Render for TopBar {
             .children(has_gutter.then_some(gutter))
             .child(strip)
             .children(toast)
+            .children(notice)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TopBarSource, project_top_bar};
+    use super::{PageIdentity, TopBarSource, project_top_bar};
     use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
@@ -1263,7 +1548,7 @@ mod tests {
         });
 
         let page = project_top_bar(&state, false, TopBarSource::Window);
-        assert_eq!(page.url_text, "tangent.place");
+        assert_eq!(page.page.label, "tangent.place");
         assert!(page.can_go_back && page.can_go_forward);
         assert_eq!(page.zoom, 175);
         assert!(page.active_is_loading);
@@ -1271,7 +1556,8 @@ mod tests {
         assert_eq!(page.pinned_actions.len(), 1);
 
         let draft = project_top_bar(&state, true, TopBarSource::Window);
-        assert!(draft.url_text.is_empty());
+        assert_eq!(draft.page, PageIdentity::EMPTY);
+        assert!(!draft.marker_interactive);
         assert!(!draft.can_go_back);
         assert!(!draft.can_go_forward);
         assert_eq!(draft.zoom, 100);

@@ -105,5 +105,16 @@ fi
 "$SCRIPT_DIR/link-tangent.sh"
 python3 "$SCRIPT_DIR/check-wiring-complete.py"
 
+# 6. The agent endpoint classifies every DevTools command by name and fails
+#    closed on the rest (docs/agent-endpoint.md). A new tag's protocol must be
+#    vendored and classified before anything is built against it.
+if ! python3 "$SCRIPT_DIR/vendor-cdp-protocol.py" --check --chromium-src "$CHROMIUM_SRC"; then
+    echo "" >&2
+    echo "STOP: the DevTools protocol changed at $NEW_TAG. Run" >&2
+    echo "      scripts/vendor-cdp-protocol.py --chromium-src $CHROMIUM_SRC," >&2
+    echo "      then classify what changed until tangent-ui's agent tests pass." >&2
+    exit 1
+fi
+
 echo ""
 echo "=== Chromium $NEW_TAG is wired. Next: ./scripts/build-chromium.sh chrome, then scripts/test-all.sh ==="

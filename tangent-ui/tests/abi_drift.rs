@@ -21,11 +21,12 @@ use std::time::SystemTime;
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
+const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xc1e6_0dcf_1aa8_9760;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4530_2f2b_f088_9a4d;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x69f6_387b_9f05_16e7;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xc7f9_169e_f58e_fb9a;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xf65a_af18_cf88_f87e;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8134_a170_71dd_31a5;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbb28_8f04_2bfc_bb28;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x1165_e8c5_bd26_cbe6;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -121,6 +122,7 @@ fn rust_struct_schema(src: &str) -> String {
         "PaletteSuggestionInfo",
         "SurfaceItemInfo",
         "SurfaceInfo",
+        "CommandBindingInfo",
     ];
     names
         .iter()
@@ -212,6 +214,93 @@ fn function_parameter_names_order_and_types_are_frozen() {
     );
 }
 
+/// A surface constant's value: `2u`, `0xFu`, `(1u << 3)`, `1 << 3`, `5`.
+fn surface_constant_value(expr: &str) -> u32 {
+    let expr = expr.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let literal = |text: &str| -> u32 {
+        let text = text.trim().trim_end_matches('u');
+        match text.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => text.parse(),
+        }
+        .unwrap_or_else(|_| panic!("unparsed surface constant literal {text:?}"))
+    };
+    match expr.split_once("<<") {
+        Some((base, shift)) => literal(base) << literal(shift),
+        None => literal(expr),
+    }
+}
+
+/// `TANGENT_SURFACE_*` defines in the header, by name without `TANGENT_`.
+fn header_surface_constants(header: &str) -> std::collections::BTreeMap<String, u32> {
+    strip_c_comments(header)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define TANGENT_SURFACE_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            (format!("SURFACE_{name}"), surface_constant_value(value))
+        })
+        .collect()
+}
+
+/// `const SURFACE_*: u32` items in lib.rs.
+fn rust_surface_constants(src: &str) -> std::collections::BTreeMap<String, u32> {
+    src.lines()
+        .filter_map(|line| line.trim().strip_prefix("const SURFACE_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(": u32 =").expect("surface const is a u32");
+            (format!("SURFACE_{name}"), surface_constant_value(value.trim_end_matches(';')))
+        })
+        .collect()
+}
+
+/// The surface kinds, item kinds and flags have no struct layout to freeze:
+/// a value changed on one side only reads a row as the wrong kind. Every
+/// header define must exist in lib.rs with the same value, and vice versa.
+#[test]
+fn surface_constants_agree_across_the_boundary() {
+    let header = header_surface_constants(HEADER);
+    let rust = rust_surface_constants(LIB_RS);
+    assert!(header.len() >= 20, "parsed only {} header surface constants", header.len());
+    assert_eq!(header, rust);
+}
+
+/// The command table's ids, modifier bits and menus: the host
+/// installs menu items and dispatches by these numbers, and its static_asserts
+/// pin the IDC values against Chromium. Every header define must exist in
+/// commands.rs with the same value, and vice versa.
+#[test]
+fn command_constants_agree_across_the_boundary() {
+    let header: std::collections::BTreeMap<String, u32> = strip_c_comments(HEADER)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define TANGENT_COMMAND_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            (format!("COMMAND_{name}"), surface_constant_value(value))
+        })
+        .collect();
+    let rust: std::collections::BTreeMap<String, u32> = COMMANDS_RS
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("const COMMAND_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(':').expect("command const has a type");
+            let value = value.split_once('=').expect("command const has a value").1;
+            (format!("COMMAND_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
+        })
+        .collect();
+    assert!(header.len() >= 30, "parsed only {} header command constants", header.len());
+    assert_eq!(header, rust);
+}
+
+#[test]
+fn surface_constant_parser_reads_every_spelling() {
+    assert_eq!(surface_constant_value("2u"), 2);
+    assert_eq!(surface_constant_value("0xFu"), 15);
+    assert_eq!(surface_constant_value("(1u << 3)"), 8);
+    assert_eq!(surface_constant_value("1 << 6"), 64);
+    assert_eq!(surface_constant_value("0xF"), 15);
+}
+
 fn cpp_runtime_schema_hashes(src: &str) -> Vec<u64> {
     let marker = "kAbiSourceSchemaHashes[] =";
     let start = src.find(marker).expect("missing C++ ABI source hash array");
@@ -266,7 +355,7 @@ fn browser_loader_requires_and_enforces_the_abi_handshake() {
     assert!(
         cpp_host.contains("TANGENT_GPUI_SYMBOL(version)")
             && cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint)")
-            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space)"),
+            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_seal_to_space)"),
         "the exact-version loader must resolve both handshake symbols and every state push"
     );
     assert!(
@@ -304,12 +393,12 @@ fn quoted_literal_after<'a>(src: &'a str, marker: &str) -> &'a str {
 /// other so the pair can only move together.
 #[test]
 fn rust_version_literal_matches_the_cpp_expected_version() {
-    // lib.rs: `static VERSION: &[u8] = b"0.11.0\0";` — strip the explicit
+    // lib.rs: `static VERSION: &[u8] = b"0.12.0\0";` — strip the explicit
     // NUL escape, which is C-string plumbing rather than version.
     let rust_version =
         quoted_literal_after(LIB_RS, "static VERSION: &[u8] = b\"").trim_end_matches("\\0");
     // tangent_browser_view_mac.mm:
-    // `constexpr std::string_view kExpectedVersion = "0.11.0";`
+    // `constexpr std::string_view kExpectedVersion = "0.12.0";`
     let cpp_host = cpp_host();
     let cpp_version = quoted_literal_after(&cpp_host, "kExpectedVersion = \"");
 
@@ -534,7 +623,7 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, SurfaceInfo, SurfaceItemInfo,
         TabInfo,
     };
@@ -578,7 +667,7 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentPeekInfo
     assert_layout!(PeekInfo {
-        size: 128, align: 8,
+        size: 136, align: 8,
         offsets: {
             generation: 0, anchor_tab_id: 8, peek_tab_id: 24,
             profile_key: 40, title: 48, url: 56, favicon_png: 64,
@@ -589,6 +678,7 @@ fn repr_c_struct_layouts_are_frozen() {
             origin_width: 96, origin_height: 100,
             is_opening: 104, strip_color_rgba: 108,
             origin_snapshot_png: 112, origin_snapshot_png_len: 120,
+            security_level: 128,
         }
     });
 
@@ -644,6 +734,12 @@ fn repr_c_struct_layouts_are_frozen() {
             icon_png: 80, icon_png_len: 88,
         }
     });
+
+    // header: TangentCommandBindingInfo
+    assert_layout!(CommandBindingInfo {
+        size: 16, align: 8,
+        offsets: { command: 0, key_code: 4, modifiers: 6, menu: 7, title: 8 }
+    });
 }
 
 /// Every `#[repr(C)]` struct in lib.rs, discovered from the source rather than
@@ -687,6 +783,7 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
 #[test]
 fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
     let frozen: BTreeSet<String> = [
+        "CommandBindingInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
         "HistoryEntryInfo",

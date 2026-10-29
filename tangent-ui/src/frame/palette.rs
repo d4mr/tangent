@@ -12,6 +12,7 @@
 //! the root can run.
 
 use super::*;
+use crate::commands::Command;
 use crate::host_event::HostEvent;
 use gpui_component::input::{Input, InputEvent, InputState, SelectAll};
 
@@ -26,19 +27,18 @@ pub(super) enum PaletteEvent {
     /// focus frost with input length, so a child notify alone is not enough —
     /// the root must repaint too.
     Changed,
-    /// A cross-region palette command was chosen (by label). The view has
-    /// ALREADY closed itself — palette_closed must reach the host before any
-    /// command that re-grabs key focus — and the root executes the command
-    /// via [`BrowserFrame::run_palette_command`].
-    RunCommand(String),
+    /// A command was chosen. The view has ALREADY closed itself —
+    /// palette_closed must reach the host before any command that re-grabs
+    /// key focus — and the root runs it through [`BrowserFrame::run_command`],
+    /// the one executor the menu bar and the keyboard reach too.
+    RunCommand(Command),
 }
 
 impl gpui::EventEmitter<PaletteEvent> for PaletteView {}
 
 pub(super) struct PaletteView {
-    /// Shared per-window state — read for tabs/account/url_text and
-    /// the host-pushed `palette_suggestions`; written only to keep the legacy
-    /// `WindowState::palette_mode` mirror in sync (see [`Self::open`]). Never
+    /// Shared per-window state — read for tabs/account/url_text and the
+    /// host-pushed `palette_suggestions`, which a new query clears. Never
     /// the root entity handle: the root may update this view, never the
     /// reverse.
     state: Rc<RefCell<WindowState>>,
@@ -65,10 +65,6 @@ pub(super) struct PaletteView {
     /// reimplemented by Tangent's chrome.
     palette_input: Entity<InputState>,
     _input_subscription: gpui::Subscription,
-    /// This view's own favicon decode cache for the switch-to-tab suggestion
-    /// rows (the root's `image_cache` is root-owned; a suggestion favicon
-    /// decoding once per cache is negligible).
-    favicon_cache: FaviconCache,
 }
 
 impl BrowserFrame {
@@ -102,33 +98,6 @@ impl BrowserFrame {
         self.palette.update(cx, |palette, cx| palette.close(cx));
         cx.notify();
     }
-
-    /// Execute a cross-region palette command by its label — the arms that
-    /// touch root-owned regions (sidebar animation, history panel entity,
-    /// library, clipboard). Reached via [`PaletteEvent::RunCommand`]; the
-    /// view already closed itself BEFORE emitting (palette_closed must fire
-    /// before any command that re-grabs key focus), so this must not close
-    /// again — a second close would emit a duplicate palette_closed.
-    pub(super) fn run_palette_command(
-        &mut self,
-        label: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match label {
-            "New Space" => self.open_space_draft(window, cx),
-            "Toggle Sidebar" => self.toggle_sidebar_animated(cx),
-            "Copy Current URL" => {
-                let url = self.state.borrow().url_text.clone();
-                if !url.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                }
-            }
-            "History" => self.open_history_panel(cx),
-            "Downloads" => self.open_library(crate::state::LibrarySection::Downloads, cx),
-            _ => {}
-        }
-    }
 }
 
 impl PaletteView {
@@ -152,7 +121,11 @@ impl PaletteView {
                     // Drive host omnibox autocomplete: the host runs its
                     // AutocompleteController and pushes back suggestions
                     // (WindowState.palette_suggestions).
-                    this.bridge.emit(HostEvent::PaletteQuery { input: value });
+                    let generation = this.state.borrow_mut().next_palette_query();
+                    this.bridge.emit(HostEvent::PaletteQuery {
+                        input: value,
+                        generation,
+                    });
                     cx.emit(PaletteEvent::Changed);
                     cx.notify();
                 }
@@ -171,7 +144,6 @@ impl PaletteView {
             bloom_clock: AnimClock::new(),
             palette_input,
             _input_subscription: input_subscription,
-            favicon_cache: FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new()))),
         }
     }
 
@@ -194,13 +166,7 @@ impl PaletteView {
         } else {
             String::new()
         };
-        {
-            let mut state = self.state.borrow_mut();
-            // Keep the WindowState write-through mirror synchronized with the
-            // entity-owned palette state.
-            state.palette_mode = mode;
-            state.palette_suggestions.clear();
-        }
+        self.state.borrow_mut().palette_suggestions.clear();
         let placeholder = match mode {
             PaletteMode::Navigate => "Enter URL or search…",
             PaletteMode::NewTab => "New tab URL…",
@@ -222,7 +188,6 @@ impl PaletteView {
         // dies once the 120ms opacity+rise (and the 400ms solid-caret window)
         // is spent.
         self.start_bloom(cx);
-        self.bridge.emit(HostEvent::PaletteOpened);
         cx.notify();
     }
 
@@ -233,8 +198,6 @@ impl PaletteView {
     /// covers the reentrancy).
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.mode = PaletteMode::Closed;
-        // Write-through mirror — see `open`.
-        self.state.borrow_mut().palette_mode = PaletteMode::Closed;
         // ⎋ is a scissor cut — no exit animation, just clear the bloom state.
         self.bloom_clock.stop();
         self.bridge.emit(HostEvent::PaletteClosed);
@@ -367,12 +330,12 @@ impl PaletteView {
                     return;
                 }
             } else if ix < tabs + auto + cmds {
-                let label = self
-                    .filtered_command_labels(&input)
+                let command = self
+                    .filtered_commands(&input)
                     .into_iter()
                     .nth(ix - tabs - auto);
-                if let Some(label) = label {
-                    self.run_command(&label, cx);
+                if let Some(command) = command {
+                    self.run_command(command, cx);
                     return;
                 }
             }
@@ -380,7 +343,7 @@ impl PaletteView {
         // A strong command match outranks search: "pip" runs Picture in
         // Picture, it doesn't Google pip.
         if let Some(command) = self.strong_command_match(&input) {
-            self.run_command(&command, cx);
+            self.run_command(command, cx);
             return;
         }
         let target = match mode {
@@ -487,92 +450,32 @@ impl PaletteView {
         )
     }
 
-    fn strong_command_match(&self, input: &str) -> Option<String> {
+    /// A "strong" command match: the query is one of a command's own names
+    /// (`PaletteEntry::names`). Strong matches outrank search — Enter runs the
+    /// command instead of navigating (papercut: "pip" used to Google "pip") —
+    /// and nothing weaker does, so everyday words still search.
+    fn strong_command_match(&self, input: &str) -> Option<Command> {
         let q = input.trim().to_lowercase();
         if q.is_empty() {
             return None;
         }
-        self.palette_command_defs()
+        self.offered_commands()
             .into_iter()
-            .find_map(|(label, kw, _)| {
-                let label_lc = label.to_lowercase();
-                if kw.split_whitespace().any(|w| w == q) || label_lc.starts_with(&q) {
-                    Some(label)
-                } else {
-                    None
-                }
-            })
+            .find(|command| command.strongly_matches(&q))
     }
 
-    /// (label, keywords, glyph) for every palette command in rank order.
-    fn palette_command_defs(&self) -> Vec<(String, String, &'static str)> {
-        let mut commands: Vec<(String, String, &'static str)> = vec![
-            (
-                "New Space",
-                "new space create workspace",
-                crate::icons::PLUS,
-            ),
-            (
-                "Toggle Sidebar",
-                "toggle sidebar hide show panel",
-                crate::icons::PANEL_LEFT,
-            ),
-            (
-                "Copy Current URL",
-                "copy url link address",
-                crate::icons::LINK,
-            ),
-            (
-                "Add to Reading List",
-                "reading list read later save article",
-                crate::icons::BOOKMARK_PLUS,
-            ),
-            (
-                "History",
-                "history visited recent browsing back",
-                crate::icons::HISTORY,
-            ),
-            (
-                "Downloads",
-                "downloads files library saved disk",
-                crate::icons::SQUARE_LIBRARY,
-            ),
-            (
-                "Picture in Picture",
-                "pip video pop out floating picture",
-                crate::icons::PIP,
-            ),
-            (
-                "Settings",
-                "settings preferences options configure passwords autofill privacy",
-                crate::icons::SETTINGS,
-            ),
-            (
-                "Extensions",
-                "extensions addons manage install",
-                crate::icons::PUZZLE,
-            ),
-        ]
-        .into_iter()
-        .map(|(l, k, g)| (l.to_string(), k.to_string(), g))
-        .collect();
-        if self.state.borrow().durable_surfaces_refused {
-            commands.retain(|(label, _, _)| label != "New Space" && label != "Add to Reading List");
-        }
-        commands
+    fn offered_commands(&self) -> Vec<Command> {
+        crate::commands::palette_commands(self.state.borrow().seal.refuses_durable())
     }
 
-    /// Command labels matching the query — the EXACT filter
+    /// Commands matching the query — the EXACT filter
     /// `render_palette_commands` renders, shared so the ↑↓ arming index and
     /// the rendered rows can never disagree.
-    fn filtered_command_labels(&self, input: &str) -> Vec<String> {
+    fn filtered_commands(&self, input: &str) -> Vec<Command> {
         let q = input.trim().to_lowercase();
-        self.palette_command_defs()
-            .iter()
-            .filter(|(label, kw, _)| {
-                q.is_empty() || label.to_lowercase().contains(&q) || kw.contains(&q)
-            })
-            .map(|(label, _, _)| label.clone())
+        self.offered_commands()
+            .into_iter()
+            .filter(|command| command.matches(&q))
             .collect()
     }
 
@@ -583,7 +486,7 @@ impl PaletteView {
         (
             self.palette_tab_suggestions(&self.input).len(),
             self.state.borrow().palette_suggestions.len(),
-            self.filtered_command_labels(&self.input).len(),
+            self.filtered_commands(&self.input).len(),
         )
     }
 
@@ -593,15 +496,8 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let commands = self.palette_command_defs();
         let strong = self.strong_command_match(input);
-        let q = input.trim().to_lowercase();
-        let matches: Vec<&(String, String, &'static str)> = commands
-            .iter()
-            .filter(|(label, kw, _)| {
-                q.is_empty() || label.to_lowercase().contains(&q) || kw.contains(&q)
-            })
-            .collect();
+        let matches = self.filtered_commands(input);
         if matches.is_empty() {
             return None;
         }
@@ -616,92 +512,71 @@ impl PaletteView {
                 .py(theme.space.xs)
                 .border_t_1()
                 .border_color(theme.border)
-                .children(
-                    matches
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, (label, _, glyph))| {
-                            let label = label.to_string();
-                            let glyph = *glyph;
-                            let action = label.clone();
-                            // Armed when ↑↓ walked here, or — with no arming
-                            // active — when the query IS this command (strong
-                            // match), so Enter's target is always visible.
-                            let armed = selection == arm_base + ix + 1
-                                || (selection == 0 && strong.as_deref() == Some(label.as_str()));
+                .children(matches.into_iter().enumerate().map(|(ix, command)| {
+                    let row = crate::commands::row(command);
+                    let label = row.label_str();
+                    let glyph = row
+                        .palette
+                        .map_or(crate::icons::SEARCH, |entry| entry.glyph);
+                    let key = row.key.map(crate::commands::Key::glyphs);
+                    // Armed when ↑↓ walked here, or — with no arming
+                    // active — when the query IS this command (strong
+                    // match), so Enter's target is always visible.
+                    let armed = selection == arm_base + ix + 1
+                        || (selection == 0 && strong == Some(command));
+                    div()
+                        .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .h(px(34.0))
+                        .mx(theme.space.xs)
+                        .px(px(10.0))
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(if armed {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        })
+                        .when(armed, |row| row.bg(theme.surface_active))
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.run_command(command, cx);
+                            }),
+                        )
+                        .child(
                             div()
-                                .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
                                 .flex()
                                 .items_center()
-                                .gap(theme.space.sm)
-                                .h(px(34.0))
-                                .mx(theme.space.xs)
-                                .px(px(10.0))
-                                .rounded(theme.radius.sm)
-                                .cursor_pointer()
-                                .text_size(theme.text.sidebar_row)
-                                .text_color(if armed {
-                                    theme.text_primary
-                                } else {
-                                    theme.text_secondary
-                                })
-                                .when(armed, |row| row.bg(theme.surface_active))
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.run_command(&action, cx);
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(16.0))
-                                        .child(crate::icons::icon(
-                                            glyph,
-                                            px(14.0),
-                                            theme.text_muted,
-                                        )),
-                                )
-                                .child(div().flex_1().child(label))
-                        }),
-                )
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
+                        )
+                        .child(div().flex_1().child(label))
+                        // The same key the menu bar shows: both read the
+                        // command table.
+                        .children(key.map(|key| {
+                            div()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child(key)
+                        }))
+                }))
                 .into_any_element(),
         )
     }
 
-    /// Dispatch a palette command by its label, then close the palette.
-    /// Pure host-emit commands run here; cross-region commands (root-owned
-    /// regions: sidebar, history panel, library, clipboard) are forwarded to
-    /// the root via [`PaletteEvent::RunCommand`].
-    fn run_command(&mut self, label: &str, cx: &mut Context<Self>) {
+    /// Close the palette, then hand the command to the root's one executor
+    /// ([`PaletteEvent::RunCommand`]).
+    fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // Close FIRST so palette_closed is ordered before any command emitted
         // through the shared bridge FIFO.
         self.close(cx);
-        match label {
-            "New Space" => cx.emit(PaletteEvent::RunCommand(label.to_string())),
-            // Host adds the active tab's URL+title to the profile's ReadingList.
-            "Add to Reading List" => self.bridge.emit(HostEvent::ReadingListAdd),
-            "Picture in Picture" => self.bridge.emit(HostEvent::PipToggle),
-            // Chromium's own WebUI pages carry the deep settings surface; the
-            // host resolves these through the same navigate path as typed URLs.
-            "Settings" => self.bridge.emit(HostEvent::Navigate {
-                target: "new_tab",
-                input: "chrome://settings".into(),
-            }),
-            "Extensions" => self.bridge.emit(HostEvent::Navigate {
-                target: "new_tab",
-                input: "chrome://extensions".into(),
-            }),
-            // Cross-region commands: the ROOT executes these via
-            // `BrowserFrame::run_palette_command`.
-            "Toggle Sidebar" | "Copy Current URL" | "History" | "Downloads" => {
-                cx.emit(PaletteEvent::RunCommand(label.to_string()));
-            }
-            _ => {}
-        }
+        cx.emit(PaletteEvent::RunCommand(command));
     }
 
     /// A tab's leading favicon slot for the suggestion rows — thin adapter
@@ -712,9 +587,7 @@ impl PaletteView {
             // Loading wins over a cached favicon; skip the cache lookup.
             None
         } else {
-            tab.favicon_png
-                .as_ref()
-                .map(|png| self.favicon_cache.get_or_insert(png))
+            tab.favicon_png.as_ref().map(|png| png.clone())
         };
         components::FaviconSlot::new(
             theme,
@@ -733,17 +606,6 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // The blinking caret is painted by gpui-component from ITS global
-        // theme, which Tangent pins to Dark once at app start. That global has
-        // no idea what surface the palette is actually sitting on, so on a
-        // light space theme it painted a near-white caret onto a near-white
-        // input -- invisible while typing a URL.
-        //
-        // Ink on a surface has one authority here, and it is this Theme. Hand
-        // the component the same primary ink the input's own text uses, every
-        // render, so the caret cannot drift from the text it sits in.
-        gpui_component::Theme::global_mut(cx).caret = theme.text_primary;
-
         let suggestions = self.palette_tab_suggestions(input);
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
         // the scrim fades in on the same eased t.
@@ -955,6 +817,7 @@ impl PaletteView {
                     .flex_1()
                     .min_w_0()
                     .text_color(theme.text_primary)
+                    .child(crate::components::caret_follows_text())
                     .child(
                         Input::new(&self.palette_input)
                             .appearance(false)

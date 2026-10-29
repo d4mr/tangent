@@ -92,11 +92,7 @@ impl BrowserFrame {
                             ),
                     );
                 } else if let Some(png) = &action.icon_png {
-                    tile = tile.child(
-                        img(self.cached_image(png))
-                            .size(px(22.0))
-                            .rounded(theme.radius.xs),
-                    );
+                    tile = tile.child(img(png.clone()).size(px(22.0)).rounded(theme.radius.xs));
                 } else {
                     tile = tile.child(crate::icons::icon(
                         crate::icons::PUZZLE,
@@ -192,7 +188,10 @@ impl BrowserFrame {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.close_transient_ui(cx);
-                                this.emit(HostEvent::SiteSettingsRequested);
+                                this.emit(HostEvent::SiteSettingsRequested {
+                                    page: None,
+                                    anchor: None,
+                                });
                             }),
                         ),
                     ),
@@ -272,11 +271,9 @@ impl BrowserFrame {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.close_transient_ui(cx);
-                            this.emit(HostEvent::GeneralCommand {
-                                command: "devtools",
-                            });
+                            this.run_command(crate::commands::Command::DeveloperTools, window, cx);
                         }),
                     ),
                 )
@@ -285,9 +282,9 @@ impl BrowserFrame {
                     menu_row("menu-find", "Find in Page", crate::icons::SEARCH, theme)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.close_transient_ui(cx);
-                                this.emit(HostEvent::GeneralCommand { command: "find" });
+                                this.run_command(crate::commands::Command::FindInPage, window, cx);
                             }),
                         ),
                 )
@@ -307,83 +304,6 @@ impl BrowserFrame {
                     ),
                 ),
         )
-    }
-
-    pub(super) fn render_space_menu(
-        &self,
-        pos: gpui::Point<gpui::Pixels>,
-        active_space_id: Option<uuid::Uuid>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let space_id = active_space_id.map(|id| id.to_string()).unwrap_or_default();
-        let row = |id: &'static str, label: &'static str, glyph: &'static str| {
-            components::menu_row(id, label, glyph, theme)
-        };
-
-        // Left-only dismiss (unlike the site/tab menus, right-click here is
-        // inert by design — preserved from the pre-extraction behavior).
-        components::dismiss_backdrop("space-menu-backdrop")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_transient_ui(cx)),
-            )
-            .child(
-                components::menu_surface(theme)
-                    .absolute()
-                    .left(px(12.0))
-                    .top(pos.y + px(10.0))
-                    .w(px(216.0))
-                    .p(theme.space.sm)
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space.xs)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(overlay_glass::panel_probe(
-                        self.overlay_glass.clone(),
-                        overlay_glass::OverlayGlassSurface::SpaceMenu,
-                        theme.radius.lg,
-                    ))
-                    .child(
-                        row("space-menu-theme", "Appearance", crate::icons::PALETTE).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_transient_ui(cx);
-                                this.toggle_theme_picker(cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        row("space-menu-rename", "Rename Space", crate::icons::EXTERNAL)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener({
-                                    let space_id = space_id.clone();
-                                    move |this, _, _, cx| {
-                                        this.close_transient_ui(cx);
-                                        this.emit(HostEvent::SpaceRenameRequested {
-                                            space_id: space_id.clone(),
-                                        });
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        row("space-menu-more", "Space Settings…", crate::icons::SETTINGS)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener({
-                                    let space_id = space_id.clone();
-                                    move |this, _, _, cx| {
-                                        this.close_transient_ui(cx);
-                                        this.emit(HostEvent::SpaceMenuRequested {
-                                            space_id: space_id.clone(),
-                                        });
-                                    }
-                                }),
-                            ),
-                    ),
-            )
     }
 
     /// Right-click tab context menu (Split / Rename / Copy URL / Close) over a

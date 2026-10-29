@@ -20,16 +20,26 @@
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "tangent/browser/agent/tangent_agent_bridge.h"
+#include "tangent/browser/agent/tangent_agent_sessions.h"
+#include "tangent/browser/extensions/extension_refusal.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent_gpui.h"
+#include "ui/base/accelerators/accelerator.h"
+#import "ui/base/accelerators/platform_accelerator_cocoa.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -235,6 +245,12 @@ API_AVAILABLE(macos(26.0))
 @property(nonatomic, weak) TangentGpuiUnderlayView* underlayView;
 @property(nonatomic, assign) BOOL tangentEmpty;
 @property(nonatomic, assign) CGFloat themeTranslucency;
+// The accessible object of the views node standing for this view in
+// Chromium's accessibility tree (TangentChromePane's parent). AppKit would
+// answer with the superview, Chromium's content view, which the tree never
+// passes through; an assistive client walking up from a GPUI control must
+// reach the node it walked down from. Weak: the views tree owns it.
+@property(nonatomic, weak) id tangentAccessibilityParent;
 @end
 
 namespace tangent {
@@ -259,6 +275,13 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize underlayView = _underlayView;
 @synthesize tangentEmpty = _tangentEmpty;
 @synthesize themeTranslucency = _themeTranslucency;
+@synthesize tangentAccessibilityParent = _tangentAccessibilityParent;
+
+// AccessKit's subclass of this view answers children, hit test and focus
+// from GPUI's tree; the parent is the one fact it leaves to the view.
+- (id)accessibilityParent {
+  return self.tangentAccessibilityParent ?: [super accessibilityParent];
+}
 
 // `local` is an UNFLIPPED view-local point (the view is not flipped —
 // flipping would mirror the hosted Metal layer); the zones are stored
@@ -477,6 +500,7 @@ TANGENT_ABI_TYPE_TAG(uint32_t[3], 10);
 TANGENT_ABI_TYPE_TAG(uint64_t, 11);
 TANGENT_ABI_TYPE_TAG(int32_t, 12);
 TANGENT_ABI_TYPE_TAG(const TangentSurfaceItem*, 13);
+TANGENT_ABI_TYPE_TAG(uint16_t, 14);
 #undef TANGENT_ABI_TYPE_TAG
 
 // The dylib's resolved function-pointer surface: one member per exported
@@ -494,6 +518,9 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_handle_key);
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
+  TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
+  TANGENT_GPUI_API_MEMBER(extension_refused);
+  TANGENT_GPUI_API_MEMBER(window_catalog_unavailable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -502,7 +529,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_attach_underlay);
   TANGENT_GPUI_API_MEMBER(window_set_reading_list);
   TANGENT_GPUI_API_MEMBER(window_set_active_space);
-  TANGENT_GPUI_API_MEMBER(window_set_sealed_space);
+  TANGENT_GPUI_API_MEMBER(window_seal_to_space);
   TANGENT_GPUI_API_MEMBER(window_set_space_selection_request_result);
   TANGENT_GPUI_API_MEMBER(window_set_space_draft_result);
   TANGENT_GPUI_API_MEMBER(window_open_profile_creation);
@@ -522,28 +549,41 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(version);
   TANGENT_GPUI_API_MEMBER(abi_fingerprint);
   TANGENT_GPUI_API_MEMBER(window_set_active_tab);
-  TANGENT_GPUI_API_MEMBER(window_set_url_text);
+  TANGENT_GPUI_API_MEMBER(window_set_page);
   TANGENT_GPUI_API_MEMBER(window_begin_space_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
+  TANGENT_GPUI_API_MEMBER(window_confirm_saved_folder_delete);
   TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_open_palette);
   TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(command_binding_count);
+  TANGENT_GPUI_API_MEMBER(command_binding_at);
+  TANGENT_GPUI_API_MEMBER(window_run_command);
   TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
   TANGENT_GPUI_API_MEMBER(window_clear_ghost);
   TANGENT_GPUI_API_MEMBER(window_set_empty);
   TANGENT_GPUI_API_MEMBER(window_set_content_frame);
-  TANGENT_GPUI_API_MEMBER(window_toggle_sidebar);
   TANGENT_GPUI_API_MEMBER(window_set_palette_suggestions);
   TANGENT_GPUI_API_MEMBER(window_set_extension_actions);
   TANGENT_GPUI_API_MEMBER(window_set_media);
   TANGENT_GPUI_API_MEMBER(window_set_history);
   TANGENT_GPUI_API_MEMBER(window_set_downloads);
   TANGENT_GPUI_API_MEMBER(window_set_surfaces);
+  TANGENT_GPUI_API_MEMBER(agent_start);
+  TANGENT_GPUI_API_MEMBER(agent_set_tabs);
+  TANGENT_GPUI_API_MEMBER(agent_attached);
+  TANGENT_GPUI_API_MEMBER(agent_message);
+  TANGENT_GPUI_API_MEMBER(agent_detached);
+  TANGENT_GPUI_API_MEMBER(agent_opened);
+  TANGENT_GPUI_API_MEMBER(agent_closed);
+  TANGENT_GPUI_API_MEMBER(agent_answer_pairing);
+  TANGENT_GPUI_API_MEMBER(agent_pending_prompt);
+  TANGENT_GPUI_API_MEMBER(window_set_chrome_keyboard);
 #undef TANGENT_GPUI_API_MEMBER
 };
 
@@ -576,6 +616,18 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_spaces_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_profiles_push_callback_for_testing;
+base::NoDestructor<
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
+    g_profile_deletion_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
+    g_extension_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
+    g_seal_push_callback_for_testing;
+base::NoDestructor<
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>>
+    g_page_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
+    g_run_command_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -736,6 +788,9 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_handle_key),
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
+      TANGENT_GPUI_SYMBOL(profile_deletion_refused),
+      TANGENT_GPUI_SYMBOL(extension_refused),
+      TANGENT_GPUI_SYMBOL(window_catalog_unavailable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -744,7 +799,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_attach_underlay),
       TANGENT_GPUI_SYMBOL(window_set_reading_list),
       TANGENT_GPUI_SYMBOL(window_set_active_space),
-      TANGENT_GPUI_SYMBOL(window_set_sealed_space),
+      TANGENT_GPUI_SYMBOL(window_seal_to_space),
       TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result),
       TANGENT_GPUI_SYMBOL(window_set_space_draft_result),
       TANGENT_GPUI_SYMBOL(window_open_profile_creation),
@@ -764,28 +819,41 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(version),
       TANGENT_GPUI_SYMBOL(abi_fingerprint),
       TANGENT_GPUI_SYMBOL(window_set_active_tab),
-      TANGENT_GPUI_SYMBOL(window_set_url_text),
+      TANGENT_GPUI_SYMBOL(window_set_page),
       TANGENT_GPUI_SYMBOL(window_begin_space_rename),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
+      TANGENT_GPUI_SYMBOL(window_confirm_saved_folder_delete),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename),
       TANGENT_GPUI_SYMBOL(window_open_palette),
       TANGENT_GPUI_SYMBOL(window_close_palette),
+      TANGENT_GPUI_SYMBOL(command_binding_count),
+      TANGENT_GPUI_SYMBOL(command_binding_at),
+      TANGENT_GPUI_SYMBOL(window_run_command),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
       TANGENT_GPUI_SYMBOL(window_clear_ghost),
       TANGENT_GPUI_SYMBOL(window_set_empty),
       TANGENT_GPUI_SYMBOL(window_set_content_frame),
-      TANGENT_GPUI_SYMBOL(window_toggle_sidebar),
       TANGENT_GPUI_SYMBOL(window_set_palette_suggestions),
       TANGENT_GPUI_SYMBOL(window_set_extension_actions),
       TANGENT_GPUI_SYMBOL(window_set_media),
       TANGENT_GPUI_SYMBOL(window_set_history),
       TANGENT_GPUI_SYMBOL(window_set_downloads),
       TANGENT_GPUI_SYMBOL(window_set_surfaces),
+      TANGENT_GPUI_SYMBOL(agent_start),
+      TANGENT_GPUI_SYMBOL(agent_set_tabs),
+      TANGENT_GPUI_SYMBOL(agent_attached),
+      TANGENT_GPUI_SYMBOL(agent_message),
+      TANGENT_GPUI_SYMBOL(agent_detached),
+      TANGENT_GPUI_SYMBOL(agent_opened),
+      TANGENT_GPUI_SYMBOL(agent_closed),
+      TANGENT_GPUI_SYMBOL(agent_answer_pairing),
+      TANGENT_GPUI_SYMBOL(agent_pending_prompt),
+      TANGENT_GPUI_SYMBOL(window_set_chrome_keyboard),
   };
 #undef TANGENT_GPUI_SYMBOL
 
@@ -810,7 +878,7 @@ bool LoadGpuiBridgeDylib() {
   // The version is part of the fail-closed handshake, not diagnostics: a
   // stale image can preserve the core symbols while changing behavioral
   // contracts that the layout fingerprint does not encode.
-  constexpr std::string_view kExpectedVersion = "0.11.0";
+  constexpr std::string_view kExpectedVersion = "0.14.0";
   const char* dylib_version = g_api.version();
   if (!dylib_version || dylib_version != kExpectedVersion) {
     LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
@@ -829,8 +897,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0x69f6387b9f0516e7ull, 0xc7f9169ef58efb9aull,
+        0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
+        0xbb288f042bfcbb28ull, 0x1165e8c5bd26cbe6ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -912,6 +980,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentPeekInfo, strip_color_rgba);
     TANGENT_ABI_FIELD(TangentPeekInfo, origin_snapshot_png);
     TANGENT_ABI_FIELD(TangentPeekInfo, origin_snapshot_png_len);
+    TANGENT_ABI_FIELD(TangentPeekInfo, security_level);
     TANGENT_ABI_STRUCT(TangentReadingListEntryInfo);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, url);
     TANGENT_ABI_FIELD(TangentReadingListEntryInfo, title);
@@ -965,6 +1034,12 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSurfaceInfo, item_count);
     TANGENT_ABI_FIELD(TangentSurfaceInfo, icon_png);
     TANGENT_ABI_FIELD(TangentSurfaceInfo, icon_png_len);
+    TANGENT_ABI_STRUCT(TangentCommandBindingInfo);
+    TANGENT_ABI_FIELD(TangentCommandBindingInfo, command);
+    TANGENT_ABI_FIELD(TangentCommandBindingInfo, key_code);
+    TANGENT_ABI_FIELD(TangentCommandBindingInfo, modifiers);
+    TANGENT_ABI_FIELD(TangentCommandBindingInfo, menu);
+    TANGENT_ABI_FIELD(TangentCommandBindingInfo, title);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
@@ -988,6 +1063,14 @@ bool LoadGpuiBridgeDylib() {
     g_dylib_handle = nullptr;
     return false;
   }
+  // The agent endpoint lives in the dylib, so it starts with the bridge;
+  // posted, so a window's creation never runs it re-entrantly.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([] {
+        if (!TangentAgentSessions::GetInstance()->Start()) {
+          LOG(ERROR) << "Tangent agent endpoint is not running";
+        }
+      }));
   return true;
 }
 
@@ -1659,12 +1742,6 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
           << ") radius=" << radius;
 }
 
-void WindowToggleSidebarGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_toggle_sidebar(reinterpret_cast<void*>(handle));
-  }
-}
-
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
   if (handle) {
     g_api.window_set_active(reinterpret_cast<void*>(handle), active);
@@ -2039,6 +2116,38 @@ void SetProfilesPushCallbackForTesting(
   *g_profiles_push_callback_for_testing = std::move(callback);
 }
 
+void SetProfileDeletionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
+}
+
+void SetExtensionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback) {
+  CHECK_IS_TEST();
+  *g_extension_refused_push_callback_for_testing = std::move(callback);
+}
+
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback) {
+  CHECK_IS_TEST();
+  *g_seal_push_callback_for_testing = std::move(callback);
+}
+
+void SetPagePushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_page_push_callback_for_testing = std::move(callback);
+}
+
+void SetRunCommandCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
+  CHECK_IS_TEST();
+  *g_run_command_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -2146,6 +2255,71 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
   }
 }
 
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kNoProfileForSpaces) ==
+    TANGENT_PROFILE_DELETION_REFUSED_NO_PROFILE_FOR_SPACES);
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kSpaceCouldNotMove) ==
+    TANGENT_PROFILE_DELETION_REFUSED_SPACE_COULD_NOT_MOVE);
+
+void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
+                                   ProfileDeletionRefusal reason) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.profile_deletion_refused(profile_key.c_str(),
+                                 static_cast<uint8_t>(reason));
+  if (*g_profile_deletion_refused_push_callback_for_testing) {
+    g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
+                                                             reason);
+  }
+}
+
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kNewWindow) ==
+              TANGENT_EXTENSION_REFUSED_NEW_WINDOW);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kIncognitoWindow) ==
+              TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kPopupTakesTab) ==
+              TANGENT_EXTENSION_REFUSED_POPUP_TAKES_TAB);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kSplit) ==
+              TANGENT_EXTENSION_REFUSED_SPLIT);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kMultiSelection) ==
+              TANGENT_EXTENSION_REFUSED_MULTI_SELECTION);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kGroups) ==
+              TANGENT_EXTENSION_REFUSED_GROUPS);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kInsertion) ==
+              TANGENT_EXTENSION_REFUSED_INSERTION);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kDisplayedDiscard) ==
+              TANGENT_EXTENSION_REFUSED_DISPLAYED_DISCARD);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kFavoriteOrPeek) ==
+              TANGENT_EXTENSION_REFUSED_FAVORITE_OR_PEEK);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kMove) ==
+              TANGENT_EXTENSION_REFUSED_MOVE);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kUnresolved) ==
+              TANGENT_EXTENSION_REFUSED_UNRESOLVED);
+
+void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
+  if (*g_extension_refused_push_callback_for_testing) {
+    g_extension_refused_push_callback_for_testing->Run(fact);
+    return;
+  }
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.extension_refused(
+      static_cast<uint8_t>(fact.kind), fact.extension_id.c_str(),
+      fact.extension_name.c_str(), fact.extension_version.c_str(),
+      fact.api.c_str(), fact.arguments_json.c_str(),
+      fact.tangent_version.c_str(), fact.user_data_dir.value().c_str());
+}
+
+void CatalogUnavailableGpuiMac(uintptr_t handle) {
+  if (!handle) {
+    return;
+  }
+  g_api.window_catalog_unavailable(reinterpret_cast<void*>(handle));
+}
+
 void SetSavedTabsGpuiMac(uintptr_t handle,
                          const std::vector<GpuiSavedTabInfo>& tabs) {
   if (!handle) {
@@ -2248,6 +2422,7 @@ void SetPeekGpuiMac(uintptr_t handle,
                                 ? nullptr
                                 : peek->origin_snapshot_png.data();
   ffi.origin_snapshot_png_len = peek->origin_snapshot_png.size();
+  ffi.security_level = peek->security_level;
   g_api.window_set_peek(reinterpret_cast<void*>(handle), &ffi);
 }
 
@@ -2287,14 +2462,14 @@ void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
   }
 }
 
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed) {
-  if (!handle || (sealed && !space_id)) {
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
+  if (!handle || !space_id) {
     return;
   }
-  g_api.window_set_sealed_space(reinterpret_cast<void*>(handle), space_id,
-                                sealed);
+  g_api.window_seal_to_space(reinterpret_cast<void*>(handle), space_id);
+  if (*g_seal_push_callback_for_testing) {
+    g_seal_push_callback_for_testing->Run(handle);
+  }
 }
 
 void WindowSetSpaceSelectionRequestResultGpuiMac(
@@ -2395,10 +2570,17 @@ void WindowSetActiveTabGpuiMac(uintptr_t handle,
   }
 }
 
-void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url) {
-  if (handle) {
-    g_api.window_set_url_text(reinterpret_cast<void*>(handle), url.c_str());
+void WindowSetPageGpuiMac(uintptr_t handle,
+                          const std::string& url,
+                          uint8_t security_level) {
+  if (!handle) {
+    return;
   }
+  if (*g_page_push_callback_for_testing) {
+    g_page_push_callback_for_testing->Run(handle, url, security_level);
+  }
+  g_api.window_set_page(reinterpret_cast<void*>(handle), url.c_str(),
+                        security_level);
 }
 
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id) {
@@ -2478,6 +2660,216 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
   }
 }
 
+namespace {
+
+// The header's names for Chromium's command ids are pins, not copies: a
+// Chromium bump that renumbers one fails here instead of routing a key to the
+// wrong command.
+static_assert(TANGENT_COMMAND_IDC_RELOAD == IDC_RELOAD);
+static_assert(TANGENT_COMMAND_IDC_NEW_WINDOW == IDC_NEW_WINDOW);
+static_assert(TANGENT_COMMAND_IDC_NEW_TAB == IDC_NEW_TAB);
+static_assert(TANGENT_COMMAND_IDC_CLOSE_TAB == IDC_CLOSE_TAB);
+static_assert(TANGENT_COMMAND_IDC_SELECT_NEXT_TAB == IDC_SELECT_NEXT_TAB);
+static_assert(TANGENT_COMMAND_IDC_SELECT_PREVIOUS_TAB ==
+              IDC_SELECT_PREVIOUS_TAB);
+static_assert(TANGENT_COMMAND_IDC_SELECT_TAB_0 == IDC_SELECT_TAB_0);
+static_assert(TANGENT_COMMAND_IDC_SELECT_TAB_0 + 7 == IDC_SELECT_TAB_7);
+static_assert(TANGENT_COMMAND_IDC_SELECT_LAST_TAB == IDC_SELECT_LAST_TAB);
+static_assert(TANGENT_COMMAND_IDC_RESTORE_TAB == IDC_RESTORE_TAB);
+static_assert(TANGENT_COMMAND_IDC_CYCLE_TO_NEXT_TAB == IDC_CYCLE_TO_NEXT_TAB);
+static_assert(TANGENT_COMMAND_IDC_CYCLE_TO_PREV_TAB == IDC_CYCLE_TO_PREV_TAB);
+static_assert(TANGENT_COMMAND_IDC_BOOKMARK_THIS_TAB == IDC_BOOKMARK_THIS_TAB);
+static_assert(TANGENT_COMMAND_IDC_PRINT == IDC_PRINT);
+static_assert(TANGENT_COMMAND_IDC_FIND == IDC_FIND);
+static_assert(TANGENT_COMMAND_IDC_ZOOM_PLUS == IDC_ZOOM_PLUS);
+static_assert(TANGENT_COMMAND_IDC_ZOOM_NORMAL == IDC_ZOOM_NORMAL);
+static_assert(TANGENT_COMMAND_IDC_ZOOM_MINUS == IDC_ZOOM_MINUS);
+static_assert(TANGENT_COMMAND_IDC_FOCUS_LOCATION == IDC_FOCUS_LOCATION);
+static_assert(TANGENT_COMMAND_IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY ==
+              IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY);
+static_assert(TANGENT_COMMAND_IDC_DEV_TOOLS == IDC_DEV_TOOLS);
+static_assert(TANGENT_COMMAND_IDC_SHOW_HISTORY == IDC_SHOW_HISTORY);
+static_assert(TANGENT_COMMAND_IDC_SHOW_DOWNLOADS == IDC_SHOW_DOWNLOADS);
+// Tangent's own block sits above every bounded Chromium command (the last is
+// IDC_CONTENT_CONTEXT_ASK_GOOGLE_ABOUT_THIS_PAGE) and below the menu
+// placeholders, which grow down from 57343.
+static_assert(TANGENT_COMMAND_TANGENT_FIRST >
+              IDC_CONTENT_CONTEXT_ASK_GOOGLE_ABOUT_THIS_PAGE);
+static_assert(TANGENT_COMMAND_TANGENT_LAST < IDC_SKILLS_MENU);
+static_assert(TANGENT_COMMAND_TANGENT_LAST < IDC_FIRST_UNBOUNDED_MENU);
+
+int AcceleratorFlags(uint8_t modifiers) {
+  int flags = ui::EF_NONE;
+  if (modifiers & TANGENT_COMMAND_MODIFIER_COMMAND) {
+    flags |= ui::EF_COMMAND_DOWN;
+  }
+  if (modifiers & TANGENT_COMMAND_MODIFIER_SHIFT) {
+    flags |= ui::EF_SHIFT_DOWN;
+  }
+  if (modifiers & TANGENT_COMMAND_MODIFIER_CONTROL) {
+    flags |= ui::EF_CONTROL_DOWN;
+  }
+  if (modifiers & TANGENT_COMMAND_MODIFIER_OPTION) {
+    flags |= ui::EF_ALT_DOWN;
+  }
+  return flags;
+}
+
+NSMenuItem* MenuItemWithTag(NSMenu* menu, NSInteger tag) {
+  for (NSMenuItem* item in menu.itemArray) {
+    if (item.tag == tag && !item.hasSubmenu) {
+      return item;
+    }
+    if (item.hasSubmenu) {
+      if (NSMenuItem* found = MenuItemWithTag(item.submenu, tag)) {
+        return found;
+      }
+    }
+  }
+  return nil;
+}
+
+NSMenu* SubmenuWithTag(NSMenu* main_menu, NSInteger tag) {
+  for (NSMenuItem* item in main_menu.itemArray) {
+    if (item.tag == tag && item.hasSubmenu) {
+      return item.submenu;
+    }
+  }
+  return nil;
+}
+
+// A key belongs to one command: every other item that carries it loses it
+// (Chromium's "Save Page As..." gives up Cmd+S to the sidebar).
+void StripKeyEquivalent(NSMenu* menu,
+                        KeyEquivalentAndModifierMask* equivalent,
+                        NSInteger keep_tag) {
+  for (NSMenuItem* item in menu.itemArray) {
+    if (item.hasSubmenu) {
+      StripKeyEquivalent(item.submenu, equivalent, keep_tag);
+      continue;
+    }
+    if (item.tag != keep_tag &&
+        [item.keyEquivalent isEqualToString:equivalent.keyEquivalent] &&
+        item.keyEquivalentModifierMask == equivalent.modifierMask) {
+      item.keyEquivalent = @"";
+      item.keyEquivalentModifierMask = 0;
+    }
+  }
+}
+
+void InstallCommandBinding(NSMenu* main_menu,
+                           const TangentCommandBindingInfo& binding) {
+  NSString* title =
+      binding.title ? base::SysUTF8ToNSString(binding.title) : nil;
+  KeyEquivalentAndModifierMask* equivalent = nil;
+  if (binding.key_code) {
+    equivalent = ui::GetKeyEquivalentAndModifierMaskFromAccelerator(
+        ui::Accelerator(static_cast<ui::KeyboardCode>(binding.key_code),
+                        AcceleratorFlags(binding.modifiers)));
+    StripKeyEquivalent(main_menu, equivalent, binding.command);
+  }
+  NSMenuItem* item = MenuItemWithTag(main_menu, binding.command);
+  if (!item) {
+    if (!equivalent) {
+      // A routing-only claim: Chromium's own shortcut table dispatches the
+      // id, and the claim catches it. Nothing to show.
+      return;
+    }
+    NSMenu* menu = nil;
+    switch (binding.menu) {
+      case TANGENT_COMMAND_MENU_VIEW:
+        menu = SubmenuWithTag(main_menu, IDC_VIEW_MENU);
+        break;
+      case TANGENT_COMMAND_MENU_WINDOW:
+      case TANGENT_COMMAND_MENU_NONE:
+        menu = SubmenuWithTag(main_menu, IDC_WINDOW_MENU);
+        break;
+      default:
+        LOG(ERROR) << "Tangent: command " << binding.command
+                   << " names unknown menu " << int{binding.menu};
+        return;
+    }
+    if (!menu) {
+      LOG(ERROR) << "Tangent: no menu for command " << binding.command;
+      return;
+    }
+    item = [[NSMenuItem alloc] initWithTitle:title ?: @""
+                                      action:@selector(commandDispatch:)
+                               keyEquivalent:@""];
+    item.tag = binding.command;
+    if (binding.menu == TANGENT_COMMAND_MENU_NONE) {
+      // Keyboard only. AppKit fires a hidden item's key when allowed to;
+      // Chromium's own key lookup reads hidden items either way.
+      item.hidden = YES;
+      if (@available(macOS 13, *)) {
+        item.allowsKeyEquivalentWhenHidden = YES;
+      }
+      [menu addItem:item];
+    } else {
+      [menu insertItem:item atIndex:0];
+    }
+  }
+  if (title) {
+    item.title = title;
+  }
+  if (equivalent) {
+    item.keyEquivalent = equivalent.keyEquivalent;
+    item.keyEquivalentModifierMask = equivalent.modifierMask;
+  }
+}
+
+}  // namespace
+
+void InstallCommandBindingsMac() {
+  static bool installed = false;
+  // Process-global: no window handle vouches for the load.
+  if (installed || !GpuiBridgeReady()) {
+    return;
+  }
+  NSMenu* main_menu = NSApp.mainMenu;
+  if (!main_menu) {
+    return;
+  }
+  installed = true;
+  const uint32_t count = g_api.command_binding_count();
+  for (uint32_t index = 0; index < count; ++index) {
+    TangentCommandBindingInfo binding = {};
+    if (g_api.command_binding_at(index, &binding)) {
+      InstallCommandBinding(main_menu, binding);
+    }
+  }
+}
+
+bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id) {
+  if (!handle) {
+    return false;
+  }
+  const bool claimed = g_api.window_run_command(
+      reinterpret_cast<void*>(handle), static_cast<int32_t>(command_id));
+  if (*g_run_command_callback_for_testing) {
+    g_run_command_callback_for_testing->Run(handle, command_id, claimed);
+  }
+  return claimed;
+}
+
+void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held) {
+  if (handle) {
+    g_api.window_set_chrome_keyboard(reinterpret_cast<void*>(handle), held);
+  }
+}
+
+gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
+    uintptr_t handle,
+    gfx::NativeViewAccessible parent) {
+  if (!handle) {
+    return gfx::NativeViewAccessible();
+  }
+  TangentGpuiHostView* host_view =
+      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  host_view.tangentAccessibilityParent = parent.Get();
+  return gfx::NativeViewAccessible(host_view);
+}
+
 void WindowClosePaletteGpuiMac(uintptr_t handle) {
   if (handle) {
     g_api.window_close_palette(reinterpret_cast<void*>(handle));
@@ -2510,6 +2902,18 @@ void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
   }
 }
 
+void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
+                                     const std::string& folder_id,
+                                     const std::string& profile_key,
+                                     const std::string& space_id) {
+  if (handle) {
+    g_api.window_confirm_saved_folder_delete(reinterpret_cast<void*>(handle),
+                                             folder_id.c_str(),
+                                             profile_key.c_str(),
+                                             space_id.c_str());
+  }
+}
+
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
   if (handle) {
     g_api.window_open_theme_picker(reinterpret_cast<void*>(handle),
@@ -2519,7 +2923,8 @@ void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
 
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
-    const std::vector<GpuiPaletteSuggestion>& suggestions) {
+    const std::vector<GpuiPaletteSuggestion>& suggestions,
+    uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2548,13 +2953,14 @@ void SetPaletteSuggestionsGpuiMac(
 
   g_api.window_set_palette_suggestions(
       reinterpret_cast<void*>(handle),
-      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size());
+      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size(),
+      generation);
 }
 
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint32_t today_ymd) {
+                       uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2584,7 +2990,7 @@ void SetHistoryGpuiMac(uintptr_t handle,
   g_api.window_set_history(reinterpret_cast<void*>(handle),
                            ffi_entries.empty() ? nullptr : ffi_entries.data(),
                            ffi_entries.size(), local_midnight_unix_sec,
-                           today_ymd);
+                           generation);
 }
 
 void SetDownloadsListGpuiMac(uintptr_t handle,
@@ -2676,6 +3082,67 @@ static_assert(kGpuiSurfaceChooserAdapterOff ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF);
 static_assert(kGpuiSurfaceChooserAdapterUnauthorized ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kHttpAuth) ==
+              TANGENT_SURFACE_KIND_HTTP_AUTH);
+static_assert(kGpuiSurfaceItemAuthSavedCredential ==
+              TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL);
+static_assert(kGpuiSurfaceAuthProxy == TANGENT_SURFACE_FLAG_AUTH_PROXY);
+static_assert(kGpuiSurfaceAuthNotPrivate ==
+              TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kDownloadWarning) ==
+              TANGENT_SURFACE_KIND_DOWNLOAD_WARNING);
+static_assert(kGpuiSurfaceItemDownloadSummary ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY);
+static_assert(kGpuiSurfaceItemDownloadDetail ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL);
+static_assert(kGpuiSurfaceItemDownloadAction ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION);
+static_assert(kGpuiSurfaceItemProminent == TANGENT_SURFACE_ITEM_FLAG_PROMINENT);
+static_assert(kGpuiSurfaceDownloadScanning ==
+              TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kInfoBar) ==
+              TANGENT_SURFACE_KIND_INFOBAR);
+static_assert(kGpuiSurfaceItemInfoBarMessage ==
+              TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE);
+static_assert(kGpuiSurfaceItemInfoBarLink == TANGENT_SURFACE_ITEM_INFOBAR_LINK);
+static_assert(kGpuiSurfaceInfoBarCloseable ==
+              TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kFind) ==
+              TANGENT_SURFACE_KIND_FIND);
+static_assert(kGpuiSurfaceItemFindText == TANGENT_SURFACE_ITEM_FIND_TEXT);
+static_assert(kGpuiSurfaceItemFindFocus == TANGENT_SURFACE_ITEM_FIND_FOCUS);
+static_assert(kGpuiSurfaceItemFindMatches == TANGENT_SURFACE_ITEM_FIND_MATCHES);
+static_assert(kGpuiSurfaceItemFindActive == TANGENT_SURFACE_ITEM_FIND_ACTIVE);
+static_assert(kGpuiSurfaceFindFinal == TANGENT_SURFACE_FLAG_FIND_FINAL);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kPasswordSave) ==
+              TANGENT_SURFACE_KIND_PASSWORD_SAVE);
+static_assert(kGpuiSurfaceItemPasswordUsername ==
+              TANGENT_SURFACE_ITEM_PASSWORD_USERNAME);
+static_assert(kGpuiSurfaceItemPasswordAction ==
+              TANGENT_SURFACE_ITEM_PASSWORD_ACTION);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kSadTab) ==
+              TANGENT_SURFACE_KIND_SAD_TAB);
+static_assert(kGpuiSurfaceItemSadTabMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabSubMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabErrorCode ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE);
+static_assert(kGpuiSurfaceItemSadTabLink == TANGENT_SURFACE_ITEM_SAD_TAB_LINK);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kContentChip) ==
+              TANGENT_SURFACE_KIND_CONTENT_CHIP);
+static_assert(kGpuiSurfaceItemChipTooltip == TANGENT_SURFACE_ITEM_CHIP_TOOLTIP);
+static_assert(kGpuiSurfaceItemChipMessage == TANGENT_SURFACE_ITEM_CHIP_MESSAGE);
+static_assert(kGpuiSurfaceItemChipEntry == TANGENT_SURFACE_ITEM_CHIP_ENTRY);
+static_assert(kGpuiSurfaceItemChipManage == TANGENT_SURFACE_ITEM_CHIP_MANAGE);
+static_assert(kGpuiSurfaceChipBlocked == TANGENT_SURFACE_FLAG_CHIP_BLOCKED);
+static_assert(kGpuiSurfaceChipAllowed == TANGENT_SURFACE_FLAG_CHIP_ALLOWED);
+static_assert(kGpuiSurfaceChipModifiable ==
+              TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE);
+static_assert(kGpuiSurfaceItemChipDone == TANGENT_SURFACE_ITEM_CHIP_DONE);
+static_assert(kGpuiSurfaceChipOpen == TANGENT_SURFACE_FLAG_CHIP_OPEN);
+static_assert(kGpuiSurfaceChipAllowSelected ==
+              TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;
@@ -2775,6 +3242,95 @@ void PerformHapticGpuiMac(const std::string& pattern) {
   [[NSHapticFeedbackManager defaultPerformer]
       performFeedbackPattern:ns_pattern
              performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
+// ===== Agent endpoint (tangent_agent_bridge.h) =====
+// Process-global: no window handle stands in for a successful load, so every
+// call asks GpuiBridgeReady() first.
+
+std::optional<int32_t> StartAgentEndpointGpuiMac(
+    const AgentEndpointConfig& config,
+    const AgentBridgeCallbacks& callbacks) {
+  if (!LoadGpuiBridgeDylib() || !GpuiBridgeReady()) {
+    return std::nullopt;
+  }
+  return g_api.agent_start(
+      config.user_data_dir.value().c_str(), config.product.c_str(),
+      config.revision.c_str(), config.user_agent.c_str(),
+      config.js_version.c_str(), callbacks.attach, callbacks.dispatch,
+      callbacks.detach, callbacks.open_tab, callbacks.close_tab);
+}
+
+void SetAgentTabsGpuiMac(std::string_view json) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_set_tabs(reinterpret_cast<const uint8_t*>(json.data()),
+                       json.size());
+}
+
+void AgentAttachedGpuiMac(uint64_t attach, bool ok) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_attached(attach, ok);
+}
+
+void AgentMessageGpuiMac(uint64_t attach, base::span<const uint8_t> json) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_message(attach, json.data(), json.size());
+}
+
+void AgentDetachedGpuiMac(uint64_t attach) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_detached(attach);
+}
+
+void AgentOpenedGpuiMac(uint64_t request,
+                        std::string_view tab_id,
+                        std::string_view target_id,
+                        std::string_view space_id,
+                        std::optional<std::string_view> error) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::string tab(tab_id);
+  const std::string target(target_id);
+  const std::string space(space_id);
+  const std::optional<std::string> why =
+      error ? std::optional<std::string>(*error) : std::nullopt;
+  g_api.agent_opened(request, tab.c_str(), target.c_str(), space.c_str(),
+                     why ? why->c_str() : nullptr);
+}
+
+void AgentClosedGpuiMac(uint64_t request, bool ok) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_closed(request, ok);
+}
+
+void AgentAnswerPairingGpuiMac(uint64_t prompt,
+                               std::optional<std::string_view> profile_key,
+                               bool sealed) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::optional<std::string> profile =
+      profile_key ? std::optional<std::string>(*profile_key) : std::nullopt;
+  g_api.agent_answer_pairing(prompt, profile ? profile->c_str() : nullptr,
+                             sealed);
+}
+
+uint64_t AgentPendingPromptGpuiMac() {
+  if (!GpuiBridgeReady()) {
+    return 0;
+  }
+  return g_api.agent_pending_prompt();
 }
 
 }  // namespace tangent

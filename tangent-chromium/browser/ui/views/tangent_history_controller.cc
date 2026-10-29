@@ -43,18 +43,16 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
   history_query_text_.clear();
 #if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
-    base::Time now = base::Time::Now();
-    base::Time::Exploded exploded;
-    now.LocalExplode(&exploded);
-    const uint32_t today_ymd = static_cast<uint32_t>(
-        exploded.year * 10000 + exploded.month * 100 + exploded.day_of_month);
-    SetHistoryGpuiMac(view_->gpui_handle(), {}, now.LocalMidnight().ToTimeT(),
-                      today_ymd);
+    SetHistoryGpuiMac(view_->gpui_handle(), {},
+                      base::Time::Now().LocalMidnight().ToTimeT(),
+                      query_generation_);
   }
 #endif
 }
 
-void TangentHistoryController::HandleHistoryQuery(const std::string& text) {
+void TangentHistoryController::HandleHistoryQuery(const std::string& text,
+                                                  uint64_t generation) {
+  query_generation_ = generation;
   Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
@@ -84,11 +82,12 @@ void TangentHistoryController::HandleHistoryQuery(const std::string& text) {
   history->QueryHistory(
       history_query_text_, options,
       base::BindOnce(&TangentHistoryController::OnHistoryQueryComplete,
-                     weak_factory_.GetWeakPtr()),
+                     weak_factory_.GetWeakPtr(), generation),
       &history_task_tracker_);
 }
 
 void TangentHistoryController::OnHistoryQueryComplete(
+    uint64_t generation,
     history::QueryResults results) {
 #if BUILDFLAG(IS_MAC)
   Profile* profile = view_->DisplayedProfile();
@@ -109,15 +108,11 @@ void TangentHistoryController::OnHistoryQueryComplete(
   }
   // Local-time scalars for GPUI's TODAY/YESTERDAY/weekday bucketing (host owns
   // all timezone logic — the greeting_for_hour precedent). Midnight is the
-  // unix instant of local midnight today; today_ymd packs the civil date.
-  base::Time now = base::Time::Now();
-  int64_t local_midnight_unix_sec = now.LocalMidnight().ToTimeT();
-  base::Time::Exploded exploded;
-  now.LocalExplode(&exploded);
-  uint32_t today_ymd = static_cast<uint32_t>(
-      exploded.year * 10000 + exploded.month * 100 + exploded.day_of_month);
+  // unix instant of local midnight today.
+  int64_t local_midnight_unix_sec =
+      base::Time::Now().LocalMidnight().ToTimeT();
   SetHistoryGpuiMac(view_->gpui_handle(), entries, local_midnight_unix_sec,
-                    today_ymd);
+                    generation);
 #endif
 }
 
@@ -152,7 +147,7 @@ void TangentHistoryController::HandleHistoryDelete(
   // runner before the re-query below (same runner, FIFO), so the refreshed
   // result set no longer contains this URL.
   history->DeleteURLs({url});
-  HandleHistoryQuery(base::UTF16ToUTF8(history_query_text_));
+  HandleHistoryQuery(base::UTF16ToUTF8(history_query_text_), query_generation_);
 }
 
 void TangentHistoryController::CancelPendingQuery() {

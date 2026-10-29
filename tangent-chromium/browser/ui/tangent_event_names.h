@@ -16,6 +16,8 @@
 
 namespace tangent::events {
 
+inline constexpr std::string_view kBrowserCommand = "browser_command";
+inline constexpr std::string_view kChromeFocusReleased = "chrome_focus_released";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
@@ -27,14 +29,13 @@ inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled"
 inline constexpr std::string_view kExtensionsManage = "extensions_manage";
 inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
-inline constexpr std::string_view kGeneralCommand = "general_command";
 inline constexpr std::string_view kHaptic = "haptic";
 inline constexpr std::string_view kHistoryClosed = "history_closed";
 inline constexpr std::string_view kHistoryDelete = "history_delete";
 inline constexpr std::string_view kHistoryOpen = "history_open";
-inline constexpr std::string_view kHistoryOpened = "history_opened";
 inline constexpr std::string_view kHistoryQuery = "history_query";
 inline constexpr std::string_view kInputClaims = "input_claims";
+inline constexpr std::string_view kKeyboardClaimChanged = "keyboard_claim_changed";
 inline constexpr std::string_view kMediaControl = "media_control";
 inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kNavBack = "nav_back";
@@ -42,7 +43,6 @@ inline constexpr std::string_view kNavForward = "nav_forward";
 inline constexpr std::string_view kNavReload = "nav_reload";
 inline constexpr std::string_view kNavigate = "navigate";
 inline constexpr std::string_view kPaletteClosed = "palette_closed";
-inline constexpr std::string_view kPaletteOpened = "palette_opened";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
 inline constexpr std::string_view kPeekDismissed = "peek_dismissed";
@@ -59,9 +59,9 @@ inline constexpr std::string_view kReadingListAdd = "reading_list_add";
 inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
 inline constexpr std::string_view kReadingListOpen = "reading_list_open";
 inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
-inline constexpr std::string_view kRenameEnded = "rename_ended";
 inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_context_requested";
 inline constexpr std::string_view kSavedFolderCreate = "saved_folder_create";
+inline constexpr std::string_view kSavedFolderDeleteConfirmed = "saved_folder_delete_confirmed";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
 inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
@@ -90,8 +90,8 @@ inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
+inline constexpr std::string_view kTabFavoriteSet = "tab_favorite_set";
 inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
-inline constexpr std::string_view kTabPinToggled = "tab_pin_toggled";
 inline constexpr std::string_view kTabRenameRequested = "tab_rename_requested";
 inline constexpr std::string_view kTabRenamed = "tab_renamed";
 inline constexpr std::string_view kTabReordered = "tab_reordered";
@@ -103,6 +103,8 @@ inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
 inline constexpr std::array<std::string_view, 85> kAll = {
+    kBrowserCommand,
+    kChromeFocusReleased,
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -114,14 +116,13 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kExtensionsManage,
     kFavoriteDemoted,
     kFavoriteReordered,
-    kGeneralCommand,
     kHaptic,
     kHistoryClosed,
     kHistoryDelete,
     kHistoryOpen,
-    kHistoryOpened,
     kHistoryQuery,
     kInputClaims,
+    kKeyboardClaimChanged,
     kMediaControl,
     kMediaTabSelected,
     kNavBack,
@@ -129,7 +130,6 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kNavReload,
     kNavigate,
     kPaletteClosed,
-    kPaletteOpened,
     kPaletteQuery,
     kPaletteSuggestionChosen,
     kPeekDismissed,
@@ -146,9 +146,9 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kReadingListMarkRead,
     kReadingListOpen,
     kReadingListRemove,
-    kRenameEnded,
     kSavedFolderContextRequested,
     kSavedFolderCreate,
+    kSavedFolderDeleteConfirmed,
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
     kSavedTabActivated,
@@ -177,8 +177,8 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kSurfaceAction,
     kTabClosed,
     kTabContextRequested,
+    kTabFavoriteSet,
     kTabMuteToggled,
-    kTabPinToggled,
     kTabRenameRequested,
     kTabRenamed,
     kTabReordered,

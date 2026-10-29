@@ -5,13 +5,22 @@
 # TangentBrowserView and internal-host code. Workspace/restore coverage requires
 # a live GPUI bridge and fails at fixture setup when the dylib cannot be loaded.
 
+import("//tangent/sources.gni")
+
 source_set("browser_tests") {
   testonly = true
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
+  # The command table's ids (TANGENT_COMMAND_*) come from tangent_gpui.h.
+  include_dirs = tangent_ui_include_dirs
+
   sources = [
+    "agent_endpoint_browsertest.cc",
+    "agent_foundation_browsertest.cc",
+    "agent_test_util.h",
     "tangent_browser_test_base.mm",
     "tangent_browser_test_base.h",
+    "tangent_chrome_accessibility_browsertest.mm",
     "tangent_discard_identity_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
     "tangent_devtools_dock_browsertest.mm",
@@ -26,12 +35,28 @@ source_set("browser_tests") {
     "//base/test:test_support",
     "//chrome/browser",
     "//chrome/browser/devtools:test_support",
+    "//chrome/browser/password_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui",
+    "//chrome/browser/ui/passwords",
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
+    "//components/bookmarks/browser",
+    "//components/download/public/common:public",
+    "//components/find_in_page",
+    "//components/infobars/content",
+    "//components/infobars/core",
+    "//components/javascript_dialogs",
+    "//components/keyed_service/core",
+    "//components/password_manager/core/browser",
+    "//components/password_manager/core/browser/password_store:password_store_interface",
+    "//components/password_manager/core/common",
     "//components/permissions",
     "//components/permissions:test_support",
+    "//components/prefs",
+    "//components/safe_browsing/core/common:safe_browsing_prefs",
+    "//components/security_state/core",
+    "//components/sessions",
     "//components/split_tabs",
     "//components/tabs:public",
     "//content/public/browser",
@@ -41,6 +66,8 @@ source_set("browser_tests") {
     "//testing/gtest",
     "//ui/base",
     "//ui/base:test_support",
+    "//ui/events",
+    "//ui/events:test_support",
     "//ui/views",
     "//url",
   ]

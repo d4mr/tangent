@@ -14,6 +14,7 @@
 
 #include "base/functional/callback.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace gfx {
 class RectF;
@@ -32,7 +33,9 @@ class Widget;
 namespace tangent {
 
 class TangentBrowserView;
+enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
+struct ExtensionRefusalFact;
 struct GpuiSavedTabInfo;
 
 // Per-window tab projection row. A window receives the loaded profile domains
@@ -141,6 +144,25 @@ void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+// Runs with the key and reason after each cancelled deletion reaches GPUI.
+void SetProfileDeletionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
+        callback);
+// Takes each extension refusal INSTEAD of GPUI while set: a browser test
+// observes the fact, and no native alert opens over its window.
+void SetExtensionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
+// Runs with the window handle after each seal reaches GPUI.
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback);
+// Runs with the window handle, URL and security level after each page push.
+void SetPagePushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
+        callback);
+// Runs with the window handle, command id and Rust's answer (claimed or not)
+// after each command the host offers to the command table.
+void SetRunCommandCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -230,8 +252,6 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
                                   const gfx::RectF& rect_top_down,
                                   double corner_radius);
 
-void WindowToggleSidebarGpuiMac(uintptr_t handle);
-
 // NSWindow key-state changed: gpui gates caret blink, hover states, and focus
 // visuals on window activity.
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
@@ -277,6 +297,18 @@ struct GpuiProfileInfo {
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
                         const std::string& default_profile_key);
+
+// A profile deletion was cancelled with the profile intact. GPUI owns the
+// wording.
+void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
+                                   ProfileDeletionRefusal reason);
+
+// Tangent refused an extension call. GPUI decides whether the user hears about
+// it; on macOS that is a native alert.
+void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
+// The saved Spaces catalog could not be established this run. GPUI presents
+// its own alert on the window, once.
+void CatalogUnavailableGpuiMac(uintptr_t handle);
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
@@ -357,6 +389,10 @@ struct GpuiPeekInfo {
   // frame. Empty when the host had no snapshot (no link rect, or the capture
   // had not landed when this projection was built).
   std::vector<uint8_t> origin_snapshot_png;
+  // security_state::SecurityLevel of the Peek's visible entry, read from its
+  // SecurityStateTabHelper in the same projection as `url` above, so the two
+  // always describe one page. GPUI owns the marker and its wording.
+  uint8_t security_level = 0;
 };
 
 // One reading-list entry (Chromium's per-profile synced ReadingListModel) for
@@ -427,6 +463,13 @@ enum class GpuiSurfaceKind : uint32_t {
   kPermission = 1,        // TANGENT_SURFACE_KIND_PERMISSION
   kExtensionInstall = 2,  // TANGENT_SURFACE_KIND_EXTENSION_INSTALL
   kDeviceChooser = 3,     // TANGENT_SURFACE_KIND_DEVICE_CHOOSER
+  kHttpAuth = 4,          // TANGENT_SURFACE_KIND_HTTP_AUTH
+  kDownloadWarning = 5,   // TANGENT_SURFACE_KIND_DOWNLOAD_WARNING
+  kInfoBar = 6,           // TANGENT_SURFACE_KIND_INFOBAR
+  kFind = 7,              // TANGENT_SURFACE_KIND_FIND
+  kPasswordSave = 8,      // TANGENT_SURFACE_KIND_PASSWORD_SAVE
+  kSadTab = 9,            // TANGENT_SURFACE_KIND_SAD_TAB
+  kContentChip = 10,      // TANGENT_SURFACE_KIND_CONTENT_CHIP
 };
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
@@ -435,9 +478,31 @@ inline constexpr uint32_t kGpuiSurfaceItemChooserOption = 2;
 inline constexpr uint32_t kGpuiSurfaceItemChooserEmptyText = 3;
 inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterMessage = 4;
 inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterLink = 5;
+inline constexpr uint32_t kGpuiSurfaceItemAuthSavedCredential = 6;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadSummary = 7;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadDetail = 8;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadAction = 9;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarMessage = 10;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarLink = 11;
+inline constexpr uint32_t kGpuiSurfaceItemFindText = 12;
+inline constexpr uint32_t kGpuiSurfaceItemFindFocus = 13;
+inline constexpr uint32_t kGpuiSurfaceItemFindMatches = 14;
+inline constexpr uint32_t kGpuiSurfaceItemFindActive = 15;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordUsername = 16;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordAction = 17;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabMessage = 18;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabSubMessage = 19;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabErrorCode = 20;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabLink = 21;
+inline constexpr uint32_t kGpuiSurfaceItemChipTooltip = 22;
+inline constexpr uint32_t kGpuiSurfaceItemChipMessage = 23;
+inline constexpr uint32_t kGpuiSurfaceItemChipEntry = 24;
+inline constexpr uint32_t kGpuiSurfaceItemChipManage = 25;
+inline constexpr uint32_t kGpuiSurfaceItemChipDone = 26;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceItemProminent = 1u << 2;
 inline constexpr uint32_t kGpuiSurfaceItemSignalShift = 8;
 // GpuiSurfaceInfo::flags for kPermission (TANGENT_SURFACE_FLAG_PERMISSION_*).
 inline constexpr uint32_t kGpuiSurfacePermissionAllowOnce = 1u << 0;
@@ -450,6 +515,22 @@ inline constexpr uint32_t kGpuiSurfaceChooserRescan = 1u << 3;
 inline constexpr uint32_t kGpuiSurfaceChooserSearching = 1u << 4;
 inline constexpr uint32_t kGpuiSurfaceChooserAdapterOff = 1u << 5;
 inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = 1u << 6;
+// GpuiSurfaceInfo::flags for kHttpAuth (TANGENT_SURFACE_FLAG_AUTH_*).
+inline constexpr uint32_t kGpuiSurfaceAuthProxy = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
+// GpuiSurfaceInfo::flags for kDownloadWarning
+// (TANGENT_SURFACE_FLAG_DOWNLOAD_*).
+inline constexpr uint32_t kGpuiSurfaceDownloadScanning = 1u << 0;
+// GpuiSurfaceInfo::flags for kInfoBar (TANGENT_SURFACE_FLAG_INFOBAR_*).
+inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
+// GpuiSurfaceInfo::flags for kContentChip (TANGENT_SURFACE_FLAG_CHIP_*).
+inline constexpr uint32_t kGpuiSurfaceChipBlocked = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceChipAllowed = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceChipModifiable = 1u << 2;
+inline constexpr uint32_t kGpuiSurfaceChipOpen = 1u << 3;
+inline constexpr uint32_t kGpuiSurfaceChipAllowSelected = 1u << 4;
+// GpuiSurfaceInfo::flags for kFind (TANGENT_SURFACE_FLAG_FIND_*).
+inline constexpr uint32_t kGpuiSurfaceFindFinal = 1u << 0;
 struct GpuiSurfaceItem {
   uint32_t kind = 0;
   uint32_t flags = 0;
@@ -496,9 +577,9 @@ void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed);
+// One-way: commits a window created sealed (an off-the-record viewport) to
+// its ephemeral space. Nothing unseals a window.
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
 void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,
@@ -538,9 +619,14 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
 void WindowSetActiveTabGpuiMac(uintptr_t handle,
                                const uint8_t* tab_id,
                                const std::string& profile_key);
-void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
+// The page this window's top bar names: its visible URL and the
+// security_state::SecurityLevel Chromium reports for that same entry. One call
+// carries both so GPUI can never pair a URL with another page's level.
+void WindowSetPageGpuiMac(uintptr_t handle,
+                          const std::string& url,
+                          uint8_t security_level);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI
-// replies with space_renamed / rename_ended events).
+// replies with space_renamed on commit).
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);
 void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
                                       uint64_t generation,
@@ -554,13 +640,13 @@ void WindowSetProfileCreationResultGpuiMac(
     const std::string* profile_name,
     const std::string* error);
 // Start the GPUI inline rename editor for the given tab (host-driven; GPUI
-// replies with tab_renamed / rename_ended events).
+// replies with tab_renamed on commit).
 void BeginTabRenameGpuiMac(uintptr_t handle,
                            const std::string& tab_id,
                            const std::string& profile_key);
 // Start the GPUI inline rename editor for the given saved FOLDER (host-driven,
-// right after a "New Folder" create; GPUI replies with saved_folder_renamed /
-// rename_ended events).
+// right after a "New Folder" create; GPUI replies with saved_folder_renamed
+// on commit).
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
                                    const std::string& profile_key,
@@ -572,26 +658,53 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
+// Views focus moved onto (`held`) or off the window's TangentChromePane;
+// GPUI enters or leaves its controls.
+void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
+// The GPUI host NSView as Chromium's accessibility tree reaches it, with
+// `parent` (the views node above TangentChromePane) as its accessibility
+// parent. Null for a null handle.
+gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
+    uintptr_t handle,
+    gfx::NativeViewAccessible parent);
+// Runs `command_id` in this window if Rust's command table claims it (Cmd+S,
+// Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, ...). False keeps Chromium's behaviour for
+// the id.
+bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id);
+// Installs the command table's key equivalents and menu items into the main
+// menu, once per process. Retried by each new window until the bridge is
+// loaded and the main menu exists.
+void InstallCommandBindingsMac();
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
                                        const std::string& profile_key,
                                        const std::string& space_id);
+// The user chose to delete a saved folder and its contents: GPUI asks in
+// Tangent's own alert and answers saved_folder_delete_confirmed.
+void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
+                                     const std::string& folder_id,
+                                     const std::string& profile_key,
+                                     const std::string& space_id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
+// `generation` echoes the palette_query the suggestions answer; GPUI drops a
+// push for any other generation.
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
-    const std::vector<GpuiPaletteSuggestion>& suggestions);
+    const std::vector<GpuiPaletteSuggestion>& suggestions,
+    uint64_t generation);
 // Push the History browse panel's result set (newest-first, already deduped
 // per (url, day) and capped) plus the local-time scalars GPUI needs for day
-// bucketing: `local_midnight_unix_sec` (start of today, local) and
-// `today_ymd` (today's civil date packed yyyymmdd). Mirrors
-// SetReadingListGpuiMac but carries two trailing scalars.
+// bucketing: `local_midnight_unix_sec` (start of today, local). Mirrors
+// SetReadingListGpuiMac but carries a trailing scalar.
+// `generation` echoes the history_query answered (see
+// SetPaletteSuggestionsGpuiMac).
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint32_t today_ymd);
+                       uint64_t generation);
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
 // trailing time scalars — the panel buckets relative to now from each row's

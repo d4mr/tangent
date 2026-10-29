@@ -8,6 +8,7 @@
 // DisplayContext attachment-agreement lookup end to end.
 
 #import <AppKit/AppKit.h>
+#include <Carbon/Carbon.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -17,40 +18,53 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 #include <variant>
 
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/window_controller_list.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/sessions/session_service_test_helper.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
@@ -58,9 +72,11 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
@@ -70,10 +86,15 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/find_in_page/find_tab_helper.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/prefs/pref_service.h"
+#include "components/security_state/core/security_state.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/command_storage_manager.h"
 #include "components/sessions/core/session_command.h"
@@ -82,22 +103,33 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/sync_util.h"
 #include "components/version_info/channel.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/test_utils.h"
 #include "extensions/browser/api_test_utils.h"
+#include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_refusal.h"
+#include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -107,17 +139,23 @@
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
+#include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "tangent_gpui.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "testing/gtest_mac.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
+#include "ui/events/test/cocoa_test_event_utils.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -693,6 +731,27 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(row_after_close && row_after_close->is_favorite);
 }
 
+// The macOS app menus (History › Recently Closed) act for the profile whose
+// space the main window shows. They never follow the viewport shell's own
+// profile.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AppMenusFollowTheDisplayedSpacesProfile) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(primary_space_id), nullptr);
+  Profile *secondary_profile = CreateProfile(u"App Menu Profile");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpaceForProfile(secondary_space_id, secondary_profile),
+            nullptr);
+
+  SelectSpace(primary_space_id);
+  EXPECT_EQ(AppMenuProfileForWindow(browser()), browser()->GetProfile());
+  SelectSpace(secondary_space_id);
+  EXPECT_EQ(AppMenuProfileForWindow(browser()), secondary_profile);
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        DeferredTabRenameNeverFollowsTheViewportAcrossProfiles) {
   const std::string primary_space_id =
@@ -913,12 +972,12 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  // The rebind moves the space's folder into the secondary profile under the
+  // same node ids, so the captured folder id resolves there after the rebind.
+  // The captured target still names the primary profile.
   const std::optional<base::Uuid> folder_id = primary_bridge->CreateFolder(
       space_uuid, "Primary", u"Primary original folder");
   ASSERT_TRUE(folder_id);
-  ASSERT_NE(AddFolderWithId(secondary_bridge, secondary_profile, space_uuid,
-                            *folder_id, u"Secondary original folder"),
-            nullptr);
   const workspace::SavedTarget captured{
       workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
       workspace::SavedId(folder_id->AsLowercaseString())};
@@ -937,14 +996,13 @@ IN_PROC_BROWSER_TEST_F(
   renamed.Set("name", "Must mutate neither folder");
   view_->OnGpuiEvent(EventJson(std::move(renamed)));
 
-  const auto primary = primary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  const auto secondary =
-      secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  ASSERT_TRUE(primary);
-  ASSERT_TRUE(secondary);
-  EXPECT_EQ(primary->title, u"Primary original folder");
-  EXPECT_EQ(secondary->title, u"Secondary original folder")
-      << "a rejected stale command must not mutate the accidental target";
+  EXPECT_FALSE(primary_bridge->GetFolderInfo(space_uuid, *folder_id))
+      << "the folder moved with its space";
+  const auto moved = secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->title, u"Primary original folder")
+      << "a rename captured against the old profile must not follow the "
+         "folder into the new one";
   ExpectSystemInvariants();
 }
 
@@ -1038,6 +1096,96 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(moved_folder->GetMetaInfo("tangent.icon", &moved_icon))
       << "a rejected stale picker target must not follow a same-profile UUID "
          "outside its captured space";
+  ExpectSystemInvariants();
+}
+
+// "Delete folder and N items…" asks first, in Tangent's own alert: a native
+// sheet in GPUI's words, never a Views dialog. Only its Delete deletes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletingAFolderWithContentsAsksInTangentsAlert) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const base::Uuid space = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> folder_id =
+      bridge->CreateFolder(space, "Test space", u"Recipes");
+  ASSERT_TRUE(folder_id);
+  bookmarks::BookmarkModel *model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const bookmarks::BookmarkNode *folder = model->GetNodeByUuid(
+      *folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(folder, nullptr);
+  model->AddURL(folder, 0, u"Soup", GURL("https://soup.example/"));
+  model->AddURL(folder, 1, u"Bread", GURL("https://bread.example/"));
+  SelectSpace(space_id);
+  const workspace::SavedTarget target{
+      workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
+      workspace::SavedId(folder_id->AsLowercaseString())};
+
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto says = [](NSView *view, NSString *text, auto &self) -> bool {
+    if ([view isKindOfClass:[NSTextField class]] &&
+        [[(NSTextField *)view stringValue] isEqualToString:text]) {
+      return true;
+    }
+    for (NSView *child in view.subviews) {
+      if (self(child, text, self)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto alert_sheet = [&]() -> NSWindow * {
+    NSWindow *sheet = window.attachedSheet;
+    return sheet && says(sheet.contentView,
+                         @"Delete “Recipes” and the 2 items inside it?", says)
+               ? sheet
+               : nil;
+  };
+  const auto press = [&](NSString *title) {
+    const auto find = [](NSView *view, NSString *title,
+                         auto &self) -> NSButton * {
+      if ([view isKindOfClass:[NSButton class]] &&
+          [[(NSButton *)view title] isEqualToString:title]) {
+        return (NSButton *)view;
+      }
+      for (NSView *child in view.subviews) {
+        if (NSButton *button = self(child, title, self)) {
+          return button;
+        }
+      }
+      return nil;
+    };
+    NSButton *button = find(alert_sheet().contentView, title, find);
+    ASSERT_NE(button, nil) << base::SysNSStringToUTF8(title);
+    [button performClick:nil];
+  };
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }))
+      << "the menu choice never reached the window as Tangent's alert";
+  EXPECT_EQ(
+      views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(alert_sheet())),
+      nullptr)
+      << "the confirmation is a Views dialog, not a native one";
+  press(@"Cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(bridge->GetFolderInfo(space, *folder_id))
+      << "Cancel deleted the folder";
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }));
+  press(@"Delete");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !bridge->GetFolderInfo(space, *folder_id); }))
+      << "Delete did not delete the folder";
+  EXPECT_FALSE(window.attachedSheet);
   ExpectSystemInvariants();
 }
 
@@ -1153,6 +1301,64 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_EQ(model->GetWebContentsAt(index), order_receipt[index].get());
   }
   ExpectSingle(space_id, displayed_tab, host);
+  ExpectSystemInvariants();
+}
+
+// A replace commits on what AppKit shows, not on the attach call's `true`. When
+// the read-back does not show the requested tab, the previous presentation is
+// restored and nothing commits.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SelectionTheIslandDoesNotShowCommitsNothing) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string shown_tab = AddTab(host, /*foreground=*/true);
+  const std::string requested_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(shown_tab);
+  ExpectSingle(space_id, shown_tab, host);
+
+  view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
+  base::test::TestFuture<TabSelectionOutcome> selected;
+  service_->SelectTab(view_->viewport_id(), TabTarget(requested_tab),
+                      selected.GetCallback());
+  EXPECT_EQ(selected.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  ExpectSingle(space_id, shown_tab, host);
+  EXPECT_EQ(view_->transplant_controller()->pane_contents(0),
+            service_->DisplayedContents(view_->viewport_id()));
+  EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
+  ExpectSystemInvariants();
+}
+
+// Creating a split commits the model split only on a read-back that shows both
+// panes; a failed read-back restores the Single from its own receipt rather
+// than re-running a forward command.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SplitTheIslandDoesNotShowIsNeverCreated) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  const std::string other_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  ExpectSingle(space_id, displayed_tab, host);
+
+  view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(other_tab),
+                        created.GetCallback());
+  EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  TabStripModel *model = host->tab_strip_model();
+  for (int index = 0; index < model->count(); ++index) {
+    EXPECT_FALSE(model->GetSplitForTab(index).has_value());
+  }
+  ExpectSingle(space_id, displayed_tab, host);
+  EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
   ExpectSystemInvariants();
 }
 
@@ -1298,9 +1504,8 @@ IN_PROC_BROWSER_TEST_F(
                         displayed_tab, host),
             nullptr);
 
-  // This is the exact tabs.highlight/tabs.update(highlighted) mutation
-  // gateway for an ordinary Tangent logical tab. It always makes the active
-  // tab the anchor, even while constructing a nontrivial multi-selection.
+  // Extensions cannot build a multi-selection on a host: the tab-list
+  // gateway (tabs.highlight's mutation path) refuses it and changes nothing.
   TabStripModel *model = host->tab_strip_model();
   TabListInterface *tab_list = TabListInterface::From(host);
   ASSERT_NE(tab_list, nullptr);
@@ -1310,8 +1515,21 @@ IN_PROC_BROWSER_TEST_F(
   for (tabs::TabInterface *tab : tab_list->GetAllTabs()) {
     highlighted.insert(tab->GetHandle());
   }
+  const ui::ListSelectionModel before_refusal =
+      model->selection_model().GetListSelectionModel();
   tab_list->HighlightTabs(model->GetTabAtIndex(active_index)->GetHandle(),
                           highlighted);
+  ASSERT_EQ(model->selection_model().GetListSelectionModel(), before_refusal);
+
+  // The rollback must still restore any host selection exactly, so build a
+  // nontrivial one directly on the model.
+  ui::ListSelectionModel multi_selection;
+  for (int index = 0; index < model->count(); ++index) {
+    multi_selection.AddIndexToSelection(static_cast<size_t>(index));
+  }
+  multi_selection.set_active(static_cast<size_t>(active_index));
+  multi_selection.set_anchor(static_cast<size_t>(active_index));
+  model->SetSelectionFromModel(multi_selection);
   const ui::ListSelectionModel selection_receipt =
       model->selection_model().GetListSelectionModel();
   ASSERT_EQ(selection_receipt.size(), 3u);
@@ -1610,11 +1828,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       TangentExtensionApi::LogicalWindowId(favorite_contents);
   EXPECT_GT(logical_tab_id, 0);
   EXPECT_GT(logical_window_id, 0);
-  EXPECT_EQ(TangentExtensionApi::HasCurrentWindow(browser()->GetProfile(),
-                                                  /*include_incognito=*/false),
-            TangentExtensionApi::ResolveCurrentWindow(
-                browser()->GetProfile(), /*include_incognito=*/false) !=
-                nullptr);
   EXPECT_EQ(TangentExtensionApi::CurrentLogicalWindowId(
                 browser()->GetProfile(), /*include_incognito=*/false),
             logical_window_id);
@@ -1881,13 +2094,21 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const int extension_tab_id =
       TangentExtensionApi::LogicalTabId(favorite_contents);
   ASSERT_GT(extension_tab_id, 0);
-  for (const std::string &operation : {"pin", "highlight"}) {
+  for (const TabListMutation mutation :
+       {TabListMutation::kPinTab, TabListMutation::kDuplicateTab,
+        TabListMutation::kMoveTab, TabListMutation::kAddTabsToGroup}) {
     std::string error;
-    EXPECT_TRUE(TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
+    EXPECT_TRUE(TangentExtensionApi::ShouldRejectTopologyMutation(
         extension_tab_id, browser()->GetProfile(),
-        /*include_incognito=*/false, operation, &error));
+        /*include_incognito=*/false, mutation, &error));
     EXPECT_FALSE(error.empty());
   }
+  // Highlighting only the favorite is its activation, which favorites allow.
+  std::string highlight_error;
+  EXPECT_FALSE(TangentExtensionApi::ShouldRejectTopologyMutation(
+      extension_tab_id, browser()->GetProfile(),
+      /*include_incognito=*/false, TabListMutation::kHighlightActiveOnly,
+      &highlight_error));
   EXPECT_FALSE(favorites_host->tab_strip_model()->IsTabPinned(0));
   ExpectSystemInvariants();
 }
@@ -2632,6 +2853,11 @@ IN_PROC_BROWSER_TEST_F(
   Profile *new_profile = profile_created.Get();
   ASSERT_NE(new_profile, nullptr);
   const std::string new_profile_key = new_profile->GetBaseName().AsUTF8Unsafe();
+  const std::string old_profile_key =
+      browser()->GetProfile()->GetBaseName().AsUTF8Unsafe();
+  for (TangentBrowserView *viewport : {view_.get(), second_view}) {
+    ASSERT_EQ(viewport->BoundProfileKeyForTesting(), old_profile_key);
+  }
 
   base::test::TestFuture<RebindSpaceProfileResult> rebound;
   service_->RebindSpaceProfile(space_id, new_profile_key,
@@ -2640,6 +2866,11 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_EQ(result.status, Status::kOk);
   ASSERT_EQ(result.outcome, RebindOutcome::kCommitted);
   ASSERT_TRUE(result.profile_binding_committed);
+  // the committed space kept its id and changed its profile, so every
+  // window showing it re-binds its per-profile services to the new profile.
+  for (TangentBrowserView *viewport : {view_.get(), second_view}) {
+    EXPECT_EQ(viewport->BoundProfileKeyForTesting(), new_profile_key);
+  }
   ASSERT_EQ(result.affected_viewports.size(), 2u);
   const std::set<ViewportId> affected = {
       result.affected_viewports[0].viewport_id,
@@ -2664,6 +2895,184 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_FALSE(record->displayed);
     EXPECT_EQ(viewport->transplant_controller()->pane_count(), 0u);
   }
+  ExpectSystemInvariants();
+}
+
+// a rebind moves the space. The tab is re-created in the new profile's
+// host with its id and history, and the saved folder moves with the same
+// node ids. The new profile is rebound to the moment it exists, as the
+// profile sheet does, before its BookmarkModel has loaded.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       RebindMovesTheSpacesTabsAndSavedFolder) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  Browser *old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,first"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  content::WebContents *old_contents =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(old_contents, nullptr);
+  ASSERT_TRUE(content::WaitForLoadStop(old_contents));
+  ASSERT_TRUE(
+      content::NavigateToURL(old_contents, GURL("data:text/html,second")));
+  ASSERT_EQ(old_contents->GetController().GetEntryCount(), 2);
+
+  TangentSavedTabBridge *old_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(old_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return old_bridge->ready(); }));
+  const std::optional<base::Uuid> saved =
+      old_bridge->AddRow(space_uuid, "Test space", GURL("data:text/html,second"),
+                         u"Saved", std::nullopt, tab_uuid);
+  ASSERT_TRUE(saved);
+  SelectSpace(space_id);
+
+  base::test::TestFuture<Profile *> profile_created;
+  ProfileManager::CreateMultiProfileAsync(u"Rebind Move", /*icon_index=*/0,
+                                          /*is_hidden=*/false,
+                                          profile_created.GetCallback());
+  Profile *new_profile = profile_created.Get();
+  ASSERT_NE(new_profile, nullptr);
+
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(space_id,
+                               new_profile->GetBaseName().AsUTF8Unsafe(),
+                               rebound.GetCallback());
+  const RebindSpaceProfileResult result = rebound.Get();
+  ASSERT_EQ(result.status, Status::kOk);
+  ASSERT_EQ(result.outcome, RebindOutcome::kCommitted);
+
+  Browser *new_host = service_->SpaceHostBrowser(space_id);
+  ASSERT_NE(new_host, nullptr);
+  ASSERT_EQ(new_host->GetProfile(), new_profile);
+  content::WebContents *carried =
+      TangentTabId::FindInModel(new_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(carried, nullptr);
+  EXPECT_EQ(carried->GetBrowserContext(), new_profile);
+  ASSERT_EQ(carried->GetController().GetEntryCount(), 2);
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(0)->GetURL(),
+            GURL("data:text/html,first"));
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(1)->GetURL(),
+            GURL("data:text/html,second"));
+
+  TangentSavedTabBridge *new_bridge =
+      TangentSavedTabBridge::GetForProfile(new_profile);
+  ASSERT_NE(new_bridge, nullptr);
+  const std::optional<TangentSavedTabBridge::Row> row =
+      new_bridge->RowForSavedId(space_uuid, *saved);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->tab_id, tab_uuid);
+  EXPECT_FALSE(old_bridge->RowForSavedId(space_uuid, *saved));
+  EXPECT_FALSE(old_bridge->SpaceFolderUuid(space_uuid));
+  ExpectSystemInvariants();
+}
+
+// TM-5. Deleting a profile moves its spaces like a profile change does:
+// Chromium closes every window of the profile, space hosts included, before
+// any observer hears of the deletion, so the move has to happen first. Before
+// the gateway, the space re-bound afterwards with its open tab gone.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletingAProfileMovesItsSpacesOpenTabs) {
+  Profile *doomed = CreateProfile(u"Doomed");
+  ASSERT_NE(doomed, nullptr);
+  const std::string doomed_key = doomed->GetBaseName().AsUTF8Unsafe();
+  const base::FilePath doomed_path = doomed->GetPath();
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *old_host = AddBoundSpaceForProfile(space_id, doomed);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,first"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  content::WebContents *old_contents =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(old_contents, nullptr);
+  ASSERT_TRUE(content::WaitForLoadStop(old_contents));
+  ASSERT_TRUE(
+      content::NavigateToURL(old_contents, GURL("data:text/html,second")));
+  SelectSpace(space_id);
+
+  // Wait on the deletion itself, not its callback: deleting a profile that
+  // is not the last used one never runs the ProfileLoadedCallback (Chromium
+  // 156 DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion).
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          doomed_path, base::DoNothing(),
+          ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed_path); }));
+
+  const std::optional<workspace::SpaceRecord> space =
+      service_->FindSpace(space_id);
+  ASSERT_TRUE(space);
+  EXPECT_NE(space->profile_key.value(), doomed_key);
+  Browser *new_host = service_->SpaceHostBrowser(space_id);
+  ASSERT_NE(new_host, nullptr);
+  EXPECT_NE(new_host->GetProfile(), doomed);
+  content::WebContents *carried =
+      TangentTabId::FindInModel(new_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(carried, nullptr);
+  ASSERT_EQ(carried->GetController().GetEntryCount(), 2);
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(1)->GetURL(),
+            GURL("data:text/html,second"));
+  EXPECT_TRUE(IsProfileDirectoryMarkedForDeletion(doomed_path));
+  ExpectSystemInvariants();
+}
+
+// TM-5. A space that cannot move cancels the deletion: the profile, the space's
+// binding, host and open tab all survive, and the user is told. Before the
+// notice, the cancellation reached only the log, and the picker's dialog just
+// stayed open.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletionCancelledByAFailedMoveKeepsTheProfileAndSaysSo) {
+  Profile *doomed = CreateProfile(u"Kept");
+  ASSERT_NE(doomed, nullptr);
+  const std::string doomed_key = doomed->GetBaseName().AsUTF8Unsafe();
+  const base::FilePath doomed_path = doomed->GetPath();
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *old_host = AddBoundSpaceForProfile(space_id, doomed);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,kept"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  SelectSpace(space_id);
+
+  std::vector<std::pair<std::string, ProfileDeletionRefusal>> refusals;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<std::pair<std::string, ProfileDeletionRefusal>> *seen,
+         const std::string &profile_key, ProfileDeletionRefusal reason) {
+        seen->emplace_back(profile_key, reason);
+      },
+      &refusals));
+  service_->FailNextRebindTabCarryForTesting();
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          doomed_path, base::DoNothing(),
+          ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !refusals.empty(); }));
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+
+  ASSERT_EQ(refusals.size(), 1u);
+  EXPECT_EQ(refusals[0].first, doomed_key);
+  EXPECT_EQ(refusals[0].second, ProfileDeletionRefusal::kSpaceCouldNotMove);
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(doomed_path));
+  EXPECT_EQ(g_browser_process->profile_manager()->GetProfileByPath(doomed_path),
+            doomed);
+  const std::optional<workspace::SpaceRecord> space =
+      service_->FindSpace(space_id);
+  ASSERT_TRUE(space);
+  EXPECT_EQ(space->profile_key.value(), doomed_key);
+  EXPECT_EQ(service_->SpaceHostBrowser(space_id), old_host);
+  content::WebContents *kept =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(kept, nullptr);
+  EXPECT_EQ(kept->GetBrowserContext(), doomed);
   ExpectSystemInvariants();
 }
 
@@ -2975,6 +3384,268 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   local_state->SetBoolean(prefs::kBrowserAddPersonEnabled, previous);
   view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
   view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
+}
+
+// one startup-space fact. It used to be two: the focused viewport's
+// space at runtime, and a default frozen at catalog init that a window opened
+// with nothing focused (the Dock) fell back to. Any focused viewport counted,
+// so a focused Incognito window offered its ephemeral SpaceId.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StartupSpaceIsTheLastFocusedDurableSpace) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(second), nullptr);
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(view_->viewport_id(), focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  SelectSpace(first);
+  EXPECT_EQ(service_->InitialSpaceId(), first);
+  SelectSpace(second);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+
+  // Every window loses focus, as when the last window closes and the Dock
+  // opens a new one: the last focused space stands.
+  base::test::TestFuture<Status> cleared;
+  service_->ClearFocusedViewport(view_->viewport_id(), cleared.GetCallback());
+  ASSERT_EQ(cleared.Get(), Status::kOk);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string ephemeral =
+      service_->CommittedSpaceId(incognito_view->viewport_id());
+  ASSERT_FALSE(ephemeral.empty());
+  base::test::TestFuture<Status> incognito_focused;
+  service_->SetFocusedViewport(incognito_view->viewport_id(),
+                               incognito_focused.GetCallback());
+  ASSERT_EQ(incognito_focused.Get(), Status::kOk);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OnlyAnIncognitoWindowIsSealed) {
+  std::vector<uintptr_t> sealed_handles;
+  SetSealPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<uintptr_t> *handles, uintptr_t handle) {
+        handles->push_back(handle);
+      },
+      &sealed_handles));
+
+  // A durable window never seals, whatever it displays.
+  view_->SyncSpaceWindowStateToGpui();
+  EXPECT_TRUE(sealed_handles.empty());
+
+  // GPUI creates an Incognito window sealed. Its viewport init used to sync
+  // space state before the ephemeral space committed, and that sync sent an
+  // unseal that reopened every durable surface. The seal is now
+  // one-way: the only seal pushes name this window, after its space commits.
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string space_id =
+      service_->CommittedSpaceId(incognito_view->viewport_id());
+  ASSERT_FALSE(space_id.empty());
+  sealed_handles.clear();
+  incognito_view->SyncSpaceWindowStateToGpui();
+  ASSERT_EQ(sealed_handles.size(), 1u);
+  const uintptr_t incognito_handle = sealed_handles.front();
+  EXPECT_NE(incognito_handle, 0u);
+
+  sealed_handles.clear();
+  view_->SyncSpaceWindowStateToGpui();
+  EXPECT_TRUE(sealed_handles.empty());
+  SetSealPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+// a window whose tab another window took shows RemoteActive. Its URL
+// bar used to keep the lost tab's URL, because only an empty-state space
+// cleared it and RemoteActive is not one.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AWindowThatLostItsTabClearsItsUrlBar) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab_id =
+      AddTab(host, /*foreground=*/true, GURL("data:text/html,lost-tab"));
+  content::WebContents *contents =
+      host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  SelectSpace(space_id);
+  SelectTab(tab_id);
+  ExpectSingle(space_id, tab_id, host);
+
+  std::vector<std::pair<uintptr_t, std::string>> pushes;
+  SetPagePushCallbackForTesting(base::BindRepeating(
+      [](std::vector<std::pair<uintptr_t, std::string>> *out, uintptr_t handle,
+         const std::string &url,
+         uint8_t /*security_level*/) { out->emplace_back(handle, url); },
+      &pushes));
+  view_->SyncTabsToGpui();
+  ASSERT_EQ(pushes.size(), 1u);
+  const uintptr_t handle = pushes.front().first;
+  ASSERT_FALSE(pushes.front().second.empty());
+
+  TangentBrowserView *taker = AddViewport();
+  base::test::TestFuture<SelectionOutcome> taker_space;
+  service_->SelectSpace(taker->viewport_id(), space_id,
+                        taker_space.GetCallback());
+  ASSERT_EQ(taker_space.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> taken;
+  service_->SelectTab(taker->viewport_id(), TabTarget(tab_id),
+                      taken.GetCallback());
+  ASSERT_EQ(taken.Get(), TabSelectionOutcome::kSelected);
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(view_->ProjectCommittedSurfaceForTesting(),
+            TangentBrowserView::CommittedSurface::kRemoteActive);
+
+  pushes.clear();
+  view_->SyncTabsToGpui();
+  const auto own = std::ranges::find_if(
+      pushes, [&](const auto &push) { return push.first == handle; });
+  ASSERT_NE(own, pushes.end());
+  EXPECT_EQ(own->second, std::string());
+
+  SetPagePushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+// quit asks a hidden tab's beforeunload in a window. The quit scan
+// admits the hidden host's tab, the gateway moves the window to the tab's
+// space and shows it, and only then does the handler run. Staying cancels
+// the quit. Before PX-4 the hidden host reported no beforeunload work and the
+// tab closed without asking.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       QuitAsksAHiddenTabsBeforeUnloadInAWindow) {
+  const std::string shown_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string hidden_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(shown_space), nullptr);
+  Browser *hidden_host = AddBoundSpace(hidden_space);
+  ASSERT_NE(hidden_host, nullptr);
+  const std::string tab_id = AddTab(
+      hidden_host, /*foreground=*/true,
+      GURL("data:text/html,<script>addEventListener('beforeunload', e => {"
+           "e.preventDefault(); e.returnValue = '';});</script>hidden"));
+  content::WebContents *contents =
+      hidden_host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  content::PrepContentsForBeforeUnloadTest(contents);
+  SelectSpace(shown_space);
+  ASSERT_EQ(service_->CommittedSpaceId(view_->viewport_id()), shown_space);
+
+  // Outside quit, the hidden-host gate still holds.
+  UnloadController *unload = UnloadController::From(hidden_host);
+  EXPECT_FALSE(unload->TabsNeedBeforeUnloadFired());
+
+  base::test::TestFuture<bool> confirmed;
+  ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
+      /*skip_beforeunload=*/false, confirmed.GetRepeatingCallback()));
+  // beforeunload is always app-modal, the native alert on macOS
+  // (TabModalDialogManager::RunBeforeUnloadDialog); the tab-modal manager
+  // never shows it.
+  javascript_dialogs::AppModalDialogController *dialog =
+      ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
+
+  // The handler ran with its tab shown in the window.
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), hidden_space);
+  ExpectSingle(hidden_space, tab_id, hidden_host);
+
+  dialog->view()->CancelAppModalDialog();
+  EXPECT_FALSE(confirmed.Get());
+  ExpectSystemInvariants();
+
+  // Quitting again asks again, and leaving confirms the close. The handler
+  // stays armed after a stay, so without this the harness's own quit would
+  // ask it with nobody to answer.
+  base::test::TestFuture<bool> left;
+  ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
+      /*skip_beforeunload=*/false, left.GetRepeatingCallback()));
+  dialog = ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
+  dialog->view()->AcceptAppModalDialog();
+  EXPECT_TRUE(left.Get());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       IncognitoViewportCreatesAndClosesASplit) {
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  ASSERT_TRUE(incognito->GetProfile()->IsOffTheRecord());
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string viewport_id = incognito_view->viewport_id();
+  const std::string space_id = service_->CommittedSpaceId(viewport_id);
+  ASSERT_FALSE(space_id.empty());
+  ASSERT_EQ(service_->SpaceHostBrowser(space_id), incognito);
+
+  // An Incognito space's key is its runtime key, never the base name the
+  // split backend used to compare against; that compare refused every
+  // Incognito split before reaching the tab strip.
+  const workspace::ProfileKey runtime_key(
+      ProfileRuntimeKey(incognito->GetProfile()));
+  ASSERT_NE(runtime_key.value(), profile_key_);
+  const std::string first_tab = AddTab(incognito, /*foreground=*/true);
+  const std::string second_tab = AddTab(incognito, /*foreground=*/false);
+  base::test::TestFuture<TabSelectionOutcome> selected;
+  service_->SelectTab(viewport_id,
+                      workspace::TabTarget{runtime_key, TabId(first_tab)},
+                      selected.GetCallback());
+  ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+
+  base::test::TestFuture<TabSelectionOutcome> split;
+  service_->CreateSplit(viewport_id,
+                        workspace::TabTarget{runtime_key, TabId(second_tab)},
+                        split.GetCallback());
+  ASSERT_EQ(split.Get(), TabSelectionOutcome::kSelected);
+  TabStripModel *model = incognito->tab_strip_model();
+  const int first_index = model->GetIndexOfWebContents(
+      service_->DisplayedContents(viewport_id));
+  ASSERT_NE(first_index, TabStripModel::kNoTab);
+  const std::optional<split_tabs::SplitTabId> split_id =
+      model->GetSplitForTab(first_index);
+  ASSERT_TRUE(split_id.has_value());
+  const ViewportRecord *record =
+      service_->state().FindViewport(ViewportId(viewport_id));
+  ASSERT_NE(record, nullptr);
+  ASSERT_TRUE(record->displayed);
+  ASSERT_NE(std::get_if<DisplayedSplit>(&*record->displayed), nullptr);
+
+  base::test::TestFuture<TabSelectionOutcome> closed;
+  service_->CloseSplit(viewport_id,
+                       workspace::TabTarget{runtime_key, TabId(first_tab)},
+                       closed.GetCallback());
+  ASSERT_EQ(closed.Get(), TabSelectionOutcome::kSelected);
+  for (int index = 0; index < model->count(); ++index) {
+    EXPECT_FALSE(model->GetSplitForTab(index).has_value());
+  }
+  record = service_->state().FindViewport(ViewportId(viewport_id));
+  ASSERT_NE(record, nullptr);
+  ASSERT_TRUE(record->displayed);
+  EXPECT_NE(std::get_if<DisplayedTab>(&*record->displayed), nullptr);
+  ExpectSystemInvariants();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -4667,6 +5338,1366 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(Record()->active_displayed_tab()->is_favorite);
   EXPECT_TRUE(bridge->RowForSavedId(space_uuid, saved_id)->is_favorite);
   base::RunLoop().RunUntilIdle();
+  ExpectSystemInvariants();
+}
+
+// TM-12. A Today reorder names the tab it lands in front of and the host
+// resolves it in its own model when the event runs. The old event carried a
+// raw model index computed against the window's projection, so a tab an
+// extension inserted in between moved the drop onto another tab, and a
+// closed neighbour's slot still "succeeded".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TabReorderResolvesItsAnchorWhenItRuns) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string a = AddTab(host, /*foreground=*/true);
+  const std::string b = AddTab(host, /*foreground=*/false);
+  const std::string c = AddTab(host, /*foreground=*/false);
+  const std::string d = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+
+  TabStripModel *model = host->tab_strip_model();
+  std::set<std::string> ours = {a, b, c, d};
+  const auto order = [&]() {
+    std::vector<std::string> ids;
+    for (int i = 0; i < model->count(); ++i) {
+      const std::string id =
+          TangentTabId::GetOrCreate(model->GetWebContentsAt(i))
+              .AsLowercaseString();
+      if (ours.contains(id)) {
+        ids.push_back(id);
+      }
+    }
+    return ids;
+  };
+  const auto reorder = [&](const std::string &tab, base::Value before) {
+    base::DictValue event;
+    event.Set("type", "tab_reordered");
+    event.Set("target", TabTargetJson(tab));
+    event.Set("before_tab_id", std::move(before));
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+
+  // Forward: a in front of d.
+  reorder(a, base::Value(d));
+  EXPECT_EQ(order(), (std::vector<std::string>{b, c, a, d}));
+
+  // Another writer inserts a tab at the front before the next drop runs. The
+  // drop asked for "d in front of b", and that is where d lands.
+  const std::string e = AddTab(host, /*foreground=*/false);
+  model->MoveWebContentsAt(model->count() - 1, 0, /*select_after_move=*/false);
+  ours.insert(e);
+  reorder(d, base::Value(b));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, c, a}));
+
+  // The anchor closes before the drop runs: refused, nothing moves.
+  const int c_index = model->GetIndexOfWebContents(TangentTabId::FindInModel(
+      model, base::Uuid::ParseLowercase(c)));
+  ASSERT_NE(c_index, TabStripModel::kNoTab);
+  model->CloseWebContentsAt(c_index, CLOSE_NONE);
+  ours.erase(c);
+  reorder(a, base::Value(c));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, a}));
+
+  // A missing anchor field is malformed, not an append.
+  base::DictValue missing;
+  missing.Set("type", "tab_reordered");
+  missing.Set("target", TabTargetJson(e));
+  view_->OnGpuiEvent(EventJson(std::move(missing)));
+  EXPECT_EQ(order(), (std::vector<std::string>{e, d, b, a}));
+
+  // An explicit null appends.
+  reorder(e, base::Value());
+  EXPECT_EQ(order(), (std::vector<std::string>{d, b, a, e}));
+  ExpectSystemInvariants();
+}
+
+// every mutation an extension makes through a hidden host's tab list
+// reaches TangentTabListGateway, which delegates, translates to the
+// workspace, or refuses with an extension error. Each test below fails on a
+// tree that registers the stock TabListBridge on Tangent hosts.
+
+namespace {
+
+int LogicalIdOfHostTab(Browser *host, const std::string &tab_id) {
+  content::WebContents *contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id));
+  return contents ? TangentExtensionApi::LogicalTabId(contents) : 0;
+}
+
+std::string TangentIdOfLogicalTab(Browser *host, int logical_id) {
+  TabStripModel *model = host->tab_strip_model();
+  for (int index = 0; index < model->count(); ++index) {
+    content::WebContents *contents = model->GetWebContentsAt(index);
+    if (TangentExtensionApi::LogicalTabId(contents) == logical_id) {
+      return TangentTabId::GetOrCreate(contents).AsLowercaseString();
+    }
+  }
+  return std::string();
+}
+
+std::string GatewayRefusal(TabListMutation mutation) {
+  return std::string(ClassifyTabListMutation(TabListOwner::kSpaceHost,
+                                             mutation,
+                                             /*tab_is_displayed=*/false)
+                         .refusal);
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsGroupOnSpaceHostIsRefusedWithoutGroup) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  scoped_refptr<extensions::TabsGroupFunction> group =
+      base::MakeRefCounted<extensions::TabsGroupFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          group.get(),
+          base::StringPrintf("[{\"tabIds\":[%d,%d]}]",
+                             LogicalIdOfHostTab(host, first),
+                             LogicalIdOfHostTab(host, second)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kAddTabsToGroup));
+  EXPECT_TRUE(host->tab_strip_model()->group_model()->ListTabGroups().empty());
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateSplitOnSpaceHostIsRefused) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  // tabs.createSplit has no Tangent preflight; the gateway's CreateSplit is
+  // the only thing between it and the hidden host's model.
+  scoped_refptr<extensions::TabsCreateSplitFunction> split =
+      base::MakeRefCounted<extensions::TabsCreateSplitFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          split.get(),
+          base::StringPrintf("[[%d,%d]]", LogicalIdOfHostTab(host, first),
+                             LogicalIdOfHostTab(host, second)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kCreateSplit));
+  EXPECT_TRUE(TabListInterface::From(host)->ListSplits().empty());
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
+// a group that reached a host model outside the gateway (a Chromium
+// feature, a restored session) still reports the logical window it belongs
+// to, never the hidden host's SessionID.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TabGroupObjectReportsTheLogicalWindowId) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+  const int logical_window_id =
+      TangentExtensionApi::LogicalWindowId(first_contents);
+  ASSERT_GT(logical_window_id, 0);
+  ASSERT_NE(logical_window_id, host->GetSessionID().id());
+
+  const int index =
+      host->tab_strip_model()->GetIndexOfWebContents(first_contents);
+  const tab_groups::TabGroupId group =
+      host->tab_strip_model()->AddToNewGroup({index});
+  const std::optional<extensions::api::tab_groups::TabGroup> object =
+      extensions::ExtensionTabUtil::CreateTabGroupObject(group);
+  ASSERT_TRUE(object.has_value());
+  EXPECT_EQ(object->window_id, logical_window_id);
+  host->tab_strip_model()->RemoveFromGroup({index});
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionMultiHighlightIsRefusedThroughTheFunction) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+  const ui::ListSelectionModel before =
+      host->tab_strip_model()->selection_model().GetListSelectionModel();
+
+  // tabs.highlight has no Tangent preflight: stock code calls
+  // TabListInterface::HighlightTabs and would respond with the window. The
+  // gateway's refusal must replace that response.
+  scoped_refptr<extensions::TabsHighlightFunction> highlight =
+      base::MakeRefCounted<extensions::TabsHighlightFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          highlight.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"tabs\":[0,1]}]",
+                             TangentExtensionApi::LogicalWindowId(
+                                 first_contents)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kHighlightMany));
+  EXPECT_EQ(host->tab_strip_model()->selection_model().GetListSelectionModel(),
+            before);
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionActiveTabsCreateIsPresentedByTheWorkspace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(first);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  std::optional<base::Value> created =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf(
+              "[{\"windowId\":%d,\"url\":\"about:blank\",\"active\":true}]",
+              TangentExtensionApi::LogicalWindowId(first_contents)),
+          browser()->GetProfile());
+  ASSERT_TRUE(created && created->is_dict());
+  const std::optional<int> created_id = created->GetDict().FindInt("id");
+  ASSERT_TRUE(created_id);
+  const std::string created_tab = TangentIdOfLogicalTab(host, *created_id);
+  ASSERT_FALSE(created_tab.empty());
+
+  // The tab the extension was told is active is the tab the user sees.
+  base::RunLoop().RunUntilIdle();
+  ExpectSingle(space_id, created_tab, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsDuplicateIsPresentedByTheWorkspace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  scoped_refptr<extensions::TabsDuplicateFunction> duplicate =
+      base::MakeRefCounted<extensions::TabsDuplicateFunction>();
+  std::optional<base::Value> duplicated =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          duplicate.get(),
+          base::StringPrintf("[%d]", LogicalIdOfHostTab(host, first)),
+          browser()->GetProfile());
+  ASSERT_TRUE(duplicated && duplicated->is_dict());
+  const std::optional<int> duplicate_id = duplicated->GetDict().FindInt("id");
+  ASSERT_TRUE(duplicate_id);
+  const std::string duplicate_tab = TangentIdOfLogicalTab(host, *duplicate_id);
+  ASSERT_FALSE(duplicate_tab.empty());
+  ASSERT_NE(duplicate_tab, first);
+
+  base::RunLoop().RunUntilIdle();
+  ExpectSingle(space_id, duplicate_tab, host);
+  EXPECT_EQ(host->tab_strip_model()->count(), 2);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StockCrossWindowMoveIntoSpaceHostIsRefused) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+
+  // A non-Tangent Browser keeps the stock TabListBridge, whose cross-window
+  // move downcast the destination's tab list to TabListBridge. Into a
+  // Tangent host it must refuse before that cast and move nothing.
+  Browser *popup = BrowserForInterface(
+      CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  ASSERT_FALSE(IsTangentLogicalBrowser(popup));
+  chrome::AddTabAt(popup, GURL(url::kAboutBlankURL), -1, /*foreground=*/true);
+  TabListInterface *popup_list = TabListInterface::From(popup);
+  ASSERT_NE(popup_list, nullptr);
+  const int popup_count = popup->tab_strip_model()->count();
+  const int host_count = host->tab_strip_model()->count();
+  popup_list->MoveTabToWindow(
+      popup_list->GetTab(popup_count - 1)->GetHandle(), host->GetSessionID(),
+      /*destination_index=*/0);
+  EXPECT_EQ(popup->tab_strip_model()->count(), popup_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSystemInvariants();
+}
+
+// with a favorite displayed, the host's physical active tab is a tab
+// the user cannot see. No-tabId calls must act on the displayed favorite.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string favorite_tab = AddTab(host, /*foreground=*/true);
+  const std::string host_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(favorite_tab);
+
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const std::optional<base::Uuid> saved_id = bridge->AddRow(
+      base::Uuid::ParseLowercase(space_id), "Test space",
+      GURL("https://displayed-favorite.example/"), u"Displayed favorite",
+      std::nullopt, base::Uuid::ParseLowercase(favorite_tab));
+  ASSERT_TRUE(saved_id);
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        favorite_tab, /*favorite=*/true,
+                        favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+
+  // The host's active tab is the ordinary tab; the viewport shows the
+  // favorite.
+  SelectTab(host_tab);
+  SelectTab(favorite_tab);
+  ASSERT_TRUE(Record()->active_displayed_tab());
+  ASSERT_TRUE(Record()->active_displayed_tab()->is_favorite);
+  content::WebContents *favorite_contents =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(favorite_contents, nullptr);
+  content::WebContents *host_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(host_tab));
+  ASSERT_NE(host_contents, nullptr);
+  ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(), host_contents);
+  const int favorite_id = TangentExtensionApi::LogicalTabId(favorite_contents);
+  ASSERT_GT(favorite_id, 0);
+  const GURL host_url = host_contents->GetVisibleURL();
+
+  scoped_refptr<extensions::TabsGetSelectedFunction> get_selected =
+      base::MakeRefCounted<extensions::TabsGetSelectedFunction>();
+  std::optional<base::Value> selected =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          get_selected.get(), "[]", browser()->GetProfile());
+  ASSERT_TRUE(selected && selected->is_dict());
+  EXPECT_EQ(selected->GetDict().FindInt("id"), favorite_id);
+
+  // tabs.reload with no tabId reloads the favorite. Aimed at the host tab, the
+  // host gets the pending reload and the favorite's wait times out.
+  ASSERT_TRUE(content::WaitForLoadStop(host_contents));
+  content::TestNavigationObserver favorite_reload(favorite_contents);
+  ASSERT_TRUE(extensions::api_test_utils::RunFunction(
+      base::MakeRefCounted<extensions::TabsReloadFunction>(), "[]",
+      browser()->GetProfile()));
+  EXPECT_EQ(host_contents->GetController().GetPendingEntry(), nullptr);
+  favorite_reload.Wait();
+
+  // tabs.update navigates as its extension (initiator origin, URL checks).
+  // tabs.update(tabId?, updateProperties): the harness does not fill the
+  // optional leading tabId the way renderer bindings do.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL target = embedded_test_server()->GetURL("/title1.html");
+  content::TestNavigationObserver favorite_update(favorite_contents);
+  scoped_refptr<extensions::TabsUpdateFunction> update =
+      base::MakeRefCounted<extensions::TabsUpdateFunction>();
+  update->set_extension(
+      extensions::ExtensionBuilder("No-tabId updater").Build());
+  std::optional<base::Value> updated =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          update.get(),
+          base::StringPrintf("[null,{\"url\":\"%s\"}]",
+                             target.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(updated && updated->is_dict());
+  EXPECT_EQ(updated->GetDict().FindInt("id"), favorite_id);
+  favorite_update.Wait();
+  EXPECT_EQ(favorite_contents->GetLastCommittedURL(), target);
+  EXPECT_EQ(host_contents->GetVisibleURL(), host_url);
+  ExpectSystemInvariants();
+}
+
+// password-manager pop-outs and wallet prompts open popup windows.
+// A popup is a stock popup Browser (its own small window), never a space. A
+// normal window (a new space), a tab moved out of its space and an Incognito
+// window are refused with an error that says what to do, and nothing is
+// created.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionWindowsCreateOpensPopupsAndRefusesSpaces) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ExtensionBuilder("Popup opener").Build();
+
+  scoped_refptr<extensions::WindowsCreateFunction> popup =
+      base::MakeRefCounted<extensions::WindowsCreateFunction>();
+  popup->set_extension(extension);
+  std::optional<base::Value> created =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          popup.get(),
+          "[{\"type\":\"popup\",\"url\":\"about:blank\",\"width\":360,"
+          "\"height\":600}]",
+          browser()->GetProfile());
+  ASSERT_TRUE(created && created->is_dict());
+  const std::string *type = created->GetDict().FindString("type");
+  ASSERT_NE(type, nullptr);
+  EXPECT_EQ(*type, "popup");
+
+  const auto refusal = [&](const std::string &args) {
+    scoped_refptr<extensions::WindowsCreateFunction> function =
+        base::MakeRefCounted<extensions::WindowsCreateFunction>();
+    function->set_extension(extension);
+    function->SetName("windows.create");
+    return extensions::api_test_utils::RunFunctionAndReturnError(
+        function.get(), args, browser()->GetProfile());
+  };
+  const int host_count = host->tab_strip_model()->count();
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  const std::string spaces =
+      "Tangent windows are spaces, created from the Tangent window; nothing "
+      "was changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\"}]"), spaces);
+  EXPECT_EQ(refusal("[]"), spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            "Tangent tabs stay in their space; a popup window cannot take one; "
+            "nothing was changed.");
+  const std::string incognito =
+      "Tangent opens Incognito windows from the Tangent window; nothing was "
+      "changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\",\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"type\":\"popup\",\"url\":\"about:blank\","
+                    "\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"url\":\"https://example.com/private/path?q=1\"}]"),
+            spaces);
+  EXPECT_FALSE(browser()->GetProfile()->HasPrimaryOTRProfile());
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // Each refusal is reported once, in order, with its kind, for GPUI to
+  // decide whether the user hears about it. The arguments travel as the
+  // extension sent them; GPUI reduces them before anything is shown or saved.
+  base::RunLoop().RunUntilIdle();
+  std::vector<ExtensionRefusalKind> kinds;
+  for (const ExtensionRefusalFact& fact : extension_refusals()) {
+    kinds.push_back(fact.kind);
+  }
+  EXPECT_EQ(kinds, (std::vector<ExtensionRefusalKind>{
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kPopupTakesTab,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                   }));
+  ASSERT_FALSE(extension_refusals().empty());
+  const ExtensionRefusalFact& last = extension_refusals().back();
+  EXPECT_EQ(last.extension_id, extension->id());
+  EXPECT_EQ(last.api, "windows.create");
+  EXPECT_EQ(last.arguments_json,
+            R"([{"url":"https://example.com/private/path?q=1"}])");
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// a real unpacked MV3 extension pops its vault out the way a password
+// manager does: its service worker calls chrome.windows.create({type:
+// "popup"}). As in Chrome, the popup is its own window holding the
+// extension page, the extension lists it as a "popup" window and can close
+// it, and no space changes. The same extension asking for a normal window
+// gets Tangent's refusal, and nothing changes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionFixtureOpensPopupAndNormalWindows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  const int host_count = host->tab_strip_model()->count();
+
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Vault pop-out",
+    "version": "1",
+    "manifest_version": 3,
+    "background": {"service_worker": "worker.js"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "");
+  dir.WriteFile(FILE_PATH_LITERAL("vault.html"), "<title>vault</title>");
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ChromeTestExtensionLoader(browser()->GetProfile())
+          .LoadExtension(dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  const GURL vault = extension->GetResourceURL("vault.html");
+
+  base::Value created = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({type: "popup", url: "vault.html",
+                                width: 360, height: 600})
+           .then(w => chrome.test.sendScriptResult(
+                     {id: w.id, type: w.type}))
+           .catch(e => chrome.test.sendScriptResult({error: e.message}));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(created.is_dict()) << created;
+  ASSERT_EQ(created.GetDict().FindString("error"), nullptr) << created;
+  const std::optional<int> popup_id = created.GetDict().FindInt("id");
+  ASSERT_TRUE(popup_id);
+  EXPECT_EQ(*created.GetDict().FindString("type"), "popup");
+
+  // The popup is the stock extension popup Browser (an app popup named for
+  // the extension) showing the extension page.
+  BrowserWindowInterface *popup = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (BrowserWindowInterface *candidate : GetAllBrowserWindowInterfaces()) {
+      tabs::TabInterface *active = candidate->GetActiveTabInterface();
+      if (candidate->GetType() == BrowserWindowInterface::TYPE_APP_POPUP &&
+          active && active->GetContents()->GetVisibleURL() == vault) {
+        popup = candidate;
+      }
+    }
+    return popup != nullptr;
+  }));
+  content::WebContents *popup_contents =
+      popup->GetActiveTabInterface()->GetContents();
+  ASSERT_TRUE(content::WaitForLoadStop(popup_contents));
+
+  // The extension sees it among its windows, as a popup.
+  base::Value listed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.getAll({windowTypes: ["popup"]})
+               .then(ws => chrome.test.sendScriptResult(
+                         ws.filter(w => w.id == %d).map(w => w.type))))",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(listed.is_list()) << listed;
+  ASSERT_EQ(listed.GetList().size(), 1u) << listed;
+  EXPECT_EQ(listed.GetList()[0], base::Value("popup"));
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSingle(space_id, tab, host);
+
+  // And closes it with windows.remove, as a pop-out's "dock" button does.
+  content::WebContentsDestroyedWatcher popup_closed(popup_contents);
+  base::Value removed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.remove(%d)
+               .then(() => chrome.test.sendScriptResult("removed"))
+               .catch(e => chrome.test.sendScriptResult(e.message));)",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(removed, base::Value("removed"));
+  popup_closed.Wait();
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSingle(space_id, tab, host);
+
+  // A normal window would be a new space: refused, nothing created.
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  base::Value normal = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({url: "vault.html"})
+           .then(w => chrome.test.sendScriptResult("created"))
+           .catch(e => chrome.test.sendScriptResult(e.message));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(normal, base::Value("Tangent windows are spaces, created from the "
+                                "Tangent window; nothing was changed."));
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // The popup, its listing and its removal were not refusals; the normal
+  // window is reported once, as the extension's own call.
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(extension_refusals().size(), 1u);
+  const ExtensionRefusalFact& fact = extension_refusals()[0];
+  EXPECT_EQ(fact.kind, ExtensionRefusalKind::kNewWindow);
+  EXPECT_EQ(fact.extension_id, extension->id());
+  EXPECT_EQ(fact.extension_name, "Vault pop-out");
+  EXPECT_EQ(fact.extension_version, "1");
+  EXPECT_EQ(fact.api, "windows.create");
+  EXPECT_EQ(fact.arguments_json, R"([{"url":"vault.html"}])");
+  EXPECT_FALSE(fact.tangent_version.empty());
+  EXPECT_FALSE(fact.user_data_dir.empty());
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// tabs.create with no windowId targets the current window. While the
+// focused viewport's space has no host yet, that is still a real logical
+// window, so the tab waits for the host (the same materialization a
+// windowId gets) instead of failing with "no current window".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateMaterializesTheCurrentHostlessSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/75, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"url\":\"%s\"}]", url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  ExpectSystemInvariants();
+}
+
+// The first tab of a hostless space a viewport shows is created and then
+// activated in that viewport, a coordinator transaction of its own. The
+// host's materialization receipt arrives from inside the coordinator's
+// reducer; if tabs.create continued there, the activation would find the
+// coordinator dispatching and fail as "busy". The receipt is posted, so the
+// call succeeds with the tab active. An explicit windowId, so this pins the
+// receipt's ordering apart from resolving the current window.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateActivatesTheFirstTabOfAShownSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/76, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"url\":\"%s\"}]", space_window,
+                             url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  EXPECT_EQ(tab->GetDict().FindBool("active"), true);
+  ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
+  ExpectSystemInvariants();
+}
+
+// the window bar's page fact is the displayed page's visible URL
+// together with the security_state::SecurityLevel Chromium reports for that
+// same entry, pushed in one call. GPUI owns the marker; these tests pin the
+// fact it is projected from.
+class TangentPageSecurityBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct PagePush {
+    std::string url;
+    uint8_t level = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(embedded_test_server()->Start());
+    embedded_https_test_server().SetSSLConfig(
+        net::EmbeddedTestServer::CERT_TEST_NAMES);
+    ASSERT_TRUE(embedded_https_test_server().Start());
+    expired_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_EXPIRED);
+    expired_server_.AddDefaultHandlers(GetChromeTestDataDir());
+    ASSERT_TRUE(expired_server_.Start());
+    SetPagePushCallbackForTesting(base::BindRepeating(
+        [](TangentPageSecurityBrowserTest *test, uintptr_t,
+           const std::string &url, uint8_t level) {
+          test->pushes_.push_back({url, level});
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetPagePushCallbackForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // Shows one fresh tab in a fresh space and returns its contents.
+  content::WebContents *DisplayFreshTab() {
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *space_host = AddBoundSpace(space_id);
+    EXPECT_NE(space_host, nullptr);
+    if (!space_host) {
+      return nullptr;
+    }
+    SelectSpace(space_id);
+    SelectTab(AddTab(space_host, /*foreground=*/true));
+    base::RunLoop().RunUntilIdle();
+    return service_->DisplayedContents(view_->viewport_id());
+  }
+
+  // Waits for the bar to be told `url` at `level`. A push that names the URL
+  // at another level (a navigation's pending entry has none yet) is not the
+  // answer; one that never arrives fails with the last push seen.
+  void ExpectPagePush(const GURL &url, security_state::SecurityLevel level) {
+    const std::string spec = url.spec();
+    const bool arrived = base::test::RunUntil([&] {
+      return !pushes_.empty() && pushes_.back().url == spec &&
+             pushes_.back().level == static_cast<uint8_t>(level);
+    });
+    EXPECT_TRUE(arrived)
+        << "expected " << spec << " at level " << level << ", last push: "
+        << (pushes_.empty() ? std::string("none")
+                            : pushes_.back().url + " at level " +
+                                  base::NumberToString(pushes_.back().level));
+  }
+
+  net::EmbeddedTestServer expired_server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  std::vector<PagePush> pushes_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       HttpAndHttpsReachTheBarAsDifferentFacts) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+
+  const GURL http = embedded_test_server()->GetURL("example.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, http));
+  ExpectPagePush(http, security_state::WARNING);
+
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ACertificateErrorReachesTheBarAsDangerous) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL expired = expired_server_.GetURL("a.test", "/title1.html");
+  // The interstitial commits as an error page, so the navigation "fails".
+  std::ignore = content::NavigateToURL(displayed, expired);
+  ExpectPagePush(expired, security_state::DANGEROUS);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       FilesAndAboutBlankReachTheBarAsNeutral) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL file = chrome_test_utils::GetTestUrl(
+      base::FilePath(), base::FilePath(FILE_PATH_LITERAL("title1.html")));
+  ASSERT_TRUE(file.SchemeIsFile());
+  ASSERT_TRUE(content::NavigateToURL(displayed, file));
+  ExpectPagePush(file, security_state::NONE);
+
+  ASSERT_TRUE(content::NavigateToURL(displayed, GURL(url::kAboutBlankURL)));
+  ExpectPagePush(GURL(url::kAboutBlankURL), security_state::NONE);
+}
+
+// The level can change with no navigation at all; content reports that only
+// to observers of the one WebContents. Without the window page's observer
+// the bar keeps the lock it showed before the change.
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ALevelChangeWithoutNavigationReachesTheBar) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+
+  chrome_security_state::ScopedMaliciousContentStatusForTesting malware(
+      security_state::MALICIOUS_CONTENT_STATUS_MALWARE);
+  displayed->DidChangeVisibleSecurityState();
+  ExpectPagePush(https, security_state::DANGEROUS);
+}
+
+// one command table (Rust, tangent-ui/src/commands.rs) is what the menu
+// bar shows, what keys resolve to and what runs. These tests read the real
+// main menu and Chromium's own key lookup, and execute through Chromium's
+// command funnel, so they hold the installed result, not the table.
+class TangentCommandTableBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct Run {
+    int command = 0;
+    bool claimed = false;
+  };
+  // A Browser a command entered Chromium's command funnel with.
+  struct Entry {
+    raw_ptr<Browser> browser;
+    int command = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    SetRunCommandCallbackForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, uintptr_t, int command,
+           bool claimed) { test->runs_.push_back({command, claimed}); },
+        base::Unretained(this)));
+    SetBrowserCommandEntryObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, Browser *browser,
+           int command) { test->entries_.push_back({browser, command}); },
+        base::Unretained(this)));
+    TangentBrowserView::SetGpuiEventObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, std::string_view type) {
+          test->events_.emplace_back(type);
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetRunCommandCallbackForTesting({});
+    SetBrowserCommandEntryObserverForTesting({});
+    TangentBrowserView::SetGpuiEventObserverForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // The Browser `command` first entered the funnel with since `entries_` was
+  // last cleared.
+  Browser *FirstEntry(int command) const {
+    for (const Entry &entry : entries_) {
+      if (entry.command == command) {
+        return entry.browser;
+      }
+    }
+    return nullptr;
+  }
+
+  bool SawEvent(std::string_view type) const {
+    return std::ranges::find(events_, type) != events_.end();
+  }
+
+  static NSMenuItem *ItemWithTag(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        if (NSMenuItem *found = ItemWithTag(item.submenu, tag)) {
+          return found;
+        }
+      } else if (item.tag == tag) {
+        return item;
+      }
+    }
+    return nil;
+  }
+
+  // Every main-menu item carrying this key equivalent.
+  static void ItemsWithKey(NSMenu *menu, NSString *key,
+                           NSEventModifierFlags mask,
+                           std::vector<NSMenuItem *> *out) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        ItemsWithKey(item.submenu, key, mask, out);
+      } else if ([item.keyEquivalent isEqualToString:key] &&
+                 item.keyEquivalentModifierMask == mask) {
+        out->push_back(item);
+      }
+    }
+  }
+
+  static int CommandForKey(unsigned short key_code, unichar character,
+                           NSEventModifierFlags modifiers) {
+    return CommandForKeyEvent(cocoa_test_event_utils::KeyEventWithKeyCode(
+                                  key_code, character, NSEventTypeKeyDown,
+                                  modifiers))
+        .chrome_command;
+  }
+
+  // Runs `command` through Chromium's funnel and returns what the command
+  // table answered for it.
+  std::optional<Run> Execute(int command) {
+    runs_.clear();
+    chrome::ExecuteCommand(browser(), command);
+    for (const Run &run : runs_) {
+      if (run.command == command) {
+        return run;
+      }
+    }
+    return std::nullopt;
+  }
+
+  static size_t TabsShowing(std::string_view url_prefix) {
+    size_t count = 0;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface *window) {
+          TabStripModel *strip = window->GetTabStripModel();
+          for (int i = 0; strip && i < strip->count(); ++i) {
+            if (strip->GetWebContentsAt(i)->GetVisibleURL().spec().starts_with(
+                    url_prefix)) {
+              ++count;
+            }
+          }
+          return true;
+        });
+    return count;
+  }
+
+  std::vector<Run> runs_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> events_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CmdSIsTheSidebarInTheMenuBarAndSavePageGivesItUp) {
+  NSMenu *main_menu = NSApp.mainMenu;
+  ASSERT_NE(main_menu, nil);
+  std::vector<NSMenuItem *> cmd_s;
+  ItemsWithKey(main_menu, @"s", NSEventModifierFlagCommand, &cmd_s);
+  ASSERT_EQ(cmd_s.size(), 1u) << "Cmd+S must belong to exactly one item";
+  EXPECT_EQ(cmd_s[0].tag, TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_NSEQ(cmd_s[0].title, @"Toggle Sidebar");
+  EXPECT_FALSE(cmd_s[0].hidden);
+
+  // Save Page As is Chromium's real save again, with no Cmd+S on it.
+  NSMenuItem *save_page = ItemWithTag(main_menu, IDC_SAVE_PAGE);
+  ASSERT_NE(save_page, nil);
+  EXPECT_NSEQ(save_page.keyEquivalent, @"");
+
+  // Downloads has an item of Tangent's own; History keeps Chromium's.
+  NSMenuItem *downloads =
+      ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  ASSERT_NE(downloads, nil);
+  EXPECT_NSEQ(downloads.title, @"Downloads");
+  NSMenuItem *history = ItemWithTag(main_menu, IDC_SHOW_HISTORY);
+  ASSERT_NE(history, nil);
+  EXPECT_NSEQ(history.title, @"Show History");
+  EXPECT_NSEQ(history.keyEquivalent, @"y");
+
+  // Ctrl+1..9 are keyboard-only items.
+  for (int n = 0; n <= 8; ++n) {
+    NSMenuItem *space =
+        ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 + n);
+    ASSERT_NE(space, nil) << "Ctrl+" << n + 1;
+    EXPECT_TRUE(space.hidden);
+    EXPECT_EQ(space.keyEquivalentModifierMask, NSEventModifierFlagControl);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       KeysResolveToTheTablesCommands) {
+  EXPECT_EQ(CommandForKey(kVK_ANSI_S, 's', NSEventModifierFlagCommand),
+            TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_Y, 'y', NSEventModifierFlagCommand),
+            IDC_SHOW_HISTORY);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_J, 'J',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_SPACE_0);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_9, '9', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  EXPECT_EQ(CommandForKey(kVK_Tab, '\t', NSEventModifierFlagControl),
+            IDC_CYCLE_TO_NEXT_TAB);
+  // Chromium's tab keys are untouched: Cmd+1 is still the first tab.
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagCommand),
+            IDC_SELECT_TAB_0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
+  const size_t history_before = TabsShowing("chrome://history");
+  const size_t downloads_before = TabsShowing("chrome://downloads");
+  // Each surface announces itself as it opens: the history panel asks for
+  // its first page of results, the Library for its downloads.
+  for (const auto &[command, opened] :
+       {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},
+        std::pair{TANGENT_COMMAND_TANGENT_DOWNLOADS, events::kDownloadsOpened},
+        std::pair{IDC_SHOW_DOWNLOADS, events::kDownloadsOpened}}) {
+    events_.clear();
+    std::optional<Run> run = Execute(command);
+    ASSERT_TRUE(run) << command << " never reached the command table";
+    EXPECT_TRUE(run->claimed) << command;
+    EXPECT_TRUE(base::test::RunUntil([&] { return SawEvent(opened); }))
+        << command << " did not open its surface (" << opened << ")";
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(TabsShowing("chrome://history"), history_before);
+  EXPECT_EQ(TabsShowing("chrome://downloads"), downloads_before);
+
+  // Save Page As is not the table's; Chromium keeps it.
+  std::optional<Run> save = Execute(IDC_SAVE_PAGE);
+  ASSERT_TRUE(save);
+  EXPECT_FALSE(save->claimed);
+}
+
+// Review of aef975a: palette and general-menu commands entered Chromium at the
+// displayed page's host while keys entered at the window's Browser, so the
+// two could disagree (before a presentation commits the palette's owner is
+// null, and its New Window did nothing while Cmd+N worked).
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       PaletteChromiumCommandsEnterTheFunnelWhereKeysDo) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  AddTab(host, /*foreground=*/true);
+  base::RunLoop().RunUntilIdle();
+
+  entries_.clear();
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_NORMAL);
+  Browser *key_entry = FirstEntry(IDC_ZOOM_NORMAL);
+  ASSERT_EQ(key_entry, BrowserForInterface(browser()));
+
+  entries_.clear();
+  base::DictValue palette;
+  palette.Set("type", "browser_command");
+  palette.Set("command", IDC_ZOOM_NORMAL);
+  view_->OnGpuiEvent(EventJson(std::move(palette)));
+  EXPECT_EQ(FirstEntry(IDC_ZOOM_NORMAL), key_entry)
+      << "the palette entered at the space host, not where a key enters";
+}
+
+// Review of aef975a: Tangent's ids were supported and enabled in every
+// Browser, so in a popup or an undocked DevTools window Cmd+S, Cmd+Shift+J
+// and Ctrl+1 showed enabled and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       TangentCommandsAreDisabledWhereNoTangentChromeRunsThem) {
+  Browser *popup =
+      BrowserForInterface(CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  for (int command :
+       {TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR,
+        TANGENT_COMMAND_TANGENT_DOWNLOADS,
+        TANGENT_COMMAND_TANGENT_SELECT_SPACE_0}) {
+    EXPECT_TRUE(chrome::SupportsCommand(browser(), command)) << command;
+    EXPECT_TRUE(chrome::IsCommandEnabled(browser(), command)) << command;
+    EXPECT_FALSE(chrome::SupportsCommand(popup, command)) << command;
+    EXPECT_FALSE(chrome::IsCommandEnabled(popup, command)) << command;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlNineSwitchesToTheLastSpaceInRailOrder) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string last = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(last), nullptr);
+  SelectSpace(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->CommittedSpaceId(view_->viewport_id()) == last;
+  })) << "committed: " << service_->CommittedSpaceId(view_->viewport_id());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlTabSelectsTheNextTabTheSidebarShows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectTab(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(IDC_CYCLE_TO_NEXT_TAB);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  content::WebContents *expected = nullptr;
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    content::WebContents *contents = host->tab_strip_model()->GetWebContentsAt(i);
+    if (TangentTabId::GetOrCreate(contents).AsLowercaseString() == second) {
+      expected = contents;
+    }
+  }
+  ASSERT_NE(expected, nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == expected;
+  }));
+}
+
+// peek.md §8 "Command routing": page commands prefer the viewport's attached
+// Peek. Each family below runs through the window's one command entry (the
+// key path, or the palette's browser_command event), first with a Peek
+// attached over a displayed favourite, then with that Peek dismissed. The
+// anchor and the Peek are on different hosts so per-host zoom tells them
+// apart.
+class TangentPeekPageCommandTest : public TangentPeekNavigationBrowserTest {
+protected:
+  struct AttachedPeek {
+    raw_ptr<content::WebContents> anchor = nullptr;
+    raw_ptr<content::WebContents> peek = nullptr;
+    workspace::PeekCommandTarget target;
+  };
+
+  // Displays a favourite at anchor.test and opens a Live Peek of peek.test
+  // over it, attached in this window.
+  void AttachPeek(AttachedPeek *out) {
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *space_host = AddBoundSpace(space_id);
+    ASSERT_NE(space_host, nullptr);
+    const GURL anchor_url =
+        embedded_test_server()->GetURL("anchor.test", "/anchor");
+    const std::string anchor_tab =
+        AddTab(space_host, /*foreground=*/true, anchor_url);
+    content::WebContents *anchor = TangentTabId::FindInModel(
+        space_host->tab_strip_model(), base::Uuid::ParseLowercase(anchor_tab));
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(anchor));
+    ASSERT_EQ(anchor->GetLastCommittedURL(), anchor_url);
+    SelectSpace(space_id);
+    SelectTab(anchor_tab);
+
+    TangentSavedTabBridge *bridge =
+        TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+    ASSERT_NE(bridge, nullptr);
+    const base::Uuid saved_id =
+        bridge
+            ->AddRow(base::Uuid::ParseLowercase(space_id), "Test space",
+                     anchor_url, u"Peek anchor", std::nullopt,
+                     base::Uuid::ParseLowercase(anchor_tab))
+            .value();
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space_id, saved_id.AsLowercaseString()),
+                          anchor_tab, /*favorite=*/true,
+                          favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+    SelectTab(anchor_tab);
+
+    // Where GPUI would lay the Peek card; the native attach needs it.
+    view_->SetGpuiPeekBounds(gfx::Rect(40, 40, 640, 480), /*corner_radius=*/12);
+    workspace::PeekOpenIntent intent;
+    intent.source_viewport_id = workspace::ViewportId(view_->viewport_id());
+    intent.profile_key = workspace::ProfileKey(profile_key_);
+    intent.anchor_saved_id = workspace::SavedId(saved_id.AsLowercaseString());
+    intent.anchor_tab_id = workspace::TabId(anchor_tab);
+    intent.trigger.favorite_row_url = anchor_url;
+    intent.trigger.source_last_committed_url = anchor->GetLastCommittedURL();
+    intent.trigger.destination_url =
+        embedded_test_server()->GetURL("peek.test", "/peek");
+    intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+    intent.trigger.source_is_primary_main_frame = true;
+    intent.trigger.source_is_exact_displayed_favorite = true;
+    intent.trigger.renderer_initiated = true;
+    intent.trigger.initiated_by_link_click = true;
+    intent.trigger.has_transient_user_activation = true;
+    base::test::TestFuture<workspace::PeekOpenOutcome> opened;
+    service_->OpenPeek(std::move(intent), opened.GetCallback());
+    ASSERT_EQ(opened.Get(), workspace::PeekOpenOutcome::kOpened);
+    const workspace::WorkspaceSnapshot snapshot = service_->CatalogSnapshot();
+    ASSERT_EQ(snapshot.peeks.size(), 1u);
+    const workspace::PeekRecord opening = snapshot.peeks.front();
+    service_->CompletePeekOpening(opening.target(),
+                                  PeekResponseDecision::kCommitLive);
+    const workspace::PeekRecord *live =
+        service_->state().FindPeek(opening.target());
+    ASSERT_NE(live, nullptr);
+    ASSERT_EQ(live->phase, workspace::PeekPhase::kLive);
+    Browser *peek_host =
+        TangentPresenterManager::GetInstance()->ResolvePeekHost(
+            opening.peek_host_incarnation);
+    ASSERT_NE(peek_host, nullptr);
+    content::WebContents *peek = TangentTabId::FindInModel(
+        peek_host->tab_strip_model(),
+        base::Uuid::ParseLowercase(opening.peek_tab_id.value()));
+    ASSERT_NE(peek, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(peek));
+    ASSERT_EQ(peek->GetLastCommittedURL().host(), "peek.test");
+    PeekOverlayPresenter *presenter =
+        view_->transplant_controller()->peek_presenter();
+    ASSERT_NE(presenter, nullptr);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return presenter->is_attached() &&
+             presenter->target().contents == peek;
+    })) << "the Peek must be attached in this window";
+    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), anchor);
+    out->anchor = anchor;
+    out->peek = peek;
+    out->target = workspace::PeekCommandTarget{
+        workspace::ViewportId(view_->viewport_id()), live->anchor.profile_key,
+        live->anchor.anchor_tab_id, live->generation, live->peek_tab_id};
+  }
+
+  void DismissPeek(const AttachedPeek &peek) {
+    base::test::TestFuture<workspace::PeekCommandOutcome> dismissed;
+    service_->DismissPeek(peek.target, dismissed.GetCallback());
+    ASSERT_EQ(dismissed.Get(), workspace::PeekCommandOutcome::kCommitted);
+    ASSERT_TRUE(service_->CatalogSnapshot().peeks.empty());
+    ASSERT_FALSE(view_->transplant_controller()->peek_presenter()->is_attached());
+    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), peek.anchor);
+  }
+
+  void RunFromPalette(int command) {
+    base::DictValue palette;
+    palette.Set("type", "browser_command");
+    palette.Set("command", command);
+    view_->OnGpuiEvent(EventJson(std::move(palette)));
+  }
+
+  static bool FindActive(content::WebContents *contents) {
+    find_in_page::FindTabHelper *helper =
+        find_in_page::FindTabHelper::FromWebContents(contents);
+    return helper && helper->find_ui_active();
+  }
+
+  // Runs Find from a key or the palette with a Peek attached, then with it
+  // dismissed. A surface cannot render over the Peek layer yet
+  // (owned-surfaces.md: a Peek page's surface is "never" displayable), so
+  // Find reaching the Peek shows as the audit ending its find bar as
+  // undisplayable:find, the receipt that it was raised on the Peek's page.
+  void ExpectFindFollowsTheAttachedPeek(bool from_palette) {
+    const auto run = [&] {
+      if (from_palette) {
+        RunFromPalette(IDC_FIND);
+      } else {
+        chrome::ExecuteCommand(browser(), IDC_FIND);
+      }
+    };
+    const auto undisplayable_finds = [] {
+      const std::map<std::string, int> &counts =
+          surfaces::SurfaceAudit::UnownedCountsForTesting();
+      const auto it = counts.find("undisplayable:find");
+      return it == counts.end() ? 0 : it->second;
+    };
+    surfaces::SurfaceAudit::EnsureStarted();
+    AttachedPeek peek;
+    ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+    {
+      surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting peek_find(
+          "undisplayable:find");
+      const int before = undisplayable_finds();
+      run();
+      EXPECT_TRUE(
+          base::test::RunUntil([&] { return undisplayable_finds() > before; }))
+          << "Find must open on the attached Peek's page";
+      EXPECT_TRUE(base::test::RunUntil([&] { return !FindActive(peek.peek); }))
+          << "the audit ends a find bar no window can show";
+      EXPECT_FALSE(FindActive(peek.anchor))
+          << "Find must leave the page under the Peek alone";
+    }
+
+    ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+    run();
+    EXPECT_TRUE(base::test::RunUntil([&] { return FindActive(peek.anchor); }))
+        << "with no Peek, Find opens on the displayed page";
+    ExpectSystemInvariants();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, CmdFFindsInTheAttachedPeek) {
+  ExpectFindFollowsTheAttachedPeek(/*from_palette=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       PaletteFindFindsInTheAttachedPeek) {
+  ExpectFindFollowsTheAttachedPeek(/*from_palette=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       CmdRReloadsTheAttachedPeek) {
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  int anchor_navigations = 0;
+  int peek_navigations = 0;
+  content::DidFinishNavigationObserver anchor_observer(
+      peek.anchor.get(),
+      base::BindLambdaForTesting(
+          [&](content::NavigationHandle *) { ++anchor_navigations; }));
+  content::DidFinishNavigationObserver peek_observer(
+      peek.peek.get(),
+      base::BindLambdaForTesting(
+          [&](content::NavigationHandle *) { ++peek_navigations; }));
+  chrome::ExecuteCommand(browser(), IDC_RELOAD);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return peek_navigations == 1 && !peek.peek->IsLoading();
+  })) << "Cmd+R must reload the attached Peek's page";
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(anchor_navigations, 0)
+      << "Cmd+R must leave the page under the Peek alone";
+
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  chrome::ExecuteCommand(browser(), IDC_RELOAD);
+  EXPECT_TRUE(base::test::RunUntil([&] { return anchor_navigations == 1; }))
+      << "with no Peek, Cmd+R reloads the displayed page";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, ZoomZoomsTheAttachedPeek) {
+  // Chromium's zoom bubble is not Tangent's yet (owned-surfaces.md, Zoom:
+  // "todo, step 5"); every zoom change raises it on a hidden host. This test
+  // is about which page zooms.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting zoom_bubble(
+      "ZoomBubbleView");
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  const double anchor_level = content::HostZoomMap::GetZoomLevel(peek.anchor);
+  const double peek_level = content::HostZoomMap::GetZoomLevel(peek.peek);
+
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.peek) > peek_level;
+  })) << "Zoom In must zoom the attached Peek's page";
+  RunFromPalette(IDC_ZOOM_NORMAL);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.peek) == peek_level;
+  })) << "palette Actual Size must reset the attached Peek's page";
+  EXPECT_EQ(content::HostZoomMap::GetZoomLevel(peek.anchor), anchor_level)
+      << "zoom must leave the page under the Peek alone";
+
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.anchor) > anchor_level;
+  })) << "with no Peek, Zoom In zooms the displayed page";
   ExpectSystemInvariants();
 }
 

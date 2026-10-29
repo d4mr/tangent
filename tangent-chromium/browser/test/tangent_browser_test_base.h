@@ -4,8 +4,11 @@
 #ifndef TANGENT_BROWSER_TEST_TANGENT_BROWSER_TEST_BASE_H_
 #define TANGENT_BROWSER_TEST_TANGENT_BROWSER_TEST_BASE_H_
 
+#include <vector>
+
 #include "base/test/scoped_feature_list.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 
 namespace tangent {
 
@@ -46,12 +49,21 @@ class TangentBrowserTestBase : public InProcessBrowserTest {
   TangentBrowserTestBase& operator=(const TangentBrowserTestBase&) = delete;
 
   // Pins the process to a non-activating application policy before Chromium's
-  // setup runs, so a test run cannot take focus from whoever is working. See
-  // the implementation for why that is available to us and what it does not
-  // cover.
+  // setup runs, so a test run cannot take focus from whoever is working, and
+  // turns on --tangent-strict-surfaces. See the implementation for why that is
+  // available to us and what it does not cover.
   void SetUp() override;
 
+ protected:
+  // Every extension refusal reported to GPUI during the test, in order. They
+  // are taken here instead of reaching GPUI, so no native alert opens over a
+  // test's window.
+  const std::vector<ExtensionRefusalFact>& extension_refusals() const {
+    return extension_refusals_;
+  }
+
  private:
+  std::vector<ExtensionRefusalFact> extension_refusals_;
   // Constructed before any browser exists so the disable is in force for the
   // whole fixture, including Chromium's own setup.
   base::test::ScopedFeatureList feature_list_;

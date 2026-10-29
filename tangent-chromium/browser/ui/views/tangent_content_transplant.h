@@ -40,13 +40,17 @@ struct TransplantPane {
   raw_ptr<Browser> home = nullptr;
 };
 
-// Observable receipt for a same-content native refresh. `verified` means
-// every recorded pane's actual NSView window parentage and NativeViewHost
-// binding match this viewport at the return point.
+// Read-back receipt for the native presentation, taken from AppKit at the
+// return point: `panes` are the recorded contents in slot order, and
+// `verified` means every one of them has its NSView parented in this
+// viewport's island window and bound to its pane's NativeViewHost. Every
+// checked replace commits only on a receipt that shows exactly what it was
+// asked to attach.
 struct AttachmentReceipt {
   bool verified = false;
   size_t pane_count = 0;
   int active_pane = 0;
+  std::array<raw_ptr<content::WebContents>, 2> panes{};
 };
 
 // Complete immutable identity for one native Peek attachment request.
@@ -226,8 +230,10 @@ public:
                             bool *previous_restored = nullptr);
 
   // Restore the current transplant (every pane) to its home hidden window.
-  // No-op if none.
-  void Detach();
+  // Returns the read-back receipt: no pane is recorded, no pane host holds a
+  // native view, and no contents detached here is still parented in the
+  // island window. A no-op (nothing attached) is a verified detach.
+  bool Detach();
 
   bool has_transplant() const { return pane_contents(0) || pane_contents(1); }
   bool is_split() const { return pane_contents(0) && pane_contents(1); }
@@ -263,6 +269,10 @@ public:
   // attach.
   views::View *pane_host_view(int pane) const;
   PeekOverlayPresenter *peek_presenter() const { return peek_.get(); }
+
+  // The next attachment read-back reports what AppKit would if the island
+  // did not show the attached panes (their NSViews parented elsewhere).
+  void FailNextAttachmentReadBackForTesting();
 
 private:
   class PaneObserver;
@@ -300,8 +310,10 @@ private:
   // against its home model). Used only on a failed replace.
   bool RestorePresentation(const SavedPresentation &saved);
 
-  // Verifies every pane's actual NSView parent and re-asserts VISIBLE for a
-  // correctly parented pane. A foreign parent is logged but never repaired.
+  // The pure read-back: what AppKit shows in the island now. No effects.
+  AttachmentReceipt ReadAttached() const;
+  // ReadAttached, then re-asserts VISIBLE for a correctly parented pane. A
+  // foreign parent is logged but never repaired.
   AttachmentReceipt ReassertAttached();
 
   // A pane's contents is being destroyed outside our own Detach-first close
@@ -315,6 +327,7 @@ private:
   std::unique_ptr<PeekOverlayPresenter> peek_;
   int active_pane_ = 0;
   double split_ratio_ = 0.5;
+  mutable bool fail_next_read_back_for_testing_ = false;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 

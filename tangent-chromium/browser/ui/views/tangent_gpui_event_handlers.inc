@@ -5,8 +5,9 @@
 // BrowserView constructs its real member-function map from this list, while
 // the boundary test projects only the event names.
 
-TANGENT_GPUI_EVENT_HANDLER(kPaletteOpened, OnEventPaletteOpened)
+TANGENT_GPUI_EVENT_HANDLER(kKeyboardClaimChanged, OnEventKeyboardClaimChanged)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteClosed, OnEventPaletteClosed)
+TANGENT_GPUI_EVENT_HANDLER(kChromeFocusReleased, OnEventChromeFocusReleased)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteQuery, OnEventPaletteQuery)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteSuggestionChosen,
                            OnEventPaletteSuggestionChosen)
@@ -36,6 +37,8 @@ TANGENT_GPUI_EVENT_HANDLER(kSavedTabContextRequested,
                            OnEventSavedTabContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderIconChanged,
                            OnEventSavedFolderIconChanged)
+TANGENT_GPUI_EVENT_HANDLER(kSavedFolderDeleteConfirmed,
+                           OnEventSavedFolderDeleteConfirmed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderRenamed, OnEventSavedFolderRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabRenamed, OnEventSavedTabRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabMovedToFolder,
@@ -50,7 +53,6 @@ TANGENT_GPUI_EVENT_HANDLER(kSpaceThemeChanged, HandleSpaceThemeChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceRenamed, OnEventSpaceRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kTabRenameRequested, OnEventTabRenameRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabRenamed, OnEventTabRenamed)
-TANGENT_GPUI_EVENT_HANDLER(kRenameEnded, OnEventRenameEnded)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceIconChanged, OnEventSpaceIconChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSidebarResizeStarted, OnEventSidebarResizeStarted)
 TANGENT_GPUI_EVENT_HANDLER(kSidebarResizeEnded, OnEventSidebarResizeEnded)
@@ -73,12 +75,12 @@ TANGENT_GPUI_EVENT_HANDLER(kHaptic, OnEventHaptic)
 TANGENT_GPUI_EVENT_HANDLER(kMediaControl, OnEventMediaControl)
 TANGENT_GPUI_EVENT_HANDLER(kMediaTabSelected, OnEventMediaTabSelected)
 TANGENT_GPUI_EVENT_HANDLER(kTabReordered, OnEventTabReordered)
-TANGENT_GPUI_EVENT_HANDLER(kTabPinToggled, OnEventTabPinToggled)
+TANGENT_GPUI_EVENT_HANDLER(kTabFavoriteSet, OnEventTabFavoriteSet)
 TANGENT_GPUI_EVENT_HANDLER(kTabContextRequested, OnEventTabContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabMuteToggled, OnEventTabMuteToggled)
 TANGENT_GPUI_EVENT_HANDLER(kSplitCreate, OnEventSplitCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSplitClose, OnEventSplitClose)
-TANGENT_GPUI_EVENT_HANDLER(kGeneralCommand, OnEventGeneralCommand)
+TANGENT_GPUI_EVENT_HANDLER(kBrowserCommand, OnEventBrowserCommand)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionsManage, OnEventExtensionsManage)
 TANGENT_GPUI_EVENT_HANDLER(kSiteSettingsRequested, OnEventSiteSettingsRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
@@ -86,7 +88,6 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)
-TANGENT_GPUI_EVENT_HANDLER(kHistoryOpened, OnEventHistoryOpened)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryClosed, OnEventHistoryClosed)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryQuery, OnEventHistoryQuery)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryOpen, OnEventHistoryOpen)

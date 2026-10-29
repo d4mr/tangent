@@ -16,11 +16,23 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
+    point, px, size,
 };
-use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use raw_window_handle as rwh;
 use raw_window_handle::HasWindowHandle;
+
+/// Which of a browser window's two GPUI surfaces an embedded window is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// The overlay in front of the web contents: every control a person or a
+    /// screen reader can reach.
+    Chrome,
+    /// The frame fill behind the web contents. It paints nothing a screen
+    /// reader could use, so it never exposes an accessibility tree.
+    Underlay,
+}
 
 /// The host-provided NSView, wrapped as a wgpu surface target.
 ///
@@ -115,15 +127,35 @@ pub struct EmbeddedWindowInner {
     /// dirty, so a skipped present would blank the window forever. Force
     /// render+present on subsequent ticks until one sticks.
     present_failed: Cell<bool>,
-    /// Set when a panic unwound through a frame draw. gpui's `update_window`
+    /// Set once this surface's gpui window is dead. gpui's `update_window`
     /// takes the window out of its slot and only puts it back on the normal
-    /// return path, so a panicking draw permanently kills the gpui window —
-    /// there is nothing useful left for this surface to do. `fire_frame`
-    /// reports it so the host can stop its frame timer.
+    /// return path, so a panic inside ANY update of it (a draw, an input
+    /// handler, a host push) permanently kills the gpui window — there is
+    /// nothing useful left for this surface to do. Set by [`Self::poison`]
+    /// from the draw firewall and from the per-tick liveness probe
+    /// (`frame::prepare_window_frame`); `fire_frame` reports it so the host
+    /// stops its frame clock.
     poisoned: Cell<bool>,
+    surface: Surface,
+    /// VoiceOver's view of the chrome: AccessKit dynamically subclasses the
+    /// host NSView so its `accessibilityChildren`, hit test and focused
+    /// element answer from GPUI's tree. Only the chrome surface has one. It
+    /// retains the view, so teardown drops it (`clear_callbacks`) to give the
+    /// host its view back.
+    a11y: RefCell<Option<accesskit_macos::SubclassingAdapter>>,
 }
 
 impl EmbeddedWindowInner {
+    /// The host NSView this window draws into (live while the window is).
+    pub(crate) fn ns_view(&self) -> NonNull<c_void> {
+        self.ns_view.0
+    }
+
+    /// Whether the host last reported this window active.
+    pub(crate) fn is_active(&self) -> bool {
+        self.state.borrow().is_active
+    }
+
     /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
     /// by laying out and calling `PlatformWindow::draw`.
     ///
@@ -163,6 +195,8 @@ impl EmbeddedWindowInner {
                 callback(RequestFrameOptions {
                     require_presentation: retry,
                     force_render: retry,
+                    signal_at: None,
+                    signal_source: gpui::FrameRequestSource::NativeCallback,
                 });
             }));
             match result {
@@ -170,11 +204,7 @@ impl EmbeddedWindowInner {
                     self.callbacks.borrow_mut().request_frame = Some(callback);
                 }
                 Err(_) => {
-                    self.poisoned.set(true);
-                    log::error!(
-                        "fire_frame #{tick}: draw panicked; window poisoned, \
-                         telling host to stop its frame timer"
-                    );
+                    self.poison(&format!("fire_frame #{tick}: draw panicked"));
                     return false;
                 }
             }
@@ -227,6 +257,17 @@ impl EmbeddedWindowInner {
         } else {
             false
         }
+    }
+
+    /// Mark this surface dead (see `poisoned`). Idempotent; logs once.
+    pub fn poison(&self, reason: &str) {
+        if !self.poisoned.replace(true) {
+            log::error!("{reason}; gpui window is dead, telling host to stop its frame clock");
+        }
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.get()
     }
 
     pub fn scale_factor(&self) -> f32 {
@@ -297,6 +338,16 @@ impl EmbeddedWindowInner {
     /// Host reports focus/active changes.
     pub fn set_active(&self, active: bool) {
         self.state.borrow_mut().is_active = active;
+        // Release the borrow before raising: an assistive client may query
+        // the tree back through the adapter.
+        let a11y_events = self
+            .a11y
+            .borrow_mut()
+            .as_mut()
+            .and_then(|adapter| adapter.update_view_focus_state(active));
+        if let Some(events) = a11y_events {
+            events.raise();
+        }
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(callback) = taken {
@@ -316,6 +367,56 @@ impl EmbeddedWindowInner {
     /// half-destroyed window.
     pub fn clear_callbacks(&self) {
         *self.callbacks.borrow_mut() = Callbacks::default();
+        // Restores the view's own class and releases it.
+        drop(self.a11y.borrow_mut().take());
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        if self.surface != Surface::Chrome {
+            return;
+        }
+        // SAFETY: `ns_view` is the live host NSView (the host guarantees it
+        // outlives this window), and this runs on the main thread while the
+        // window opens, before any assistive client has asked for it.
+        let adapter = unsafe {
+            accesskit_macos::SubclassingAdapter::new(
+                self.ns_view.0.as_ptr(),
+                A11yActivation(callbacks.activation),
+                A11yAction(callbacks.action),
+            )
+        };
+        *self.a11y.borrow_mut() = Some(adapter);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        let a11y_events = self
+            .a11y
+            .borrow_mut()
+            .as_mut()
+            .and_then(|adapter| adapter.update_if_active(|| tree_update));
+        if let Some(events) = a11y_events {
+            events.raise();
+        }
+    }
+}
+
+/// GPUI's activation callback as AccessKit's handler: it answers with a bare
+/// root and asks GPUI for a frame, whose full tree follows.
+struct A11yActivation(Box<dyn Fn() -> Option<gpui::accesskit::TreeUpdate> + Send>);
+
+impl gpui::accesskit::ActivationHandler for A11yActivation {
+    fn request_initial_tree(&mut self) -> Option<gpui::accesskit::TreeUpdate> {
+        (self.0)()
+    }
+}
+
+/// GPUI's action callback as AccessKit's handler: it queues the request for
+/// GPUI's next turn rather than dispatching inside the AppKit call.
+struct A11yAction(Box<dyn Fn(gpui::accesskit::ActionRequest) + Send>);
+
+impl gpui::accesskit::ActionHandler for A11yAction {
+    fn do_action(&mut self, request: gpui::accesskit::ActionRequest) {
+        (self.0)(request);
     }
 }
 
@@ -364,6 +465,7 @@ impl TangentEmbeddedWindow {
         gpu_context: &GpuContext,
         ns_view: NonNull<c_void>,
         scale_factor: f32,
+        surface: Surface,
         display: Option<Rc<dyn PlatformDisplay>>,
     ) -> anyhow::Result<(Self, Rc<EmbeddedWindowInner>)> {
         let ns_view = NsViewHandle(ns_view);
@@ -413,6 +515,8 @@ impl TangentEmbeddedWindow {
             // Force the very first tick to render+present.
             present_failed: Cell::new(true),
             poisoned: Cell::new(false),
+            surface,
+            a11y: RefCell::new(None),
         });
 
         Ok((
@@ -513,6 +617,12 @@ impl PlatformWindow for TangentEmbeddedWindow {
         self.inner.state.borrow().is_active
     }
 
+    fn visibility(&self) -> WindowVisibility {
+        // The host owns occlusion and drives every frame through `fire_frame`,
+        // so from GPUI's side the embedded surface is always presentable.
+        WindowVisibility::Visible
+    }
+
     fn is_hovered(&self) -> bool {
         self.inner.state.borrow().is_hovered
     }
@@ -549,6 +659,10 @@ impl PlatformWindow for TangentEmbeddedWindow {
         self.inner.callbacks.borrow_mut().active_status_change = Some(callback);
     }
 
+    fn on_visibility_change(&self, _callback: Box<dyn FnMut(WindowVisibility)>) {
+        // `visibility` is constant; there is never a change to report.
+    }
+
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.inner.callbacks.borrow_mut().hover_status_change = Some(callback);
     }
@@ -559,6 +673,10 @@ impl PlatformWindow for TangentEmbeddedWindow {
 
     fn on_moved(&self, callback: Box<dyn FnMut()>) {
         self.inner.callbacks.borrow_mut().moved = Some(callback);
+    }
+
+    fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {
+        // `display` is fixed when the window opens; it never changes.
     }
 
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
@@ -575,6 +693,18 @@ impl PlatformWindow for TangentEmbeddedWindow {
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner.callbacks.borrow_mut().appearance_changed = Some(callback);
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        self.inner.a11y_init(callbacks);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        self.inner.a11y_tree_update(tree_update);
+    }
+
+    fn a11y_update_window_bounds(&self) {
+        // AppKit asks the view for its frame; nothing to push.
     }
 
     fn draw(&self, scene: &Scene) {
@@ -620,7 +750,7 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        Some(self.inner.state.borrow().renderer.gpu_specs())
+        self.inner.state.borrow().renderer.gpu_specs()
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}

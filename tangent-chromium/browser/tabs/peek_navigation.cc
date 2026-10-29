@@ -314,11 +314,32 @@ bool HandleNavigationFromPeek(content::WebContents *source,
 
   // A kPeek host is structurally forbidden from accepting a second tab. Once
   // its renderer asks Chromium to create one, this gateway consumes the
-  // request even if its complete generational target has gone stale.
+  // request, so the URL must land even when the Peek's binding has gone stale
+  // (dismissed, retiring, still opening). A stale request names no viewport;
+  // the coordinator opens it in a window on the Peek's profile, preferring the
+  // one showing its anchor.
+  const auto land_without_peek =
+      [&](workspace::ProfileKey profile_key, workspace::TabId anchor_tab_id) {
+        if (!destination.is_valid() || profile_key.value().empty()) {
+          VLOG(1) << "tangent-diag: navigation from a stale peek has nowhere "
+                     "to land";
+          return;
+        }
+        workspace::PeekNavigationRequest request;
+        request.target.profile_key = std::move(profile_key);
+        request.target.anchor_tab_id = std::move(anchor_tab_id);
+        request.destination = destination;
+        request.foreground =
+            disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+        TangentWorkspaceService::GetInstance()->NavigatePeek(
+            std::move(request));
+      };
   const std::optional<TangentPresenterManager::PeekHostBinding> binding =
       TangentPresenterManager::GetInstance()->PeekHostFor(browser);
   if (!binding || !source || source->IsBeingDestroyed()) {
-    VLOG(1) << "tangent-diag: navigation from unbound peek host consumed";
+    land_without_peek(
+        workspace::ProfileKey(ProfileRuntimeKey(browser->GetProfile())),
+        binding ? binding->anchor.anchor_tab_id : workspace::TabId());
     return true;
   }
   TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
@@ -332,7 +353,8 @@ bool HandleNavigationFromPeek(content::WebContents *source,
       record->peek_host_incarnation != binding->handle || !peek_id ||
       !peek_id->is_valid() ||
       record->peek_tab_id.value() != peek_id->AsLowercaseString()) {
-    VLOG(1) << "tangent-diag: navigation from stale peek binding consumed";
+    land_without_peek(binding->anchor.profile_key,
+                      binding->anchor.anchor_tab_id);
     return true;
   }
   const workspace::ViewportRecord *viewport =
@@ -356,7 +378,9 @@ bool HandleNavigationFromPeek(content::WebContents *source,
   if (request.route_to_committed_space && space) {
     request.destination_space_id = space->id;
   }
-  service->TryNavigatePeekNow(std::move(request));
+  // Consumed here and enqueued; the coordinator guarantees the URL lands
+  // (in the Peek, in the space, or as a fallthrough tab), however busy it is.
+  service->NavigatePeek(std::move(request));
   return true;
 }
 

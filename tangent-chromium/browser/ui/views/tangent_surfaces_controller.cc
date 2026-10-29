@@ -96,6 +96,136 @@ void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
            ? kGpuiSurfaceChooserAdapterUnauthorized
            : 0u);
 }
+
+void Project(const surfaces::HttpAuthFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kHttpAuth;
+  row.origin = facts.origin;
+  if (facts.saved_key != 0) {
+    row.items.push_back({.kind = kGpuiSurfaceItemAuthSavedCredential,
+                         .key = facts.saved_key,
+                         .text = facts.saved_username});
+  }
+  row.flags = (facts.proxy ? kGpuiSurfaceAuthProxy : 0u) |
+              (facts.not_private ? kGpuiSurfaceAuthNotPrivate : 0u);
+}
+
+void Project(const surfaces::DownloadWarningFacts& facts,
+             GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kDownloadWarning;
+  row.title = facts.file_name;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemDownloadSummary, .text = facts.summary});
+  if (!facts.detail.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemDownloadDetail, .text = facts.detail});
+  }
+  for (const auto& action : facts.actions) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemDownloadAction,
+         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
+         .key = action.key,
+         .text = action.label});
+  }
+  row.flags = facts.scanning ? kGpuiSurfaceDownloadScanning : 0u;
+}
+
+void Project(const surfaces::InfoBarFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kInfoBar;
+  row.title = facts.title;
+  row.primary_label = facts.ok_label;
+  row.secondary_label = facts.cancel_label;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemInfoBarMessage, .text = facts.message});
+  if (!facts.link_text.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemInfoBarLink, .text = facts.link_text});
+  }
+  row.flags = facts.closeable ? kGpuiSurfaceInfoBarCloseable : 0u;
+}
+
+void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kFind;
+  row.items.push_back({.kind = kGpuiSurfaceItemFindText,
+                       .key = facts.text_serial,
+                       .text = facts.text});
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemFindFocus, .key = facts.focus_serial});
+  if (facts.match_count >= 0 && facts.active_ordinal >= 0) {
+    row.items.push_back({.kind = kGpuiSurfaceItemFindMatches,
+                         .key = static_cast<uint64_t>(facts.match_count)});
+    row.items.push_back({.kind = kGpuiSurfaceItemFindActive,
+                         .key = static_cast<uint64_t>(facts.active_ordinal)});
+  }
+  row.flags = facts.final_update ? kGpuiSurfaceFindFinal : 0u;
+}
+
+void Project(const surfaces::PasswordSaveFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kPasswordSave;
+  row.title = facts.title;
+  row.origin = facts.origin;
+  row.secondary_origin = facts.federation;
+  if (!facts.username.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemPasswordUsername, .text = facts.username});
+  }
+  for (const auto& action : facts.actions) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemPasswordAction,
+         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
+         .key = action.key,
+         .text = action.label});
+  }
+}
+
+void Project(const surfaces::SadTabFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kSadTab;
+  row.title = facts.title;
+  row.primary_label = facts.button_label;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabMessage, .text = facts.message});
+  for (const std::string& line : facts.sub_messages) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemSadTabSubMessage, .text = line});
+  }
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabErrorCode, .text = facts.error_code});
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabLink, .text = facts.link_text});
+}
+
+void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kContentChip;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
+  row.flags = facts.blocked ? kGpuiSurfaceChipBlocked : 0u;
+  if (!facts.open) {
+    return;
+  }
+  row.title = facts.title;
+  row.primary_label = facts.allow_label;
+  row.secondary_label = facts.block_label;
+  if (!facts.message.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipMessage, .text = facts.message});
+  }
+  for (const auto& entry : facts.entries) {
+    row.items.push_back({.kind = kGpuiSurfaceItemChipEntry,
+                         .key = entry.key,
+                         .text = entry.title});
+  }
+  if (!facts.manage_label.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipManage, .text = facts.manage_label});
+  }
+  if (!facts.done_label.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipDone, .text = facts.done_label});
+  }
+  row.flags |= kGpuiSurfaceChipOpen |
+               (facts.allowed ? kGpuiSurfaceChipAllowed : 0u) |
+               (facts.allow_selected ? kGpuiSurfaceChipAllowSelected : 0u) |
+               (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
@@ -120,6 +250,30 @@ std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
   }
   if (wire == "open_settings") {
     return surfaces::SurfaceAction::kOpenSettings;
+  }
+  if (wire == "sign_in") {
+    return surfaces::SurfaceAction::kSignIn;
+  }
+  if (wire == "follow_link") {
+    return surfaces::SurfaceAction::kFollowLink;
+  }
+  if (wire == "find") {
+    return surfaces::SurfaceAction::kFind;
+  }
+  if (wire == "find_next") {
+    return surfaces::SurfaceAction::kFindNext;
+  }
+  if (wire == "find_previous") {
+    return surfaces::SurfaceAction::kFindPrevious;
+  }
+  if (wire == "open") {
+    return surfaces::SurfaceAction::kOpen;
+  }
+  if (wire == "close") {
+    return surfaces::SurfaceAction::kClose;
+  }
+  if (wire == "done") {
+    return surfaces::SurfaceAction::kDone;
   }
   return std::nullopt;
 }
@@ -179,7 +333,9 @@ void TangentSurfacesController::Refresh() {
 void TangentSurfacesController::HandleSurfaceAction(
     uint64_t surface_id,
     std::string_view action,
-    std::vector<uint64_t> choices) {
+    std::vector<uint64_t> choices,
+    std::optional<surfaces::Credentials> credentials,
+    std::optional<surfaces::FindQuery> query) {
   const std::optional<surfaces::SurfaceAction> parsed =
       SurfaceActionFromWire(action);
   if (!parsed) {
@@ -191,7 +347,20 @@ void TangentSurfacesController::HandleSurfaceAction(
             << choices.size() << " choices dropped";
     return;
   }
-  const surfaces::SurfaceAnswer answer(*parsed, std::move(choices));
+  if ((*parsed == surfaces::SurfaceAction::kSignIn) != credentials.has_value()) {
+    VLOG(1) << "tangent-surfaces: '" << action << "' with"
+            << (credentials ? "" : "out") << " credentials dropped";
+    return;
+  }
+  if ((*parsed == surfaces::SurfaceAction::kFind) != query.has_value()) {
+    VLOG(1) << "tangent-surfaces: '" << action << "' with"
+            << (query ? "" : "out") << " a query dropped";
+    return;
+  }
+  const surfaces::SurfaceAnswer answer =
+      credentials ? surfaces::SurfaceAnswer(std::move(*credentials))
+      : query     ? surfaces::SurfaceAnswer(std::move(*query))
+                  : surfaces::SurfaceAnswer(*parsed, std::move(choices));
   const surfaces::SurfaceId id(surface_id);
   for (content::WebContents* contents : DisplayedContents()) {
     const std::vector<surfaces::Surface> live =

@@ -335,7 +335,7 @@ impl BrowserFrame {
                 .borrow()
                 .saved_tabs
                 .iter()
-                .find(|row| row.is_folder && folder_id.matches_key(&row.key))
+                .find(|row| row.is_folder && folder_id.matches_key(&row.key()))
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
             crate::state::IconPickerTarget::Draft => self
@@ -346,7 +346,7 @@ impl BrowserFrame {
                 .unwrap_or_default(),
         };
         let mut state = self.state.borrow_mut();
-        state.icon_picker_target = Some(target);
+        state.open_icon_picker(target);
         state.icon_picker_query.clear();
         state.icon_picker_tab = match crate::space_icon::parse(&current_icon) {
             crate::space_icon::SpaceIconValue::Emoji(_) => crate::state::IconPickerTab::Emoji,
@@ -364,18 +364,15 @@ impl BrowserFrame {
     }
 
     pub(super) fn close_icon_picker(&mut self, cx: &mut Context<Self>) {
-        let target = self.state.borrow_mut().icon_picker_target.take();
+        let target = self.state.borrow_mut().take_icon_picker();
         self.state.borrow_mut().icon_picker_query.clear();
-        if let Some(target) = target {
-            if target != crate::state::IconPickerTarget::Draft {
-                self.emit(HostEvent::RenameEnded);
-            }
+        if target.is_some() {
             cx.notify();
         }
     }
 
     pub(super) fn choose_icon(&mut self, value: &str, cx: &mut Context<Self>) {
-        let target = self.state.borrow().icon_picker_target.clone();
+        let target = self.state.borrow().icon_picker_target().cloned();
         match target {
             Some(crate::state::IconPickerTarget::Space(space_id)) => {
                 self.emit(HostEvent::SpaceIconChanged {
@@ -542,7 +539,7 @@ impl SidebarView {
         let theme = self.theme.borrow().clone();
         let media_target = media.key.clone();
         let media_uuid = media.key.uuid();
-        let image = media.artwork_png.as_ref().map(|png| self.cached_image(png));
+        let image = media.artwork_png.as_ref().map(|png| png.clone());
         let control_button = |id: String,
                               glyph: &'static str,
                               control: &'static str,
@@ -785,11 +782,8 @@ impl SidebarView {
                                 }
                             }
                         };
-                        let space_id_string = space.id.to_string();
                         let space_uuid = space.id;
-                        let space_id_for_menu = space_id_string.clone();
-                        // Captured for the interim alt-click theme-cycle affordance.
-                        let space_theme = space.theme.clone();
+                        let space_id_for_menu = space.id.to_string();
 
                         let space_group: gpui::SharedString =
                             format!("space-dot-{}", space.id).into();
@@ -814,30 +808,10 @@ impl SidebarView {
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                    // INTERIM affordance (real theme picker is a later
-                                    // feature): alt/option-click cycles the space
-                                    // through theme.rs's preset ring; a plain click
-                                    // selects the space as usual.
-                                    if event.modifiers.alt {
-                                        let next = space_theme.next_preset();
-                                        this.bridge.emit(HostEvent::SpaceThemeChanged {
-                                            space_id: space_id_string.clone(),
-                                            colors: next
-                                                .seed_colors
-                                                .iter()
-                                                .map(|c| crate::theme::hsla_to_rgb_hex(*c))
-                                                .collect(),
-                                            grain: next.grain,
-                                            appearance: next.appearance,
-                                            translucency: next.translucency,
-                                        });
-                                    } else {
-                                        cx.emit(SidebarEvent::RequestSpaceSwitch {
-                                            space_id: space_uuid,
-                                            source: space_ftux::SpaceSwitchSource::Rail,
-                                        });
-                                    }
+                                cx.listener(move |_, _: &gpui::MouseDownEvent, _, cx| {
+                                    cx.emit(SidebarEvent::RequestSpaceSwitch {
+                                        space_id: space_uuid,
+                                    });
                                 }),
                             )
                             // Right-click: host shows the space menu (rename, icon,
@@ -1082,7 +1056,7 @@ impl BrowserFrame {
                 state.icon_picker_query.clone(),
                 state.icon_picker_tab,
                 state.icon_picker_emoji_group,
-                state.icon_picker_target.clone(),
+                state.icon_picker_target().cloned(),
                 f32::from(state.effective_sidebar_width()),
             )
         };
@@ -1108,7 +1082,7 @@ impl BrowserFrame {
                     .borrow()
                     .saved_tabs
                     .iter()
-                    .find(|row| row.is_folder && folder_id.matches_key(&row.key))
+                    .find(|row| row.is_folder && folder_id.matches_key(&row.key()))
                     .map(|row| row.icon.clone())
                     .unwrap_or_default();
                 (selected, 0, 1)
@@ -1271,7 +1245,7 @@ impl BrowserFrame {
             // The picker is modal over the rail. In particular, consume
             // horizontal trackpad deltas here so they cannot bubble into the
             // sidebar's space-swipe listener underneath.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 components::menu_surface(theme)
                     .absolute()
@@ -1403,6 +1377,7 @@ impl BrowserFrame {
                                     .min_w_0()
                                     .text_size(theme.text.sidebar_row)
                                     .text_color(theme.text_primary)
+                                    .child(crate::components::caret_follows_text())
                                     .child(
                                         Input::new(&self.icon_picker_input)
                                             .appearance(false)

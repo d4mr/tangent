@@ -96,6 +96,9 @@ PermissionKind KindOf(permissions::RequestType type) {
       return PermissionKind::kCapturedSurfaceControl;
     case RequestType::kIdentityProvider:
       return PermissionKind::kIdentityProvider;
+    // FedCM's ambient sign-in: no kind of its own; the card shows
+    // Chromium's name for it.
+    case RequestType::kAmbientLogin:
     case RequestType::kDiskQuota:
       return PermissionKind::kOther;
   }
@@ -182,6 +185,14 @@ bool TangentPermissionPrompt::OnSurfaceAction(const SurfaceAnswer& answer) {
     case SurfaceAction::kChoose:
     case SurfaceAction::kRescan:
     case SurfaceAction::kOpenSettings:
+    case SurfaceAction::kSignIn:
+    case SurfaceAction::kFollowLink:
+    case SurfaceAction::kFind:
+    case SurfaceAction::kFindNext:
+    case SurfaceAction::kFindPrevious:
+    case SurfaceAction::kOpen:
+    case SurfaceAction::kClose:
+    case SurfaceAction::kDone:
       return false;
   }
   return false;

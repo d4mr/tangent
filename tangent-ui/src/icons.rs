@@ -156,6 +156,10 @@ pub const BELL: &str = "bell";
 pub const CLIPBOARD: &str = "clipboard";
 /// Permission card: every other permission kind.
 pub const SHIELD: &str = "shield";
+/// URL pill: a page Chromium reports as not secure or dangerous.
+pub const TRIANGLE_ALERT: &str = "triangle-alert";
+/// URL pill: a file on this Mac.
+pub const FILE: &str = "file";
 
 // =============================================================================
 // SVG markup
@@ -300,6 +304,12 @@ fn markup(name: &str) -> Option<&'static str> {
             r#"<path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>"#
         ),
         // lucide: lock
+        TRIANGLE_ALERT => lucide!(
+            r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+        ),
+        FILE => lucide!(
+            r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/>"#
+        ),
         LOCK => lucide!(
             r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
         ),
@@ -415,6 +425,9 @@ mod tests {
             BELL,
             CLIPBOARD,
             SHIELD,
+            LOCK,
+            TRIANGLE_ALERT,
+            FILE,
         ] {
             let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));
             assert!(svg.starts_with("<svg"), "{name} is not an svg document");

@@ -11,7 +11,37 @@
 
 use serde::Serialize;
 
-use crate::state::{SavedTarget, TabTarget};
+use crate::state::{SavedKey, SavedTarget, TabKey, TabTarget};
+
+/// Where a dropped item lands: in front of the sibling this names, or at the
+/// end when it is `None`. On the wire it is that sibling's UUID or `null`.
+///
+/// Never an index: the host executes the command later, against its own model,
+/// and by then another tab, a synced row or a rebind may have shifted it. The
+/// host resolves an anchor when the mutation runs and refuses one that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertBefore(Option<uuid::Uuid>);
+
+impl InsertBefore {
+    pub const APPEND: Self = Self(None);
+
+    pub fn tab(anchor: Option<&TabKey>) -> Self {
+        Self(anchor.map(TabKey::uuid))
+    }
+
+    pub fn saved(anchor: Option<&SavedKey>) -> Self {
+        Self(anchor.map(SavedKey::uuid))
+    }
+}
+
+impl Serialize for InsertBefore {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(uuid) => serializer.serialize_str(&uuid.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+}
 
 /// Exact GPUI→host JSON envelope bound enforced by
 /// `tangent_gpui_event_router.h::kMaxGpuiEventBytes`.
@@ -28,6 +58,26 @@ pub enum HapticPattern {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DragZone {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Which page a page-info request is about, when the sender names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageInfoSubject {
+    /// The page the window's own top bar names. It stays the window's page
+    /// while a Peek is attached, which is exactly when it differs from the
+    /// page the viewport's commands route to.
+    Window,
+}
+
+/// Where a host-drawn bubble hangs from: window-local logical points with a
+/// TOP-LEFT origin, the basis of [`HostEvent::ExtensionActionClicked`]'s rect.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct AnchorRect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -59,6 +109,14 @@ pub enum HostEvent {
         /// [`crate::surfaces::SurfaceAction::Choose`].
         #[serde(skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// What the user typed; set exactly for
+        /// [`crate::surfaces::SurfaceAction::SignIn`]. Never logged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        credentials: Option<crate::surfaces::Credentials>,
+        /// What the user typed into the find field; set exactly for
+        /// [`crate::surfaces::SurfaceAction::Find`]. Never logged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
     },
     /// Rects over web content that the chrome paints interactive controls in
     /// and must receive presses for (a surface card). Same coordinate space as
@@ -96,8 +154,11 @@ pub enum HostEvent {
     ExtensionsManage,
 
     // --- General ---
-    GeneralCommand {
-        command: &'static str,
+    /// A Chromium command id from the command table (`commands::Route::
+    /// Browser`): the host runs it through its one command funnel on the
+    /// displayed page's owner, as the command's menu item would.
+    BrowserCommand {
+        command: i32,
     },
     Haptic {
         pattern: HapticPattern,
@@ -121,9 +182,12 @@ pub enum HostEvent {
     HistoryOpen {
         url: String,
     },
-    HistoryOpened,
+    /// Run the History search. `generation` is echoed on the results push
+    /// (`tangent_gpui_window_set_history`); a push for any other generation
+    /// is stale and dropped. Opening the panel sends the first one.
     HistoryQuery {
         text: String,
+        generation: u64,
     },
 
     // --- Navigation ---
@@ -135,11 +199,26 @@ pub enum HostEvent {
     NavForward,
     NavReload,
 
+    // --- Chrome keyboard focus ---
+    /// Escape handed keyboard focus from a chrome control back to the page:
+    /// the host stops forwarding keys and focuses the web contents.
+    ChromeFocusReleased,
+
+    // --- Keyboard ---
+    /// Whether this window's keys go to the chrome: true while any surface that
+    /// takes typing is open. The only grab/release signal.
+    KeyboardClaimChanged {
+        claimed: bool,
+    },
+
     // --- Palette ---
     PaletteClosed,
-    PaletteOpened,
+    /// Run omnibox autocomplete. `generation` is echoed on every results
+    /// push (`tangent_gpui_window_set_palette_suggestions`); a push for any
+    /// other generation is stale and dropped.
     PaletteQuery {
         input: String,
+        generation: u64,
     },
     PaletteSuggestionChosen {
         url: String,
@@ -197,12 +276,12 @@ pub enum HostEvent {
 
     // --- Saved tabs ---
     /// Reorder within the profile's Favorites folder (BookmarkModel child
-    /// order is THE favorites order). `to_index` is the row's FINAL 0-based
-    /// position among the folder's children after the move — the host's
-    /// ReorderFavorite adjusts for the same-parent Move semantics.
+    /// order is THE favorites order): in front of the favourite
+    /// `before_saved_id` names, or last when it is `null`. Insertion points
+    /// on this wire are identities, never indices (see [`InsertBefore`]).
     FavoriteReordered {
         target: SavedTarget,
-        to_index: usize,
+        before_saved_id: InsertBefore,
     },
     /// Create a BookmarkModel folder in the space's saved folder. The host
     /// defaults the name ("New Folder") and immediately seeds the inline
@@ -225,6 +304,11 @@ pub enum HostEvent {
     SavedFolderIconChanged {
         target: SavedTarget,
         value: String,
+    },
+    /// The user confirmed deleting a saved folder and everything inside it,
+    /// in Tangent's alert (`tangent_gpui_window_confirm_saved_folder_delete`).
+    SavedFolderDeleteConfirmed {
+        target: SavedTarget,
     },
     /// Commit of the inline saved-folder rename. The retained target carries
     /// the folder node UUID and its immutable profile/space authority scope.
@@ -250,14 +334,13 @@ pub enum HostEvent {
         favorite: bool,
     },
     /// Move a saved row within the space's tree: into folder `folder_id`
-    /// (`""` = the space folder root) at insert-before position `index`
-    /// among the target's current children (`u32::MAX` sentinel = append —
-    /// the host's FindInt fails on it, same convention as
-    /// [`Self::TabSaveRequested`]). Also the folder-aware sibling reorder.
+    /// (`""` = the space folder root), in front of its child
+    /// `before_saved_id` (`null` = append). Also the folder-aware sibling
+    /// reorder.
     SavedTabMovedToFolder {
         target: SavedTarget,
         folder_id: String,
-        index: usize,
+        before_saved_id: InsertBefore,
     },
     SavedTabRemoved {
         target: SavedTarget,
@@ -267,7 +350,6 @@ pub enum HostEvent {
     },
 
     // --- Sidebar / transient chrome ---
-    RenameEnded,
     SidebarResizeEnded,
     SidebarResizeStarted,
     /// The frontmost floating glass panel. Geometry is window-local logical
@@ -281,7 +363,16 @@ pub enum HostEvent {
         h: f32,
         corner_radius: f32,
     },
-    SiteSettingsRequested,
+    /// Open Chromium's page info. The site menu's tile sends neither field:
+    /// the page the viewport's commands route to, hung under the site-menu
+    /// button. The window bar's security marker names the window's own page
+    /// and hangs the bubble from itself.
+    SiteSettingsRequested {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<PageInfoSubject>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorRect>,
+    },
     TransientUiClosed,
     TransientUiOpened,
 
@@ -382,8 +473,11 @@ pub enum HostEvent {
     TabMuteToggled {
         target: TabTarget,
     },
-    TabPinToggled {
+    /// Explicit target state: a toggle read back at the host could promote a
+    /// tab the gesture meant to demote.
+    TabFavoriteSet {
         target: TabTarget,
+        favorite: bool,
     },
     TabRenameRequested {
         target: TabTarget,
@@ -392,15 +486,17 @@ pub enum HostEvent {
         target: TabTarget,
         name: String,
     },
-    /// `to_index` is a UNION-list index; the host maps it to the owning
-    /// window's model index (patches/design.md).
+    /// Move the tab in front of the Today row `before_tab_id` names (a tab
+    /// of the same host), or to the end of the host's model when `null`.
     TabReordered {
         target: TabTarget,
-        to_index: usize,
+        before_tab_id: InsertBefore,
     },
+    /// Save the tab as a row of its space's folder, in front of the
+    /// root-level row `before_saved_id` names (`null` = append).
     TabSaveRequested {
         target: TabTarget,
-        index: usize,
+        before_saved_id: InsertBefore,
     },
     TabSelected {
         target: TabTarget,
@@ -442,6 +538,37 @@ mod tests {
     }
 
     #[test]
+    fn page_info_from_the_menu_keeps_its_bare_wire_shape() {
+        assert_eq!(
+            HostEvent::SiteSettingsRequested {
+                page: None,
+                anchor: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_settings_requested"}"#
+        );
+    }
+
+    #[test]
+    fn page_info_from_the_security_marker_names_the_window_page_and_its_anchor() {
+        assert_eq!(
+            HostEvent::SiteSettingsRequested {
+                page: Some(PageInfoSubject::Window),
+                anchor: Some(AnchorRect {
+                    x: 412.0,
+                    y: 9.0,
+                    w: 18.0,
+                    h: 18.0,
+                }),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_settings_requested","page":"window","anchor":{"x":412.0,"y":9.0,"w":18.0,"h":18.0}}"#
+        );
+    }
+
+    #[test]
     fn wire_format_matches_host_contract() {
         assert_eq!(
             HostEvent::TabSelected {
@@ -450,6 +577,26 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"tab_selected","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        // Insertion points are anchors: the sibling's UUID, or an explicit null
+        // for an append. The host refuses a missing field.
+        assert_eq!(
+            HostEvent::TabReordered {
+                target: tab_target(),
+                before_tab_id: InsertBefore::tab(Some(&tab_target())),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"tab_reordered","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_tab_id":"11111111-1111-4111-8111-111111111111"}"#
+        );
+        assert_eq!(
+            HostEvent::TabSaveRequested {
+                target: tab_target(),
+                before_saved_id: InsertBefore::APPEND,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"tab_save_requested","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_saved_id":null}"#
         );
         assert_eq!(
             HostEvent::Haptic {
@@ -468,6 +615,8 @@ mod tests {
                 id: "18446744073709551615".into(),
                 action: crate::surfaces::SurfaceAction::AllowOnce,
                 choices: vec![],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
@@ -478,6 +627,8 @@ mod tests {
                 id: "9".into(),
                 action: crate::surfaces::SurfaceAction::Choose,
                 choices: vec!["18446744073709551615".into(), "2".into()],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
@@ -488,14 +639,73 @@ mod tests {
                 id: "9".into(),
                 action: crate::surfaces::SurfaceAction::OpenSettings,
                 choices: vec![],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
             r#"{"type":"surface_action","id":"9","action":"open_settings"}"#
         );
         assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::SignIn,
+                choices: vec![],
+                credentials: Some(crate::surfaces::Credentials {
+                    username: "ada".into(),
+                    password: "p\"w".into(),
+                }),
+                query: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"sign_in","credentials":{"username":"ada","password":"p\"w"}}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::Find,
+                choices: vec![],
+                credentials: None,
+                query: Some("app\"le".into()),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"find","query":"app\"le"}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::FindPrevious,
+                choices: vec![],
+                credentials: None,
+                query: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"find_previous"}"#
+        );
+        // A chip's bubble: the host's wire names.
+        for (action, wire) in [
+            (crate::surfaces::SurfaceAction::Open, "open"),
+            (crate::surfaces::SurfaceAction::Close, "close"),
+            (crate::surfaces::SurfaceAction::Done, "done"),
+        ] {
+            assert_eq!(
+                HostEvent::SurfaceAction { id: "9".into(), action, choices: vec![], credentials: None, query: None }
+                    .to_json()
+                    .unwrap(),
+                format!(r#"{{"type":"surface_action","id":"9","action":"{wire}"}}"#)
+            );
+        }
+        assert_eq!(
             HostEvent::InputClaims {
-                zones: vec![DragZone { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }],
+                zones: vec![DragZone {
+                    x: 1.0,
+                    y: 2.0,
+                    w: 3.0,
+                    h: 4.0
+                }],
             }
             .to_json()
             .unwrap(),
@@ -512,11 +722,11 @@ mod tests {
         assert_eq!(
             HostEvent::FavoriteReordered {
                 target: saved_target(),
-                to_index: 2,
+                before_saved_id: InsertBefore::saved(Some(&saved_target().key())),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"to_index":2}"#
+            r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"before_saved_id":"33333333-3333-4333-8333-333333333333"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderCreate {
@@ -553,6 +763,14 @@ mod tests {
             r#"{"type":"saved_folder_icon_changed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"value":"phosphor:folder"}"#
         );
         assert_eq!(
+            HostEvent::SavedFolderDeleteConfirmed {
+                target: saved_target(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_delete_confirmed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
+        );
+        assert_eq!(
             HostEvent::SavedFolderRenamed {
                 target: saved_target(),
                 name: "Research".into(),
@@ -574,11 +792,11 @@ mod tests {
             HostEvent::SavedTabMovedToFolder {
                 target: saved_target(),
                 folder_id: "f1".into(),
-                index: 0,
+                before_saved_id: InsertBefore::APPEND,
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_moved_to_folder","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"folder_id":"f1","index":0}"#
+            r#"{"type":"saved_tab_moved_to_folder","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"folder_id":"f1","before_saved_id":null}"#
         );
         assert_eq!(
             HostEvent::WindowDragZones {
@@ -649,6 +867,12 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        assert_eq!(
+            HostEvent::KeyboardClaimChanged { claimed: true }
+                .to_json()
+                .unwrap(),
+            r#"{"type":"keyboard_claim_changed","claimed":true}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

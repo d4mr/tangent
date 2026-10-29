@@ -30,8 +30,7 @@
 namespace tangent {
 
 bool IsLiveBrowser(Browser* browser) {
-  return browser && !browser->IsDeleteScheduled() &&
-         !browser->capabilities()->IsAttemptingToCloseBrowser();
+  return browser && !IsCloseCommitted(browser);
 }
 
 Browser* ResolveLiveBrowser(
