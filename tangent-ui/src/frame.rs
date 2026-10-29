@@ -56,6 +56,7 @@ mod drag_regions;
 mod history;
 mod landing;
 mod library;
+mod library_overview;
 mod menus;
 mod overlay_glass;
 mod page_identity;
@@ -1479,12 +1480,23 @@ impl BrowserFrame {
                 cx,
             )
         });
+        // Library · Spaces: the full-window overview, a root-level layer.
+        // It shares the owned-surface claim cell to claim the page it covers.
+        let surfaces_ui = Rc::new(RefCell::new(surfaces::SurfacesUi::default()));
+        let spaces_overview = cx.new(|_| {
+            library_overview::SpacesOverview::new(
+                state.clone(),
+                theme_shared.clone(),
+                surfaces_ui.clone(),
+            )
+        });
         let mut frame = BrowserFrame {
             state,
             drag_ui,
             drag_regions,
             overlay_glass,
-            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
+            surfaces_ui,
+            spaces_overview,
             bridge,
             focus_handle,
             chrome_keyboard: false,
@@ -1569,6 +1581,7 @@ impl BrowserFrame {
                 &self.history_panel,
                 |_this, _panel, _event: &history::HistoryPanelEvent, cx| cx.notify(),
             ),
+            cx.subscribe(&self.spaces_overview, Self::on_overview_event),
             cx.subscribe_in(&self.palette, window, Self::on_palette_event),
             // Landing's launcher/result projection follows
             // the child-owned input query.
@@ -1626,6 +1639,46 @@ impl BrowserFrame {
             // same animated path as the chrome button.
             top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
         }
+    }
+
+    /// The Spaces overview picked a destination or dropped a tab.
+    fn on_overview_event(
+        &mut self,
+        _overview: Entity<library_overview::SpacesOverview>,
+        event: &library_overview::OverviewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        use library_overview::{OverviewEvent, OverviewItem};
+        match event {
+            OverviewEvent::Go { space, item } => {
+                // The switch is the ordinary one (its slide and theme flow
+                // untouched); the coordinator serializes the selection after
+                // it, so the row opens in the space it belongs to.
+                if self.state.borrow().active_space_id != Some(*space) {
+                    self.request_space_switch(*space, Some(cx));
+                }
+                match item {
+                    Some(OverviewItem::Tab(target)) => self.emit(HostEvent::TabSelected {
+                        target: target.clone(),
+                    }),
+                    Some(OverviewItem::Saved(target)) => {
+                        self.emit(HostEvent::SavedTabActivated {
+                            target: target.clone(),
+                        })
+                    }
+                    None => {}
+                }
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.close_downloads_panel(cx));
+            }
+            OverviewEvent::MoveTab { target, space } => {
+                self.emit(HostEvent::TabMovedToSpace {
+                    target: target.clone(),
+                    space_id: space.to_string(),
+                });
+            }
+        }
+        cx.notify();
     }
 
     fn on_sidebar_event(
@@ -2062,6 +2115,11 @@ pub struct BrowserFrame {
     /// delegates `open_history_panel` / key handling to it and re-renders on
     /// its `Closed` events via `_subscriptions`.
     history_panel: Entity<history::HistoryPanelView>,
+    /// Library · Spaces, the full-window overview (frame/library_overview.rs):
+    /// a child entity mounted over the page, under the surface cards. It
+    /// follows `WindowState::library` itself; the frame routes the Library's
+    /// keys to it while Spaces shows and acts on its events.
+    spaces_overview: Entity<library_overview::SpacesOverview>,
     /// The command palette, a child entity (E3 of the view decomposition):
     /// owns its mode/query/selection state, the production text input, and
     /// its own bloom clock, and renders itself (Empty while closed). The
@@ -2819,9 +2877,20 @@ impl BrowserFrame {
                     .update(cx, |panel, cx| panel.handle_key(event, cx));
             }
             // The downloads library's search state lives on the sidebar view.
+            // Spaces is the root's overview layer; ⎋ and the section keys
+            // stay the Library's.
             KeyOwner::Downloads => {
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
+                let spaces = self.state.borrow().library.as_ref().is_some_and(|lib| {
+                    lib.section == crate::state::LibrarySection::Spaces
+                });
+                if spaces && key != "escape" && !event.keystroke.modifiers.platform {
+                    self.spaces_overview
+                        .update(cx, |overview, cx| overview.handle_key(event, cx));
+                } else {
+                    self.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.handle_downloads_key(event, window, cx)
+                    });
+                }
             }
             // Text editing is the gpui-component input's, reached through
             // dispatch_keystroke; the palette handles Escape and arrows.
@@ -3578,9 +3647,11 @@ impl BrowserFrame {
         let swipe_none = self.swipe_ui.borrow().is_none();
         let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
         let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+        let overview_visible = self.spaces_overview.read(cx).is_visible();
         let zones_enabled = state_terms_ok
             && !resizing
             && !layout.library_open
+            && !overview_visible
             && !slide_live
             && !self.site_menu_open
             && !palette_open
@@ -4508,6 +4579,9 @@ impl Render for BrowserFrame {
             root = root.child(landing);
         }
 
+        // Library · Spaces covers the page; mounted before the surface layer
+        // so its claim probe paints ahead of that layer's claim assembler.
+        root = root.child(self.spaces_overview.clone());
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
         let root = root.child(self.render_surfaces(window, cx));

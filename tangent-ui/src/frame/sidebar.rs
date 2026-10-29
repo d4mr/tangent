@@ -460,7 +460,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let downloads_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search Downloads…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let downloads_search_subscription = cx.subscribe(
             &downloads_search,
             |this: &mut SidebarView, input, event, cx| match event {
