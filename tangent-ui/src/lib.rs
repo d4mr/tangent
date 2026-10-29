@@ -14,6 +14,7 @@ use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 
 pub mod agent;
+pub mod alerts;
 pub mod components;
 pub mod embedded_platform;
 pub mod embedded_window;
@@ -1320,6 +1321,34 @@ pub unsafe extern "C" fn tangent_gpui_profile_deletion_refused(
             },
         )
     }
+}
+
+/// The saved Spaces catalog could not be established this run: the host left
+/// TangentSpaces.json untouched and creates or saves no Spaces until relaunch.
+/// The host carries the fact to each window; the chrome presents its own alert
+/// there, a native sheet, once per window. OK is its only answer and it decides
+/// nothing, so nothing goes back.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_void) {
+    ffi_guard("tangent_gpui_window_catalog_unavailable", || (), || {
+        let Some(entry) = window_from(handle) else {
+            return;
+        };
+        if entry.state.borrow().catalog_alert_presented {
+            return;
+        }
+        // Presented outside every borrow: attaching a sheet moves key status,
+        // which reaches the host and can call back in.
+        #[cfg(target_os = "macos")]
+        let presented = unsafe {
+            alerts::present_sheet(entry.window.ns_view(), &alerts::catalog_unavailable(), |_| {})
+        };
+        #[cfg(not(target_os = "macos"))]
+        let presented = false;
+        if presented {
+            entry.state.borrow_mut().catalog_alert_presented = true;
+        }
+    })
 }
 
 /// Replace one window's singular Peek projection. Null clears only projection;
@@ -2922,8 +2951,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x8368_f505_b3ad_ca55,
     0xcae3_bc0a_7da8_6836,
-    0x91a9_d937_f2b0_f397,
-    0x5c93_cefd_1768_d821,
+    0xafd4_d594_a83d_ab66,
+    0x03d7_73e7_3148_f6b3,
 ];
 
 #[cfg(test)]

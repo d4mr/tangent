@@ -3301,6 +3301,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
     LOG(ERROR) << "tangent-diag: workspace catalog authority could not be "
                   "established; leaving the workspace uninitialized and "
                   "surfacing TANGENT-CATALOG-UNREADABLE in every viewport";
+    TangentBrowserView::SurfaceCatalogAuthorityFailureInEveryWindow();
     return;
   }
   // Seeded before the init transaction so a minted catalog's first write
@@ -3326,6 +3327,8 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
                             "uninitialized";
               service->catalog_initialization_state_ =
                   CatalogInitializationState::kAuthorityUnestablished;
+              TangentBrowserView::
+                  SurfaceCatalogAuthorityFailureInEveryWindow();
               return;
             }
             // SpaceRegistry's complete validation and WorkspaceState's seed

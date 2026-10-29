@@ -500,6 +500,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
+  TANGENT_GPUI_API_MEMBER(window_catalog_unavailable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -762,6 +763,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
+      TANGENT_GPUI_SYMBOL(window_catalog_unavailable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -867,7 +869,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0x91a9d937f2b0f397ull, 0x5c93cefd1768d821ull,
+        0xafd4d594a83dab66ull, 0x03d773e73148f6b3ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2230,6 +2232,13 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
     g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
                                                              reason);
   }
+}
+
+void CatalogUnavailableGpuiMac(uintptr_t handle) {
+  if (!handle) {
+    return;
+  }
+  g_api.window_catalog_unavailable(reinterpret_cast<void*>(handle));
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,

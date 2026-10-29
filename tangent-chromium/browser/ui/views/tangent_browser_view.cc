@@ -1755,19 +1755,14 @@ void TangentBrowserView::FinishStartupInitialization() {
 }
 
 void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
-  if (catalog_authority_failure_surfaced_ || !GetWidget() ||
+  if (!startup_initialization_finished_ ||
       !TangentWorkspaceService::GetInstance()
            ->catalog_authority_unestablished()) {
     return;
   }
-  catalog_authority_failure_surfaced_ = true;
-  chrome::ShowWarningMessageBoxAsync(
-      GetWidget()->GetNativeWindow(), u"Saved Spaces are unavailable",
-      u"Tangent couldn’t establish the saved Spaces catalog. It has not "
-      u"changed TangentSpaces.json and will not create or save Spaces in "
-      u"this session.\n\nQuit Tangent. To preserve the catalog for diagnosis, "
-      u"report TANGENT-CATALOG-UNREADABLE. To start over, delete "
-      u"TangentSpaces.json before relaunching.");
+#if BUILDFLAG(IS_MAC)
+  CatalogUnavailableGpuiMac(gpui_handle_);
+#endif
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {
@@ -5236,6 +5231,26 @@ void TangentBrowserView::ReportProfileDeletionRefused(
 #if BUILDFLAG(IS_MAC)
   ProfileDeletionRefusedGpuiMac(profile_key, reason);
 #endif
+}
+
+void TangentBrowserView::SurfaceCatalogAuthorityFailureInEveryWindow() {
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled() ||
+        GetInternalBrowserRole(window->GetSessionID().id()) !=
+            InternalBrowserRole::kNone) {
+      continue;
+    }
+    Browser* browser = tangent::BrowserForInterface(window);
+    BrowserView* browser_view =
+        browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+    auto* tangent_view =
+        browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
+                     : nullptr;
+    if (tangent_view && tangent_view->has_gpui_bridge()) {
+      tangent_view->SurfaceCatalogAuthorityFailureIfNeeded();
+    }
+  }
 }
 
 uint64_t TangentBrowserView::profile_projection_revision_for_testing() {

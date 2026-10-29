@@ -838,6 +838,9 @@ pub enum DragIdentity {
 
 /// Per-window viewport state.
 pub struct WindowState {
+    /// This window has presented the catalog-unavailable alert
+    /// (`tangent_gpui_window_catalog_unavailable`); it presents it once.
+    pub catalog_alert_presented: bool,
     /// Browser-profile boundary known at window construction. This is true
     /// before the checked presentation transaction can publish its SpaceId,
     /// preventing even the first frame from consulting durable projections.
@@ -1041,6 +1044,7 @@ impl WindowState {
         content_bounds_callback: Option<ContentBoundsCallback>,
     ) -> Self {
         Self {
+            catalog_alert_presented: false,
             durable_surfaces_refused: false,
             sealed_space: None,
             tabs: Vec::new(),

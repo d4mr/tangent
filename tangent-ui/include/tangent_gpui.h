@@ -750,6 +750,13 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
 void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
+/* The saved Spaces catalog could not be established this run: the host left
+ * TangentSpaces.json untouched and creates or saves no Spaces until
+ * relaunch. The chrome presents its own alert on the window, a native sheet
+ * in its own words, once per window; nothing
+ * comes back. */
+void tangent_gpui_window_catalog_unavailable(void* window);
+
 /* ===== Window state from the host: scalars ===== */
 
 /* Which profile-scoped tab this window is viewing (16 UUID bytes plus the

@@ -295,6 +295,10 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason);
 
+// The saved Spaces catalog could not be established this run. GPUI presents
+// its own alert on the window, once.
+void CatalogUnavailableGpuiMac(uintptr_t handle);
+
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
   GpuiSavedTabInfo();
