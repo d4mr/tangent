@@ -271,11 +271,28 @@ TEST_F(TangentPasswordSaveTest, AnAnswerThatOpensTheNextPromptKeepsIt) {
   EXPECT_CALL(delegate(), SavePassword(_, _))
       .WillOnce(InvokeWithoutArgs(
           [this] { EXPECT_TRUE(Show(State::PENDING_PASSWORD_UPDATE_STATE)); }));
+  // The answer still has its delegate when it goes on past SavePassword.
+  EXPECT_CALL(delegate(), MaybeShowIOSPasswordPromo());
   EXPECT_TRUE(Answer({SurfaceAction::kChoose, {kSave}}));
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(Live().size(), 1u);
   EXPECT_NE(Live()[0].id, first);
   EXPECT_EQ(Keys(), (std::vector<uint64_t>{kSave, kNoThanks}));
+}
+
+TEST_F(TangentPasswordSaveTest, AHideInsideAnAnswerWaitsForItAndDropsTheNext) {
+  ASSERT_TRUE(Show(State::PENDING_PASSWORD_STATE));
+  // The next prompt is asked for, then the tab is hidden, both inside the
+  // answer: the answer finishes with its delegate, the card closes after it,
+  // and the hide, being later, wins over the prompt.
+  EXPECT_CALL(delegate(), SavePassword(_, _)).WillOnce(InvokeWithoutArgs([this] {
+    EXPECT_TRUE(Show(State::PENDING_PASSWORD_UPDATE_STATE));
+    HidePasswordSave(web_contents());
+  }));
+  EXPECT_CALL(delegate(), MaybeShowIOSPasswordPromo());
+  EXPECT_TRUE(Answer({SurfaceAction::kChoose, {kSave}}));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(Live().empty());
 }
 
 TEST_F(TangentPasswordSaveTest, RejectsAnswersThePromptDoesNotOffer) {

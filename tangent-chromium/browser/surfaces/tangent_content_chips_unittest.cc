@@ -62,17 +62,23 @@ class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
     return TangentTabSurfaces::SurfacesOf(web_contents());
   }
 
+  // A missing chip fails the test it is in, never the whole batch.
   ContentChipFacts Facts() {
     const std::vector<Surface> live = Live();
     EXPECT_EQ(live.size(), 1u);
-    const auto* facts = std::get_if<ContentChipFacts>(&live.at(0).facts);
+    const auto* facts =
+        live.empty() ? nullptr : std::get_if<ContentChipFacts>(&live[0].facts);
     EXPECT_NE(facts, nullptr);
     return facts ? *facts : ContentChipFacts();
   }
 
   bool Answer(SurfaceAnswer answer) {
-    return TangentTabSurfaces::Dispatch(web_contents(), Live().at(0).id,
-                                        answer);
+    const std::vector<Surface> live = Live();
+    if (live.empty()) {
+      ADD_FAILURE() << "no chip to answer";
+      return false;
+    }
+    return TangentTabSurfaces::Dispatch(web_contents(), live[0].id, answer);
   }
 
   ContentSetting PopupSetting() {
@@ -159,13 +165,19 @@ TEST_F(TangentContentChipsTest, TheRadioCommitsWhenTheBubbleCloses) {
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kClose)));
   EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
 
-  // Done commits too.
+  // As the stock icon (ContentSettingPopupImageModel): once pop-ups are
+  // allowed the page has nothing blocked, so the chip goes.
   base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(Live().empty());
+}
+
+TEST_F(TangentContentChipsTest, DoneCommitsTheRadio) {
+  Block("https://popup.test/1", &first_);
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
-  EXPECT_TRUE(Facts().allowed);
-  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kDeny)));
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
+  EXPECT_NE(PopupSetting(), CONTENT_SETTING_ALLOW);
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kDone)));
-  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_BLOCK);
+  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
 }
 
 TEST_F(TangentContentChipsTest, HidingTheTabClosesTheBubbleAndCommits) {
@@ -177,7 +189,8 @@ TEST_F(TangentContentChipsTest, HidingTheTabClosesTheBubbleAndCommits) {
   EXPECT_TRUE(Facts().open);
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
-  EXPECT_FALSE(Facts().open);
+  // Committed, so nothing is blocked any more and the chip goes with it.
+  EXPECT_TRUE(Live().empty());
 }
 
 TEST_F(TangentContentChipsTest, ManageClosesTheBubble) {

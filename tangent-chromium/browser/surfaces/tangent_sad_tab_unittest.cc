@@ -19,15 +19,34 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/result_codes.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 
 namespace tangent::surfaces {
 namespace {
+
+// The browser's side of WebContents::OpenURL, which a harness WebContents
+// has none of: what was opened, and where.
+class OpenedURLs : public content::WebContentsDelegate {
+ public:
+  content::WebContents* OpenURLFromTab(
+      content::WebContents* source,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)>) override {
+    url = params.url;
+    disposition = params.disposition;
+    return source;
+  }
+
+  GURL url;
+  WindowOpenDisposition disposition = WindowOpenDisposition::UNKNOWN;
+};
 
 // SadTab words a crash as repeated when the previous sad tab was made less
 // than ten seconds earlier, by the clock; mock time makes both cases exact.
@@ -42,10 +61,31 @@ class TangentSadTabTest : public ChromeRenderViewHostTestHarness {
     NavigateAndCommit(GURL("https://a.test/"));
   }
 
-  // A first crash: long after any sad tab another test made.
+  // A first crash: long after any sad tab this process has made. SadTab
+  // keeps the last one's time in a static (IsRepeatedlyCrashing), and each
+  // test's mock clock starts afresh near the real one, so an earlier test's
+  // crash can sit ahead of this test's clock, where it counts as recent.
   std::unique_ptr<SadTab> FirstCrash() {
-    task_environment()->FastForwardBy(base::Hours(1));
-    return CreateSadTab(web_contents(), SAD_TAB_KIND_CRASHED);
+    PassEverySadTab();
+    return Crash(SAD_TAB_KIND_CRASHED);
+  }
+
+  void PassEverySadTab() {
+    task_environment()->FastForwardBy(
+        std::max(base::Hours(1),
+                 LastSadTab() - base::TimeTicks::Now() + base::Hours(1)));
+  }
+
+  // Every sad tab a test makes goes through here, so the next first crash
+  // can pass it.
+  std::unique_ptr<SadTab> Crash(SadTabKind kind) {
+    LastSadTab() = std::max(LastSadTab(), base::TimeTicks::Now());
+    return CreateSadTab(web_contents(), kind);
+  }
+
+  static base::TimeTicks& LastSadTab() {
+    static base::TimeTicks last;
+    return last;
   }
 
   std::vector<Surface> Live() {
@@ -55,13 +95,20 @@ class TangentSadTabTest : public ChromeRenderViewHostTestHarness {
   SadTabFacts Facts() {
     const std::vector<Surface> live = Live();
     EXPECT_EQ(live.size(), 1u);
-    const auto* facts = std::get_if<SadTabFacts>(&live.at(0).facts);
+    const auto* facts =
+        live.empty() ? nullptr : std::get_if<SadTabFacts>(&live[0].facts);
     EXPECT_NE(facts, nullptr);
     return facts ? *facts : SadTabFacts();
   }
 
+  // A missing card fails the test it is in, never the whole batch.
   bool Answer(SurfaceAction action) {
-    return TangentTabSurfaces::Dispatch(web_contents(), Live().at(0).id,
+    const std::vector<Surface> live = Live();
+    if (live.empty()) {
+      ADD_FAILURE() << "no sad tab to answer";
+      return false;
+    }
+    return TangentTabSurfaces::Dispatch(web_contents(), live[0].id,
                                         SurfaceAnswer(action));
   }
 
@@ -73,7 +120,8 @@ class TangentSadTabTest : public ChromeRenderViewHostTestHarness {
 };
 
 TEST_F(TangentSadTabTest, EverySadTabChromiumMakesIsATangentCard) {
-  task_environment()->FastForwardBy(base::Hours(1));
+  PassEverySadTab();
+  LastSadTab() = std::max(LastSadTab(), base::TimeTicks::Now());
   std::unique_ptr<SadTab> sad_tab =
       SadTab::Create(web_contents(), SAD_TAB_KIND_KILLED);
   EXPECT_EQ(Live().size(), 1u);
@@ -101,8 +149,7 @@ TEST_F(TangentSadTabTest, ARepeatedCrashPublishesChromiumsAdvice) {
   std::unique_ptr<SadTab> first = FirstCrash();
   first.reset();
   task_environment()->FastForwardBy(base::Seconds(2));
-  std::unique_ptr<SadTab> again =
-      CreateSadTab(web_contents(), SAD_TAB_KIND_CRASHED);
+  std::unique_ptr<SadTab> again = Crash(SAD_TAB_KIND_CRASHED);
   const SadTabFacts facts = Facts();
   EXPECT_EQ(facts.title, l10n_util::GetStringUTF8(IDS_SAD_TAB_RELOAD_TITLE));
   EXPECT_EQ(facts.message, l10n_util::GetStringUTF8(IDS_SAD_TAB_RELOAD_TRY));
@@ -120,9 +167,14 @@ TEST_F(TangentSadTabTest, TheButtonReloadsTheTab) {
 }
 
 TEST_F(TangentSadTabTest, TheLinkOpensChromiumsHelpPageInTheTab) {
+  OpenedURLs opened;
+  web_contents()->SetDelegate(&opened);
   std::unique_ptr<SadTab> sad_tab = FirstCrash();
   EXPECT_TRUE(Answer(SurfaceAction::kFollowLink));
-  EXPECT_EQ(PendingURL(), GURL(chrome::kCrashReasonURL));
+  EXPECT_EQ(opened.url, GURL(chrome::kCrashReasonURL));
+  EXPECT_EQ(opened.disposition, WindowOpenDisposition::CURRENT_TAB);
+  sad_tab.reset();
+  web_contents()->SetDelegate(nullptr);
 }
 
 TEST_F(TangentSadTabTest, ASadTabCannotBeDismissedOrAnsweredOtherwise) {
