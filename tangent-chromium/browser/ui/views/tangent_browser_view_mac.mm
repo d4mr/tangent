@@ -584,33 +584,38 @@ void CallWindow(uintptr_t handle, Fn TangentGpuiApi::* fn, Args&&... args) {
   }
 }
 
-base::NoDestructor<base::RepeatingCallback<void(double)>>
-    g_backing_scale_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_tabs_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>>
+// Observers tests install on the bridge's pushes; empty outside tests.
+template <typename Sig>
+using TestHook = base::NoDestructor<base::RepeatingCallback<Sig>>;
+template <typename Sig, typename... Args>
+void RunTestHook(const TestHook<Sig>& hook, Args&&... args) {
+  if (*hook) {
+    hook->Run(std::forward<Args>(args)...);
+  }
+}
+template <typename Sig>
+void InstallTestHook(TestHook<Sig>& hook,
+                     base::RepeatingCallback<Sig> callback) {
+  CHECK_IS_TEST();
+  *hook = std::move(callback);
+}
+
+TestHook<void(double)> g_backing_scale_callback_for_testing;
+TestHook<void(size_t)> g_tabs_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_spaces_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_profiles_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
+TestHook<void(size_t)> g_spaces_push_callback_for_testing;
+TestHook<void(size_t)> g_profiles_push_callback_for_testing;
+TestHook<void(const std::string&, ProfileDeletionRefusal)>
     g_profile_deletion_refused_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
+TestHook<void(const ExtensionRefusalFact&)>
     g_extension_refused_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
-    g_seal_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>>
+TestHook<void(uintptr_t)> g_seal_push_callback_for_testing;
+TestHook<void(uintptr_t, const std::string&, uint8_t)>
     g_page_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
-    g_run_command_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
-    g_zoom_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<
-    void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>>
+TestHook<void(uintptr_t, int, bool)> g_run_command_callback_for_testing;
+TestHook<void(uintptr_t, int, bool)> g_zoom_push_callback_for_testing;
+TestHook<void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>
     g_surfaces_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
@@ -1329,9 +1334,7 @@ void PushBackingScale(void* handle, NSWindow* window) {
   }
   const double scale = [window backingScaleFactor];
   g_api.window_set_scale(handle, scale);
-  if (*g_backing_scale_callback_for_testing) {
-    g_backing_scale_callback_for_testing->Run(scale);
-  }
+  RunTestHook(g_backing_scale_callback_for_testing, scale);
 }
 
 void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
@@ -2049,88 +2052,76 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
 
 void SetBackingScaleCallbackForTesting(
     base::RepeatingCallback<void(double)> callback) {
-  CHECK_IS_TEST();
-  *g_backing_scale_callback_for_testing = std::move(callback);
+  InstallTestHook(g_backing_scale_callback_for_testing, std::move(callback));
 }
 
 void SetTabsPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_tabs_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_tabs_push_callback_for_testing, std::move(callback));
 }
 
 void SetSavedTabsPushCallbackForTesting(
     base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
         callback) {
-  CHECK_IS_TEST();
-  *g_saved_tabs_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_saved_tabs_push_callback_for_testing, std::move(callback));
 }
 
 void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_spaces_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_spaces_push_callback_for_testing, std::move(callback));
 }
 
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_profiles_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_profiles_push_callback_for_testing, std::move(callback));
 }
 
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback) {
-  CHECK_IS_TEST();
-  *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_profile_deletion_refused_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetExtensionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback) {
-  CHECK_IS_TEST();
-  *g_extension_refused_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_extension_refused_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
-  CHECK_IS_TEST();
-  *g_seal_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_seal_push_callback_for_testing, std::move(callback));
 }
 
 void SetPagePushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
         callback) {
-  CHECK_IS_TEST();
-  *g_page_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_page_push_callback_for_testing, std::move(callback));
 }
 
 void SetZoomPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
-  CHECK_IS_TEST();
-  *g_zoom_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_zoom_push_callback_for_testing, std::move(callback));
 }
 
 void SetSurfacesPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t,
                                  const std::vector<GpuiSurfaceInfo>&)>
         callback) {
-  CHECK_IS_TEST();
-  *g_surfaces_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_surfaces_push_callback_for_testing, std::move(callback));
 }
 
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
-  CHECK_IS_TEST();
-  *g_run_command_callback_for_testing = std::move(callback);
+  InstallTestHook(g_run_command_callback_for_testing, std::move(callback));
 }
 
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
   }
-  if (*g_tabs_push_callback_for_testing) {
-    g_tabs_push_callback_for_testing->Run(tabs.size());
-  }
+  RunTestHook(g_tabs_push_callback_for_testing, tabs.size());
 
   // Every pointer below points into `tabs`, which outlives the synchronous
   // g_api.window_set_tabs call; Rust copies the bytes during the call.
@@ -2189,9 +2180,7 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
 
   g_api.set_spaces(ffi_spaces.empty() ? nullptr : ffi_spaces.data(),
                    ffi_spaces.size());
-  if (*g_spaces_push_callback_for_testing) {
-    g_spaces_push_callback_for_testing->Run(spaces.size());
-  }
+  RunTestHook(g_spaces_push_callback_for_testing, spaces.size());
 }
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
@@ -2211,9 +2200,7 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
   }
   g_api.set_profiles(ffi_profiles.empty() ? nullptr : ffi_profiles.data(),
                      ffi_profiles.size(), default_profile_key.c_str());
-  if (*g_profiles_push_callback_for_testing) {
-    g_profiles_push_callback_for_testing->Run(profiles.size());
-  }
+  RunTestHook(g_profiles_push_callback_for_testing, profiles.size());
 }
 
 static_assert(
@@ -2230,10 +2217,8 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
   }
   g_api.profile_deletion_refused(profile_key.c_str(),
                                  static_cast<uint8_t>(reason));
-  if (*g_profile_deletion_refused_push_callback_for_testing) {
-    g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
-                                                             reason);
-  }
+  RunTestHook(g_profile_deletion_refused_push_callback_for_testing, profile_key,
+              reason);
 }
 
 static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kNewWindow) ==
@@ -2283,9 +2268,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  if (*g_saved_tabs_push_callback_for_testing) {
-    g_saved_tabs_push_callback_for_testing->Run(tabs);
-  }
+  RunTestHook(g_saved_tabs_push_callback_for_testing, tabs);
 
   // Point the FFI structs into `tabs`, which outlives the synchronous call
   // (Rust copies during it).
@@ -2397,9 +2380,7 @@ void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
     return;
   }
   g_api.window_seal_to_space(reinterpret_cast<void*>(handle), space_id);
-  if (*g_seal_push_callback_for_testing) {
-    g_seal_push_callback_for_testing->Run(handle);
-  }
+  RunTestHook(g_seal_push_callback_for_testing, handle);
 }
 
 void WindowSetSpaceSelectionRequestResultGpuiMac(
@@ -2432,9 +2413,7 @@ void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
   if (!handle) {
     return;
   }
-  if (*g_zoom_push_callback_for_testing) {
-    g_zoom_push_callback_for_testing->Run(handle, percent, on_peek);
-  }
+  RunTestHook(g_zoom_push_callback_for_testing, handle, percent, on_peek);
   g_api.window_set_zoom(reinterpret_cast<void*>(handle),
                         static_cast<int32_t>(percent), on_peek);
 }
@@ -2493,9 +2472,7 @@ void WindowSetPageGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  if (*g_page_push_callback_for_testing) {
-    g_page_push_callback_for_testing->Run(handle, url, security_level);
-  }
+  RunTestHook(g_page_push_callback_for_testing, handle, url, security_level);
   g_api.window_set_page(reinterpret_cast<void*>(handle), url.c_str(),
                         security_level);
 }
@@ -2743,9 +2720,7 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id) {
   }
   const bool claimed = g_api.window_run_command(
       reinterpret_cast<void*>(handle), static_cast<int32_t>(command_id));
-  if (*g_run_command_callback_for_testing) {
-    g_run_command_callback_for_testing->Run(handle, command_id, claimed);
-  }
+  RunTestHook(g_run_command_callback_for_testing, handle, command_id, claimed);
   return claimed;
 }
 
@@ -3021,9 +2996,7 @@ void SetSurfacesGpuiMac(uintptr_t handle,
     row.icon_png_len = surface.icon_png.size();
     rows.push_back(row);
   }
-  if (*g_surfaces_push_callback_for_testing) {
-    g_surfaces_push_callback_for_testing->Run(handle, surfaces);
-  }
+  RunTestHook(g_surfaces_push_callback_for_testing, handle, surfaces);
   g_api.window_set_surfaces(reinterpret_cast<void*>(handle),
                             rows.empty() ? nullptr : rows.data(), rows.size());
 }
