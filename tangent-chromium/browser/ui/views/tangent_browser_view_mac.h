@@ -475,6 +475,7 @@ inline constexpr uint32_t kGpuiSurfaceItemChipTooltip = 22;
 inline constexpr uint32_t kGpuiSurfaceItemChipMessage = 23;
 inline constexpr uint32_t kGpuiSurfaceItemChipEntry = 24;
 inline constexpr uint32_t kGpuiSurfaceItemChipManage = 25;
+inline constexpr uint32_t kGpuiSurfaceItemChipDone = 26;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
@@ -503,6 +504,8 @@ inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceChipBlocked = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceChipAllowed = 1u << 1;
 inline constexpr uint32_t kGpuiSurfaceChipModifiable = 1u << 2;
+inline constexpr uint32_t kGpuiSurfaceChipOpen = 1u << 3;
+inline constexpr uint32_t kGpuiSurfaceChipAllowSelected = 1u << 4;
 // GpuiSurfaceInfo::flags for kFind (TANGENT_SURFACE_FLAG_FIND_*).
 inline constexpr uint32_t kGpuiSurfaceFindFinal = 1u << 0;
 struct GpuiSurfaceItem {

@@ -369,33 +369,44 @@ pub struct ChipEntry {
     pub title: String,
 }
 
-/// The allow / keep-blocking choice of a chip's bubble, in Chromium's words.
+/// The allow / keep-blocking radio of a chip's bubble, in Chromium's words.
+/// [`SurfaceAction::Allow`] / [`SurfaceAction::Deny`] select one; the
+/// selection commits when the bubble closes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChipChoice {
-    /// [`SurfaceAction::Allow`].
     pub allow_label: String,
-    /// [`SurfaceAction::Deny`].
     pub block_label: String,
-    /// The site's setting is the allow choice now.
+    /// The allow choice is the site's setting now.
     pub allowed: bool,
+    /// The allow choice is the one selected.
+    pub allow_selected: bool,
     /// Policy can fix the setting: then neither answer is offered.
     pub modifiable: bool,
 }
 
-/// A location-bar content-setting chip (blocked pop-ups) and the bubble
-/// behind it. Every word is Chromium's; it has no dismiss: it goes when
-/// Chromium's icon would.
+/// The bubble behind an open chip, as Chromium's model holds it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContentChip {
-    pub blocked: bool,
-    /// The chip's words.
-    pub tooltip: String,
+pub struct ChipBubble {
     pub title: String,
     pub message: Option<String>,
     pub entries: Vec<ChipEntry>,
     pub choice: Option<ChipChoice>,
     /// [`SurfaceAction::OpenSettings`].
     pub manage: Option<String>,
+    /// [`SurfaceAction::Done`].
+    pub done: Option<String>,
+}
+
+/// A location-bar content-setting chip (blocked pop-ups) and, while it is
+/// open, the bubble behind it. Every word is Chromium's. A closed chip
+/// offers [`SurfaceAction::Open`]; an open one [`SurfaceAction::Close`]. No
+/// dismiss: it goes when Chromium's icon would.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContentChip {
+    pub blocked: bool,
+    /// The chip's words.
+    pub tooltip: String,
+    pub bubble: Option<ChipBubble>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -440,6 +451,12 @@ pub enum SurfaceAction {
     Find,
     FindNext,
     FindPrevious,
+    /// Opens a closed chip into its bubble.
+    Open,
+    /// Closes a chip's bubble (its selection commits).
+    Close,
+    /// A chip bubble's Done: its own action, then the close.
+    Done,
 }
 
 /// What the user typed into an auth card, on its way to the host. Never

@@ -460,17 +460,26 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   SurfaceWaiter waiter(contents());
   ASSERT_TRUE(content::ExecJs(contents(), "window.open('/empty.html?popup')",
                               content::EXECUTE_SCRIPT_NO_USER_GESTURE));
-  const std::vector<Surface> live = waiter.Wait();
+  const surfaces::SurfaceId chip = [&] {
+    const std::vector<Surface> live = waiter.Wait();
+    CHECK_EQ(live.size(), 1u);
+    return live[0].id;
+  }();
+  // Opening it builds Chromium's bubble.
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), chip,
+                                           SurfaceAnswer(SurfaceAction::kOpen)));
+  const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
   ASSERT_EQ(live.size(), 1u);
   const auto* facts = std::get_if<ContentChipFacts>(&live[0].facts);
   ASSERT_NE(facts, nullptr);
   EXPECT_TRUE(facts->blocked);
+  EXPECT_TRUE(facts->open);
   ASSERT_EQ(facts->entries.size(), 1u);
   EXPECT_FALSE(facts->allowed);
 
   content::WebContentsAddedObserver opened;
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(
-      contents(), live[0].id,
+      contents(), chip,
       SurfaceAnswer(SurfaceAction::kChoose, {facts->entries[0].key})));
   content::WebContents* popup = opened.GetWebContents();
   EXPECT_TRUE(content::WaitForLoadStop(popup));

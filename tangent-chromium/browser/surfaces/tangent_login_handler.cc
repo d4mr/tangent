@@ -91,6 +91,9 @@ class TangentLoginHandler : public LoginHandler,
       case SurfaceAction::kFind:
       case SurfaceAction::kFindNext:
       case SurfaceAction::kFindPrevious:
+      case SurfaceAction::kOpen:
+      case SurfaceAction::kClose:
+      case SurfaceAction::kDone:
       case SurfaceAction::kOpenSettings:
         return false;
     }

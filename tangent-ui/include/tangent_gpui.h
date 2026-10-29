@@ -317,6 +317,7 @@ typedef struct {
 #define TANGENT_SURFACE_ITEM_CHIP_ENTRY 24u   /* key = the entry's key
                                               * ("choose" opens it) */
 #define TANGENT_SURFACE_ITEM_CHIP_MANAGE 25u  /* "open_settings" label */
+#define TANGENT_SURFACE_ITEM_CHIP_DONE 26u    /* "done" label */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
@@ -363,6 +364,9 @@ typedef struct {
                                                      * is the allow choice */
 #define TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE (1u << 2) /* the choice can be
                                                      * changed (not policy) */
+#define TANGENT_SURFACE_FLAG_CHIP_OPEN (1u << 3)       /* the bubble is open */
+#define TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED (1u << 4) /* the allow
+                                                     * choice is selected */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
 #define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
                                                    * matches means none */
@@ -438,15 +442,20 @@ typedef struct {
  *               ITEM_SAD_TAB_ERROR_CODE, then one ITEM_SAD_TAB_LINK. No
  *               "dismiss": the card goes when the renderer comes back.
  *   CONTENT_CHIP
- *               a location-bar content-setting chip (blocked pop-ups) and
- *               its bubble. title = the bubble's title; primary_label /
- *               secondary_label = its allow / keep-blocking choice (both
- *               "" when it offers none: "allow" / "deny" commit one);
+ *               a location-bar content-setting chip (blocked pop-ups) and,
+ *               while FLAG_CHIP_OPEN, its bubble. Closed: items = one
+ *               ITEM_CHIP_TOOLTIP, title / labels "", flags at most
+ *               FLAG_CHIP_BLOCKED; "open" opens it. Open: title = the
+ *               bubble's title; primary_label / secondary_label = its
+ *               allow / keep-blocking radio (both "" when it has none:
+ *               "allow" / "deny" select one, committed on close);
  *               items = one ITEM_CHIP_TOOLTIP, at most one
  *               ITEM_CHIP_MESSAGE, the entries (ITEM_CHIP_ENTRY, in
- *               Chromium's order), then at most one ITEM_CHIP_MANAGE;
- *               flags = TANGENT_SURFACE_FLAG_CHIP_*. No "dismiss": the
- *               chip goes when Chromium's icon would.
+ *               Chromium's order; "choose" opens one), at most one
+ *               ITEM_CHIP_MANAGE ("open_settings"), at most one
+ *               ITEM_CHIP_DONE ("done"); "close" closes it. flags =
+ *               TANGENT_SURFACE_FLAG_CHIP_*. No "dismiss": the chip goes
+ *               when Chromium's icon would.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {

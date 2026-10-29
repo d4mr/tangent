@@ -21,13 +21,17 @@
 #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
 #include "chrome/browser/ui/webui/settings/site_settings_helper.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/strings/grit/components_strings.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/event.h"
@@ -38,7 +42,9 @@ namespace tangent::surfaces {
 
 namespace {
 
+using BubbleContent = ContentSettingBubbleModel::BubbleContent;
 using ImageType = ContentSettingImageModel::ImageType;
+using ManageTextStyle = ContentSettingBubbleModel::ManageTextStyle;
 
 // Opens settings as a new tab of the tab the chip belongs to, through the
 // tab's own OpenURL (Tangent's tab placement), never through a Browser.
@@ -77,8 +83,40 @@ class ChipSettingsOpener : public ContentSettingBubbleModelDelegate {
   const raw_ptr<content::WebContents> contents_;
 };
 
-// One chip: Chromium's image model for its type, and while the chip shows,
-// the bubble model behind it.
+// The stock bubble's manage control: shown as a button or a hover row, not
+// at all for kNone, and as a checkbox (no owned chip has one) never here.
+std::u16string ManageLabel(const BubbleContent& content) {
+  return content.manage_text_style == ManageTextStyle::kButton ||
+                 content.manage_text_style == ManageTextStyle::kHoverButton
+             ? content.manage_text
+             : std::u16string();
+}
+
+// The stock bubble's Done button (ContentSettingBubbleContents): none beside
+// a hover-row manage control, "Got it" under policy, else the model's text
+// or "Done".
+std::u16string DoneLabel(const BubbleContent& content) {
+  if (content.manage_text_style == ManageTextStyle::kHoverButton) {
+    return std::u16string();
+  }
+  if (!content.is_user_modifiable) {
+    return l10n_util::GetStringUTF16(IDS_SETTINGS_GOT_IT);
+  }
+  return content.done_button_text.empty()
+             ? l10n_util::GetStringUTF16(IDS_DONE)
+             : content.done_button_text;
+}
+
+// The bubble's allow / keep-blocking radio, when it has one the user can
+// change.
+bool HasChoice(const BubbleContent& content) {
+  return content.radio_group.radio_items.size() == 2;
+}
+
+// One chip: Chromium's image model for its type and, while the chip is open,
+// the bubble model behind it, with the stock bubble's lifetime: built when
+// the chip opens (or Chromium auto-opens it), its radio committed when it
+// closes, dropped uncommitted when its page goes.
 class ContentChip : public SurfaceClient,
                     public ContentSettingBubbleModel::Owner {
  public:
@@ -97,24 +135,33 @@ class ContentChip : public SurfaceClient,
   // built inside that refresh would list it twice.
   void Refresh() {
     image_->Update(contents_);
-    if (!image_->is_visible()) {
-      surface_ = ScopedSurface();
+    // The bubble belongs to the page it was opened on (its radio names that
+    // page's site). A new primary page drops it uncommitted, as the stock
+    // bubble's model is reset when its page goes.
+    if (bubble_ && page_.get() != &contents_->GetPrimaryPage()) {
       bubble_.reset();
+    }
+    if (!image_->is_visible()) {
+      // The chip goes, and an open bubble closes with it.
+      Close();
+      surface_ = ScopedSurface();
       return;
     }
-    // The bubble belongs to the page it was built for (its radio names that
-    // page's site); a new primary page gets a new one.
-    if (!bubble_ || page_.get() != &contents_->GetPrimaryPage()) {
-      bubble_.reset();
-      bubble_ = image_->CreateBubbleModel(&opener_, contents_);
-      bubble_->set_owner(this);
-      page_ = contents_->GetPrimaryPage().GetWeakPtr();
-      selected_ = bubble_->bubble_content().radio_group.default_item;
+    if (!bubble_ && image_->ShouldAutoOpenBubble(contents_)) {
+      Open();
+      image_->SetBubbleWasAutoOpened(contents_);
     }
     Publish();
   }
 
-  // Lets go of Chromium's models while the tab's other helpers still exist.
+  // The tab went out of sight: the stock bubble closes (and commits).
+  void Hide() {
+    Close();
+    Publish();
+  }
+
+  // Lets go of Chromium's models while the tab's other helpers still exist,
+  // uncommitted, as the stock bubble's model is reset with its WebContents.
   void Drop() {
     surface_ = ScopedSurface();
     bubble_.reset();
@@ -126,16 +173,24 @@ class ContentChip : public SurfaceClient,
   }
   void OnListItemRemovedAt(int) override { Publish(); }
   int GetSelectedRadioOption() override { return selected_; }
-  // The chip stays while Chromium shows it; there is no bubble to close.
+  // Only the quiet-permission bubble asks to be closed; no chip here is one.
   void CloseBubble() override {}
 
   // SurfaceClient:
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {
-    if (!surface_.is_registered() || !bubble_) {
+    if (!surface_.is_registered()) {
       return false;
     }
-    const ContentSettingBubbleModel::BubbleContent& content =
-        bubble_->bubble_content();
+    if (!bubble_) {
+      // A closed chip only opens.
+      if (answer.action != SurfaceAction::kOpen) {
+        return false;
+      }
+      Open();
+      Publish();
+      return true;
+    }
+    const BubbleContent& content = bubble_->bubble_content();
     switch (answer.action) {
       case SurfaceAction::kChoose: {
         if (answer.choices.size() != 1) {
@@ -144,7 +199,7 @@ class ContentChip : public SurfaceClient,
         for (size_t i = 0; i < content.list_items.size(); ++i) {
           if (KeyOf(content.list_items[i]) == answer.choices[0]) {
             // As a plain click on the stock bubble's entry: the pop-up opens
-            // as the page asked for it.
+            // as the page asked for it, and the bubble stays.
             bubble_->OnListItemClicked(
                 static_cast<int>(i),
                 ui::MouseEvent(ui::EventType::kMousePressed, gfx::PointF(),
@@ -156,27 +211,40 @@ class ContentChip : public SurfaceClient,
         return false;
       }
       case SurfaceAction::kAllow:
-      case SurfaceAction::kDeny: {
-        if (content.radio_group.radio_items.size() != 2 ||
-            !content.is_user_modifiable) {
+      case SurfaceAction::kDeny:
+        if (!HasChoice(content) || !content.is_user_modifiable) {
           return false;
         }
-        // The stock bubble commits its radio when it closes; the card has
-        // no close, so a choice commits at once.
+        // Selects a radio, as the stock bubble does; the selection commits
+        // when the chip closes.
         selected_ = answer.action == SurfaceAction::kAllow
                         ? ContentSettingBubbleModel::kAllowButtonIndex
                         : 1 - ContentSettingBubbleModel::kAllowButtonIndex;
-        bubble_->CommitChanges();
-        // The committed setting is now the default: build the radio again.
-        bubble_.reset();
-        Refresh();
+        Publish();
         return true;
-      }
-      case SurfaceAction::kOpenSettings:
-        if (content.manage_text.empty()) {
+      case SurfaceAction::kOpenSettings: {
+        if (ManageLabel(content).empty()) {
           return false;
         }
-        bubble_->OnManageButtonClicked();
+        // As the stock manage control: the bubble closes, then manages.
+        std::unique_ptr<ContentSettingBubbleModel> bubble = std::move(bubble_);
+        bubble->CommitChanges();
+        bubble->OnManageButtonClicked();
+        Publish();
+        return true;
+      }
+      case SurfaceAction::kDone:
+        if (DoneLabel(content).empty()) {
+          return false;
+        }
+        // As the stock Done button: the model's own Done, then the close.
+        bubble_->OnDoneButtonClicked();
+        Close();
+        Publish();
+        return true;
+      case SurfaceAction::kClose:
+        Close();
+        Publish();
         return true;
       default:
         return false;
@@ -190,12 +258,33 @@ class ContentChip : public SurfaceClient,
     return static_cast<uint64_t>(item.item_id) + 1;
   }
 
+  // The stock icon's click.
+  void Open() {
+    bubble_ = image_->CreateBubbleModel(&opener_, contents_);
+    bubble_->set_owner(this);
+    page_ = contents_->GetPrimaryPage().GetWeakPtr();
+    selected_ = bubble_->bubble_content().radio_group.default_item;
+  }
+
+  // The stock bubble's close (Done, Escape, a click away, the tab hidden):
+  // the radio selection commits, and the model goes.
+  void Close() {
+    if (!bubble_) {
+      return;
+    }
+    std::unique_ptr<ContentSettingBubbleModel> bubble = std::move(bubble_);
+    bubble->CommitChanges();
+  }
+
   ContentChipFacts Facts() const {
-    const ContentSettingBubbleModel::BubbleContent& content =
-        bubble_->bubble_content();
     ContentChipFacts facts;
     facts.blocked = image_->is_blocked();
     facts.tooltip = base::UTF16ToUTF8(image_->get_tooltip());
+    if (!bubble_) {
+      return facts;
+    }
+    const BubbleContent& content = bubble_->bubble_content();
+    facts.open = true;
     facts.title = base::UTF16ToUTF8(content.title);
     facts.message = base::UTF16ToUTF8(content.message);
     for (const ContentSettingBubbleModel::ListItem& item :
@@ -205,23 +294,23 @@ class ContentChip : public SurfaceClient,
            .title = item.title.empty() ? item.url.spec()
                                        : base::UTF16ToUTF8(item.title)});
     }
-    if (content.radio_group.radio_items.size() == 2) {
-      facts.allow_label = base::UTF16ToUTF8(
-          content.radio_group
-              .radio_items[ContentSettingBubbleModel::kAllowButtonIndex]);
-      facts.block_label = base::UTF16ToUTF8(
-          content.radio_group
-              .radio_items[1 - ContentSettingBubbleModel::kAllowButtonIndex]);
-      facts.allowed = content.radio_group.default_item ==
-                      ContentSettingBubbleModel::kAllowButtonIndex;
+    if (HasChoice(content)) {
+      const int allow = ContentSettingBubbleModel::kAllowButtonIndex;
+      facts.allow_label =
+          base::UTF16ToUTF8(content.radio_group.radio_items[allow]);
+      facts.block_label =
+          base::UTF16ToUTF8(content.radio_group.radio_items[1 - allow]);
+      facts.allowed = content.radio_group.default_item == allow;
+      facts.allow_selected = selected_ == allow;
       facts.modifiable = content.is_user_modifiable;
     }
-    facts.manage_label = base::UTF16ToUTF8(content.manage_text);
+    facts.manage_label = base::UTF16ToUTF8(ManageLabel(content));
+    facts.done_label = base::UTF16ToUTF8(DoneLabel(content));
     return facts;
   }
 
   void Publish() {
-    if (!bubble_) {
+    if (!image_->is_visible()) {
       return;
     }
     if (surface_.is_registered()) {
@@ -274,6 +363,12 @@ class ContentChips : public content::WebContentsUserData<ContentChips>,
   // The stock location bar re-reads its icons for a new page; so does the
   // chip (the new page's settings say whether it still shows).
   void PrimaryPageChanged(content::Page&) override { ScheduleRefresh(); }
+  // The stock bubble closes when its tab is hidden.
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::HIDDEN) {
+      popups_.Hide();
+    }
+  }
 
   void Refresh() {
     refresh_pending_ = false;

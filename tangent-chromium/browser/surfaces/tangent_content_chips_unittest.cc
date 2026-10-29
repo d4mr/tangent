@@ -13,6 +13,7 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/strings/grit/components_strings.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/blocked_content/test/test_popup_navigation_delegate.h"
@@ -87,9 +88,19 @@ class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
 TEST_F(TangentContentChipsTest, ABlockedPopUpIsAChipInChromiumsWords) {
   EXPECT_TRUE(Live().empty());
   Block("https://popup.test/1", &first_);
-  const ContentChipFacts facts = Facts();
+  ContentChipFacts facts = Facts();
   EXPECT_TRUE(facts.blocked);
   EXPECT_FALSE(facts.tooltip.empty());
+  // Closed: the chip's words alone.
+  EXPECT_FALSE(facts.open);
+  EXPECT_TRUE(facts.title.empty());
+  EXPECT_TRUE(facts.entries.empty());
+  EXPECT_TRUE(facts.allow_label.empty());
+
+  // Open: Chromium's bubble.
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  facts = Facts();
+  EXPECT_TRUE(facts.open);
   EXPECT_EQ(facts.title, l10n_util::GetStringUTF8(IDS_BLOCKED_POPUPS_TITLE));
   ASSERT_EQ(facts.entries.size(), 1u);
   EXPECT_NE(facts.entries[0].key, 0u);
@@ -97,24 +108,35 @@ TEST_F(TangentContentChipsTest, ABlockedPopUpIsAChipInChromiumsWords) {
   EXPECT_FALSE(facts.allow_label.empty());
   EXPECT_FALSE(facts.block_label.empty());
   EXPECT_FALSE(facts.allowed);
+  EXPECT_FALSE(facts.allow_selected);
   EXPECT_TRUE(facts.modifiable);
   EXPECT_FALSE(facts.manage_label.empty());
+  EXPECT_EQ(facts.done_label, l10n_util::GetStringUTF8(IDS_DONE));
+
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kClose)));
+  EXPECT_FALSE(Facts().open);
+  EXPECT_FALSE(first_.did_navigate);
 }
 
 TEST_F(TangentContentChipsTest, EveryBlockedPopUpIsListedOnce) {
   Block("https://popup.test/1", &first_);
   Block("https://popup.test/2", &second_);
-  const ContentChipFacts facts = Facts();
-  ASSERT_EQ(facts.entries.size(), 2u);
-  EXPECT_NE(facts.entries[0].key, facts.entries[1].key);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  ASSERT_EQ(Facts().entries.size(), 2u);
+  EXPECT_NE(Facts().entries[0].key, Facts().entries[1].key);
+  // One more while it is open: the bubble's own list, then the posted
+  // refresh, list it once.
+  TestPopupNavigationDelegate::ResultHolder third;
+  Block("https://popup.test/3", &third);
+  EXPECT_EQ(Facts().entries.size(), 3u);
 }
 
 TEST_F(TangentContentChipsTest, ChoosingAnEntryOpensThatPopUpAndTheLastEndsIt) {
   Block("https://popup.test/1", &first_);
   Block("https://popup.test/2", &second_);
-  const ContentChipFacts facts = Facts();
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kChoose,
-                                   {facts.entries[1].key})));
+                                   {Facts().entries[1].key})));
   EXPECT_FALSE(first_.did_navigate);
   EXPECT_TRUE(second_.did_navigate);
   base::RunLoop().RunUntilIdle();
@@ -127,34 +149,69 @@ TEST_F(TangentContentChipsTest, ChoosingAnEntryOpensThatPopUpAndTheLastEndsIt) {
   EXPECT_TRUE(Live().empty());
 }
 
-TEST_F(TangentContentChipsTest, AllowCommitsTheSitesSettingAtOnce) {
+TEST_F(TangentContentChipsTest, TheRadioCommitsWhenTheBubbleCloses) {
   Block("https://popup.test/1", &first_);
-  ASSERT_NE(PopupSetting(), CONTENT_SETTING_ALLOW);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
-  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
-  EXPECT_TRUE(Facts().allowed);
-
-  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kDeny)));
-  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_BLOCK);
+  EXPECT_TRUE(Facts().allow_selected);
   EXPECT_FALSE(Facts().allowed);
+  EXPECT_NE(PopupSetting(), CONTENT_SETTING_ALLOW);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kClose)));
+  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
+
+  // Done commits too.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  EXPECT_TRUE(Facts().allowed);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kDeny)));
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kDone)));
+  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_BLOCK);
+}
+
+TEST_F(TangentContentChipsTest, HidingTheTabClosesTheBubbleAndCommits) {
+  Block("https://popup.test/1", &first_);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
+  web_contents()->WasHidden();
+  EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
+  EXPECT_FALSE(Facts().open);
+}
+
+TEST_F(TangentContentChipsTest, ManageClosesTheBubble) {
+  Block("https://popup.test/1", &first_);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpenSettings)));
+  EXPECT_FALSE(Facts().open);
 }
 
 TEST_F(TangentContentChipsTest, WhatTheChipDoesNotOfferIsRejected) {
   Block("https://popup.test/1", &first_);
+  // Closed: only kOpen.
+  for (SurfaceAction action :
+       {SurfaceAction::kAllow, SurfaceAction::kDeny, SurfaceAction::kClose,
+        SurfaceAction::kDone, SurfaceAction::kOpenSettings,
+        SurfaceAction::kDismiss}) {
+    EXPECT_FALSE(Answer(SurfaceAnswer(action)));
+  }
+  EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kChoose, {1})));
+  // Open: no second kOpen, no keys it did not publish.
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
   EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kChoose, {9999})));
-  EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kChoose, {})));
   EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kDismiss)));
   EXPECT_FALSE(Answer(SurfaceAnswer(SurfaceAction::kAllowOnce)));
   EXPECT_FALSE(first_.did_navigate);
   EXPECT_EQ(Live().size(), 1u);
 }
 
-TEST_F(TangentContentChipsTest, ANewPageEndsTheChip) {
+TEST_F(TangentContentChipsTest, ANewPageEndsTheChipAndDropsTheSelection) {
   Block("https://popup.test/1", &first_);
-  ASSERT_EQ(Live().size(), 1u);
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
+  EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
   NavigateAndCommit(GURL("https://b.test/"));
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(Live().empty());
+  EXPECT_NE(PopupSetting(), CONTENT_SETTING_ALLOW);
 }
 
 }  // namespace

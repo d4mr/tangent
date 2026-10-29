@@ -45,6 +45,12 @@ enum class SurfaceAction {
   // Moves to the next / previous match of the current find text.
   kFindNext,
   kFindPrevious,
+  // Opens a closed chip into its bubble; closes the open bubble (its
+  // selection commits); the bubble's Done (its own action, then the
+  // close).
+  kOpen,
+  kClose,
+  kDone,
 };
 
 // What the user typed into an auth card. Never logged, never published.
@@ -374,8 +380,8 @@ struct SadTabFacts {
 };
 
 // Facts of a content-setting chip the location bar would show (blocked
-// pop-ups): Chromium's image model's words for the chip, and the bubble
-// model's contents behind it. Every word is Chromium's.
+// pop-ups): Chromium's image model's words for the chip and, while the chip
+// is open, the bubble model's contents behind it. Every word is Chromium's.
 struct ContentChipFacts {
   ContentChipFacts();
   ContentChipFacts(const ContentChipFacts&);
@@ -395,19 +401,27 @@ struct ContentChipFacts {
   bool blocked = false;
   // The chip's words (its tooltip).
   std::string tooltip;
+  // The bubble exists: the user opened the chip (SurfaceAction::kOpen) or
+  // Chromium auto-opened it. Everything below is "" / empty / false while
+  // it is closed.
+  bool open = false;
   // The bubble's title and message ("" when none).
   std::string title;
   std::string message;
   std::vector<Entry> entries;
-  // The bubble's two choices; empty when it offers none. kAllow commits
-  // `allow_label`, kDeny commits `block_label`; `allowed` says which is the
-  // site's setting now. Not `modifiable` (policy): neither is accepted.
+  // The bubble's radio; empty labels when it has none. kAllow / kDeny
+  // select one; the selection commits when the bubble closes. `allowed`:
+  // the allow choice is the one in force; `allow_selected`: it is the one
+  // selected. Not `modifiable` (policy): neither is accepted.
   std::string allow_label;
   std::string block_label;
   bool allowed = false;
+  bool allow_selected = false;
   bool modifiable = false;
   // SurfaceAction::kOpenSettings; "" when not offered.
   std::string manage_label;
+  // SurfaceAction::kDone; "" when the bubble has no Done button.
+  std::string done_label;
 };
 
 using SurfaceFacts = std::variant<PermissionPromptFacts,

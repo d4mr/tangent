@@ -195,11 +195,15 @@ void Project(const surfaces::SadTabFacts& facts, GpuiSurfaceInfo& row) {
 
 void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kContentChip;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
+  row.flags = facts.blocked ? kGpuiSurfaceChipBlocked : 0u;
+  if (!facts.open) {
+    return;
+  }
   row.title = facts.title;
   row.primary_label = facts.allow_label;
   row.secondary_label = facts.block_label;
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
   if (!facts.message.empty()) {
     row.items.push_back(
         {.kind = kGpuiSurfaceItemChipMessage, .text = facts.message});
@@ -213,9 +217,14 @@ void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
     row.items.push_back(
         {.kind = kGpuiSurfaceItemChipManage, .text = facts.manage_label});
   }
-  row.flags = (facts.blocked ? kGpuiSurfaceChipBlocked : 0u) |
-              (facts.allowed ? kGpuiSurfaceChipAllowed : 0u) |
-              (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
+  if (!facts.done_label.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemChipDone, .text = facts.done_label});
+  }
+  row.flags |= kGpuiSurfaceChipOpen |
+               (facts.allowed ? kGpuiSurfaceChipAllowed : 0u) |
+               (facts.allow_selected ? kGpuiSurfaceChipAllowSelected : 0u) |
+               (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
 }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -256,6 +265,15 @@ std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
   }
   if (wire == "find_previous") {
     return surfaces::SurfaceAction::kFindPrevious;
+  }
+  if (wire == "open") {
+    return surfaces::SurfaceAction::kOpen;
+  }
+  if (wire == "close") {
+    return surfaces::SurfaceAction::kClose;
+  }
+  if (wire == "done") {
+    return surfaces::SurfaceAction::kDone;
   }
   return std::nullopt;
 }

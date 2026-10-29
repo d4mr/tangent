@@ -2791,6 +2791,10 @@ static_assert(kGpuiSurfaceChipBlocked == TANGENT_SURFACE_FLAG_CHIP_BLOCKED);
 static_assert(kGpuiSurfaceChipAllowed == TANGENT_SURFACE_FLAG_CHIP_ALLOWED);
 static_assert(kGpuiSurfaceChipModifiable ==
               TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE);
+static_assert(kGpuiSurfaceItemChipDone == TANGENT_SURFACE_ITEM_CHIP_DONE);
+static_assert(kGpuiSurfaceChipOpen == TANGENT_SURFACE_FLAG_CHIP_OPEN);
+static_assert(kGpuiSurfaceChipAllowSelected ==
+              TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;
