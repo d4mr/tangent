@@ -789,12 +789,14 @@ class TangentBrowserView : public BrowserView,
   void OnEventNavBack(const base::DictValue& event);
   void OnEventNavForward(const base::DictValue& event);
   void OnEventNavReload(const base::DictValue& event);
+  void OnEventNavStop(const base::DictValue& event);
   void OnEventPeekDismissed(const base::DictValue& event);
   void OnEventFavoriteDemoted(const base::DictValue& event);
   void OnEventPeekPromoted(const base::DictValue& event);
   void OnEventPeekNavBack(const base::DictValue& event);
   void OnEventPeekNavForward(const base::DictValue& event);
   void OnEventPeekNavReload(const base::DictValue& event);
+  void OnEventPeekNavStop(const base::DictValue& event);
   // The attached Peek's controller, or null when `event` names a Peek
   // this viewport is not currently presenting. Staleness is the point:
   // a command from a viewport that has since parked or lost the claim

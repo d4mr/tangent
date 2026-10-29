@@ -35,6 +35,7 @@ pub const SURFACES: &[&str] = &[
     "top_bar",
     "site_menu",
     "command_bar",
+    "command_bar_typed",
     "peek",
     "library_media",
     "library_downloads",
@@ -386,6 +387,17 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
     if let Some(active) = state.tabs.get(fixture.active_tab.min(state.tabs.len().saturating_sub(1))) {
         state.active_tab_id = Some(active.key.clone());
         state.url_text = active.url.clone();
+        // The host paints the strip in the page's own document background
+        // (TangentBrowserView::ResolveStripColor), so strip and page read as
+        // one card. Unset, every render showed the unknown-colour fallback,
+        // which a painted page never wears.
+        state.url_bar_color = hex(&fixture.page_color)
+            .ok()
+            .map(|Rgba([r, g, b, _])| gpui::rgb(u32::from_be_bytes([0, r, g, b])).into());
+        // The top bar reads the displayed page's load, not the tab row's: a
+        // loading fixture tab starts one load cycle there.
+        state.displayed_is_loading = active.is_loading;
+        state.displayed_loading_generation = u64::from(active.is_loading);
     }
     state.active_space_id = Some(space_id(0));
     state.local_hour = fixture.local_hour;
@@ -484,7 +496,7 @@ fn open_surface(
 ) {
     match surface {
         "site_menu" => frame.toggle_site_menu(cx),
-        "command_bar" => frame.open_palette(PaletteMode::Navigate, window, cx),
+        "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),
         "library_downloads" => frame.open_library(LibrarySection::Downloads, window, cx),
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),
@@ -942,7 +954,12 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
     // live recede exactly like the plate (underlay.rs).
     if let Some((x, y, w, h)) = facts.plate_rect() {
         let strip = crate::state::TOP_BAR_HEIGHT;
-        page(&mut image, scaled((x, y + strip, w, h - strip)), radius, scale, page_color);
+        let rect = scaled((x, y + strip, w, h - strip));
+        page(&mut image, rect, radius, scale, page_color);
+        // The host rounds only the page's bottom corners
+        // (tangent_browser_view_layout.cc `both_bottom`); the strip owns the
+        // top ones, so square the page's top where it meets the strip.
+        fill(&mut image, (rect.0, rect.1, rect.2, radius), 0.0, page_color);
     }
     let report = PEEK_REPORT.with(Cell::get).filter(|_| state.peek.is_some());
     if let Some(report) = report
@@ -963,6 +980,36 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
         page(&mut image, rect, 0.0, scale, page_color);
     }
     Ok(image)
+}
+
+/// Type `query` into the open palette key by key through the real input
+/// path and arm the first row, then stand in for the host's omnibox answer
+/// (absent here) with one row of each kind, so the rendered rows carry every
+/// treatment at once.
+fn type_query(cx: &mut VisualTestAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
+    // ⌘A first: the offscreen window never becomes key, so the select-all
+    // that Cmd-L opens with does not hold and typing would append. ↓ last
+    // arms the first row, so the shot carries the armed treatment too.
+    let typed = (0..query.len()).map(|at| &query[at..at + 1]);
+    let keys = std::iter::once("cmd-a").chain(typed).chain(std::iter::once("down"));
+    for key in keys {
+        let key = gpui::Keystroke::parse(key)?;
+        cx.update_window(mounted.frame.into(), |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+        })?;
+        cx.run_until_parked();
+    }
+    let row = |title: &str, url: &str, kind| crate::state::PaletteSuggestion {
+        title: title.into(),
+        url: url.into(),
+        kind,
+    };
+    mounted.state.borrow_mut().palette_suggestions = vec![
+        row("tangent browser", "https://search.example.com/?q=tangent+browser", crate::state::PaletteSuggestionKind::Search),
+        row("Tangent — a browser that keeps your place", "https://tangent.place/", crate::state::PaletteSuggestionKind::History),
+        row("tangent.place/changelog", "https://tangent.place/changelog", crate::state::PaletteSuggestionKind::Url),
+    ];
+    Ok(())
 }
 
 fn crop(image: RgbaImage, region: Option<(f32, f32, f32, f32)>, scale: f32) -> RgbaImage {
@@ -1009,6 +1056,9 @@ pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
             }
         })?;
         clock.cx.run_until_parked();
+        if request.surface == "command_bar_typed" {
+            type_query(&mut clock.cx, &mounted, "tang")?;
+        }
         let region = if request.full {
             None
         } else {

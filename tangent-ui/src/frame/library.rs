@@ -14,7 +14,7 @@
 //! collapsed/auto-hidden sidebar expands from its 8px edge to the full panel
 //! width for it.
 
-use super::anim::Spring;
+use super::anim::{LAYOUT_SPRING, Spring};
 use super::*;
 use crate::host_event::HostEvent;
 use crate::state::{DownloadKind, DownloadRow, LibrarySection};
@@ -438,7 +438,7 @@ impl SidebarView {
         self.downloads_panel = Some(crate::state::DownloadsPanel::default());
         // The rail's plate starts under the section it opened on; only a
         // section CHANGE slides it.
-        self.lib_motion.rail.snap(section_index(section));
+        self.lib_motion.rail.jump(section_index(section));
         self.begin_content_entrance(cx);
         self.reset_downloads_search(section, window, cx);
         // First frame of the width ease (≈ from_width); the root render
@@ -477,10 +477,10 @@ impl SidebarView {
         }
         self.lib_motion.list_scroll = gpui::ScrollHandle::new();
         if keyed {
-            self.lib_motion.rail.snap(section_index(section));
+            self.lib_motion.rail.jump(section_index(section));
             self.lib_motion.entrance.clear_stamp();
         } else {
-            self.lib_motion.rail.retarget(section_index(section));
+            self.lib_motion.rail.set_target(section_index(section));
             self.begin_content_entrance(cx);
         }
         self.reset_downloads_search(section, window, cx);
@@ -501,7 +501,7 @@ impl SidebarView {
         self.lib_motion.entrance.stamp(cx);
         self.lib_motion.entrance.ensure_running(cx, |view| {
             let reduced = view.lib_motion.entrance.reduced();
-            let moving = view.lib_motion.rail.tick(reduced);
+            let moving = view.lib_motion.rail.step(std::time::Instant::now(), RAIL_SPRING, reduced);
             let entering = view
                 .lib_motion
                 .entrance
@@ -727,6 +727,7 @@ impl SidebarView {
                     .px(theme.space.lg)
                     .child(
                         components::chrome_control(
+                            theme,
                             div()
                                 .id("library-back")
                                 .flex()
@@ -766,7 +767,7 @@ impl SidebarView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let plate_y = self.lib_motion.rail.value * (RAIL_ITEM_H + RAIL_GAP);
+        let plate_y = self.lib_motion.rail.value() * (RAIL_ITEM_H + RAIL_GAP);
         let items = [
             (LibrarySection::Media, "Media", "images"),
             (LibrarySection::Downloads, "Downloads", "arrow-circle-down"),
@@ -804,6 +805,7 @@ impl SidebarView {
                             theme.text_muted
                         };
                         components::chrome_control(
+                            theme,
                             div()
                                 .id(ElementId::Name(format!("lib-nav-{label}").into()))
                                 .group("lib-nav")
@@ -1212,6 +1214,7 @@ impl SidebarView {
             subtitle.push_str(&host);
         }
         components::chrome_control(
+            theme,
             div()
                 .id(ElementId::Name(format!("lib-dl-{ix}").into()))
                 .group("dl-row")
@@ -1374,6 +1377,8 @@ pub(super) const LIBRARY_RAIL_W: f32 = 72.0;
 /// The panel's top inset, clearing the traffic lights.
 pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;
 const RAIL_INSET: f32 = 8.0;
+/// The rail plate travels in item units.
+const RAIL_SPRING: super::anim::SpringConfig = LAYOUT_SPRING.rest(0.002);
 const RAIL_ITEM_H: f32 = 50.0;
 const RAIL_GAP: f32 = 4.0;
 const MEDIA_COLUMNS: usize = 2;
@@ -1643,6 +1648,7 @@ fn media_tile(
             .into_any_element(),
     };
     components::chrome_control(
+        theme,
         div()
             .id(ElementId::Name(format!("lib-media-{ix}").into()))
             .group("media-tile")

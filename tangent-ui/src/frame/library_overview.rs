@@ -17,7 +17,7 @@
 //!
 //! Keyboard: ←→ pick a column, ↑↓ a row in it, Enter goes, ⎋ closes.
 
-use super::anim::Spring;
+use super::anim::{LAYOUT_SPRING, Spring};
 use super::*;
 use crate::state::{LibrarySection, SavedTarget, Space, TabTarget};
 use gpui::{Bounds, Pixels, Point};
@@ -48,6 +48,8 @@ pub(super) struct SpacesOverview {
     surfaces_ui: Rc<RefCell<surfaces::SurfacesUi>>,
     /// 0 = hidden behind the rail's edge, 1 = covering the window.
     reveal: Spring,
+    /// Where `reveal` is headed.
+    reveal_target: f32,
     /// Ticks `reveal`, the columns' dealing-out, and the drag ghost.
     clock: AnimClock,
     /// When the columns last began dealing out.
@@ -91,6 +93,7 @@ impl SpacesOverview {
             theme,
             surfaces_ui,
             reveal: Spring::at(0.0),
+            reveal_target: 0.0,
             clock: AnimClock::new(),
             dealt_at: None,
             cursor: None,
@@ -103,7 +106,7 @@ impl SpacesOverview {
 
     /// Whether any of the overview is on screen.
     pub(super) fn is_visible(&self) -> bool {
-        self.reveal.value > 0.0 || self.reveal.target > 0.0
+        self.reveal.value() > 0.0 || self.reveal_target > 0.0
     }
 
     /// The Library is open on Spaces and not closing.
@@ -117,11 +120,11 @@ impl SpacesOverview {
     /// whenever the stage starts from hidden.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let target = if self.wanted() { 1.0 } else { 0.0 };
-        if target == self.reveal.target {
+        if target == self.reveal_target {
             return;
         }
         if target > 0.0 {
-            if self.reveal.value <= 0.0 {
+            if self.reveal.value() <= 0.0 {
                 self.dealt_at = Some(std::time::Instant::now());
                 self.picked = None;
                 self.cursor = None;
@@ -130,11 +133,12 @@ impl SpacesOverview {
         } else {
             self.drag = None;
         }
-        self.reveal.retarget(target);
+        self.reveal.set_target(target);
+        self.reveal_target = target;
         self.clock.stamp(cx);
         self.clock.ensure_running(cx, |view| {
             let reduced = view.clock.reduced();
-            let moving = view.reveal.tick(reduced);
+            let moving = view.reveal.step(std::time::Instant::now(), LAYOUT_SPRING.rest(0.002), reduced);
             let dealing = view.dealt_at.is_some_and(|at| {
                 !reduced && at.elapsed().as_secs_f32() * 1000.0 < 600.0
             });
@@ -336,8 +340,8 @@ struct Entry {
 impl Render for SpacesOverview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
-        let p = self.reveal.value;
-        if p <= 0.0 && self.reveal.target <= 0.0 {
+        let p = self.reveal.value();
+        if p <= 0.0 && self.reveal_target <= 0.0 {
             self.column_bounds.borrow_mut().clear();
             return div().into_any_element();
         }

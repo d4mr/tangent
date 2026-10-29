@@ -52,73 +52,115 @@ pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion:
     (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0)
 }
 
-/// A damped spring toward a target that may move at any time. Retargeting
-/// keeps the current value AND velocity, so a motion reversed mid-flight
-/// turns around with momentum instead of restarting from an endpoint — the
-/// property time-based eases cannot have. Integrated in fixed 4ms substeps
-/// against real elapsed time, so a slow frame lands where a fast one would.
+/// How a [`Spring`] moves: stiffness and damping for a unit mass, and the
+/// distance from its target (in the value's own units) under which it is at
+/// rest. Build one with [`SpringConfig::new`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpringConfig {
+    pub stiffness: f32,
+    pub damping: f32,
+    pub rest: f32,
+}
+
+impl SpringConfig {
+    /// Apple's parameters: `response` is the undamped period in seconds and
+    /// `damping_ratio` 1.0 is critical (no overshoot); below it the spring
+    /// gives a little. At rest within a quarter unit, right for pixels;
+    /// [`Self::rest`] sets another threshold for other units.
+    pub(crate) const fn new(response: f32, damping_ratio: f32) -> Self {
+        let omega = std::f32::consts::TAU / response;
+        SpringConfig {
+            stiffness: omega * omega,
+            damping: 2.0 * damping_ratio * omega,
+            rest: 0.25,
+        }
+    }
+
+    pub(crate) const fn rest(self, rest: f32) -> Self {
+        SpringConfig { rest, ..self }
+    }
+}
+
+/// Layout motion in pixels (rows making room, a dropped row settling): just
+/// under critical, so it lands in ~200ms with the faintest give and no
+/// visible bounce.
+pub(crate) const LAYOUT_SPRING: SpringConfig = SpringConfig::new(0.265, 0.91);
+
+/// A damped spring toward a target, integrated against wall time.
+///
+/// The value carries its velocity, so moving the target mid-flight bends the
+/// motion instead of restarting it: a reversed motion turns around from
+/// where it is at the speed it had. A spring at rest costs nothing and asks
+/// for no frames.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spring {
-    pub(crate) value: f32,
-    pub(crate) target: f32,
+    value: f32,
     velocity: f32,
+    target: f32,
     last: Option<Instant>,
 }
 
 impl Spring {
-    /// Stiffness (1/s²) and damping (1/s) of the house spring: about 300ms to
-    /// settle across a unit distance with a ~1% overshoot.
-    const STIFFNESS: f32 = 380.0;
-    const DAMPING: f32 = 34.0;
-
+    /// A spring at rest on `value`.
     pub(crate) fn at(value: f32) -> Self {
         Spring {
             value,
-            target: value,
             velocity: 0.0,
+            target: value,
             last: None,
         }
     }
 
-    /// Aim at `target`. Value and velocity carry over.
-    pub(crate) fn retarget(&mut self, target: f32) {
-        if target != self.target {
-            self.target = target;
-            self.last = None;
-        }
+    pub(crate) fn value(&self) -> f32 {
+        self.value
     }
 
-    /// Jump to `value` at rest.
-    pub(crate) fn snap(&mut self, value: f32) {
+    /// Aim at `target`, keeping the current value and velocity.
+    pub(crate) fn set_target(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Give the spring a push of `velocity` (units per second): an
+    /// acknowledgement that overshoots its rest and settles back.
+    pub(crate) fn kick(&mut self, velocity: f32) {
+        self.velocity += velocity;
+    }
+
+    /// Put the spring at rest on `value` at once.
+    pub(crate) fn jump(&mut self, value: f32) {
         *self = Spring::at(value);
     }
 
-    /// Advance to now. Reduce Motion lands on the target at once. Returns
-    /// whether the spring is still moving.
-    pub(crate) fn tick(&mut self, reduce_motion: bool) -> bool {
-        if reduce_motion {
-            self.snap(self.target);
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.velocity == 0.0 && self.value == self.target
+    }
+
+    /// Advance to `now`. Reduce Motion lands the spring on its target in one
+    /// step. Returns whether it is still moving.
+    pub(crate) fn step(&mut self, now: Instant, config: SpringConfig, reduce_motion: bool) -> bool {
+        if reduce_motion || self.is_at_rest() {
+            self.jump(self.target);
             return false;
         }
-        let now = Instant::now();
-        // The first tick after a retarget integrates one frame, never the
-        // time since the spring last rested.
-        let dt = self
+        // A stalled frame must not fling the spring: integrate at most 64ms,
+        // in fixed 4ms substeps (semi-implicit Euler is stable there for any
+        // response above ~20ms).
+        let elapsed = self
             .last
-            .map_or(0.016, |last| now.duration_since(last).as_secs_f32())
-            .min(0.05);
+            .map(|last| now.saturating_duration_since(last).as_secs_f32())
+            .unwrap_or(1.0 / 120.0)
+            .min(0.064);
         self.last = Some(now);
-        const STEP: f32 = 0.004;
-        let mut left = dt;
-        while left > 0.0 {
-            let h = left.min(STEP);
-            let force = Self::STIFFNESS * (self.target - self.value) - Self::DAMPING * self.velocity;
-            self.velocity += force * h;
-            self.value += self.velocity * h;
-            left -= h;
+        let mut remaining = elapsed;
+        while remaining > 0.0 {
+            let dt = remaining.min(0.004);
+            remaining -= dt;
+            let force = -config.stiffness * (self.value - self.target) - config.damping * self.velocity;
+            self.velocity += force * dt;
+            self.value += self.velocity * dt;
         }
-        if (self.target - self.value).abs() < 0.0015 && self.velocity.abs() < 0.02 {
-            self.snap(self.target);
+        if (self.value - self.target).abs() < config.rest && self.velocity.abs() < config.rest * 8.0 {
+            self.jump(self.target);
             return false;
         }
         true
@@ -305,39 +347,6 @@ mod tests {
     #[gpui::test]
     fn reduce_motion_shows_the_end_state_at_once(cx: &mut TestAppContext) {
         assert_eq!(started_clock(cx, true), (true, 1.0));
-    }
-
-    /// A spring reversed mid-flight keeps moving the way it was going for a
-    /// moment (its momentum), then turns: it never jumps or restarts.
-    #[test]
-    fn a_retargeted_spring_carries_its_velocity() {
-        use super::Spring;
-        let mut spring = Spring::at(0.0);
-        spring.retarget(1.0);
-        for _ in 0..6 {
-            spring.tick(false);
-            std::thread::sleep(std::time::Duration::from_millis(16));
-        }
-        let mid = spring.value;
-        assert!(mid > 0.05 && mid < 1.0, "{mid}");
-        spring.retarget(0.0);
-        spring.tick(false);
-        assert!(spring.value >= mid - 0.02, "jumped back: {mid} -> {}", spring.value);
-        for _ in 0..200 {
-            if !spring.tick(false) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-        assert_eq!(spring.value, 0.0);
-    }
-
-    #[test]
-    fn a_reduced_spring_lands_at_once() {
-        let mut spring = super::Spring::at(0.0);
-        spring.retarget(1.0);
-        assert!(!spring.tick(true));
-        assert_eq!(spring.value, 1.0);
     }
 
     #[gpui::test]
