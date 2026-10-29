@@ -318,12 +318,16 @@ impl BrowserFrame {
         } else {
             BODY_GUESS
         };
-        let width = lerp(ORIGIN_SIZE, PANEL_W, p);
+        // Width leads: the panel reaches its full width early, then drops
+        // open (and on close folds up before it narrows into the button), so
+        // content is only ever revealed top to bottom, never clipped
+        // mid-word at the side. Height carries the spring's overshoot.
+        let width = lerp(ORIGIN_SIZE, PANEL_W, eased_out_cubic((p / 0.6).clamp(0.0, 1.0)));
         let height = lerp(ORIGIN_SIZE, body_h + FOOTER_H, p);
         let top = lerp(ORIGIN_TOP, PANEL_TOP, settled_p);
         let radius = px(lerp(ORIGIN_RADIUS, PANEL_RADIUS, settled_p));
-        // Content arrives once there is room for it and leaves first.
-        let content_alpha = eased_out_cubic(((p - 0.3) / 0.55).clamp(0.0, 1.0));
+        // Content arrives once the panel is full width and leaves first.
+        let content_alpha = eased_out_cubic(((p - 0.4) / 0.4).clamp(0.0, 1.0));
 
         let measured = menu.measured.clone();
         let body = div()
@@ -332,7 +336,7 @@ impl BrowserFrame {
             .right_0()
             .w(px(PANEL_W - 2.0))
             .p(px(PANEL_PAD))
-            .pb(px(4.0))
+            .pb(px(8.0))
             .flex()
             .flex_col()
             .gap(px(16.0))
@@ -368,7 +372,7 @@ impl BrowserFrame {
         // A tight contact shadow under the broad one: the panel sits ON the
         // page, not merely above it.
         shadows.push(gpui::BoxShadow {
-            color: theme.shadow_color.alpha(0.22 * settled_p),
+            color: gpui::hsla(0.0, 0.0, 0.0, 0.22 * settled_p),
             offset: gpui::point(px(0.0), px(1.0)),
             blur_radius: px(3.0),
             spread_radius: px(0.0),
@@ -1172,7 +1176,7 @@ fn switch(knob: f32, theme: &Theme) -> Div {
         .w(px(W))
         .h(px(H))
         .rounded_full()
-        .bg(if lit { theme.accent } else { off_fill })
+        .bg(if lit { switch_on(theme) } else { off_fill })
         .child(
             div()
                 .absolute()
@@ -1189,6 +1193,20 @@ fn switch(knob: f32, theme: &Theme) -> Div {
                     inset: false,
                 }]),
         )
+}
+
+/// A lit switch: the space's accent hue at one lightness and a fixed share of
+/// the gamut, so it reads with the same weight (and holds a white knob) on
+/// every theme. An achromatic accent has no hue to keep; it lights blue.
+fn switch_on(theme: &Theme) -> Hsla {
+    let accent = crate::oklch::Oklch::from_hsla(theme.accent);
+    let h_deg = if accent.c < 0.03 { 250.0 } else { accent.h_deg };
+    crate::oklch::Oklch {
+        l: 0.62,
+        c: 0.85 * crate::oklch::gamut_max_chroma(0.62, h_deg),
+        h_deg,
+    }
+    .to_hsla()
 }
 
 /// Rest and hover plates of a round control; `rest` tints a signal pill.
