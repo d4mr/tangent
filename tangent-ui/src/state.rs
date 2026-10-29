@@ -1084,6 +1084,10 @@ pub struct WindowState {
     /// and kept after it closes so the closing motion shows what it showed.
     /// The menu renders only facts carrying its own opening's generation.
     pub site_controls: Option<SiteControls>,
+    /// Site-controls sessions the host has ended under an open menu (the
+    /// page changed): a count, so the menu can tell one ended during its
+    /// opening.
+    pub site_controls_ended: u64,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
@@ -1322,6 +1326,7 @@ impl WindowState {
             zoom_percent: 100,
             zoom_on_peek: false,
             site_controls: None,
+            site_controls_ended: 0,
             local_hour: 255,
             reading_list: Vec::new(),
             history: Vec::new(),

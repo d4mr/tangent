@@ -889,7 +889,8 @@ void tangent_gpui_window_set_sidebar_width(void* window, double width);
 void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
 
 /* Replace ONE window's site-menu facts. A push whose generation is not the
- * window's current site-menu opening is dropped. */
+ * window's current site-menu opening is dropped. NULL: the window's
+ * site-controls session ended (the page changed under the menu). */
 void tangent_gpui_window_set_site_controls(void* window,
                                            const TangentSiteControlsInfo* info);
 

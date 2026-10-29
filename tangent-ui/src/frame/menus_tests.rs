@@ -118,3 +118,22 @@ fn rows_are_chromiums_facts_with_the_cookie_line_composed_here() {
     // Without facts, only zoom: nothing is claimed about the page.
     assert_eq!(setting_rows(None, 100, &theme).len(), 1);
 }
+
+#[gpui::test]
+fn a_session_the_host_ends_closes_the_menu_opened_on_it(cx: &mut gpui::TestAppContext) {
+    let (cx, state) = mount(cx, |_| {});
+    with_frame(cx, |frame, _, cx| frame.toggle_site_menu(cx));
+    // Waiting for the host's first push is not an ended session.
+    tick(cx);
+    with_frame(cx, |frame, _, _| assert!(frame.site_menu.is_open()));
+    take_events();
+    state.borrow_mut().site_controls = Some(facts(1));
+    state.borrow_mut().site_controls_ended += 1;
+    tick(cx);
+    with_frame(cx, |frame, _, _| assert!(!frame.site_menu.is_open()));
+    assert!(take_events().iter().any(|e| e.contains(r#""type":"transient_ui_closed""#)));
+    // The next opening counts from what it found.
+    with_frame(cx, |frame, _, cx| frame.toggle_site_menu(cx));
+    tick(cx);
+    with_frame(cx, |frame, _, _| assert!(frame.site_menu.is_open()));
+}

@@ -2444,6 +2444,11 @@ void SetSiteControlsGpuiMac(uintptr_t handle,
   g_api.window_set_site_controls(reinterpret_cast<void*>(handle), &info);
 }
 
+void EndSiteControlsGpuiMac(uintptr_t handle) {
+  CallWindow(handle, &TangentGpuiApi::window_set_site_controls,
+             static_cast<const TangentSiteControlsInfo*>(nullptr));
+}
+
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
   CallWindow(handle, &TangentGpuiApi::window_set_local_hour, hour);
 }

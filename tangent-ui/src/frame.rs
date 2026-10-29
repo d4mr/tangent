@@ -4342,7 +4342,7 @@ impl Render for BrowserFrame {
         // renderers that draw it hold no Window.
         crate::components::set_scale_factor(window.scale_factor());
         // Render-time motion state goes first, before any other borrow.
-        self.sync_site_menu_height(cx);
+        self.sync_site_menu(cx);
         // Window size in logical px: the Peek card's margin geometry and the
         // drag-zone assembler read it. (The frame fill itself is the
         // underlay's, one full-window stack — this root slices nothing.)

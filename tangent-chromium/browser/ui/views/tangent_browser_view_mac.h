@@ -589,6 +589,8 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek);
 // Replace ONE window's site-menu facts (copied synchronously by Rust).
 void SetSiteControlsGpuiMac(uintptr_t handle, const GpuiSiteControls& controls);
+// The window's site-controls session ended (a NULL push).
+void EndSiteControlsGpuiMac(uintptr_t handle);
 // Runs with the window handle and the facts after each site-controls push.
 void SetSiteControlsPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, const GpuiSiteControls&)>

@@ -826,9 +826,9 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);
   void OnEventSiteControl(const base::DictValue& event);
-  // The site menu's PageInfo session no longer describes the page the menu
-  // routes to: close the menu (which ends the session).
-  void OnSiteControlsStale();
+  // Session `generation` no longer describes the page the menu routes to:
+  // end it (if it is still the current one) and tell GPUI it ended.
+  void OnSiteControlsStale(uint64_t generation);
   void PushSiteControls(const GpuiSiteControls& controls);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
