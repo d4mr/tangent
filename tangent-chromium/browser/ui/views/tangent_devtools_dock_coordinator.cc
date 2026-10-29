@@ -63,19 +63,11 @@ TangentDevToolsDockCoordinator::GetInstance() {
 
 bool TangentDevToolsDockCoordinator::CanDock(
     content::WebContents* inspected_contents) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (!inspected_contents) {
-    return false;
-  }
-  const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForContents(inspected_contents);
-  if (context.contents == inspected_contents && context.viewport_browser) {
-    return true;
-  }
-  BrowserWindowInterface* owner =
-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-          inspected_contents);
-  return !owner || !IsInternalBrowser(owner);
+  // Dockable where it is presented, or when no Browser owns it at all.
+  return inspected_contents &&
+         (PresentationBrowserForContents(inspected_contents) ||
+          !GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+              inspected_contents));
 }
 
 BrowserWindowInterface*
@@ -282,14 +274,6 @@ void TangentDevToolsDockCoordinator::RefreshStockEndpoints(
             DevtoolsUIController::From(owner)) {
       controller->UpdateDevtools(inspected);
     }
-  }
-}
-
-void TangentDevToolsDockCoordinator::DetachViewport(
-    TangentBrowserView* viewport) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (viewport && viewport->devtools_dock_presenter()) {
-    viewport->devtools_dock_presenter()->DetachAll();
   }
 }
 

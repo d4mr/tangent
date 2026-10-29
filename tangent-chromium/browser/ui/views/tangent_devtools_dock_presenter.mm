@@ -40,7 +40,8 @@ TangentDevToolsDockPresenter::TangentDevToolsDockPresenter(
 }
 
 TangentDevToolsDockPresenter::~TangentDevToolsDockPresenter() {
-  DetachAll();
+  DetachPane(0);
+  DetachPane(1);
   for (PaneEndpoint& pane : panes_) {
     pane.web_view = nullptr;
     pane.scrim = nullptr;
@@ -171,11 +172,6 @@ void TangentDevToolsDockPresenter::DetachPane(int pane) {
   }
 }
 
-void TangentDevToolsDockPresenter::DetachAll() {
-  DetachPane(0);
-  DetachPane(1);
-}
-
 void TangentDevToolsDockPresenter::ApplyRequiredZOrder(int pane) {
   if (!IsValidPane(pane) || !browser_view_ || !panes_[pane].web_view) {
     return;
@@ -236,13 +232,14 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
           inspected &&
       browser_view_->transplant_controller()->pane_is_attached(pane);
 
+  NSView* frontend_view =
+      frontend ? frontend->GetNativeView().GetNativeNSView() : nil;
+  NSView* expected_parent =
+      browser_view_->GetWidget()
+          ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
+          : nil;
   if (frontend) {
-    NSView* frontend_view = frontend->GetNativeView().GetNativeNSView();
     NSView* actual_parent = frontend_view ? [frontend_view superview] : nil;
-    NSView* expected_parent =
-        browser_view_->GetWidget()
-            ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
-            : nil;
     NSWindow* expected_window =
         browser_view_->GetWidget()
             ? browser_view_->GetWidget()
@@ -271,12 +268,6 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
     const bool views_z_order_matches =
         endpoint.strategy.hide_inspected_contents() ==
         (devtools_index > inspected_index);
-    NSView* expected_parent =
-        browser_view_->GetWidget()
-            ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
-            : nil;
-    NSView* frontend_view =
-        frontend ? frontend->GetNativeView().GetNativeNSView() : nil;
     NSView* inspected_view =
         inspected ? inspected->GetNativeView().GetNativeNSView() : nil;
     const NSUInteger native_devtools_index =

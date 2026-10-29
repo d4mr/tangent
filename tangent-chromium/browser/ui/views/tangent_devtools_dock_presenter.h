@@ -98,7 +98,6 @@ class TangentDevToolsDockPresenter {
       content::WebContents* inspected,
       content::WebContents* frontend,
       const DevToolsContentsResizingStrategy& strategy);
-  void DetachAll();
   bool SetScrimVisibilityForFrontend(content::WebContents* frontend,
                                      bool visible);
 

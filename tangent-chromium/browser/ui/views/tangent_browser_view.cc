@@ -1332,10 +1332,9 @@ TangentBrowserView::~TangentBrowserView() {
   displayed_loading_observer_.reset();
   window_page_security_observer_.reset();
   peek_page_security_observer_.reset();
-  if (devtools_dock_presenter_) {
-    TangentDevToolsDockCoordinator::GetInstance()->DetachViewport(this);
-    devtools_dock_presenter_.reset();
-  }
+  // The presenter detaches both panes as it goes, before the transplant and
+  // child tree are retired.
+  devtools_dock_presenter_.reset();
   if (!viewport_id_.empty()) {
     // Retire this viewport's logical extension window deterministically: the
     // removal events derive from the last emitted projection, so this does
