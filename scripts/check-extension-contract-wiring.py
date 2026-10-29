@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when extension code can reach a hidden Tangent host around its gateway.
 
-Two halves, both of which must hold (docs/extension-model.md section 4):
+Three parts, all of which must hold (docs/extension-model.md section 4):
 
 1. Structural contracts. Each Tangent interception is a hunk in
    tangent-chromium/patches/apply-wiring.py. A contract names the stock file
@@ -12,11 +12,19 @@ Two halves, both of which must hold (docs/extension-model.md section 4):
 
 2. Inventory. TangentTabListGateway sees every mutation made through
    TabListInterface. Extension code can still reach a Browser another way:
-   Navigate(), GetTabStripModel(), chrome:: tab commands, or a downcast of a
-   tab list. Every such call site in STOCK Chromium (the checkout's HEAD, so
-   an upstream bump re-runs the audit) must be classified below, either as a
+   Navigate(), GetTabStripModel(), chrome:: tab commands, OpenURL(), a
+   singleton tab, a Browser chosen by profile, or a downcast of a tab list.
+   Every such call site in STOCK Chromium (the checkout's HEAD, so an
+   upstream bump re-runs the audit) must be classified below, either as a
    site some contract intercepts, or with the reason it cannot mutate a hidden
    host. A new, moved or removed site turns this red until it is classified.
+
+3. Interface coverage. The gateway is only a gateway for the methods it
+   classifies. Every virtual of stock TabListInterface must be listed in
+   TAB_LIST_METHODS as a read or with the TabListMutation verdicts it takes;
+   the gateway must override it, and each mutating override must classify
+   exactly those verdicts. An upstream virtual with a default body compiles
+   without an override, so the compiler alone would let it bypass the gateway.
 
 Usage: check-extension-contract-wiring.py [--chromium-src PATH]
        check-extension-contract-wiring.py --wiring PATH [--chromium-src PATH]
@@ -33,6 +41,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRING_PATH = ROOT / "tangent-chromium/patches/apply-wiring.py"
+GATEWAY = ROOT / "tangent-chromium/browser/extensions/tangent_tab_list_gateway"
+MUTATIONS_H = ROOT / "tangent-chromium/browser/extensions/tab_list_mutation.h"
+TAB_LIST_INTERFACE = "chrome/browser/tab_list/tab_list_interface.h"
 CHROMIUM_SRC = ROOT / "chromium/src"
 
 TABS_API = "chrome/browser/extensions/api/tabs/tabs_api.cc"
@@ -143,9 +154,53 @@ CONTRACTS = {
     ),
 }
 
+# Every virtual of stock TabListInterface: () for a read, otherwise the
+# TabListMutation verdicts the gateway's override must classify.
+TAB_LIST_METHODS = {
+    "AddTabListInterfaceObserver": (),
+    "RemoveTabListInterfaceObserver": (),
+    "GetTabCount": (),
+    "GetActiveIndex": (),
+    "GetActiveTab": (),
+    "ActivateTab": ("kActivateTab",),
+    "OpenTab": ("kOpenBackgroundTab", "kOpenForegroundTab"),
+    "SetOpenerForTab": ("kSetOpenerForTab",),
+    "GetOpenerForTab": (),
+    "InsertWebContentsAt": ("kInsertWebContents",),
+    "DiscardTab": ("kDiscardTab",),
+    "DuplicateTab": ("kDuplicateTab",),
+    "GetTab": (),
+    "GetIndexOfTab": (),
+    "HighlightTabs": ("kHighlightActiveOnly", "kHighlightMany"),
+    "MoveTab": ("kMoveTab",),
+    "CloseTab": ("kCloseTab",),
+    "DetachWebContents": ("kDetachWebContents",),
+    "GetAllTabs": (),
+    "PinTab": ("kPinTab",),
+    "UnpinTab": ("kUnpinTab",),
+    "ContainsTabGroup": (),
+    "ListTabGroups": (),
+    "ListSplits": (),
+    "GetTabGroupVisualData": (),
+    "GetTabGroupTabIndices": (),
+    "CreateTabGroup": ("kCreateTabGroup",),
+    "CreateSplit": ("kCreateSplit",),
+    "SetTabGroupVisualData": ("kSetTabGroupVisualData",),
+    "AddTabsToGroup": ("kAddTabsToGroup",),
+    "Ungroup": ("kUngroup",),
+    "Unsplit": ("kUnsplit",),
+    "MoveGroupTo": ("kMoveGroupTo",),
+    "MoveTabToWindow": ("kMoveTabToWindow",),
+    "MoveTabGroupToWindow": ("kMoveTabGroupToWindow",),
+    "IsThisTabListEditable": (),
+    "IsClosingAllTabs": (),
+}
+
 # Ways extension code reaches a Browser's tabs other than TabListInterface.
 PRIMITIVES = {
-    "Navigate": r"(^|[^A-Za-z_:.>])Navigate\(&",
+    # Any free call with arguments: Navigate(&params), Navigate(raw_params),
+    # chrome::Navigate(...). Not member calls, not `Navigate()` in prose.
+    "Navigate": r"(^|[^A-Za-z_.>])Navigate\([^)]",
     "GetTabStripModel": r"GetTabStripModel\(",
     "tab_strip_model": r"tab_strip_model\(\)",
     "chrome tab command": (
@@ -153,6 +208,14 @@ PRIMITIVES = {
         r"|SelectNumberedTab|MoveTabsToNewWindow|AddWebContents)\("
     ),
     "TabListBridge downcast": r"static_cast<TabListBridge\*>",
+    # A disposition other than CURRENT_TAB opens through the target's Browser.
+    "OpenURL": r"->OpenURL\(",
+    # git grep -E has no \\w: spell the class out.
+    "ShowSingletonTab": r"ShowSingletonTab[A-Za-z]*\(",
+    "Browser chosen by profile": (
+        r"FindTabbedBrowser\(|GetLastActiveNormalBrowserWithProfile\("
+        r"|FindBrowserWithProfile\("
+    ),
 }
 INVENTORY_PATHS = [
     "chrome/browser/extensions",
@@ -165,7 +228,14 @@ EXCLUDED = re.compile(r"(^|/)test/|test\.(cc|h|mm)$|_test_|test_util|android")
 READ = "read-only"
 NEW_WINDOW = "creates or targets a non-Tangent window"
 NOT_MAC = "not built on macOS"
+IN_PLACE = "navigates an existing tab in place"
+# Opens from a tab's own WebContents into that tab's Browser, the route a
+# page's own links take. On a hidden host the insertion lands in the host
+# model and the host reconciles its selection into the viewports committed to
+# it (TangentBrowserView's generic command routing), as for page links.
+HOST_ROUTE = "opens from a tab into its own Browser, like a page link"
 OPEN = "OPEN"
+DISPOSITIONS = (READ, NEW_WINDOW, NOT_MAC, IN_PLACE, HOST_ROUTE, OPEN)
 
 # (stock path, primitive) -> (sites, contract label | READ | NEW_WINDOW |
 #                             NOT_MAC | OPEN, why).
@@ -232,6 +302,67 @@ INVENTORY = {
      "chrome tab command"): (1, OPEN, "AddTabAt into an empty shown Browser"),
     ("chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
      "Navigate"): (1, OPEN, "apps page singleton tab, by profile"),
+    # A Browser chosen by profile is the last-active normal Browser: the
+    # viewport shell while one serves that profile, otherwise possibly a
+    # hidden host (hosts are TYPE_NORMAL and never activated, so they sort
+    # last). Not proven safe for a profile with no shell; OPEN until it is.
+    (TABS_API, "Browser chosen by profile"): (
+        1, "tabs.create background insert and presentation",
+        "tabs.create with no window falls back to it; a host is presented"),
+    ("chrome/browser/extensions/open_tab_helper.cc",
+     "Browser chosen by profile"): (
+        1, "tabs.create background insert and presentation",
+        "the same fallback inside OpenTabHelper"),
+    ("chrome/browser/extensions/browser_window_util.cc",
+     "Browser chosen by profile"): (1, READ, "definition"),
+    ("chrome/browser/extensions/browser_window_util.h",
+     "Browser chosen by profile"): (1, READ, "declaration"),
+    ("chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
+     "Browser chosen by profile"): (
+        1, OPEN, "runtime.openOptionsPage, by profile"),
+    ("chrome/browser/extensions/api/search/search_api.cc",
+     "Browser chosen by profile"): (
+        1, OPEN, "search.query from a background context, by profile"),
+    ("chrome/browser/extensions/chrome_extension_host_delegate.cc",
+     "Browser chosen by profile"): (
+        1, OPEN, "window.open from an extension page, by profile"),
+    ("chrome/browser/extensions/chrome_extension_host_delegate.cc",
+     "Navigate"): (
+        2, OPEN, "window.open from an extension page (one is Android-only)"),
+    ("chrome/browser/extensions/external_install_error_desktop.cc",
+     "Browser chosen by profile"): (1, READ, "anchors the install prompt"),
+    ("chrome/browser/extensions/theme_installed_infobar_delegate.cc",
+     "Browser chosen by profile"): (1, READ, "anchors the undo infobar"),
+    ("chrome/browser/ui/extensions/application_launch.cc",
+     "Browser chosen by profile"): (
+        2, OPEN, "app launch helper definition and its use"),
+    ("chrome/browser/extensions/extension_tab_util.cc", "Navigate"): (
+        1, HOST_ROUTE,
+        "NavigateToURL: search.query/developerPrivate open from the sender "
+        "tab's Browser (NEW_WINDOW there makes a stock window)"),
+    ("chrome/browser/extensions/api/chrome_extensions_api_client.cc",
+     "OpenURL"): (1, IN_PLACE, "CURRENT_TAB file URL in the active tab"),
+    ("chrome/browser/extensions/browser_extension_window_controller.cc",
+     "OpenURL"): (1, NOT_MAC, "Android OpenOptionsPage branch"),
+    ("chrome/browser/extensions/browser_extension_window_controller.cc",
+     "ShowSingletonTab"): (
+        1, OPEN, "OpenOptionsPage into the caller's window controller"),
+    ("chrome/browser/extensions/extension_context_menu_model.cc", "OpenURL"): (
+        1, HOST_ROUTE, "toolbar menu links from the active tab"),
+    ("chrome/browser/extensions/extension_view_host.cc", "OpenURL"): (
+        1, HOST_ROUTE, "popup links forward to the popup's delegate"),
+    ("chrome/browser/extensions/extension_view_host_factory.cc", "OpenURL"): (
+        2, HOST_ROUTE, "the popup's anchor Browser, or the tab's Browser"),
+    ("chrome/browser/ui/extensions/application_launch.cc", "OpenURL"): (
+        1, OPEN, "app launch reusing an existing tab"),
+    ("chrome/browser/ui/extensions/controlled_home_dialog_controller.cc",
+     "OpenURL"): (1, HOST_ROUTE, "learn-more link from the dialog's tab"),
+    ("chrome/browser/ui/extensions/extension_install_friction_dialog.cc",
+     "OpenURL"): (1, HOST_ROUTE, "learn-more link from the dialog's tab"),
+    ("chrome/browser/ui/extensions/extension_post_install_dialog.cc",
+     "OpenURL"): (1, HOST_ROUTE, "shortcuts page from the dialog's tab"),
+    ("extensions/browser/api/runtime/runtime_api.cc", "OpenURL"): (
+        2, OPEN, "update/uninstall URL through the runtime delegate"),
 }
 
 
@@ -270,6 +401,67 @@ def contract_failures(edits):
     return failures
 
 
+def interface_virtuals(header):
+    """Names of the virtual methods a C++ header declares (no destructors)."""
+    return re.findall(r"virtual\s+[^;{(~]*?\b(\w+)\s*\(", header)
+
+
+def method_body(source, method):
+    """The body of TangentTabListGateway::`method` in `source`, or None."""
+    match = re.search(rf"TangentTabListGateway::{method}\(", source)
+    if not match:
+        return None
+    start = source.index("{", match.end())
+    depth = 0
+    for index in range(start, len(source)):
+        depth += {"{": 1, "}": -1}.get(source[index], 0)
+        if depth == 0:
+            return source[start:index]
+    return None
+
+
+def coverage_failures(stock_header, gateway_h, gateway_cc, mutations_h):
+    """TabListInterface virtuals the gateway does not classify."""
+    failures = []
+    virtuals = interface_virtuals(stock_header)
+    for name in sorted(set(virtuals) - set(TAB_LIST_METHODS)):
+        failures.append(f"TabListInterface::{name} is new: list it in "
+                        "TAB_LIST_METHODS and classify it in the gateway")
+    for name in sorted(set(TAB_LIST_METHODS) - set(virtuals)):
+        failures.append(f"TabListInterface::{name} is gone: drop it")
+    enum = re.search(r"enum class TabListMutation \{(.*?)\};", mutations_h,
+                     re.S)
+    declared = set(re.findall(r"\b(k\w+)\b", enum.group(1))) if enum else set()
+    listed = {value for values in TAB_LIST_METHODS.values() for value in values}
+    for value in sorted(declared ^ listed):
+        failures.append(f"TabListMutation::{value} is not one method's verdict")
+    for name in sorted(set(virtuals) & set(TAB_LIST_METHODS)):
+        if not re.search(rf"\b{name}\([^;]*\)\s*(const\s*)?override;",
+                         gateway_h, re.S):
+            failures.append(f"TangentTabListGateway does not override {name}")
+            continue
+        body = method_body(gateway_cc, name)
+        if body is None:
+            failures.append(f"TangentTabListGateway::{name} has no definition")
+            continue
+        found = set(re.findall(r"TabListMutation::(k\w+)", body))
+        if found != set(TAB_LIST_METHODS[name]):
+            failures.append(
+                f"TangentTabListGateway::{name} classifies {sorted(found)}, "
+                f"expected {sorted(TAB_LIST_METHODS[name])}")
+    return failures
+
+
+def stock_interface(chromium_src):
+    result = subprocess.run(
+        ["git", "-C", str(chromium_src), "show", f"HEAD:{TAB_LIST_INTERFACE}"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"cannot read {TAB_LIST_INTERFACE}: {result.stderr}")
+    return result.stdout
+
+
 def stock_sites(chromium_src):
     """(path, primitive) -> sites in the checkout's HEAD (stock) sources."""
     pattern = "|".join(f"({regex})" for regex in PRIMITIVES.values())
@@ -290,7 +482,7 @@ def stock_sites(chromium_src):
 def classify_lines(lines):
     sites = collections.Counter()
     for path, text in lines:
-        if EXCLUDED.search(path):
+        if EXCLUDED.search(path) or text.lstrip().startswith("//"):
             continue
         for name, regex in PRIMITIVES.items():
             if re.search(regex, text):
@@ -310,7 +502,7 @@ def inventory_failures(sites):
                 f"{path}: {found} `{primitive}` site(s), {expected} classified"
             )
     for key, (_count, disposition, _why) in INVENTORY.items():
-        if (disposition not in (READ, NEW_WINDOW, NOT_MAC, OPEN)
+        if (disposition not in DISPOSITIONS
                 and disposition not in CONTRACTS):
             failures.append(f"{key[0]}: unknown contract `{disposition}`")
     return failures
@@ -334,6 +526,17 @@ def run(wiring_path, chromium_src):
         print(f"FAIL: {error}")
         return 1
 
+    try:
+        uncovered = coverage_failures(
+            stock_interface(chromium_src),
+            GATEWAY.with_suffix(".h").read_text(),
+            GATEWAY.with_suffix(".cc").read_text(),
+            MUTATIONS_H.read_text(),
+        )
+    except (OSError, ValueError) as error:
+        print(f"FAIL: {error}")
+        return 1
+
     failures = contract_failures(edits)
     unclassified = inventory_failures(sites)
     if failures:
@@ -347,12 +550,17 @@ def run(wiring_path, chromium_src):
         )
         for failure in unclassified:
             print(f"  - {failure}")
-    if failures or unclassified:
+    if uncovered:
+        print("FAIL: TabListInterface methods the gateway does not classify:")
+        for failure in uncovered:
+            print(f"  - {failure}")
+    if failures or unclassified or uncovered:
         return 1
 
     open_sites = sorted(key for key, value in INVENTORY.items() if value[1] == OPEN)
     print(
         f"PASS: {len(CONTRACTS)} extension contracts wired; "
+        f"{len(TAB_LIST_METHODS)} TabListInterface methods classified; "
         f"{sum(sites.values())} stock host-reaching sites classified "
         f"({len(open_sites)} OPEN, target chosen by profile):"
     )
@@ -405,11 +613,21 @@ def self_test():
             return 1
 
     # The inventory must fail on a new, unclassified site and on a removed one.
+    sample = {
+        "Navigate": "  Navigate(&params);",
+        "GetTabStripModel": "  x->GetTabStripModel()",
+        "tab_strip_model": "  x->tab_strip_model()",
+        "chrome tab command": "  chrome::NewTab(b, t);",
+        "TabListBridge downcast": "  static_cast<TabListBridge*>(x);",
+        "OpenURL": "  contents->OpenURL(params, {});",
+        "ShowSingletonTab": "  ShowSingletonTabOverwritingNTP(b, url, p);",
+        "Browser chosen by profile": "  b = c->FindTabbedBrowser(true);",
+    }
+    if set(sample) != set(PRIMITIVES):
+        print("FAIL: self-test samples do not cover every primitive")
+        return 1
     classified = [
-        (path, "  Navigate(&params);" if primitive == "Navigate"
-         else "  x->GetTabStripModel()" if primitive == "GetTabStripModel"
-         else "  chrome::NewTab(b, t);" if primitive == "chrome tab command"
-         else "  static_cast<TabListBridge*>(x);")
+        (path, sample[primitive])
         for (path, primitive), (count, _d, _w) in INVENTORY.items()
         for _ in range(count)
     ]
@@ -425,6 +643,22 @@ def self_test():
     if not inventory_failures(classify_lines(classified[1:])):
         print("FAIL: a removed classified site was accepted")
         return 1
+    # The calls the first inventory missed: a NavigateParams pointer, and an
+    # OpenURL with a new-tab disposition. Prose mentions are not calls.
+    for missed in ("  Navigate(raw_params);", "  chrome::Navigate(params);",
+                   "  web_contents->OpenURL(params, {});"):
+        if not inventory_failures(classify_lines(
+                classified + [("chrome/browser/extensions/x.cc", missed)])):
+            print(f"FAIL: an unclassified `{missed.strip()}` was accepted")
+            return 1
+    prose = classified + [
+        ("chrome/browser/extensions/x.cc", "  // Navigate() takes care of it"),
+        ("chrome/browser/extensions/x.cc", "  // see web_contents->OpenURL(p)"),
+    ]
+    if inventory_failures(classify_lines(prose)):
+        print("FAIL: comments were inventoried as calls")
+        return 1
+
     tests_only = classified + [
         ("chrome/browser/extensions/api/tabs/tabs_apitest.cc", "Navigate(&p);"),
         ("extensions/browser/test/foo.cc", "Navigate(&p);"),
@@ -433,10 +667,42 @@ def self_test():
         print("FAIL: test sources were inventoried")
         return 1
 
+    # Interface coverage: the tracked gateway passes against a synthetic
+    # interface with exactly the listed virtuals; a new virtual (even one with
+    # a default body), a gateway method that stops classifying, and an
+    # unlisted verdict each fail.
+    gateway_h = GATEWAY.with_suffix(".h").read_text()
+    gateway_cc = GATEWAY.with_suffix(".cc").read_text()
+    mutations_h = MUTATIONS_H.read_text()
+    interface = "".join(f"  virtual void {name}() = 0;\n"
+                        for name in TAB_LIST_METHODS)
+    if coverage_failures(interface, gateway_h, gateway_cc, mutations_h):
+        print("FAIL: the tracked gateway fails interface coverage: "
+              f"{coverage_failures(interface, gateway_h, gateway_cc, mutations_h)}")
+        return 1
+    grown = interface + "  virtual void ReorderEverything(int i) {}\n"
+    if not any("ReorderEverything is new" in failure for failure in
+               coverage_failures(grown, gateway_h, gateway_cc, mutations_h)):
+        print("FAIL: a new TabListInterface virtual was accepted")
+        return 1
+    unclassified_pin = gateway_cc.replace("TabListMutation::kPinTab", "kNothing")
+    if not any("PinTab classifies" in failure for failure in
+               coverage_failures(interface, gateway_h, unclassified_pin,
+                                 mutations_h)):
+        print("FAIL: a gateway method that stopped classifying was accepted")
+        return 1
+    extra_verdict = mutations_h.replace("kActivateTab,", "kActivateTab,\n  kTeleport,")
+    if not any("kTeleport" in failure for failure in
+               coverage_failures(interface, gateway_h, gateway_cc,
+                                 extra_verdict)):
+        print("FAIL: a verdict no method takes was accepted")
+        return 1
+
     print(
         "PASS: checker accepts the tracked wiring and rejects a deleted "
         "gateway install, a misplaced guard, re-quoted and sentinel-only "
-        "calls, and new or removed stock sites"
+        "calls, new or removed stock sites, missed call shapes, and an "
+        "unclassified TabListInterface method or verdict"
     )
     return 0
 
