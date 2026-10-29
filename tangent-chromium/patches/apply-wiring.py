@@ -3586,8 +3586,8 @@ EDITS = [
         "  // Tangent: activate through the tab list; on a Tangent host that is\n"
         "  // the workspace's activation gateway, not the hidden host model.\n"
         "  TabListInterface* tab_list = TabListInterface::From(browser);\n"
-        "  tabs::TabInterface* tab =\n"
-        "      tabs::TabInterface::MaybeGetFromContents(web_contents);\n"
+        "  ::tabs::TabInterface* tab =\n"
+        "      ::tabs::TabInterface::MaybeGetFromContents(web_contents);\n"
         "  if (tab_list && tab) {\n"
         "    tab_list->ActivateTab(tab->GetHandle());\n"
         "  }\n",
