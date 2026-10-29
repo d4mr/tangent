@@ -2726,6 +2726,44 @@ static_assert(kGpuiSurfaceChooserAdapterOff ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF);
 static_assert(kGpuiSurfaceChooserAdapterUnauthorized ==
               TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kHttpAuth) ==
+              TANGENT_SURFACE_KIND_HTTP_AUTH);
+static_assert(kGpuiSurfaceItemAuthSavedCredential ==
+              TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL);
+static_assert(kGpuiSurfaceAuthProxy == TANGENT_SURFACE_FLAG_AUTH_PROXY);
+static_assert(kGpuiSurfaceAuthNotPrivate ==
+              TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kDownloadWarning) ==
+              TANGENT_SURFACE_KIND_DOWNLOAD_WARNING);
+static_assert(kGpuiSurfaceItemDownloadSummary ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY);
+static_assert(kGpuiSurfaceItemDownloadDetail ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL);
+static_assert(kGpuiSurfaceItemDownloadAction ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION);
+static_assert(kGpuiSurfaceItemProminent == TANGENT_SURFACE_ITEM_FLAG_PROMINENT);
+static_assert(kGpuiSurfaceDownloadScanning ==
+              TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kInfoBar) ==
+              TANGENT_SURFACE_KIND_INFOBAR);
+static_assert(kGpuiSurfaceItemInfoBarMessage ==
+              TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE);
+static_assert(kGpuiSurfaceItemInfoBarLink == TANGENT_SURFACE_ITEM_INFOBAR_LINK);
+static_assert(kGpuiSurfaceInfoBarCloseable ==
+              TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kFind) ==
+              TANGENT_SURFACE_KIND_FIND);
+static_assert(kGpuiSurfaceItemFindText == TANGENT_SURFACE_ITEM_FIND_TEXT);
+static_assert(kGpuiSurfaceItemFindFocus == TANGENT_SURFACE_ITEM_FIND_FOCUS);
+static_assert(kGpuiSurfaceItemFindMatches == TANGENT_SURFACE_ITEM_FIND_MATCHES);
+static_assert(kGpuiSurfaceItemFindActive == TANGENT_SURFACE_ITEM_FIND_ACTIVE);
+static_assert(kGpuiSurfaceFindFinal == TANGENT_SURFACE_FLAG_FIND_FINAL);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kPasswordSave) ==
+              TANGENT_SURFACE_KIND_PASSWORD_SAVE);
+static_assert(kGpuiSurfaceItemPasswordUsername ==
+              TANGENT_SURFACE_ITEM_PASSWORD_USERNAME);
+static_assert(kGpuiSurfaceItemPasswordAction ==
+              TANGENT_SURFACE_ITEM_PASSWORD_ACTION);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

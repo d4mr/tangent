@@ -1159,7 +1159,8 @@ impl HostBridge {
             return;
         };
         let Ok(c_str) = std::ffi::CString::new(event_json) else {
-            log::warn!("send_event: payload contains NUL, dropped: {event_json:?}");
+            // Length only: payloads can carry what a user typed (HTTP auth).
+            log::warn!("send_event: payload contains NUL, dropped ({} bytes)", event_json.len());
             return;
         };
         // The deferred user_data pointer stays valid: the drain runs on this
@@ -1933,6 +1934,15 @@ impl BrowserFrame {
         }
         if self.state.borrow().icon_picker_target.is_some() {
             self.handle_icon_picker_key(event, window, cx);
+            return;
+        }
+        // An auth or find card's field owns keys while focused (text editing
+        // is the input's); Escape gives the keyboard back to the page, and
+        // ends a find.
+        if self.surface_keyboard_claimed() {
+            if event.keystroke.key.as_str() == "escape" {
+                self.surface_escape(window, cx);
+            }
             return;
         }
         // History browse panel owns keys while open.
@@ -3005,6 +3015,9 @@ impl Render for BrowserFrame {
                         this.landing_input
                             .update(cx, |input, cx| input.release_focus(window, cx));
                     }
+                    if this.surface_keyboard_claimed() {
+                        this.release_surface_keyboard(window, cx);
+                    }
                 }),
             )
             // While the sidebar resize handle is dragged, track the pointer
@@ -3390,7 +3403,7 @@ impl Render for BrowserFrame {
 
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
-        root = root.child(self.render_surfaces(cx));
+        root = root.child(self.render_surfaces(window, cx));
 
         // Command palette: a child entity that renders Empty while closed,
         // unconditionally mounted at the palette's z-position (over the

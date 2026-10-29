@@ -259,6 +259,11 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_PERMISSION 1u
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
+#define TANGENT_SURFACE_KIND_HTTP_AUTH 4u
+#define TANGENT_SURFACE_KIND_DOWNLOAD_WARNING 5u
+#define TANGENT_SURFACE_KIND_INFOBAR 6u
+#define TANGENT_SURFACE_KIND_FIND 7u
+#define TANGENT_SURFACE_KIND_PASSWORD_SAVE 8u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -270,10 +275,40 @@ typedef struct {
                                                         * listed */
 #define TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK 5u   /* label of the action
                                                         * that fixes it */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_HTTP_AUTH. */
+#define TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL 6u /* key = the credential's
+                                                       * key; text = its
+                                                       * username */
 
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY 7u /* the verdict sentence */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL 8u  /* Chromium's second line */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION 9u  /* a button: key = the
+                                                  * command it runs, text =
+                                                  * its label */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_INFOBAR. */
+#define TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE 10u
+#define TANGENT_SURFACE_ITEM_INFOBAR_LINK 11u /* "follow_link" follows it */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_FIND. Their keys are
+ * numbers, not choices. */
+#define TANGENT_SURFACE_ITEM_FIND_TEXT 12u    /* text = the find text; key =
+                                               * its serial (adopt on change) */
+#define TANGENT_SURFACE_ITEM_FIND_FOCUS 13u   /* key = focus requests since
+                                               * the surface appeared */
+#define TANGENT_SURFACE_ITEM_FIND_MATCHES 14u /* key = match count */
+#define TANGENT_SURFACE_ITEM_FIND_ACTIVE 15u  /* key = active match, 1-based */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_PASSWORD_SAVE. */
+#define TANGENT_SURFACE_ITEM_PASSWORD_USERNAME 16u /* the username to save */
+#define TANGENT_SURFACE_ITEM_PASSWORD_ACTION 17u   /* a button: key = the
+                                                    * answer it runs, text =
+                                                    * its label */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
+/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION and
+ * TANGENT_SURFACE_ITEM_PASSWORD_ACTION. */
+#define TANGENT_SURFACE_ITEM_FLAG_PROMINENT (1u << 2) /* Chromium's emphasised
+                                                       * button */
 /* Bits 8..11: signal strength + 1 (0 = this chooser shows no signal; 1..5 =
  * 0..4 bars). */
 #define TANGENT_SURFACE_ITEM_SIGNAL_SHIFT 8u
@@ -297,6 +332,18 @@ typedef struct {
                                                           * running */
 #define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF (1u << 5)
 #define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED (1u << 6)
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_HTTP_AUTH. */
+#define TANGENT_SURFACE_FLAG_AUTH_PROXY (1u << 0)       /* a proxy asks */
+#define TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE (1u << 1) /* credentials would
+                                                         * travel in the
+                                                         * clear */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
+#define TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING (1u << 0) /* a deep scan runs */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_INFOBAR. */
+#define TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE (1u << 0) /* "dismiss" closes */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
+#define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
+                                                   * matches means none */
 
 /* One per-kind entry of a surface row (Rust: SurfaceItemInfo).
  * Layout (64-bit): size 24, align 8. Fields are append-only. */
@@ -331,6 +378,37 @@ typedef struct {
  *               primary_label / secondary_label = Chromium's OK / cancel
  *               labels; items = ITEM_CHOOSER_* (options in Chromium's order);
  *               flags = TANGENT_SURFACE_FLAG_CHOOSER_*.
+ *   HTTP_AUTH   origin = the challenger (server origin, or the proxy with its
+ *               scheme); items = at most one ITEM_AUTH_SAVED_CREDENTIAL (the
+ *               password manager's match, by username: choosing its key signs
+ *               in with it, and the password never crosses);
+ *               flags = TANGENT_SURFACE_FLAG_AUTH_*.
+ *   DOWNLOAD_WARNING
+ *               title = the file name; items = one ITEM_DOWNLOAD_SUMMARY, at
+ *               most one ITEM_DOWNLOAD_DETAIL, then Chromium's buttons
+ *               (ITEM_DOWNLOAD_ACTION, primary first: choosing a key runs that
+ *               command); flags = TANGENT_SURFACE_FLAG_DOWNLOAD_*.
+ *   INFOBAR     title = Chromium's title ("" when none); primary_label /
+ *               secondary_label = Chromium's OK / Cancel labels ("" = that
+ *               button is not offered: "allow" / "deny"); items = one
+ *               ITEM_INFOBAR_MESSAGE, then at most one ITEM_INFOBAR_LINK;
+ *               flags = TANGENT_SURFACE_FLAG_INFOBAR_*.
+ *   FIND        the tab's find in page. items = one ITEM_FIND_TEXT, one
+ *               ITEM_FIND_FOCUS, then, when Chromium has a result to show,
+ *               ITEM_FIND_MATCHES and ITEM_FIND_ACTIVE. The field is the
+ *               user's: Rust replaces its text with ITEM_FIND_TEXT only when
+ *               the surface appears or the item's key (Chromium's serial)
+ *               changes, and focuses it when ITEM_FIND_FOCUS's key rises.
+ *               Answers: "find" (with the typed text), "find_next",
+ *               "find_previous", "dismiss". flags = TANGENT_SURFACE_FLAG_FIND_*.
+ *   PASSWORD_SAVE
+ *               the password manager's save / update prompt. title =
+ *               Chromium's title; origin = the site, security-formatted;
+ *               secondary_origin = the identity provider of a federated
+ *               credential ("" otherwise); items = at most one
+ *               ITEM_PASSWORD_USERNAME, then Chromium's buttons
+ *               (ITEM_PASSWORD_ACTION, primary first: choosing a key runs
+ *               that answer). The password itself never crosses.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {

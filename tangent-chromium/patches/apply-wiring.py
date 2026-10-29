@@ -320,6 +320,12 @@ EDITS = [
         "  tangent::MaybeAddPeekNavigationThrottle(registry);\n}",
         "MaybeAddPeekNavigationThrottle",
     ),
+    # Retired: TangentBrowserView no longer overrides GetFindBarBoundingBox
+    # (find in page is an owned surface, TangentFindBar, so no FindBarHost is
+    # created). Drop this tuple at the next pin bump, which re-pins from a
+    # pristine tree; until then it stays so the wired tree needs no
+    # transition, which would recompile everything that includes
+    # browser_view.h.
     (
         "chrome/browser/ui/views/frame/browser_view.h",
         "  gfx::Rect GetFindBarBoundingBox() const;\n",
@@ -1658,6 +1664,116 @@ EDITS = [
         '#include "base/functional/callback_helpers.h"\n'
         '#include "tangent/browser/surfaces/tangent_device_chooser.h"\n',
         "tangent_device_chooser.h",
+    ),
+    # Tangent: HTTP auth (server and proxy) is an owned surface
+    #. Every LoginHandler is built by this one
+    # factory, so the adapter is the only prompt; the stock web-modal dialog
+    # stays reachable only for Chrome App windows.
+    (
+        "chrome/browser/ui/views/login_handler_views.cc",
+        "// static\n"
+        "std::unique_ptr<LoginHandler> LoginHandler::Create(\n"
+        "    const net::AuthChallengeInfo& auth_info,\n"
+        "    content::WebContents* web_contents,\n"
+        "    content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {\n"
+        "  return std::make_unique<LoginHandlerViews>(auth_info, web_contents,\n"
+        "                                             std::move(auth_required_callback));\n"
+        "}\n",
+        "// static\n"
+        "std::unique_ptr<LoginHandler> LoginHandler::Create(\n"
+        "    const net::AuthChallengeInfo& auth_info,\n"
+        "    content::WebContents* web_contents,\n"
+        "    content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {\n"
+        "  // Tangent: an owned surface; the stock dialog is only the fallback.\n"
+        "  return tangent::surfaces::CreateLoginHandler(\n"
+        "      base::BindOnce(\n"
+        "          [](const net::AuthChallengeInfo& auth_info,\n"
+        "             content::WebContents* web_contents,\n"
+        "             content::LoginDelegate::LoginAuthRequiredCallback callback)\n"
+        "              -> std::unique_ptr<LoginHandler> {\n"
+        "            return std::make_unique<LoginHandlerViews>(\n"
+        "                auth_info, web_contents, std::move(callback));\n"
+        "          }),\n"
+        "      auth_info, web_contents, std::move(auth_required_callback));\n"
+        "}\n",
+        "tangent::surfaces::CreateLoginHandler",
+    ),
+    (
+        "chrome/browser/ui/views/login_handler_views.cc",
+        '#include "chrome/browser/ui/views/login_view.h"\n',
+        '#include "chrome/browser/ui/views/login_view.h"\n'
+        '#include "tangent/browser/surfaces/tangent_login_handler.h"\n',
+        "tangent_login_handler.h",
+    ),
+    # Tangent: download warnings (dangerous, suspicious, insecure) are owned
+    # surfaces; the stock bubble's toolbar button
+    # is zeroed. One watcher per profile, started where Chromium creates the
+    # profile's DownloadManager, so no window has to be showing the profile.
+    (
+        "chrome/browser/download/download_core_service_impl.cc",
+        "  download_ui_ = std::make_unique<DownloadUIController>(\n"
+        "      manager, std::unique_ptr<DownloadUIController::Delegate>());\n",
+        "  download_ui_ = std::make_unique<DownloadUIController>(\n"
+        "      manager, std::unique_ptr<DownloadUIController::Delegate>());\n"
+        "  tangent::surfaces::WatchDownloadWarnings(manager);\n",
+        "tangent::surfaces::WatchDownloadWarnings",
+    ),
+    (
+        "chrome/browser/download/download_core_service_impl.cc",
+        '#include "chrome/browser/download/download_core_service_impl.h"\n',
+        '#include "chrome/browser/download/download_core_service_impl.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_download_warning.h"\n',
+        "tangent_download_warning.h",
+    ),
+    # Tangent: infobars are owned surfaces; the
+    # layout zeroes InfoBarContainerView. There is no global infobar
+    # observer, so each tab's watcher starts right after its manager.
+    (
+        "chrome/browser/ui/tab_helpers.cc",
+        "  infobars::ContentInfoBarManager::CreateForWebContents(web_contents);\n",
+        "  infobars::ContentInfoBarManager::CreateForWebContents(web_contents);\n"
+        "  tangent::surfaces::WatchInfoBars(web_contents);\n",
+        "tangent::surfaces::WatchInfoBars",
+    ),
+    (
+        "chrome/browser/ui/tab_helpers.cc",
+        '#include "chrome/browser/ui/tab_helpers.h"\n',
+        '#include "chrome/browser/ui/tab_helpers.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_infobars.h"\n',
+        "tangent_infobars.h",
+    ),
+    # Tangent: the password manager's save / update prompt is an owned
+    # surface. ManagePasswordsUIController shows
+    # and hides every password bubble through this one seam; any other
+    # password bubble stays stock.
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "    PasswordBubbleViewBase::CloseCurrentBubble();\n"
+        "  }\n"
+        "  PasswordBubbleViewBase::ShowBubble(\n",
+        "    PasswordBubbleViewBase::CloseCurrentBubble();\n"
+        "  }\n"
+        "  if (tangent::surfaces::ShowPasswordSave(web_contents_, user_action)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  PasswordBubbleViewBase::ShowBubble(\n",
+        "tangent::surfaces::ShowPasswordSave",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "void TabDialogsViews::HideManagePasswordsBubble() {\n",
+        "void TabDialogsViews::HideManagePasswordsBubble() {\n"
+        "  tangent::surfaces::HidePasswordSave(web_contents_);\n",
+        "tangent::surfaces::HidePasswordSave",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/surfaces/tangent_password_save.h"\n',
+        "tangent_password_save.h",
     ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).

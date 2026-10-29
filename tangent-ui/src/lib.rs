@@ -548,6 +548,16 @@ const SURFACE_KIND_PERMISSION: u32 = 1;
 const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
 /// `TANGENT_SURFACE_KIND_DEVICE_CHOOSER`.
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
+/// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
+const SURFACE_KIND_HTTP_AUTH: u32 = 4;
+/// `TANGENT_SURFACE_KIND_DOWNLOAD_WARNING`.
+const SURFACE_KIND_DOWNLOAD_WARNING: u32 = 5;
+/// `TANGENT_SURFACE_KIND_INFOBAR`.
+const SURFACE_KIND_INFOBAR: u32 = 6;
+/// `TANGENT_SURFACE_KIND_FIND`.
+const SURFACE_KIND_FIND: u32 = 7;
+/// `TANGENT_SURFACE_KIND_PASSWORD_SAVE`.
+const SURFACE_KIND_PASSWORD_SAVE: u32 = 8;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -560,10 +570,29 @@ const SURFACE_ITEM_CHOOSER_EMPTY_TEXT: u32 = 3;
 const SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE: u32 = 4;
 /// `TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK`.
 const SURFACE_ITEM_CHOOSER_ADAPTER_LINK: u32 = 5;
+/// `TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL`.
+const SURFACE_ITEM_AUTH_SAVED_CREDENTIAL: u32 = 6;
+/// `TANGENT_SURFACE_ITEM_DOWNLOAD_*`.
+const SURFACE_ITEM_DOWNLOAD_SUMMARY: u32 = 7;
+const SURFACE_ITEM_DOWNLOAD_DETAIL: u32 = 8;
+const SURFACE_ITEM_DOWNLOAD_ACTION: u32 = 9;
+/// `TANGENT_SURFACE_ITEM_INFOBAR_*`.
+const SURFACE_ITEM_INFOBAR_MESSAGE: u32 = 10;
+const SURFACE_ITEM_INFOBAR_LINK: u32 = 11;
+/// `TANGENT_SURFACE_ITEM_FIND_*`.
+const SURFACE_ITEM_FIND_TEXT: u32 = 12;
+const SURFACE_ITEM_FIND_FOCUS: u32 = 13;
+const SURFACE_ITEM_FIND_MATCHES: u32 = 14;
+const SURFACE_ITEM_FIND_ACTIVE: u32 = 15;
+/// `TANGENT_SURFACE_ITEM_PASSWORD_*`.
+const SURFACE_ITEM_PASSWORD_USERNAME: u32 = 16;
+const SURFACE_ITEM_PASSWORD_ACTION: u32 = 17;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
 const SURFACE_ITEM_FLAG_PAIRED: u32 = 1 << 1;
+/// `TANGENT_SURFACE_ITEM_FLAG_PROMINENT`.
+const SURFACE_ITEM_FLAG_PROMINENT: u32 = 1 << 2;
 /// `TANGENT_SURFACE_ITEM_SIGNAL_SHIFT` / `_MASK`.
 const SURFACE_ITEM_SIGNAL_SHIFT: u32 = 8;
 const SURFACE_ITEM_SIGNAL_MASK: u32 = 0xF;
@@ -579,6 +608,15 @@ const SURFACE_FLAG_CHOOSER_RESCAN: u32 = 1 << 3;
 const SURFACE_FLAG_CHOOSER_SEARCHING: u32 = 1 << 4;
 const SURFACE_FLAG_CHOOSER_ADAPTER_OFF: u32 = 1 << 5;
 const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
+/// `TANGENT_SURFACE_FLAG_AUTH_*`.
+const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
+const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
+/// `TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING`.
+const SURFACE_FLAG_DOWNLOAD_SCANNING: u32 = 1 << 0;
+/// `TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE`.
+const SURFACE_FLAG_INFOBAR_CLOSEABLE: u32 = 1 << 0;
+/// `TANGENT_SURFACE_FLAG_FIND_FINAL`.
+const SURFACE_FLAG_FIND_FINAL: u32 = 1 << 0;
 
 /// One owned copy of a [`SurfaceItemInfo`].
 struct SurfaceItem {
@@ -674,6 +712,180 @@ unsafe fn device_chooser_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Device
     })
 }
 
+/// An HTTP auth row's facts, or `None` when malformed (an unknown item, an
+/// unchoosable credential, or more than one).
+///
+/// # Safety
+/// As [`surface_from_ffi`].
+unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
+    let mut saved = None;
+    for item in unsafe { surface_items(info) }? {
+        if item.kind != SURFACE_ITEM_AUTH_SAVED_CREDENTIAL || item.key == 0 || saved.is_some() {
+            return None;
+        }
+        saved = Some(surfaces::SavedCredential { key: item.key, username: item.text });
+    }
+    Some(surfaces::HttpAuth {
+        origin: unsafe { c_str_to_string(info.origin) },
+        proxy: info.flags & SURFACE_FLAG_AUTH_PROXY != 0,
+        not_private: info.flags & SURFACE_FLAG_AUTH_NOT_PRIVATE != 0,
+        saved,
+    })
+}
+
+/// A download warning row: one summary, at most one detail, then Chromium's
+/// buttons, in that order. A row with no button, a repeated or unchoosable
+/// key, or a foreign item is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::DownloadWarning> {
+    let mut summary = None;
+    let mut detail = None;
+    let mut actions: Vec<surfaces::DownloadAction> = Vec::new();
+    for item in unsafe { surface_items(info) }? {
+        match item.kind {
+            SURFACE_ITEM_DOWNLOAD_SUMMARY if summary.is_none() => summary = Some(item.text),
+            SURFACE_ITEM_DOWNLOAD_DETAIL
+                if summary.is_some() && detail.is_none() && actions.is_empty() =>
+            {
+                detail = Some(item.text)
+            }
+            SURFACE_ITEM_DOWNLOAD_ACTION
+                if summary.is_some()
+                    && item.key != 0
+                    && !actions.iter().any(|action| action.key == item.key) =>
+            {
+                actions.push(surfaces::DownloadAction {
+                    key: item.key,
+                    label: item.text,
+                    prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
+                })
+            }
+            _ => return None,
+        }
+    }
+    if actions.is_empty() {
+        return None;
+    }
+    Some(surfaces::DownloadWarning {
+        file_name: unsafe { c_str_to_string(info.title) },
+        summary: summary?,
+        detail,
+        actions,
+        scanning: info.flags & SURFACE_FLAG_DOWNLOAD_SCANNING != 0,
+    })
+}
+
+/// A password save row: at most one username, then Chromium's buttons, in
+/// that order. A row with no button, a repeated or unchoosable key, or a
+/// foreign item is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn password_save_from_ffi(info: &SurfaceInfo) -> Option<surfaces::PasswordSave> {
+    let mut username = None;
+    let mut actions: Vec<surfaces::PasswordAction> = Vec::new();
+    for item in unsafe { surface_items(info) }? {
+        match item.kind {
+            SURFACE_ITEM_PASSWORD_USERNAME if username.is_none() && actions.is_empty() => {
+                username = Some(item.text)
+            }
+            SURFACE_ITEM_PASSWORD_ACTION
+                if item.key != 0 && !actions.iter().any(|action| action.key == item.key) =>
+            {
+                actions.push(surfaces::PasswordAction {
+                    key: item.key,
+                    label: item.text,
+                    prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
+                })
+            }
+            _ => return None,
+        }
+    }
+    if actions.is_empty() {
+        return None;
+    }
+    let federation = unsafe { c_str_to_string(info.secondary_origin) };
+    Some(surfaces::PasswordSave {
+        title: unsafe { c_str_to_string(info.title) },
+        origin: unsafe { c_str_to_string(info.origin) },
+        username,
+        federation: (!federation.is_empty()).then_some(federation),
+        actions,
+    })
+}
+
+/// An infobar row: one message, then at most one link. Anything else is
+/// malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn infobar_from_ffi(info: &SurfaceInfo) -> Option<surfaces::InfoBar> {
+    let mut items = unsafe { surface_items(info) }?.into_iter();
+    let message = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_INFOBAR_MESSAGE => item.text,
+        _ => return None,
+    };
+    let link = match items.next() {
+        None => None,
+        Some(item) if item.kind == SURFACE_ITEM_INFOBAR_LINK => Some(item.text),
+        Some(_) => return None,
+    };
+    if items.next().is_some() {
+        return None;
+    }
+    let label = |text: *const c_char| {
+        let text = unsafe { c_str_to_string(text) };
+        (!text.is_empty()).then_some(text)
+    };
+    Some(surfaces::InfoBar {
+        title: label(info.title),
+        message,
+        link,
+        ok_label: label(info.primary_label),
+        cancel_label: label(info.secondary_label),
+        closeable: info.flags & SURFACE_FLAG_INFOBAR_CLOSEABLE != 0,
+    })
+}
+
+/// A find row: the text, the focus count, then the match count and the active
+/// match together or not at all. Anything else is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn find_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Find> {
+    let mut items = unsafe { surface_items(info) }?.into_iter();
+    let (text, text_serial) = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_FIND_TEXT => (item.text, item.key),
+        _ => return None,
+    };
+    let focus_serial = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_FIND_FOCUS => item.key,
+        _ => return None,
+    };
+    let result = match (items.next(), items.next()) {
+        (None, None) => None,
+        (Some(matches), Some(active))
+            if matches.kind == SURFACE_ITEM_FIND_MATCHES
+                && active.kind == SURFACE_ITEM_FIND_ACTIVE =>
+        {
+            Some(surfaces::FindResult { matches: matches.key, active: active.key })
+        }
+        _ => return None,
+    };
+    if items.next().is_some() {
+        return None;
+    }
+    Some(surfaces::Find {
+        text,
+        text_serial,
+        focus_serial,
+        result,
+        final_update: info.flags & SURFACE_FLAG_FIND_FINAL != 0,
+    })
+}
+
 /// Parse one host row into typed facts. Unknown kinds and malformed rows are
 /// dropped (`None`): a newer host never breaks an older chrome.
 ///
@@ -733,6 +945,15 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         }
         SURFACE_KIND_DEVICE_CHOOSER => {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
+        }
+        SURFACE_KIND_HTTP_AUTH => SurfaceFacts::HttpAuth(unsafe { http_auth_from_ffi(info) }?),
+        SURFACE_KIND_DOWNLOAD_WARNING => {
+            SurfaceFacts::DownloadWarning(unsafe { download_warning_from_ffi(info) }?)
+        }
+        SURFACE_KIND_INFOBAR => SurfaceFacts::InfoBar(unsafe { infobar_from_ffi(info) }?),
+        SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
+        SURFACE_KIND_PASSWORD_SAVE => {
+            SurfaceFacts::PasswordSave(unsafe { password_save_from_ffi(info) }?)
         }
         _ => return None,
     };
@@ -2629,6 +2850,305 @@ mod surface_ingress_tests {
         let mut info = row(&[], 0, 0);
         info.kind = 999;
         assert!(unsafe { surface_from_ffi(&info) }.is_none());
+    }
+
+    fn auth_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_HTTP_AUTH;
+        info.origin = c"http://intranet.test".as_ptr();
+        info
+    }
+
+    fn saved(key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, flags: 0, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn an_auth_row_parses_with_and_without_a_saved_credential() {
+        let info = auth_row(&[], SURFACE_FLAG_AUTH_NOT_PRIVATE);
+        let SurfaceFacts::HttpAuth(auth) = unsafe { surface_from_ffi(&info) }.expect("valid").facts
+        else {
+            panic!("expected an auth challenge");
+        };
+        assert_eq!(auth.origin, "http://intranet.test");
+        assert!(!auth.proxy);
+        assert!(auth.not_private);
+        assert_eq!(auth.saved, None);
+
+        let items = [saved(9, c"ada")];
+        let info = auth_row(&items, SURFACE_FLAG_AUTH_PROXY);
+        let SurfaceFacts::HttpAuth(auth) = unsafe { surface_from_ffi(&info) }.expect("valid").facts
+        else {
+            panic!("expected an auth challenge");
+        };
+        assert!(auth.proxy);
+        assert!(!auth.not_private);
+        assert_eq!(auth.saved, Some(surfaces::SavedCredential { key: 9, username: "ada".into() }));
+    }
+
+    #[test]
+    fn a_malformed_auth_row_is_dropped() {
+        // An unchoosable credential, two credentials, a foreign item.
+        for items in [
+            vec![saved(0, c"ada")],
+            vec![saved(1, c"ada"), saved(2, c"bob")],
+            vec![item(SURFACE_ITEM_CHOOSER_OPTION, c"device")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&auth_row(&items, 0)) }.is_none());
+        }
+    }
+
+    fn download_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_DOWNLOAD_WARNING;
+        info.title = c"setup.pkg".as_ptr();
+        info
+    }
+
+    fn download_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_DOWNLOAD_ACTION, flags, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn a_download_warning_row_keeps_chromiums_words_and_order() {
+        let items = [
+            item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"This file may be dangerous"),
+            item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"Chrome blocks some downloads"),
+            download_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Delete from history"),
+            download_action(2, 0, c"Download dangerous file"),
+        ];
+        let SurfaceFacts::DownloadWarning(warning) =
+            unsafe { surface_from_ffi(&download_row(&items, SURFACE_FLAG_DOWNLOAD_SCANNING)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a download warning");
+        };
+        assert_eq!(warning.file_name, "setup.pkg");
+        assert_eq!(warning.summary, "This file may be dangerous");
+        assert_eq!(warning.detail.as_deref(), Some("Chrome blocks some downloads"));
+        assert_eq!(
+            warning.actions,
+            [
+                surfaces::DownloadAction { key: 1, label: "Delete from history".into(), prominent: true },
+                surfaces::DownloadAction { key: 2, label: "Download dangerous file".into(), prominent: false },
+            ]
+        );
+        assert!(warning.scanning);
+
+        // The detail line is optional.
+        let items = [
+            item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"Insecure download blocked"),
+            download_action(1, 0, c"Delete"),
+        ];
+        let SurfaceFacts::DownloadWarning(warning) =
+            unsafe { surface_from_ffi(&download_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected a download warning");
+        };
+        assert_eq!(warning.detail, None);
+        assert!(!warning.scanning);
+    }
+
+    fn password_row(items: &[SurfaceItemInfo], federation: &std::ffi::CStr) -> SurfaceInfo {
+        let mut info = row(items, items.len(), 0);
+        info.kind = SURFACE_KIND_PASSWORD_SAVE;
+        info.origin = c"example.com".as_ptr();
+        info.secondary_origin = federation.as_ptr();
+        info.title = c"Save password?".as_ptr();
+        info
+    }
+
+    fn password_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_PASSWORD_ACTION, flags, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn a_password_save_row_keeps_chromiums_words_and_order() {
+        let items = [
+            item(SURFACE_ITEM_PASSWORD_USERNAME, c"ada"),
+            password_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Save"),
+            password_action(2, 0, c"Never"),
+        ];
+        let SurfaceFacts::PasswordSave(prompt) =
+            unsafe { surface_from_ffi(&password_row(&items, c"")) }.expect("valid row").facts
+        else {
+            panic!("expected a password prompt");
+        };
+        assert_eq!(prompt.title, "Save password?");
+        assert_eq!(prompt.origin, "example.com");
+        assert_eq!(prompt.username.as_deref(), Some("ada"));
+        assert_eq!(prompt.federation, None);
+        assert_eq!(
+            prompt.actions,
+            [
+                surfaces::PasswordAction { key: 1, label: "Save".into(), prominent: true },
+                surfaces::PasswordAction { key: 2, label: "Never".into(), prominent: false },
+            ]
+        );
+
+        // A form with no username; a federated credential.
+        let items = [password_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Save")];
+        let SurfaceFacts::PasswordSave(prompt) =
+            unsafe { surface_from_ffi(&password_row(&items, c"accounts.example")) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a password prompt");
+        };
+        assert_eq!(prompt.username, None);
+        assert_eq!(prompt.federation.as_deref(), Some("accounts.example"));
+    }
+
+    #[test]
+    fn a_malformed_password_save_row_is_dropped() {
+        let username = || item(SURFACE_ITEM_PASSWORD_USERNAME, c"ada");
+        for items in [
+            // Nothing to choose.
+            vec![username()],
+            // An unchoosable and a repeated key.
+            vec![password_action(0, 0, c"Save")],
+            vec![password_action(1, 0, c"Save"), password_action(1, 0, c"Never")],
+            // Out of order, doubled, or foreign.
+            vec![password_action(1, 0, c"Save"), username()],
+            vec![username(), username(), password_action(1, 0, c"Save")],
+            vec![item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"x"), password_action(1, 0, c"Save")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&password_row(&items, c"")) }.is_none());
+        }
+    }
+
+    #[test]
+    fn a_malformed_download_warning_row_is_dropped() {
+        let summary = || item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"Dangerous");
+        for items in [
+            // Nothing to choose.
+            vec![summary()],
+            // No summary.
+            vec![download_action(1, 0, c"Delete")],
+            // An unchoosable and a repeated key.
+            vec![summary(), download_action(0, 0, c"Delete")],
+            vec![summary(), download_action(1, 0, c"Delete"), download_action(1, 0, c"Keep")],
+            // Out of order, doubled, or foreign.
+            vec![summary(), download_action(1, 0, c"Delete"), item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"x")],
+            vec![summary(), summary(), download_action(1, 0, c"Delete")],
+            vec![summary(), item(SURFACE_ITEM_CHOOSER_OPTION, c"x"), download_action(1, 0, c"Delete")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&download_row(&items, 0)) }.is_none());
+        }
+    }
+
+    fn infobar_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_INFOBAR;
+        info.primary_label = c"Restore".as_ptr();
+        info
+    }
+
+    #[test]
+    fn an_infobar_row_parses_with_and_without_its_link() {
+        let items = [
+            item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Chromium didn't shut down correctly."),
+            item(SURFACE_ITEM_INFOBAR_LINK, c"Learn more"),
+        ];
+        let SurfaceFacts::InfoBar(infobar) =
+            unsafe { surface_from_ffi(&infobar_row(&items, SURFACE_FLAG_INFOBAR_CLOSEABLE)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected an infobar");
+        };
+        assert_eq!(infobar.message, "Chromium didn't shut down correctly.");
+        assert_eq!(infobar.link.as_deref(), Some("Learn more"));
+        assert_eq!(infobar.title, None);
+        assert_eq!(infobar.ok_label.as_deref(), Some("Restore"));
+        assert_eq!(infobar.cancel_label, None);
+        assert!(infobar.closeable);
+
+        let items = [item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Pages may be slow")];
+        let SurfaceFacts::InfoBar(infobar) =
+            unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected an infobar");
+        };
+        assert_eq!(infobar.link, None);
+        assert!(!infobar.closeable);
+    }
+
+    #[test]
+    fn a_malformed_infobar_row_is_dropped() {
+        let message = || item(SURFACE_ITEM_INFOBAR_MESSAGE, c"m");
+        let link = || item(SURFACE_ITEM_INFOBAR_LINK, c"l");
+        for items in [
+            vec![],
+            vec![link()],
+            vec![link(), message()],
+            vec![message(), message()],
+            vec![message(), link(), link()],
+            vec![message(), item(SURFACE_ITEM_CHOOSER_OPTION, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.is_none());
+        }
+    }
+
+    fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr() }
+    }
+
+    fn find_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_FIND;
+        info
+    }
+
+    #[test]
+    fn a_find_row_parses_with_and_without_a_result() {
+        let items = [
+            keyed(SURFACE_ITEM_FIND_TEXT, 4, c"apple"),
+            keyed(SURFACE_ITEM_FIND_FOCUS, 2, c""),
+            keyed(SURFACE_ITEM_FIND_MATCHES, 12, c""),
+            keyed(SURFACE_ITEM_FIND_ACTIVE, 3, c""),
+        ];
+        let SurfaceFacts::Find(find) =
+            unsafe { surface_from_ffi(&find_row(&items, SURFACE_FLAG_FIND_FINAL)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a find");
+        };
+        assert_eq!(find.text, "apple");
+        assert_eq!(find.text_serial, 4);
+        assert_eq!(find.focus_serial, 2);
+        assert_eq!(find.result, Some(crate::surfaces::FindResult { matches: 12, active: 3 }));
+        assert!(find.final_update);
+
+        let items = [keyed(SURFACE_ITEM_FIND_TEXT, 0, c""), keyed(SURFACE_ITEM_FIND_FOCUS, 0, c"")];
+        let SurfaceFacts::Find(find) =
+            unsafe { surface_from_ffi(&find_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected a find");
+        };
+        assert_eq!(find.result, None);
+        assert!(!find.final_update);
+    }
+
+    #[test]
+    fn a_malformed_find_row_is_dropped() {
+        let text = || keyed(SURFACE_ITEM_FIND_TEXT, 1, c"a");
+        let focus = || keyed(SURFACE_ITEM_FIND_FOCUS, 1, c"");
+        let matches = || keyed(SURFACE_ITEM_FIND_MATCHES, 3, c"");
+        let active = || keyed(SURFACE_ITEM_FIND_ACTIVE, 1, c"");
+        for items in [
+            vec![],
+            vec![text()],
+            vec![focus(), text()],
+            vec![text(), focus(), matches()],
+            vec![text(), focus(), active(), matches()],
+            vec![text(), focus(), matches(), active(), active()],
+            vec![text(), focus(), item(SURFACE_ITEM_INFOBAR_MESSAGE, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&find_row(&items, 0)) }.is_none());
+        }
     }
 
     #[test]

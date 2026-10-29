@@ -219,11 +219,144 @@ impl DeviceChooser {
     }
 }
 
+/// The password manager's saved credential for an auth challenge, by
+/// username only: the password stays with the host, and choosing `key`
+/// ([`SurfaceAction::Choose`]) signs in with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedCredential {
+    pub key: u64,
+    pub username: String,
+}
+
+/// An HTTP auth challenge from a server or a proxy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpAuth {
+    /// The challenger, security-formatted by Chromium: the server's origin,
+    /// or the proxy with its scheme. Rendered verbatim, wrapped whole.
+    pub origin: String,
+    pub proxy: bool,
+    /// Credentials would travel in the clear (Chromium's judgment).
+    pub not_private: bool,
+    pub saved: Option<SavedCredential>,
+}
+
+/// One of Chromium's buttons on a download warning: choosing `key`
+/// ([`SurfaceAction::Choose`]) runs the command behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadAction {
+    pub key: u64,
+    pub label: String,
+    /// Chromium's emphasised button.
+    pub prominent: bool,
+}
+
+/// A download held for the user's decision: dangerous, suspicious or
+/// insecure. Every word is Chromium's; it alone knows the verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadWarning {
+    pub file_name: String,
+    pub summary: String,
+    pub detail: Option<String>,
+    /// Chromium's order, primary first. Never empty: a warning nobody can
+    /// answer does not parse.
+    pub actions: Vec<DownloadAction>,
+    /// A deep scan is running.
+    pub scanning: bool,
+}
+
+/// A confirm infobar: Chromium's message, link and button labels. A missing
+/// label means that answer is not offered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoBar {
+    pub title: Option<String>,
+    pub message: String,
+    /// [`SurfaceAction::FollowLink`].
+    pub link: Option<String>,
+    /// [`SurfaceAction::Allow`].
+    pub ok_label: Option<String>,
+    /// [`SurfaceAction::Deny`].
+    pub cancel_label: Option<String>,
+    /// [`SurfaceAction::Dismiss`].
+    pub closeable: bool,
+}
+
+impl InfoBar {
+    /// The buttons this infobar offers, OK first, with Chromium's labels.
+    pub fn buttons(&self) -> Vec<(SurfaceAction, String)> {
+        [(SurfaceAction::Allow, &self.ok_label), (SurfaceAction::Deny, &self.cancel_label)]
+            .into_iter()
+            .filter_map(|(action, label)| label.clone().map(|label| (action, label)))
+            .collect()
+    }
+}
+
+/// Chromium's result for the find text: the stock bar's "3/12".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindResult {
+    pub matches: u64,
+    /// 1-based; 0 when no match is active.
+    pub active: u64,
+}
+
+/// The tab's find in page, as Chromium's `FindBarController` drives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Find {
+    /// The find text as Chromium last set it. The field is the user's: it
+    /// takes this only when the card appears or `text_serial` changes.
+    pub text: String,
+    pub text_serial: u64,
+    /// Focus requests since the card appeared (only ever the user's own
+    /// command): the field takes focus when this rises.
+    pub focus_serial: u64,
+    /// `None` when Chromium has no result to show.
+    pub result: Option<FindResult>,
+    /// The result is final, so 0 matches means none.
+    pub final_update: bool,
+}
+
+impl Find {
+    /// Whether the result says there is nothing to step through (the stock
+    /// bar disables its arrows then).
+    pub fn no_match(&self) -> bool {
+        self.final_update && self.result.is_some_and(|result| result.matches == 0)
+    }
+}
+
+/// One of Chromium's buttons on the password prompt: choosing `key`
+/// ([`SurfaceAction::Choose`]) runs the answer behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasswordAction {
+    pub key: u64,
+    pub label: String,
+    /// Chromium's emphasised button (save / update).
+    pub prominent: bool,
+}
+
+/// The password manager's save / update prompt. Every word is Chromium's;
+/// the password itself never crosses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasswordSave {
+    pub title: String,
+    /// The site, security-formatted.
+    pub origin: String,
+    /// The username that would be saved, if the form had one.
+    pub username: Option<String>,
+    /// The identity provider of a federated credential.
+    pub federation: Option<String>,
+    /// Chromium's order, primary first. Never empty.
+    pub actions: Vec<PasswordAction>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
     DeviceChooser(DeviceChooser),
+    HttpAuth(HttpAuth),
+    DownloadWarning(DownloadWarning),
+    InfoBar(InfoBar),
+    Find(Find),
+    PasswordSave(PasswordSave),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +379,41 @@ pub enum SurfaceAction {
     Choose,
     Rescan,
     OpenSettings,
+    /// Carries [`Credentials`] the user typed (the only action that does).
+    SignIn,
+    /// Follows the link the facts name (an infobar's).
+    FollowLink,
+    /// Carries the find text the user typed (the only action that does).
+    Find,
+    FindNext,
+    FindPrevious,
+}
+
+/// What the user typed into an auth card, on its way to the host. Never
+/// logged: `Debug` withholds the password.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<withheld>")
+            .finish()
+    }
+}
+
+impl HttpAuth {
+    /// The answers this card offers besides typing: the saved credential's
+    /// key when there is one.
+    pub fn saved_choice(&self) -> Option<(SurfaceAction, Vec<u64>)> {
+        self.saved
+            .as_ref()
+            .map(|saved| (SurfaceAction::Choose, vec![saved.key]))
+    }
 }
 
 impl PermissionPrompt {
@@ -271,6 +439,69 @@ mod tests {
         assert_eq!(PermissionKind::from_wire(24), PermissionKind::IdentityProvider);
         assert_eq!(PermissionKind::from_wire(25), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(u32::MAX), PermissionKind::Other);
+    }
+
+    #[test]
+    fn credentials_never_print_their_password() {
+        let credentials = Credentials { username: "ada".into(), password: "hunter2".into() };
+        let printed = format!("{credentials:?}");
+        assert!(printed.contains("ada"));
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn an_infobar_offers_only_the_buttons_chromium_labels() {
+        let mut infobar = InfoBar {
+            title: None,
+            message: "Restore pages?".into(),
+            link: None,
+            ok_label: Some("Restore".into()),
+            cancel_label: None,
+            closeable: true,
+        };
+        assert_eq!(infobar.buttons(), [(SurfaceAction::Allow, "Restore".to_string())]);
+        infobar.cancel_label = Some("Not now".into());
+        assert_eq!(
+            infobar.buttons(),
+            [
+                (SurfaceAction::Allow, "Restore".to_string()),
+                (SurfaceAction::Deny, "Not now".to_string()),
+            ]
+        );
+        infobar.ok_label = None;
+        infobar.cancel_label = None;
+        assert!(infobar.buttons().is_empty());
+    }
+
+    #[test]
+    fn only_a_final_empty_result_is_no_match() {
+        let mut find = Find {
+            text: "apple".into(),
+            text_serial: 1,
+            focus_serial: 1,
+            result: None,
+            final_update: false,
+        };
+        assert!(!find.no_match());
+        find.result = Some(FindResult { matches: 0, active: 0 });
+        assert!(!find.no_match(), "still scoping");
+        find.final_update = true;
+        assert!(find.no_match());
+        find.result = Some(FindResult { matches: 3, active: 1 });
+        assert!(!find.no_match());
+    }
+
+    #[test]
+    fn a_saved_credential_is_chosen_by_its_key() {
+        let mut auth = HttpAuth {
+            origin: "http://a.test".into(),
+            proxy: false,
+            not_private: true,
+            saved: None,
+        };
+        assert_eq!(auth.saved_choice(), None);
+        auth.saved = Some(SavedCredential { key: 7, username: "ada".into() });
+        assert_eq!(auth.saved_choice(), Some((SurfaceAction::Choose, vec![7])));
     }
 
     #[test]

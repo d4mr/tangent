@@ -4,11 +4,17 @@
 #ifndef TANGENT_BROWSER_SURFACES_TANGENT_SURFACE_AUDIT_H_
 #define TANGENT_BROWSER_SURFACES_TANGENT_SURFACE_AUDIT_H_
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
 
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "ui/views/widget/any_widget_observer.h"
+
+namespace content {
+class WebContents;
+}
 
 namespace views {
 class Widget;
@@ -26,16 +32,31 @@ enum class SurfaceDisposition {
   // Deliberately native (macOS panels) or stock-and-tracked: listed with a
   // reason, reported once per class per run.
   kTolerated,
-  // Anything else. Reported at ERROR every time; CHECKs under
+  // Anything else, and anything at all on a hidden host's window (nobody
+  // sees it, so no rule applies). Reported at ERROR every time; CHECKs under
   // --tangent-strict-surfaces.
   kUnowned,
 };
 
-// Observes every views::Widget shown in the process and classifies it. One
-// instance per process, started with the first Tangent window. Uses
+// Whether any Tangent window can show a surface's contents ("Where it renders
+// is derived").
+enum class SurfaceReach {
+  // A window displays the contents now.
+  kShown,
+  // A tab of a space or favorites host: it renders when a window shows the
+  // tab, as a stock prompt waits for its background tab.
+  kWaiting,
+  // Contents no window ever projects (in no tab strip, or a Peek page): the
+  // surface could only wait forever.
+  kNever,
+};
+
+// Observes every views::Widget shown in the process and classifies it, and
+// every surface registered on a tab and judges whether a window can show it.
+// One instance per process, started with the first Tangent window. Uses
 // AnyWidgetObserver, the production observer Chromium's own breadcrumb
 // logger uses (apply-wiring adds the passkey friendship).
-class SurfaceAudit {
+class SurfaceAudit : public TangentTabSurfaces::Observer {
  public:
   static void EnsureStarted();
 
@@ -44,15 +65,47 @@ class SurfaceAudit {
   static std::string SurfaceNameOf(views::Widget* widget);
   static SurfaceDisposition Classify(views::Widget* widget,
                                      std::string_view surface_name);
+  static SurfaceReach ReachOf(content::WebContents* contents);
+
+  // Reports a surface Chromium raised outside any widget (an infobar kind, a
+  // download warning the card cannot answer) that no adapter draws: kUnowned,
+  // with the widget audit's log and strict CHECK.
+  static void ReportUnowned(std::string_view surface_name);
 
   // Number of times each surface name was seen as kUnowned in this process.
   static const std::map<std::string, int>& UnownedCountsForTesting();
 
+  // While one is alive, an unowned report of `surface_name` is logged and
+  // counted but does not CHECK under --tangent-strict-surfaces: for a test
+  // that raises an unowned surface on purpose to prove the audit sees it.
+  // Every other unowned surface still fails the test.
+  class ScopedExpectedUnownedForTesting {
+   public:
+    explicit ScopedExpectedUnownedForTesting(std::string surface_name);
+    ScopedExpectedUnownedForTesting(const ScopedExpectedUnownedForTesting&) =
+        delete;
+    ScopedExpectedUnownedForTesting& operator=(
+        const ScopedExpectedUnownedForTesting&) = delete;
+    ~ScopedExpectedUnownedForTesting();
+
+   private:
+    const std::string surface_name_;
+  };
+
  private:
   SurfaceAudit();
+  ~SurfaceAudit() override;
   void OnWidgetShown(views::Widget* widget);
 
+  // TangentTabSurfaces::Observer: judges each surface once, when it is
+  // registered. A surface no window can ever show is reported unowned and
+  // dismissed, so the page's request ends instead of hanging.
+  void OnTabSurfacesChanged(content::WebContents* contents) override;
+
   views::AnyWidgetObserver observer_;
+  // Surface ids are minted in order and every registration notifies, so
+  // every id up to this one has been judged.
+  uint64_t judged_through_ = 0;
   std::map<std::string, int> unowned_counts_;
   std::map<std::string, bool> tolerated_reported_;
 };
