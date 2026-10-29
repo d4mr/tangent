@@ -37,6 +37,7 @@
 #include "extensions/browser/event_router.h"
 #include "extensions/common/constants.h"
 #include "tangent/browser/extensions/extension_topology.h"
+#include "tangent/browser/extensions/space_proxy_metadata_cache.h"
 #include "tangent/browser/extensions/tangent_tab_list_gateway.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -686,34 +687,20 @@ WindowController* ProxyControllerForWindow(
   return nullptr;
 }
 
-// Last-proxy window metadata per space, so a committed-viewport-less
-// (background) space keeps reporting its last proxy's bounds/state. Presentation METADATA only —
-// never membership, order, or selection, which stay derived.
-struct CachedProxyMetadata {
-  bool always_on_top = false;
-  gfx::Rect bounds;
-  std::string state;
-};
-
-std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
-  static base::NoDestructor<std::map<std::string, CachedProxyMetadata>> cache;
+SpaceProxyMetadataCache& ProxyMetadataCache() {
+  static base::NoDestructor<SpaceProxyMetadataCache> cache;
   return *cache;
 }
 
-// Records `space_key`'s last proxy metadata and drops every entry whose
-// space has left the catalog, so the cache never outgrows the live spaces.
+// Records `space_key`'s last proxy metadata, bounded by the catalog.
 void RecordProxyMetadata(const std::string& space_key,
-                         CachedProxyMetadata metadata) {
-  std::map<std::string, CachedProxyMetadata>& cache = SpaceProxyMetadataCache();
+                         ProxyMetadata metadata) {
   std::set<std::string> live;
   for (const workspace::SpaceRecord& record :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     live.insert(record.id.value());
   }
-  std::erase_if(cache, [&live](const auto& entry) {
-    return !live.contains(entry.first);
-  });
-  cache[space_key] = std::move(metadata);
+  ProxyMetadataCache().Record(space_key, std::move(metadata), live);
 }
 
 }  // namespace
@@ -1405,7 +1392,7 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
   if (WindowController* controller = ProxyControllerForWindow(*logical)) {
     // Physical proxy: the focused-most viewport committed to the space.
     ui::BaseWindow* window = controller->window();
-    CachedProxyMetadata metadata;
+    ProxyMetadata metadata;
     metadata.always_on_top =
         window->GetZOrderLevel() == ui::ZOrderLevel::kFloatingWindow;
     metadata.bounds = window->IsMinimized() ? window->GetRestoredBounds()
@@ -1421,18 +1408,18 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
     value.Set("height", metadata.bounds.height());
     value.Set("state", metadata.state);
     RecordProxyMetadata(space_key, std::move(metadata));
-  } else if (auto cached = SpaceProxyMetadataCache().find(space_key);
-             cached != SpaceProxyMetadataCache().end()) {
+  } else if (const ProxyMetadata* cached = ProxyMetadataCache().Find(space_key);
+             cached) {
     // A committed-viewport-less (background) space reports its last proxy's
     // bounds with focused=false. A space never yet
     // presented by any viewport reports no bounds, like an ownerless window
     // today.
-    value.Set("alwaysOnTop", cached->second.always_on_top);
-    value.Set("left", cached->second.bounds.x());
-    value.Set("top", cached->second.bounds.y());
-    value.Set("width", cached->second.bounds.width());
-    value.Set("height", cached->second.bounds.height());
-    value.Set("state", cached->second.state);
+    value.Set("alwaysOnTop", cached->always_on_top);
+    value.Set("left", cached->bounds.x());
+    value.Set("top", cached->bounds.y());
+    value.Set("width", cached->bounds.width());
+    value.Set("height", cached->bounds.height());
+    value.Set("state", cached->state);
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);
