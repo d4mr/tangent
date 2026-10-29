@@ -47,7 +47,7 @@ inline constexpr char kClosedTabSpaceKey[] = "tangent.space_uuid";
 // viewport, parking) never does. The sole closed-tab policy for Tangent
 // containers; BrowserTabStripModelDelegate::BrowserSupportsHistoricalEntries
 // delegates here.
-bool BrowserRecordsClosedTabs(Browser* browser);
+bool BrowserRecordsClosedTabs(BrowserWindowInterface* window);
 
 // Tags a closing tab's restore entry with its owning space host's SpaceId.
 // Called from the BrowserLiveTabContext extra-data seam. No-op when the

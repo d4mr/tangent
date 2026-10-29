@@ -282,10 +282,11 @@ void RestoreSelection(Profile* profile,
 
 }  // namespace
 
-bool BrowserRecordsClosedTabs(Browser* browser) {
-  if (!browser) {
+bool BrowserRecordsClosedTabs(BrowserWindowInterface* window) {
+  if (!window) {
     return false;
   }
+  Browser* browser = BrowserForInterface(window);
   switch (GetInternalBrowserRole(browser->GetSessionID().id())) {
     case InternalBrowserRole::kNone:
       return true;
