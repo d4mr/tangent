@@ -402,6 +402,123 @@ pub fn search_field(
         )
 }
 
+/// Height and type of a [`list_row`]: generous, so a pointer or a glance
+/// lands without aiming.
+const LIST_ROW_HEIGHT: f32 = 44.0;
+const LIST_ROW_TEXT: f32 = 15.0;
+
+/// One row of a chrome result list: the command bar's suggestions and
+/// History's visits speak this one language. The armed row is the list's one
+/// colour: a solid fill in the space's own colour ([`list_armed_fill`]), inset
+/// from the panel edge; everything else stays quiet. Arming (keyboard, and the
+/// pointer that moves over a row) is the caller's.
+pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .gap(theme.space.lg)
+        .h(px(LIST_ROW_HEIGHT))
+        .mx(theme.space.md)
+        .px(theme.space.lg)
+        .rounded(theme.radius.lg)
+        .cursor_pointer()
+        .text_size(px(LIST_ROW_TEXT))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(if armed {
+            list_armed_ink()
+        } else {
+            theme.text_secondary
+        })
+        .when(armed, |row| row.bg(list_armed_fill(theme)))
+}
+
+/// The armed row's fill: the space's `shaded` identity tone. Every theme
+/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so
+/// [`list_armed_ink`] reads on it in all of them; `accent` is tuned to be ink
+/// on the chrome and is too pale under white text in the dark themes.
+pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
+    theme.identity.shaded
+}
+
+pub(crate) fn list_armed_ink() -> Hsla {
+    gpui::hsla(0.0, 0.0, 0.98, 1.0)
+}
+
+/// Secondary ink on a row: muted, or the armed ink softened when the row is
+/// armed (muted grey on a saturated fill reads as dirt).
+pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
+    if armed {
+        list_armed_ink().opacity(0.72)
+    } else {
+        theme.text_muted
+    }
+}
+
+/// A row's leading 16px slot: a glyph centred where a favicon would sit, so
+/// every title in the list starts on one edge.
+pub(crate) fn list_row_glyph(theme: &Theme, glyph: &'static str, armed: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(16.0))
+        .child(crate::icons::icon(glyph, px(16.0), list_row_quiet(theme, armed)))
+}
+
+/// A row's title, with the typed query picked out where it occurs: the eye
+/// lands on why this row matched. On the armed fill the whole title already
+/// wears the armed ink, so the match is carried by weight alone.
+pub(crate) fn list_row_title(theme: &Theme, text: &str, query: &str, armed: bool) -> Div {
+    let text: SharedString = text.to_owned().into();
+    let highlights = match_range(&text, query).map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                color: (!armed).then_some(theme.text_primary),
+                font_weight: Some(gpui::FontWeight::BOLD),
+                ..Default::default()
+            },
+        )
+    });
+    div()
+        .flex_none()
+        .max_w(px(480.0))
+        .min_w_0()
+        .truncate()
+        .child(gpui::StyledText::new(text).with_highlights(highlights))
+}
+
+/// The quiet text after a title or at a row's end: a host, a shortcut,
+/// "Switch to Tab".
+pub(crate) fn list_row_detail(theme: &Theme, text: impl Into<SharedString>, armed: bool) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(theme.text.sidebar_row)
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_color(list_row_quiet(theme, armed))
+        .child(text.into())
+}
+
+/// Where `query` first occurs in `text`, ignoring case. `None` when it does
+/// not, or when lowercasing moved byte offsets (a highlight must land on the
+/// characters it names, or not at all).
+fn match_range(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let start = lower.find(&query)?;
+    let end = start + query.len();
+    (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
+}
+
 pub fn menu_surface(theme: &Theme) -> Div {
     let glass = menu_glass(theme);
     let mut shadows = theme.panel_shadow();
@@ -1741,5 +1858,39 @@ mod grain_tests {
         for (scale, expect_index) in [(1.0f32, 0usize), (2.0, 1), (2.4, 1), (3.0, 2), (4.0, 2)] {
             assert_eq!(grain_index(scale), expect_index, "scale {scale}");
         }
+    }
+}
+
+#[cfg(test)]
+mod list_row_tests {
+    use super::{list_armed_fill, list_armed_ink, match_range};
+    use crate::theme::{PRESETS, Theme, relative_luminance};
+
+    /// The armed row is a list's one colour moment, so its words must read
+    /// on it in every space: WCAG AA for body text, in all twelve presets.
+    #[test]
+    fn the_armed_row_reads_in_every_preset() {
+        let ink = relative_luminance(list_armed_ink());
+        for preset in PRESETS {
+            let fill = relative_luminance(list_armed_fill(&Theme::resolve(&preset.space_theme())));
+            let contrast = (ink + 0.05) / (fill + 0.05);
+            assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
+        }
+    }
+
+    #[test]
+    fn the_typed_query_is_found_whatever_its_case() {
+        assert_eq!(match_range("GitHub Issues", "hub"), Some(3..6));
+        assert_eq!(match_range("GitHub Issues", "  ISS "), Some(7..10));
+        assert_eq!(match_range("GitHub", ""), None);
+        assert_eq!(match_range("GitHub", "lab"), None);
+    }
+
+    /// A highlight must land on the characters it names. Where lowercasing
+    /// changes byte lengths the offsets no longer line up, so there is none.
+    #[test]
+    fn no_highlight_where_case_folding_moves_the_bytes() {
+        assert_eq!(match_range("İstanbul guide", "guide"), None);
+        assert_eq!(match_range("café menu", "menu"), Some(6..10));
     }
 }

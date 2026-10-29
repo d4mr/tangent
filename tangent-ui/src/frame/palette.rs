@@ -67,18 +67,13 @@ pub(super) struct PaletteView {
     _input_subscription: gpui::Subscription,
 }
 
-/// Result rows: generous, so a pointer or a glance lands without aiming.
-const ROW_HEIGHT: f32 = 44.0;
-const ROW_TEXT: f32 = 15.0;
-
-/// One palette row: an open-tab match, a suggestion or a command.
+/// One palette row: an open-tab match, a suggestion or a command, in the
+/// shared [`components::list_row`] language.
 ///
 /// There is one highlight, never two: the pointer arms the row it MOVES over
 /// (a list re-laying out under a resting pointer arms nothing), so the
 /// keyboard and the mouse share a single selection and Enter always acts on
-/// the row that looks selected. `arm` is the row's selection index. The armed
-/// row is the bar's one colour: a solid fill in the space's own colour
-/// ([`armed_fill`]), inset from the panel edge; everything else stays quiet.
+/// the row that looks selected. `arm` is the row's selection index.
 fn palette_row(
     theme: &Theme,
     id: String,
@@ -86,116 +81,12 @@ fn palette_row(
     armed: bool,
     cx: &mut Context<PaletteView>,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(theme.space.lg)
-        .h(px(ROW_HEIGHT))
-        .mx(theme.space.md)
-        .px(theme.space.lg)
-        .rounded(theme.radius.lg)
-        .cursor_pointer()
-        .text_size(px(ROW_TEXT))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(if armed {
-            armed_ink()
-        } else {
-            theme.text_secondary
-        })
-        .when(armed, |row| row.bg(armed_fill(theme)))
-        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-            if this.selection != arm {
-                this.selection = arm;
-                cx.notify();
-            }
-        }))
-}
-
-/// The armed row's fill: the space's `shaded` identity tone. Every theme
-/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so [`armed_ink`]
-/// reads on it in all of them; `accent` is tuned to be ink on the chrome and
-/// is too pale under white text in the dark themes.
-fn armed_fill(theme: &Theme) -> gpui::Hsla {
-    theme.identity.shaded
-}
-
-fn armed_ink() -> gpui::Hsla {
-    gpui::hsla(0.0, 0.0, 0.98, 1.0)
-}
-
-/// Secondary ink on a row: muted, or the armed ink softened when the row is
-/// armed (muted grey on a saturated fill reads as dirt).
-fn row_quiet(theme: &Theme, armed: bool) -> gpui::Hsla {
-    if armed {
-        armed_ink().opacity(0.72)
-    } else {
-        theme.text_muted
-    }
-}
-
-/// A row's leading 16px slot: a glyph centred where a favicon would sit, so
-/// every title in the list starts on one edge.
-fn row_glyph(theme: &Theme, glyph: &'static str, armed: bool) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(16.0))
-        .child(crate::icons::icon(glyph, px(16.0), row_quiet(theme, armed)))
-}
-
-/// A row's title, with the typed query picked out where it occurs: the eye
-/// lands on why this row matched. On the armed fill the whole title already
-/// wears the accent's ink, so the match is carried by weight alone.
-fn row_title(theme: &Theme, text: &str, query: &str, armed: bool) -> impl IntoElement {
-    let text: gpui::SharedString = text.to_owned().into();
-    let highlights = match_range(&text, query).map(|range| {
-        (
-            range,
-            gpui::HighlightStyle {
-                color: (!armed).then_some(theme.text_primary),
-                font_weight: Some(gpui::FontWeight::BOLD),
-                ..Default::default()
-            },
-        )
-    });
-    div()
-        .flex_none()
-        .max_w(px(480.0))
-        .min_w_0()
-        .truncate()
-        .child(gpui::StyledText::new(text).with_highlights(highlights))
-}
-
-/// The quiet text after a title or at a row's end: a host, a shortcut,
-/// "Switch to Tab".
-fn row_detail(theme: &Theme, text: impl Into<gpui::SharedString>, armed: bool) -> gpui::Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .text_size(theme.text.sidebar_row)
-        .font_weight(gpui::FontWeight::NORMAL)
-        .text_color(row_quiet(theme, armed))
-        .child(text.into())
-}
-
-/// Where `query` first occurs in `text`, ignoring case. `None` when it does
-/// not, or when lowercasing moved byte offsets (a highlight must land on the
-/// characters it names, or not at all).
-fn match_range(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return None;
-    }
-    let lower = text.to_lowercase();
-    if lower.len() != text.len() {
-        return None;
-    }
-    let start = lower.find(&query)?;
-    let end = start + query.len();
-    (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
+    components::list_row(theme, id, armed).on_mouse_move(cx.listener(move |this, _, _, cx| {
+        if this.selection != arm {
+            this.selection = arm;
+            cx.notify();
+        }
+    }))
 }
 
 impl BrowserFrame {
@@ -525,9 +416,9 @@ impl PaletteView {
                                 this.close(cx);
                             }),
                         )
-                        .child(row_glyph(theme, glyph, armed))
-                        .child(row_title(theme, &sug.title, &query, armed))
-                        .children(detail.map(|detail| row_detail(theme, detail, armed).flex_1()))
+                        .child(components::list_row_glyph(theme, glyph, armed))
+                        .child(components::list_row_title(theme, &sug.title, &query, armed))
+                        .children(detail.map(|detail| components::list_row_detail(theme, detail, armed).flex_1()))
                 }))
                 .into_any_element(),
         )
@@ -611,16 +502,16 @@ impl PaletteView {
                                 this.run_command(command, cx);
                             }),
                         )
-                        .child(row_glyph(theme, glyph, armed))
+                        .child(components::list_row_glyph(theme, glyph, armed))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(row_title(theme, &label, input, armed)),
+                                .child(components::list_row_title(theme, &label, input, armed)),
                         )
                         // The same key the menu bar shows: both read the
                         // command table.
-                        .children(key.map(|key| row_detail(theme, key, armed).flex_none()))
+                        .children(key.map(|key| components::list_row_detail(theme, key, armed).flex_none()))
                 }))
                 .into_any_element(),
         )
@@ -733,11 +624,11 @@ impl PaletteView {
                                 )
                                 // The row's gap spaces it; no slot gutter on top.
                                 .child(components::FaviconSlot::for_tab(theme, tab).gutter(false))
-                                .child(row_title(theme, &tab.title, input, armed))
+                                .child(components::list_row_title(theme, &tab.title, input, armed))
                                 .child(div().flex_1())
                                 // Always said, armed or not: Enter on this
                                 // row changes tabs, it does not load a page.
-                                .child(row_detail(theme, "Switch to Tab", armed).flex_none())
+                                .child(components::list_row_detail(theme, "Switch to Tab", armed).flex_none())
                             })),
                     )
                 })
@@ -763,39 +654,5 @@ impl Render for PaletteView {
         let input = self.input.clone();
         self.render_command_palette(&input, &theme, cx)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{armed_fill, armed_ink, match_range};
-    use crate::theme::{PRESETS, Theme, relative_luminance};
-
-    /// The armed row is the bar's one colour moment, so its words must read
-    /// on it in every space: WCAG AA for body text, in all twelve presets.
-    #[test]
-    fn the_armed_row_reads_in_every_preset() {
-        let ink = relative_luminance(armed_ink());
-        for preset in PRESETS {
-            let fill = relative_luminance(armed_fill(&Theme::resolve(&preset.space_theme())));
-            let contrast = (ink + 0.05) / (fill + 0.05);
-            assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
-        }
-    }
-
-    #[test]
-    fn the_typed_query_is_found_whatever_its_case() {
-        assert_eq!(match_range("GitHub Issues", "hub"), Some(3..6));
-        assert_eq!(match_range("GitHub Issues", "  ISS "), Some(7..10));
-        assert_eq!(match_range("GitHub", ""), None);
-        assert_eq!(match_range("GitHub", "lab"), None);
-    }
-
-    /// A highlight must land on the characters it names. Where lowercasing
-    /// changes byte lengths the offsets no longer line up, so there is none.
-    #[test]
-    fn no_highlight_where_case_folding_moves_the_bytes() {
-        assert_eq!(match_range("İstanbul guide", "guide"), None);
-        assert_eq!(match_range("café menu", "menu"), Some(6..10));
     }
 }
