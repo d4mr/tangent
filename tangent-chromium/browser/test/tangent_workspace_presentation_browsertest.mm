@@ -8,6 +8,7 @@
 // DisplayContext attachment-agreement lookup end to end.
 
 #import <AppKit/AppKit.h>
+#include <Carbon/Carbon.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -40,6 +41,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
@@ -127,16 +129,20 @@
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
+#include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "tangent_gpui.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "testing/gtest_mac.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
+#include "ui/events/test/cocoa_test_event_utils.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -5814,6 +5820,305 @@ IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
       security_state::MALICIOUS_CONTENT_STATUS_MALWARE);
   displayed->DidChangeVisibleSecurityState();
   ExpectPagePush(https, security_state::DANGEROUS);
+}
+
+// one command table (Rust, tangent-ui/src/commands.rs) is what the menu
+// bar shows, what keys resolve to and what runs. These tests read the real
+// main menu and Chromium's own key lookup, and execute through Chromium's
+// command funnel, so they hold the installed result, not the table.
+class TangentCommandTableBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct Run {
+    int command = 0;
+    bool claimed = false;
+  };
+  // A Browser a command entered Chromium's command funnel with.
+  struct Entry {
+    raw_ptr<Browser> browser;
+    int command = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    SetRunCommandCallbackForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, uintptr_t, int command,
+           bool claimed) { test->runs_.push_back({command, claimed}); },
+        base::Unretained(this)));
+    SetBrowserCommandEntryObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, Browser *browser,
+           int command) { test->entries_.push_back({browser, command}); },
+        base::Unretained(this)));
+    TangentBrowserView::SetGpuiEventObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, std::string_view type) {
+          test->events_.emplace_back(type);
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetRunCommandCallbackForTesting({});
+    SetBrowserCommandEntryObserverForTesting({});
+    TangentBrowserView::SetGpuiEventObserverForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // The Browser `command` first entered the funnel with since `entries_` was
+  // last cleared.
+  Browser *FirstEntry(int command) const {
+    for (const Entry &entry : entries_) {
+      if (entry.command == command) {
+        return entry.browser;
+      }
+    }
+    return nullptr;
+  }
+
+  bool SawEvent(std::string_view type) const {
+    return std::ranges::find(events_, type) != events_.end();
+  }
+
+  static NSMenuItem *ItemWithTag(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        if (NSMenuItem *found = ItemWithTag(item.submenu, tag)) {
+          return found;
+        }
+      } else if (item.tag == tag) {
+        return item;
+      }
+    }
+    return nil;
+  }
+
+  // Every main-menu item carrying this key equivalent.
+  static void ItemsWithKey(NSMenu *menu, NSString *key,
+                           NSEventModifierFlags mask,
+                           std::vector<NSMenuItem *> *out) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        ItemsWithKey(item.submenu, key, mask, out);
+      } else if ([item.keyEquivalent isEqualToString:key] &&
+                 item.keyEquivalentModifierMask == mask) {
+        out->push_back(item);
+      }
+    }
+  }
+
+  static int CommandForKey(unsigned short key_code, unichar character,
+                           NSEventModifierFlags modifiers) {
+    return CommandForKeyEvent(cocoa_test_event_utils::KeyEventWithKeyCode(
+                                  key_code, character, NSEventTypeKeyDown,
+                                  modifiers))
+        .chrome_command;
+  }
+
+  // Runs `command` through Chromium's funnel and returns what the command
+  // table answered for it.
+  std::optional<Run> Execute(int command) {
+    runs_.clear();
+    chrome::ExecuteCommand(browser(), command);
+    for (const Run &run : runs_) {
+      if (run.command == command) {
+        return run;
+      }
+    }
+    return std::nullopt;
+  }
+
+  static size_t TabsShowing(std::string_view url_prefix) {
+    size_t count = 0;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface *window) {
+          TabStripModel *strip = window->GetTabStripModel();
+          for (int i = 0; strip && i < strip->count(); ++i) {
+            if (strip->GetWebContentsAt(i)->GetVisibleURL().spec().starts_with(
+                    url_prefix)) {
+              ++count;
+            }
+          }
+          return true;
+        });
+    return count;
+  }
+
+  std::vector<Run> runs_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> events_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CmdSIsTheSidebarInTheMenuBarAndSavePageGivesItUp) {
+  NSMenu *main_menu = NSApp.mainMenu;
+  ASSERT_NE(main_menu, nil);
+  std::vector<NSMenuItem *> cmd_s;
+  ItemsWithKey(main_menu, @"s", NSEventModifierFlagCommand, &cmd_s);
+  ASSERT_EQ(cmd_s.size(), 1u) << "Cmd+S must belong to exactly one item";
+  EXPECT_EQ(cmd_s[0].tag, TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_NSEQ(cmd_s[0].title, @"Toggle Sidebar");
+  EXPECT_FALSE(cmd_s[0].hidden);
+
+  // Save Page As is Chromium's real save again, with no Cmd+S on it.
+  NSMenuItem *save_page = ItemWithTag(main_menu, IDC_SAVE_PAGE);
+  ASSERT_NE(save_page, nil);
+  EXPECT_NSEQ(save_page.keyEquivalent, @"");
+
+  // Downloads has an item of Tangent's own; History keeps Chromium's.
+  NSMenuItem *downloads =
+      ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  ASSERT_NE(downloads, nil);
+  EXPECT_NSEQ(downloads.title, @"Downloads");
+  NSMenuItem *history = ItemWithTag(main_menu, IDC_SHOW_HISTORY);
+  ASSERT_NE(history, nil);
+  EXPECT_NSEQ(history.title, @"Show History");
+  EXPECT_NSEQ(history.keyEquivalent, @"y");
+
+  // Ctrl+1..9 are keyboard-only items.
+  for (int n = 0; n <= 8; ++n) {
+    NSMenuItem *space =
+        ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 + n);
+    ASSERT_NE(space, nil) << "Ctrl+" << n + 1;
+    EXPECT_TRUE(space.hidden);
+    EXPECT_EQ(space.keyEquivalentModifierMask, NSEventModifierFlagControl);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       KeysResolveToTheTablesCommands) {
+  EXPECT_EQ(CommandForKey(kVK_ANSI_S, 's', NSEventModifierFlagCommand),
+            TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_Y, 'y', NSEventModifierFlagCommand),
+            IDC_SHOW_HISTORY);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_J, 'J',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_SPACE_0);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_9, '9', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  EXPECT_EQ(CommandForKey(kVK_Tab, '\t', NSEventModifierFlagControl),
+            IDC_CYCLE_TO_NEXT_TAB);
+  // Chromium's tab keys are untouched: Cmd+1 is still the first tab.
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagCommand),
+            IDC_SELECT_TAB_0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
+  const size_t history_before = TabsShowing("chrome://history");
+  const size_t downloads_before = TabsShowing("chrome://downloads");
+  // Each surface announces itself as it opens: the history panel asks for
+  // its first page of results, the Library for its downloads.
+  for (const auto &[command, opened] :
+       {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},
+        std::pair{TANGENT_COMMAND_TANGENT_DOWNLOADS, events::kDownloadsOpened},
+        std::pair{IDC_SHOW_DOWNLOADS, events::kDownloadsOpened}}) {
+    events_.clear();
+    std::optional<Run> run = Execute(command);
+    ASSERT_TRUE(run) << command << " never reached the command table";
+    EXPECT_TRUE(run->claimed) << command;
+    EXPECT_TRUE(base::test::RunUntil([&] { return SawEvent(opened); }))
+        << command << " did not open its surface (" << opened << ")";
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(TabsShowing("chrome://history"), history_before);
+  EXPECT_EQ(TabsShowing("chrome://downloads"), downloads_before);
+
+  // Save Page As is not the table's; Chromium keeps it.
+  std::optional<Run> save = Execute(IDC_SAVE_PAGE);
+  ASSERT_TRUE(save);
+  EXPECT_FALSE(save->claimed);
+}
+
+// Review of aef975a: palette and general-menu commands entered Chromium at the
+// displayed page's host while keys entered at the window's Browser, so the
+// two could disagree (before a presentation commits the palette's owner is
+// null, and its New Window did nothing while Cmd+N worked).
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       PaletteChromiumCommandsEnterTheFunnelWhereKeysDo) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  AddTab(host, /*foreground=*/true);
+  base::RunLoop().RunUntilIdle();
+
+  entries_.clear();
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_NORMAL);
+  Browser *key_entry = FirstEntry(IDC_ZOOM_NORMAL);
+  ASSERT_EQ(key_entry, BrowserForInterface(browser()));
+
+  entries_.clear();
+  base::DictValue palette;
+  palette.Set("type", "browser_command");
+  palette.Set("command", IDC_ZOOM_NORMAL);
+  view_->OnGpuiEvent(EventJson(std::move(palette)));
+  EXPECT_EQ(FirstEntry(IDC_ZOOM_NORMAL), key_entry)
+      << "the palette entered at the space host, not where a key enters";
+}
+
+// Review of aef975a: Tangent's ids were supported and enabled in every
+// Browser, so in a popup or an undocked DevTools window Cmd+S, Cmd+Shift+J
+// and Ctrl+1 showed enabled and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       TangentCommandsAreDisabledWhereNoTangentChromeRunsThem) {
+  Browser *popup =
+      BrowserForInterface(CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  for (int command :
+       {TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR,
+        TANGENT_COMMAND_TANGENT_DOWNLOADS,
+        TANGENT_COMMAND_TANGENT_SELECT_SPACE_0}) {
+    EXPECT_TRUE(chrome::SupportsCommand(browser(), command)) << command;
+    EXPECT_TRUE(chrome::IsCommandEnabled(browser(), command)) << command;
+    EXPECT_FALSE(chrome::SupportsCommand(popup, command)) << command;
+    EXPECT_FALSE(chrome::IsCommandEnabled(popup, command)) << command;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlNineSwitchesToTheLastSpaceInRailOrder) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string last = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(last), nullptr);
+  SelectSpace(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->CommittedSpaceId(view_->viewport_id()) == last;
+  })) << "committed: " << service_->CommittedSpaceId(view_->viewport_id());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlTabSelectsTheNextTabTheSidebarShows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectTab(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(IDC_CYCLE_TO_NEXT_TAB);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  content::WebContents *expected = nullptr;
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    content::WebContents *contents = host->tab_strip_model()->GetWebContentsAt(i);
+    if (TangentTabId::GetOrCreate(contents).AsLowercaseString() == second) {
+      expected = contents;
+    }
+  }
+  ASSERT_NE(expected, nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == expected;
+  }));
 }
 
 } // namespace tangent

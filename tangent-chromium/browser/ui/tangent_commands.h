@@ -27,6 +27,23 @@ namespace tangent {
 // command execution. Returns true when Tangent handled the command.
 bool MaybeHandleBrowserCommand(Browser* browser, int command_id);
 
+// True for an id in Tangent's own command block (Rust's command table,
+// tangent_gpui.h TANGENT_COMMAND_TANGENT_*): Cmd+S, Cmd+Shift+J, Ctrl+1..9.
+// Chromium never defines these and never executes them itself; its
+// controller supports and enables them only where RunsTangentCommands holds.
+bool IsTangentOwnCommand(int command_id);
+
+// Whether Tangent's own commands run for `browser`: the TangentBrowserView
+// MaybeHandleBrowserCommand offers its commands to has a GPUI chrome. A popup,
+// an undocked DevTools window or any Browser without one neither supports nor
+// enables them, so their menu items show disabled instead of doing nothing.
+bool RunsTangentCommands(Browser* browser);
+
+// Test-only: observes the Browser every command enters
+// MaybeHandleBrowserCommand with, before any routing.
+void SetBrowserCommandEntryObserverForTesting(
+    base::RepeatingCallback<void(Browser*, int)> observer);
+
 // Resolves the Browser that should execute a command Tangent did not consume.
 // A visible Tangent window is only the physical shell while it displays a
 // cross-profile transplant; tab/page/profile commands belong to the hidden

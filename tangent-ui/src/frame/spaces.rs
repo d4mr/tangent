@@ -811,7 +811,6 @@ impl SidebarView {
                                 cx.listener(move |_, _: &gpui::MouseDownEvent, _, cx| {
                                     cx.emit(SidebarEvent::RequestSpaceSwitch {
                                         space_id: space_uuid,
-                                        source: space_ftux::SpaceSwitchSource::Rail,
                                     });
                                 }),
                             )

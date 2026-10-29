@@ -794,17 +794,6 @@ pub fn notify_window(entry: &WindowEntry) {
     entry.pending_repaint.request();
 }
 
-/// Toggle a window's sidebar through its BrowserFrame so keyboard/host toggles
-/// use the same animated path as the visible chrome control.
-pub fn toggle_sidebar(entry: &WindowEntry) {
-    let handle = entry.gpui_window;
-    update_app_later(move |cx| {
-        handle
-            .update(cx, |frame, _, cx| frame.toggle_sidebar_animated(cx))
-            .ok();
-    });
-}
-
 /// Redraw every window (global state changed).
 /// Install the host's space catalog: settle each window's picker preview
 /// against it, then repaint every window.
@@ -1551,11 +1540,8 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // Cross-region commands execute on the root
-            // (sidebar, history panel, library, clipboard).
-            palette::PaletteEvent::RunCommand(command) => {
-                self.run_palette_command(*command, window, cx)
-            }
+            // The palette, the menu bar and the keyboard share one executor.
+            palette::PaletteEvent::RunCommand(command) => self.run_command(*command, window, cx),
             // The root paints the New Tab button's active
             // state — a child notify alone doesn't dirty it.
             palette::PaletteEvent::Changed => cx.notify(),
@@ -1651,8 +1637,8 @@ impl BrowserFrame {
                     );
                 }
             }
-            SidebarEvent::RequestSpaceSwitch { space_id, source } => {
-                self.request_space_switch(*space_id, *source, Some(cx))
+            SidebarEvent::RequestSpaceSwitch { space_id } => {
+                self.request_space_switch(*space_id, Some(cx))
             }
         }
     }
@@ -2152,11 +2138,71 @@ impl BrowserFrame {
         self.bridge.emit(event);
     }
 
-    /// Cmd+1..9 (`tangent_gpui_window_select_visible_tab`).
-    pub fn select_visible_tab(&self, index: i32) {
-        let event = self.state.borrow().visible_tab_selection(index);
-        if let Some(event) = event {
-            self.emit(event);
+    /// Run one command from the command table, the one executor the
+    /// palette, the menu bar and every accelerator reach. The table says
+    /// where a command runs; this only carries it out.
+    pub fn run_command(
+        &mut self,
+        command: crate::commands::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::commands::{Ordinal, Route, WindowCommand};
+        if crate::commands::row(command).writes_durable
+            && self.state.borrow().seal.refuses_durable()
+        {
+            // A sealed window has no durable surface to write; the palette
+            // never offers these there, and a key reaching here is refused.
+            log::info!("run_command: {command:?} refused in a sealed window");
+            return;
+        }
+        let command = match command.route() {
+            Route::Host(event) => return self.emit(event),
+            Route::Browser(command) => {
+                return self.emit(HostEvent::BrowserCommand { command });
+            }
+            Route::Window(command) => command,
+        };
+        // Every window command, no catch-all: a command routed to the window
+        // without an arm here fails to compile.
+        match command {
+            WindowCommand::NewTab => self.open_palette(PaletteMode::NewTab, window, cx),
+            WindowCommand::OpenLocation => self.open_palette(PaletteMode::Navigate, window, cx),
+            WindowCommand::FocusPrompts => self.focus_surfaces(window, cx),
+            WindowCommand::SelectTab(ordinal) => {
+                let index = match ordinal {
+                    Ordinal::Nth(n) => i32::from(n),
+                    Ordinal::Last => -1,
+                };
+                let event = self.state.borrow().visible_tab_selection(index);
+                if let Some(event) = event {
+                    self.emit(event);
+                }
+            }
+            WindowCommand::CycleTab { forward } => {
+                let event = self.state.borrow().tab_cycle_selection(forward);
+                if let Some(event) = event {
+                    self.emit(event);
+                }
+            }
+            WindowCommand::SelectSpace(ordinal) => {
+                let target = self.state.borrow().space_at(ordinal);
+                if let Some(target) = target {
+                    self.request_space_switch(target, Some(cx));
+                }
+            }
+            WindowCommand::ToggleSidebar => self.toggle_sidebar_animated(cx),
+            WindowCommand::NewSpace => self.open_space_draft(window, cx),
+            WindowCommand::CopyCurrentUrl => {
+                let url = self.state.borrow().url_text.clone();
+                if !url.is_empty() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                }
+            }
+            WindowCommand::History => self.open_history_panel(window, cx),
+            WindowCommand::Downloads => {
+                self.open_library(crate::state::LibrarySection::Downloads, window, cx)
+            }
         }
     }
 

@@ -14,6 +14,7 @@ use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 
 pub mod agent;
+pub mod commands;
 pub mod components;
 pub mod embedded_platform;
 pub mod embedded_window;
@@ -644,6 +645,18 @@ pub struct SurfaceItemInfo {
     pub flags: u32,
     pub key: u64,
     pub text: *const c_char,
+}
+
+/// One command-table binding for the host. Matches
+/// `TangentCommandBindingInfo`: i32, u16, two u8, a pointer -- natural
+/// alignment, NOT packed.
+#[repr(C)]
+pub struct CommandBindingInfo {
+    pub command: i32,
+    pub key_code: u16,
+    pub modifiers: u8,
+    pub menu: u8,
+    pub title: *const c_char,
 }
 
 /// One live owned surface from the host. Matches
@@ -2587,49 +2600,70 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
-/// The "focus inactive dialog" command (Cmd+Opt+Shift+A): the window's
-/// prompt cards take the keyboard, on the first card's first control. A card
-/// never takes it by itself; with no card that takes it, a no-op.
+/// The command table's length: how many bindings the host installs.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_focus_surfaces(handle: *mut c_void) {
-    ffi_guard(
-        "tangent_gpui_window_focus_surfaces",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let gpui_window = handle.gpui_window;
-            frame::update_app_later(move |cx| {
-                gpui_window
-                    .update(cx, |frame, window, cx| frame.focus_surfaces(window, cx))
-                    .ok();
-            });
-        },
-    )
+pub extern "C" fn tangent_gpui_command_binding_count() -> u32 {
+    ffi_guard("tangent_gpui_command_binding_count", || 0, || {
+        u32::try_from(commands::bindings().len()).unwrap_or(0)
+    })
 }
 
-/// Cmd+1..9: select the window's `index`th visible tab (0-based; negative =
-/// the last). The host forwards the bare ordinal; Rust resolves it against the
-/// sidebar's own order and answers with the same event a click on that entry
-/// sends. Past the end is a no-op.
+/// One row of the command table for the host's menu bar: the command id it
+/// claims, its key (`key_code` 0 = none) and, when it is a new menu item, its
+/// menu and title. Strings are static; out of range or a null `out` = false.
+///
+/// # Safety
+/// `out` is null or points to writable storage for one
+/// [`CommandBindingInfo`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_select_visible_tab(handle: *mut c_void, index: i32) {
-    ffi_guard(
-        "tangent_gpui_window_select_visible_tab",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let gpui_window = handle.gpui_window;
-            frame::update_app_later(move |cx| {
-                gpui_window
-                    .update(cx, |frame, _, _| frame.select_visible_tab(index))
-                    .ok();
-            });
-        },
-    )
+pub unsafe extern "C" fn tangent_gpui_command_binding_at(
+    index: u32,
+    out: *mut CommandBindingInfo,
+) -> bool {
+    ffi_guard("tangent_gpui_command_binding_at", || false, || {
+        let Some(out) = NonNull::new(out) else {
+            return false;
+        };
+        let Some(binding) = commands::bindings().get(index as usize) else {
+            return false;
+        };
+        let info = CommandBindingInfo {
+            command: binding.command,
+            key_code: binding.key.map_or(0, |key| key.code),
+            modifiers: binding.key.map_or(0, |key| key.modifiers),
+            menu: binding.menu,
+            title: binding.title.map_or(ptr::null(), |title| title.as_ptr()),
+        };
+        // SAFETY: the caller hands one writable CommandBindingInfo.
+        unsafe { out.as_ptr().write(info) };
+        true
+    })
+}
+
+/// Offer a Chromium command id to the command table. Every command
+/// the host executes — menu item, accelerator or a direct call — reaches
+/// here first; a claimed id runs in this window's one executor
+/// ([`frame::BrowserFrame::run_command`]) and the host stops. False = not
+/// Tangent's; the host's own handling continues.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, command: i32) -> bool {
+    ffi_guard("tangent_gpui_window_run_command", || false, || {
+        let Some(command) = commands::claimed(command) else {
+            return false;
+        };
+        let Some(handle) = window_from(handle) else {
+            // Claimed but no live window: still Tangent's, so the stock
+            // handler must not run it either.
+            return true;
+        };
+        let gpui_window = handle.gpui_window;
+        frame::update_app_later(move |cx| {
+            gpui_window
+                .update(cx, |frame, window, cx| frame.run_command(command, window, cx))
+                .ok();
+        });
+        true
+    })
 }
 
 /// Close the command palette.
@@ -2980,25 +3014,11 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
     )
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void) {
-    ffi_guard(
-        "tangent_gpui_window_toggle_sidebar",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            frame::toggle_sidebar(&handle);
-        },
-    )
-}
-
 /// Bridge version.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.12.0\0";
+        static VERSION: &[u8] = b"0.13.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -3007,10 +3027,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x8368_f505_b3ad_ca55,
-    0xcae3_bc0a_7da8_6836,
-    0x4842_a092_43a7_c57c,
-    0xc657_7f6a_03b2_38cf,
+    0xf65a_af18_cf88_f87e,
+    0x8134_a170_71dd_31a5,
+    0xe1b3_eec0_a154_9da2,
+    0xe75c_c5ad_4043_83c1,
 ];
 
 #[cfg(test)]
@@ -3880,6 +3900,7 @@ abi_type_tag!(10, [u32; 3]);
 abi_type_tag!(11, u64);
 abi_type_tag!(12, i32);
 abi_type_tag!(13, *const SurfaceItemInfo);
+abi_type_tag!(14, u16);
 
 fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> &Field) -> u64 {
     Field::TAG
@@ -4039,6 +4060,13 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 item_count,
                 icon_png,
                 icon_png_len,
+            });
+            abi_struct!(CommandBindingInfo {
+                command,
+                key_code,
+                modifiers,
+                menu,
+                title,
             });
             hash
         },
