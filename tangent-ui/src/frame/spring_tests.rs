@@ -59,18 +59,3 @@ fn a_spring_comes_exactly_to_rest_and_critical_damping_never_overshoots() {
     assert!(spring.is_at_rest(), "still moving after a second: {}", spring.value());
     assert_eq!(spring.value(), 100.0);
 }
-
-#[test]
-fn a_kicked_spring_overshoots_its_rest_and_settles_back() {
-    let start = Instant::now();
-    let pop = SpringConfig {
-        rest: 0.002,
-        ..SpringConfig::new(0.3, 0.4)
-    };
-    let mut spring = Spring::at(1.0);
-    spring.kick(2.4);
-    let out = run(&mut spring, start, 240, pop);
-    assert!(out.iter().any(|value| *value > 1.05), "the kick never showed: {out:?}");
-    assert!(out.iter().any(|value| *value < 1.0), "no settle back through rest");
-    assert_eq!(spring.value(), 1.0);
-}

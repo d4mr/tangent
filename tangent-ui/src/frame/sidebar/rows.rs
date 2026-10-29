@@ -641,30 +641,22 @@ impl SidebarView {
             // The plate is a squircle path (crate::squircle), not a quad bg.
             // Active tab rests one alpha step up; hover meets it there and
             // both read on light and dark fills (the steps are alpha-only,
-            // so the lighten/darken direction is preserved). Hover REPLACES
-            // the rest fill (visibility swap), never stacks on it.
+            // so the lighten/darken direction is preserved). One state plate
+            // carries both looks: hover replaces the rest fill, never stacks
+            // on it, and a press gives and springs back.
             .map(|tile| {
-                let radius = px(components::FAVORITE_TILE_RADIUS);
-                let tile = if is_active {
-                    tile.child(crate::squircle::plate(
-                        radius,
-                        Some(style.fill_active),
-                        None,
-                    ))
+                let (rest, hover) = if is_active {
+                    (style.fill_active, style.fill_active)
                 } else {
-                    tile.child(crate::squircle::rest_plate(
-                        "favorite-tile",
-                        radius,
-                        Some(style.fill),
-                        None,
-                    ))
-                    .child(crate::squircle::hover_plate(
-                        "favorite-tile",
-                        radius,
-                        Some(style.fill_hover),
-                        None,
-                    ))
+                    (style.fill, style.fill_hover)
                 };
+                let radius = px(components::FAVORITE_TILE_RADIUS);
+                let tile = tile.child(crate::squircle::state_plate(
+                    "favorite-tile",
+                    radius,
+                    Some(rest),
+                    Some(hover),
+                ));
                 // The favicon-derived stroke is the ACTIVE indicator, and the
                 // only outline a tile ever wears. Achromatic favicons have no
                 // usable border stops, so active falls back to the ring

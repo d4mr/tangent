@@ -376,9 +376,6 @@ pub(super) struct SidebarView {
 /// sidebar is too narrow to fit them in one row).
 const EMPTY_FAVORITE_SLOTS: usize = 4;
 
-/// Hairline scroll-indicator fade duration.
-const HAIRLINE_FADE_MS: f32 = 120.0;
-
 impl BrowserFrame {
     pub(super) fn toggle_sidebar_animated(&mut self, cx: &mut Context<Self>) {
         let (from, to) = {
@@ -399,7 +396,7 @@ impl BrowserFrame {
         WindowState::report_viewport_geometry(&self.state);
 
         self.sidebar_clock.start(cx, move |frame| {
-            let t = frame.sidebar_clock.progress(190.0);
+            let t = frame.sidebar_clock.progress(super::anim::LAYOUT_MS);
             let eased = eased_out_cubic(t);
             let width = from + (to - from) * eased;
             {
@@ -1300,14 +1297,14 @@ impl SidebarView {
             let fade = |(visible, since): (bool, std::time::Instant)| {
                 let t = eased_out_cubic(super::motion_progress(
                     since,
-                    HAIRLINE_FADE_MS,
+                    super::anim::FADE_MS,
                     reduce_motion,
                 ));
                 if visible { t } else { 1.0 - t }
             };
             let fading = |view: &SidebarView| {
-                view.hairline_top.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
-                    || view.hairline_bottom.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
+                view.hairline_top.1.elapsed().as_millis() < super::anim::FADE_MS as u128 + 20
+                    || view.hairline_bottom.1.elapsed().as_millis() < super::anim::FADE_MS as u128 + 20
             };
             if fading(self) {
                 self.hairline_clock
@@ -2050,7 +2047,7 @@ impl SidebarView {
             // §3.1 departures: rows that just closed
             // collapse shut at their former index — the
             // reverse of the arrival breathe (100ms
-            // EASE_IN_CUBIC, ink leads out).
+            // cubic out, ink leads out).
             let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
                 .row_dying
                 .values()
@@ -2061,7 +2058,7 @@ impl SidebarView {
                 .collect();
             dying.sort_by_key(|(ix, _, _)| *ix);
             let push_ghost = |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
-                let e = t * t * t;
+                let e = eased_out_cubic(t);
                 let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
                 rows.push(
                     div()
@@ -2345,7 +2342,7 @@ impl Render for SidebarView {
             self.scroll_handle.set_offset(gpui::Point::default());
             self.hairline_targets.set((false, false));
             let settled = std::time::Instant::now()
-                - std::time::Duration::from_millis(HAIRLINE_FADE_MS as u64 + 30);
+                - std::time::Duration::from_millis(super::anim::FADE_MS as u64 + 30);
             self.hairline_top = (false, settled);
             self.hairline_bottom = (false, settled);
         }

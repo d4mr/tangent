@@ -33,7 +33,6 @@ pub(crate) const PRESS_DEEPEN: f32 = 0.8;
 /// so a sweep down a list leaves a short wake instead of a strobe.
 pub(crate) const HOVER_OUT_MS: f32 = 140.0;
 /// A small state fade: a hairline, a ghost's row-to-tile morph, a bloom.
-#[expect(dead_code, reason = "vocabulary for the routed adoptions in docs/motion.md")]
 pub(crate) const FADE_MS: f32 = 120.0;
 /// A menu or panel arriving: opacity with a [`PANEL_RISE`] travel from its
 /// anchor.
@@ -44,7 +43,6 @@ pub(crate) const PANEL_EXIT_MS: f32 = 100.0;
 pub(crate) const PANEL_RISE: f32 = 6.0;
 /// Layout that changes the page's frame: the sidebar collapsing, the page
 /// receding under a Peek.
-#[expect(dead_code, reason = "vocabulary for the routed adoptions in docs/motion.md")]
 pub(crate) const LAYOUT_MS: f32 = 190.0;
 /// One revolution of a loading spinner.
 pub(crate) const SPIN_MS: u64 = 820;
@@ -252,12 +250,6 @@ impl Spring {
     /// Aim at `target`, keeping the current value and velocity.
     pub(crate) fn set_target(&mut self, target: f32) {
         self.target = target;
-    }
-
-    /// Give the spring a push of `velocity` (units per second): an
-    /// acknowledgement that overshoots its rest and settles back.
-    pub(crate) fn kick(&mut self, velocity: f32) {
-        self.velocity += velocity;
     }
 
     /// Put the spring at rest on `value` at once.
