@@ -36,7 +36,8 @@ enum class SurfaceAction {
   // Answers with credentials the user typed (HTTP auth). The only action that
   // carries them.
   kSignIn,
-  // Follows the link the surface's facts name (an infobar's "Learn more").
+  // Follows the link the surface's facts name (an infobar's or a sad tab's
+  // "Learn more").
   kFollowLink,
   // The user changed the find text (find in page). The only action that
   // carries text.
@@ -44,6 +45,12 @@ enum class SurfaceAction {
   // Moves to the next / previous match of the current find text.
   kFindNext,
   kFindPrevious,
+  // Opens a closed chip into its bubble; closes the open bubble (its
+  // selection commits); the bubble's Done (its own action, then the
+  // close).
+  kOpen,
+  kClose,
+  kDone,
 };
 
 // What the user typed into an auth card. Never logged, never published.
@@ -350,6 +357,73 @@ struct PasswordSaveFacts {
   std::vector<Action> actions;
 };
 
+// Facts of a tab whose renderer is gone (Chromium's SadTab, as the stock
+// SadTabView shows it). Every word is Chromium's, chosen for this crash.
+struct SadTabFacts {
+  SadTabFacts();
+  SadTabFacts(const SadTabFacts&);
+  SadTabFacts& operator=(const SadTabFacts&);
+  SadTabFacts(SadTabFacts&&);
+  SadTabFacts& operator=(SadTabFacts&&);
+  ~SadTabFacts();
+
+  std::string title;
+  std::string message;
+  // Chromium's advice for a repeated crash, one line each; empty otherwise.
+  std::vector<std::string> sub_messages;
+  // Chromium's "Error code: ..." line.
+  std::string error_code;
+  // SurfaceAction::kAllow (reload).
+  std::string button_label;
+  // SurfaceAction::kFollowLink (Chromium's help page, in the tab).
+  std::string link_text;
+};
+
+// Facts of a content-setting chip the location bar would show (blocked
+// pop-ups): Chromium's image model's words for the chip and, while the chip
+// is open, the bubble model's contents behind it. Every word is Chromium's.
+struct ContentChipFacts {
+  ContentChipFacts();
+  ContentChipFacts(const ContentChipFacts&);
+  ContentChipFacts& operator=(const ContentChipFacts&);
+  ContentChipFacts(ContentChipFacts&&);
+  ContentChipFacts& operator=(ContentChipFacts&&);
+  ~ContentChipFacts();
+
+  struct Entry {
+    // SurfaceAction::kChoose runs the stock bubble's click on this entry
+    // (opens that blocked pop-up).
+    uint64_t key = 0;
+    std::string title;
+  };
+
+  // The chip shows something blocked (not merely in use).
+  bool blocked = false;
+  // The chip's words (its tooltip).
+  std::string tooltip;
+  // The bubble exists: the user opened the chip (SurfaceAction::kOpen) or
+  // Chromium auto-opened it. Everything below is "" / empty / false while
+  // it is closed.
+  bool open = false;
+  // The bubble's title and message ("" when none).
+  std::string title;
+  std::string message;
+  std::vector<Entry> entries;
+  // The bubble's radio; empty labels when it has none. kAllow / kDeny
+  // select one; the selection commits when the bubble closes. `allowed`:
+  // the allow choice is the one in force; `allow_selected`: it is the one
+  // selected. Not `modifiable` (policy): neither is accepted.
+  std::string allow_label;
+  std::string block_label;
+  bool allowed = false;
+  bool allow_selected = false;
+  bool modifiable = false;
+  // SurfaceAction::kOpenSettings; "" when not offered.
+  std::string manage_label;
+  // SurfaceAction::kDone; "" when the bubble has no Done button.
+  std::string done_label;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
@@ -357,7 +431,9 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   DownloadWarningFacts,
                                   InfoBarFacts,
                                   FindFacts,
-                                  PasswordSaveFacts>;
+                                  PasswordSaveFacts,
+                                  SadTabFacts,
+                                  ContentChipFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

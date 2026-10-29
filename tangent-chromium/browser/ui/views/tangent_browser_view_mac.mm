@@ -534,6 +534,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_open_palette);
   TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(window_focus_surfaces);
   TANGENT_GPUI_API_MEMBER(window_select_visible_tab);
   TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
@@ -785,6 +786,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename),
       TANGENT_GPUI_SYMBOL(window_open_palette),
       TANGENT_GPUI_SYMBOL(window_close_palette),
+      TANGENT_GPUI_SYMBOL(window_focus_surfaces),
       TANGENT_GPUI_SYMBOL(window_select_visible_tab),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
@@ -842,7 +844,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
+        0x746d50e849e9453eull, 0x44a0f8ea30648557ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2532,6 +2534,12 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
   }
 }
 
+void WindowFocusSurfacesGpuiMac(uintptr_t handle) {
+  if (handle) {
+    g_api.window_focus_surfaces(reinterpret_cast<void*>(handle));
+  }
+}
+
 void WindowClosePaletteGpuiMac(uintptr_t handle) {
   if (handle) {
     g_api.window_close_palette(reinterpret_cast<void*>(handle));
@@ -2775,6 +2783,29 @@ static_assert(kGpuiSurfaceItemPasswordUsername ==
               TANGENT_SURFACE_ITEM_PASSWORD_USERNAME);
 static_assert(kGpuiSurfaceItemPasswordAction ==
               TANGENT_SURFACE_ITEM_PASSWORD_ACTION);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kSadTab) ==
+              TANGENT_SURFACE_KIND_SAD_TAB);
+static_assert(kGpuiSurfaceItemSadTabMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabSubMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabErrorCode ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE);
+static_assert(kGpuiSurfaceItemSadTabLink == TANGENT_SURFACE_ITEM_SAD_TAB_LINK);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kContentChip) ==
+              TANGENT_SURFACE_KIND_CONTENT_CHIP);
+static_assert(kGpuiSurfaceItemChipTooltip == TANGENT_SURFACE_ITEM_CHIP_TOOLTIP);
+static_assert(kGpuiSurfaceItemChipMessage == TANGENT_SURFACE_ITEM_CHIP_MESSAGE);
+static_assert(kGpuiSurfaceItemChipEntry == TANGENT_SURFACE_ITEM_CHIP_ENTRY);
+static_assert(kGpuiSurfaceItemChipManage == TANGENT_SURFACE_ITEM_CHIP_MANAGE);
+static_assert(kGpuiSurfaceChipBlocked == TANGENT_SURFACE_FLAG_CHIP_BLOCKED);
+static_assert(kGpuiSurfaceChipAllowed == TANGENT_SURFACE_FLAG_CHIP_ALLOWED);
+static_assert(kGpuiSurfaceChipModifiable ==
+              TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE);
+static_assert(kGpuiSurfaceItemChipDone == TANGENT_SURFACE_ITEM_CHIP_DONE);
+static_assert(kGpuiSurfaceChipOpen == TANGENT_SURFACE_FLAG_CHIP_OPEN);
+static_assert(kGpuiSurfaceChipAllowSelected ==
+              TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

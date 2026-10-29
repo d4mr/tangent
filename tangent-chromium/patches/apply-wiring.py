@@ -1775,6 +1775,51 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_password_save.h"\n',
         "tangent_password_save.h",
     ),
+    # Tangent: the Sad Tab is an owned surface.
+    # SadTabHelper installs every sad tab through this one factory; the stock
+    # SadTabController looks for the tab in its host Browser's window, which
+    # nobody sees.
+    (
+        "chrome/browser/ui/sad_tab_controller.cc",
+        "std::unique_ptr<SadTab> SadTab::Create(content::WebContents* web_contents,\n"
+        "                                       SadTabKind kind) {\n"
+        "  return std::make_unique<SadTabController>(web_contents, kind);\n"
+        "}\n",
+        "std::unique_ptr<SadTab> SadTab::Create(content::WebContents* web_contents,\n"
+        "                                       SadTabKind kind) {\n"
+        "  // Tangent: an owned surface of the tab.\n"
+        "  return tangent::surfaces::CreateSadTab(web_contents, kind);\n"
+        "}\n",
+        "tangent::surfaces::CreateSadTab",
+    ),
+    (
+        "chrome/browser/ui/sad_tab_controller.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/surfaces/tangent_sad_tab.h"\n',
+        "tangent_sad_tab.h",
+    ),
+    # Tangent: the blocked pop-ups chip is an owned surface
+    #. Every content-setting change refreshes the
+    # location bar's icons through this one function; the stock icons resolve
+    # the tab's host Browser, which nobody sees.
+    (
+        "chrome/browser/content_settings/chrome_content_settings_utils.cc",
+        "void UpdateLocationBarUiForWebContents(content::WebContents* web_contents) {\n"
+        "#if !BUILDFLAG(IS_ANDROID)\n",
+        "void UpdateLocationBarUiForWebContents(content::WebContents* web_contents) {\n"
+        "#if !BUILDFLAG(IS_ANDROID)\n"
+        "  // Tangent: owned surfaces of the tab.\n"
+        "  tangent::surfaces::UpdateContentChips(web_contents);\n",
+        "tangent::surfaces::UpdateContentChips",
+    ),
+    (
+        "chrome/browser/content_settings/chrome_content_settings_utils.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/surfaces/tangent_content_chips.h"\n',
+        "tangent_content_chips.h",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

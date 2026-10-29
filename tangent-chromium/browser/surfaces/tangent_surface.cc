@@ -77,4 +77,19 @@ PasswordSaveFacts::PasswordSaveFacts(PasswordSaveFacts&&) = default;
 PasswordSaveFacts& PasswordSaveFacts::operator=(PasswordSaveFacts&&) = default;
 PasswordSaveFacts::~PasswordSaveFacts() = default;
 
+SadTabFacts::SadTabFacts() = default;
+SadTabFacts::SadTabFacts(const SadTabFacts&) = default;
+SadTabFacts& SadTabFacts::operator=(const SadTabFacts&) = default;
+SadTabFacts::SadTabFacts(SadTabFacts&&) = default;
+SadTabFacts& SadTabFacts::operator=(SadTabFacts&&) = default;
+SadTabFacts::~SadTabFacts() = default;
+
+ContentChipFacts::ContentChipFacts() = default;
+ContentChipFacts::ContentChipFacts(const ContentChipFacts&) = default;
+ContentChipFacts& ContentChipFacts::operator=(const ContentChipFacts&) =
+    default;
+ContentChipFacts::ContentChipFacts(ContentChipFacts&&) = default;
+ContentChipFacts& ContentChipFacts::operator=(ContentChipFacts&&) = default;
+ContentChipFacts::~ContentChipFacts() = default;
+
 }  // namespace tangent::surfaces

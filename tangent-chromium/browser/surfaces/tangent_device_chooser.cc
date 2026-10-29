@@ -127,6 +127,9 @@ class TangentDeviceChooser : public SurfaceClient,
       case SurfaceAction::kFind:
       case SurfaceAction::kFindNext:
       case SurfaceAction::kFindPrevious:
+      case SurfaceAction::kOpen:
+      case SurfaceAction::kClose:
+      case SurfaceAction::kDone:
         return false;
     }
     return false;

@@ -286,7 +286,8 @@ TEST_F(TangentPasswordSaveTest, RejectsAnswersThePromptDoesNotOffer) {
        {SurfaceAction::kAllow, SurfaceAction::kAllowOnce, SurfaceAction::kDeny,
         SurfaceAction::kRescan, SurfaceAction::kOpenSettings,
         SurfaceAction::kFollowLink, SurfaceAction::kFindNext,
-        SurfaceAction::kFindPrevious}) {
+        SurfaceAction::kFindPrevious, SurfaceAction::kOpen,
+        SurfaceAction::kClose, SurfaceAction::kDone}) {
     EXPECT_FALSE(Answer(action));
   }
   // Not Now and No Thanks are not this variant's buttons (their controller

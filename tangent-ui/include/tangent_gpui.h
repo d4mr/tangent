@@ -264,6 +264,8 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_INFOBAR 6u
 #define TANGENT_SURFACE_KIND_FIND 7u
 #define TANGENT_SURFACE_KIND_PASSWORD_SAVE 8u
+#define TANGENT_SURFACE_KIND_SAD_TAB 9u
+#define TANGENT_SURFACE_KIND_CONTENT_CHIP 10u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -302,6 +304,20 @@ typedef struct {
 #define TANGENT_SURFACE_ITEM_PASSWORD_ACTION 17u   /* a button: key = the
                                                     * answer it runs, text =
                                                     * its label */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_SAD_TAB. */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE 18u
+#define TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE 19u /* one line of advice */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE 20u  /* Chromium's "Error
+                                                    * code: ..." line */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_LINK 21u        /* "follow_link" opens
+                                                    * Chromium's help page */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_CONTENT_CHIP. */
+#define TANGENT_SURFACE_ITEM_CHIP_TOOLTIP 22u /* the chip's words */
+#define TANGENT_SURFACE_ITEM_CHIP_MESSAGE 23u /* the bubble's message */
+#define TANGENT_SURFACE_ITEM_CHIP_ENTRY 24u   /* key = the entry's key
+                                              * ("choose" opens it) */
+#define TANGENT_SURFACE_ITEM_CHIP_MANAGE 25u  /* "open_settings" label */
+#define TANGENT_SURFACE_ITEM_CHIP_DONE 26u    /* "done" label */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
@@ -341,6 +357,16 @@ typedef struct {
 #define TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING (1u << 0) /* a deep scan runs */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_INFOBAR. */
 #define TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE (1u << 0) /* "dismiss" closes */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_CONTENT_CHIP. */
+#define TANGENT_SURFACE_FLAG_CHIP_BLOCKED (1u << 0)    /* something is
+                                                     * blocked */
+#define TANGENT_SURFACE_FLAG_CHIP_ALLOWED (1u << 1)    /* the site's setting
+                                                     * is the allow choice */
+#define TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE (1u << 2) /* the choice can be
+                                                     * changed (not policy) */
+#define TANGENT_SURFACE_FLAG_CHIP_OPEN (1u << 3)       /* the bubble is open */
+#define TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED (1u << 4) /* the allow
+                                                     * choice is selected */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
 #define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
                                                    * matches means none */
@@ -409,6 +435,27 @@ typedef struct {
  *               ITEM_PASSWORD_USERNAME, then Chromium's buttons
  *               (ITEM_PASSWORD_ACTION, primary first: choosing a key runs
  *               that answer). The password itself never crosses.
+ *   SAD_TAB     the tab's renderer is gone. title = Chromium's title;
+ *               primary_label = its button ("allow" reloads); items = one
+ *               ITEM_SAD_TAB_MESSAGE, Chromium's advice
+ *               (ITEM_SAD_TAB_SUB_MESSAGE, in order), one
+ *               ITEM_SAD_TAB_ERROR_CODE, then one ITEM_SAD_TAB_LINK. No
+ *               "dismiss": the card goes when the renderer comes back.
+ *   CONTENT_CHIP
+ *               a location-bar content-setting chip (blocked pop-ups) and,
+ *               while FLAG_CHIP_OPEN, its bubble. Closed: items = one
+ *               ITEM_CHIP_TOOLTIP, title / labels "", flags at most
+ *               FLAG_CHIP_BLOCKED; "open" opens it. Open: title = the
+ *               bubble's title; primary_label / secondary_label = its
+ *               allow / keep-blocking radio (both "" when it has none:
+ *               "allow" / "deny" select one, committed on close);
+ *               items = one ITEM_CHIP_TOOLTIP, at most one
+ *               ITEM_CHIP_MESSAGE, the entries (ITEM_CHIP_ENTRY, in
+ *               Chromium's order; "choose" opens one), at most one
+ *               ITEM_CHIP_MANAGE ("open_settings"), at most one
+ *               ITEM_CHIP_DONE ("done"); "close" closes it. flags =
+ *               TANGENT_SURFACE_FLAG_CHIP_*. No "dismiss": the chip goes
+ *               when Chromium's icon would.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {
@@ -826,6 +873,11 @@ void tangent_gpui_window_clear_ghost(void* window);
 /* Command palette. mode: 0=navigate, 1=new tab. */
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
+
+/* "Focus inactive dialog" (Cmd+Opt+Shift+A): the window's prompt cards take
+ * the keyboard, on the first card's first control. A card never takes it by
+ * itself; with no card that takes it, a no-op. */
+void tangent_gpui_window_focus_surfaces(void* window);
 
 /* Cmd+1..9: select the window's `index`th visible tab as the sidebar lays it
  * out (0-based; negative = the last). GPUI resolves the ordinal and answers

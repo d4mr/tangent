@@ -600,6 +600,19 @@ mod tests {
             .unwrap(),
             r#"{"type":"surface_action","id":"9","action":"find_previous"}"#
         );
+        // A chip's bubble: the host's wire names.
+        for (action, wire) in [
+            (crate::surfaces::SurfaceAction::Open, "open"),
+            (crate::surfaces::SurfaceAction::Close, "close"),
+            (crate::surfaces::SurfaceAction::Done, "done"),
+        ] {
+            assert_eq!(
+                HostEvent::SurfaceAction { id: "9".into(), action, choices: vec![], credentials: None, query: None }
+                    .to_json()
+                    .unwrap(),
+                format!(r#"{{"type":"surface_action","id":"9","action":"{wire}"}}"#)
+            );
+        }
         assert_eq!(
             HostEvent::InputClaims {
                 zones: vec![DragZone { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }],
