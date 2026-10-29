@@ -95,6 +95,7 @@
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
@@ -5242,6 +5243,33 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateSplitOnSpaceHostIsRefused) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  // tabs.createSplit has no Tangent preflight; the gateway's CreateSplit is
+  // the only thing between it and the hidden host's model.
+  scoped_refptr<extensions::TabsCreateSplitFunction> split =
+      base::MakeRefCounted<extensions::TabsCreateSplitFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          split.get(),
+          base::StringPrintf("[[%d,%d]]", LogicalIdOfHostTab(host, first),
+                             LogicalIdOfHostTab(host, second)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kCreateSplit));
+  EXPECT_TRUE(TabListInterface::From(host)->ListSplits().empty());
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
 // a group that reached a host model outside the gateway (a Chromium
 // feature, a restored session) still reports the logical window it belongs
 // to, never the hidden host's SessionID.
@@ -5452,6 +5480,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           get_selected.get(), "[]", browser()->GetProfile());
   ASSERT_TRUE(selected && selected->is_dict());
   EXPECT_EQ(selected->GetDict().FindInt("id"), favorite_id);
+
+  // tabs.reload with no tabId reloads the favorite. Aimed at the host tab, the
+  // favorite never navigates and the wait times out.
+  content::TestNavigationObserver favorite_reload(favorite_contents);
+  ASSERT_TRUE(extensions::api_test_utils::RunFunction(
+      base::MakeRefCounted<extensions::TabsReloadFunction>(), "[]",
+      browser()->GetProfile()));
+  favorite_reload.Wait();
+  EXPECT_FALSE(host_contents->IsLoading());
 
   scoped_refptr<extensions::TabsUpdateFunction> update =
       base::MakeRefCounted<extensions::TabsUpdateFunction>();
