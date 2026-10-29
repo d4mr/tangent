@@ -50,7 +50,7 @@ use gpui_component::input::{InputEvent, InputState};
 mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
-mod anim;
+pub(crate) mod anim;
 mod drag;
 mod drag_regions;
 mod history;
@@ -60,6 +60,8 @@ mod menus;
 mod overlay_glass;
 mod page_identity;
 mod palette;
+#[cfg(test)]
+mod anim_tests;
 #[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]

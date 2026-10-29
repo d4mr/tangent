@@ -541,6 +541,46 @@ pub fn menu_surface(theme: &Theme) -> Div {
         .shadow(shadows)
 }
 
+/// Which edge a menu or panel grows from: the side of its anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelAnchor {
+    /// Hangs below its trigger (a top-bar menu): arrives travelling down.
+    #[expect(dead_code, reason = "for the routed top-bar menus in docs/motion.md")]
+    Above,
+    /// Stands above its trigger, or floats (a palette): arrives rising.
+    Below,
+}
+
+/// Wear a menu or panel's entry and exit (docs/motion.md): opacity with
+/// [`anim::PANEL_RISE`] of travel away from `anchor`, eased in over
+/// [`anim::PANEL_ENTER_MS`] and back out, faster, over
+/// [`anim::PANEL_EXIT_MS`]. The owner holds the [`anim::Presence`], mounts
+/// the panel while [`anim::Presence::is_mounted`], and keys input and
+/// native glass on [`anim::Presence::is_open`], so an exiting panel never
+/// takes a click. The travel is the panel's top margin: apply this last.
+///
+/// [`anim::PANEL_RISE`]: crate::frame::anim::PANEL_RISE
+/// [`anim::PANEL_ENTER_MS`]: crate::frame::anim::PANEL_ENTER_MS
+/// [`anim::PANEL_EXIT_MS`]: crate::frame::anim::PANEL_EXIT_MS
+/// [`anim::Presence`]: crate::frame::anim::Presence
+/// [`anim::Presence::is_mounted`]: crate::frame::anim::Presence::is_mounted
+/// [`anim::Presence::is_open`]: crate::frame::anim::Presence::is_open
+pub(crate) fn presented<E: Styled>(
+    panel: E,
+    presence: &crate::frame::anim::Presence,
+    anchor: PanelAnchor,
+) -> E {
+    let visibility = presence.visibility();
+    let toward_anchor = match anchor {
+        PanelAnchor::Above => -1.0,
+        PanelAnchor::Below => 1.0,
+    };
+    let travel = crate::frame::anim::PANEL_RISE * (1.0 - visibility) * toward_anchor;
+    // A top margin, so it composes with an absolute panel's own `top`
+    // inset (and leaves no hole in a flow layout's siblings above it).
+    panel.mt(px(travel)).opacity(visibility)
+}
+
 /// The transparent full-window click-catcher behind transient UI: callers
 /// attach their own dismiss listener(s) and the panel as a child (with the
 /// panel stopping propagation so inside-clicks don't dismiss).
@@ -624,11 +664,9 @@ pub const MENU_ROW_GROUP: &str = "menu-row";
 /// way [`favorite_tile_style`] derives favorites tiles (translucent ink
 /// overlay — near-white on a dark surface, near-black on a light one), NO
 /// border, gentle radius. Hover brightens the fill one legible alpha step.
-/// The rest/hover fills are squircle plates (superellipse corners,
-/// `crate::squircle` — the sidebar rows' treatment, one `CORNER_SMOOTHING`
-/// for the whole chrome); hover REPLACES rest via the rest/hover plate pair
-/// so the translucent fills never stack. The old `.active()` pressed step is
-/// gone with the quad fills — same trade the sidebar rows made. Shared base
+/// One [`crate::squircle::state_plate`] carries both fills (superellipse
+/// corners, the sidebar rows' treatment): hover replaces rest, never stacks
+/// on it, and a press gives and springs back. Shared base
 /// of [`menu_tile_base`] (tooltip-labeled, icon-only) and
 /// [`menu_action_tile`] (visibly labeled).
 fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
@@ -645,17 +683,11 @@ fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .justify_center()
         .rounded(theme.radius.md)
         .cursor_pointer()
-        .child(crate::squircle::rest_plate(
+        .child(crate::squircle::state_plate(
             MENU_TILE_GROUP,
             theme.radius.md,
             Some(fill),
-            None,
-        ))
-        .child(crate::squircle::hover_plate(
-            MENU_TILE_GROUP,
-            theme.radius.md,
             Some(fill_hover),
-            None,
         ))
 }
 
@@ -825,10 +857,11 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
 pub const SIDEBAR_ROW_GROUP: &str = "sidebar-row";
 
 /// Base sidebar row (tabs, folders, actions): fixed height, token hover /
-/// active / selected treatment. Caller adds content (favicon, title, close
-/// button) and listeners. The hover/selected fills are squircle plates
-/// (superellipse corners, `crate::squircle`) painted behind the caller's
-/// children, replacing the old rectangular `.bg()` fills.
+/// selected treatment. Caller adds content (favicon, title, close button)
+/// and listeners. The fill is one squircle [`crate::squircle::state_plate`]
+/// painted behind the caller's children, keyed the same selected or not,
+/// so a press that selects the row (tabs select on mouse-down) carries
+/// through the swap and settles into the selected fill.
 pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> Stateful<Div> {
     let mut row = div()
         .id(id)
@@ -847,28 +880,22 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
-    if selected {
-        row = row
-            .child(crate::squircle::plate(
-                theme.radius.sm,
-                Some(theme.surface_active),
-                None,
-            ))
-            .text_color(theme.ink(InkRole::RowTitleActive));
+    // No held pressed fill: mouse-up isn't guaranteed to reach GPUI through
+    // the host forwarding, so a held press could stick (clicking several rows
+    // looked like multi-select). The plate's press is a self-ending impulse,
+    // and `selected` (the active tab) is the sole persistent indicator.
+    let (rest, hover, ink) = if selected {
+        let fill = Some(theme.surface_active);
+        (fill, fill, InkRole::RowTitleActive)
     } else {
-        // No `.active()` pressed-state fill: mouse-up isn't guaranteed to reach
-        // GPUI through the host forwarding, so a pressed row could keep its
-        // highlight — clicking several rows looked like multi-select. The
-        // `selected` (active tab) state is the sole persistent indicator.
-        row = row.text_color(theme.ink(InkRole::RowTitleInactive)).child(
-            crate::squircle::hover_plate(
-                SIDEBAR_ROW_GROUP,
-                theme.radius.sm,
-                Some(theme.surface_hover),
-                None,
-            ),
-        );
-    }
+        (None, Some(theme.surface_hover), InkRole::RowTitleInactive)
+    };
+    row = row.text_color(theme.ink(ink)).child(crate::squircle::state_plate(
+        SIDEBAR_ROW_GROUP,
+        theme.radius.sm,
+        rest,
+        hover,
+    ));
     row
 }
 
@@ -954,7 +981,8 @@ impl RenderOnce for FaviconSlot {
                     crate::icons::icon(crate::icons::LOADER, px(15.0), theme.accent)
                         .with_animation(
                             loader_id,
-                            Animation::new(Duration::from_millis(820)).repeat(),
+                            Animation::new(Duration::from_millis(crate::frame::anim::SPIN_MS))
+                                .repeat(),
                             |icon, delta| {
                                 icon.with_transformation(Transformation::rotate(percentage(delta)))
                             },
@@ -989,18 +1017,24 @@ pub fn icon_button_small(
     div()
         .id(id)
         .group(group)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .size(px(20.0))
         .rounded(theme.radius.sm)
         .cursor_pointer()
-        .hover(|style| style.bg(theme.surface_hover))
+        .child(crate::squircle::hover_plate(
+            group,
+            theme.radius.sm,
+            Some(theme.surface_hover),
+            None,
+        ))
         .child(glyph)
 }
 
 /// An 18px control on a list row (mark read, remove): one glyph over a hover
-/// wash.
+/// plate that presses.
 pub fn row_control(
     theme: &Theme,
     id: &'static str,
@@ -1013,8 +1047,14 @@ pub fn row_control(
         .flex()
         .items_center()
         .justify_center()
+        .relative()
         .rounded(theme.radius.sm)
-        .hover(|s| s.bg(theme.surface_hover))
+        .child(crate::squircle::hover_plate(
+            "row-control",
+            theme.radius.sm,
+            Some(theme.surface_hover),
+            None,
+        ))
         .child(crate::icons::icon(icon_name, px(13.0), ink))
 }
 
@@ -1053,26 +1093,27 @@ pub fn icon_button_ink(
         glyph =
             glyph.with_transformation(Transformation::translate(gpui::point(px(lean), px(0.0))));
     }
-    let button = div()
+    div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label)
         .aria_disabled(!enabled)
         .group(group)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .size(px(28.0))
         .rounded(theme.radius.sm)
-        .child(glyph);
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(move |style| style.bg(ink.hover_fill))
-            .active(move |style| style.bg(ink.active_fill))
-    } else {
-        button
-    }
+        .when(enabled, |button| {
+            button.cursor_pointer().child(crate::squircle::hover_plate(
+                group,
+                theme.radius.sm,
+                Some(ink.hover_fill),
+                None,
+            ))
+        })
+        .child(glyph)
 }
 
 pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
