@@ -552,10 +552,7 @@ impl TopBar {
         }
         let Some((text, at)) = &self.notice else {
             self.notice_clock.stop();
-            let unreadable =
-                crate::state::BROWSER.with(|browser| browser.borrow().catalog_unreadable);
-            return standing_notice(self.source, unreadable)
-                .map(|text| (text.to_string(), 1.0, 0.0));
+            return None;
         };
         let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
         self.notice_clock
@@ -1507,36 +1504,12 @@ impl Render for TopBar {
     }
 }
 
-/// A standing fact, not an event: it holds at full opacity for the session in
-/// every window's top bar and yields only to a fresh transient notice.
-fn standing_notice(source: TopBarSource, catalog_unreadable: bool) -> Option<&'static str> {
-    (source == TopBarSource::Window && catalog_unreadable)
-        .then_some(crate::state::CATALOG_UNREADABLE_MESSAGE)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{PageIdentity, TopBarSource, project_top_bar, standing_notice};
+    use super::{PageIdentity, TopBarSource, project_top_bar};
     use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
-
-    #[test]
-    fn an_unreadable_catalog_holds_a_standing_notice_in_window_top_bars() {
-        let unreadable = || crate::state::BROWSER.with(|b| b.borrow().catalog_unreadable);
-        assert!(!unreadable());
-        assert_eq!(standing_notice(TopBarSource::Window, unreadable()), None);
-        // One-way and idempotent: a repeat push changes nothing.
-        unsafe { crate::tangent_gpui_catalog_unreadable() };
-        unsafe { crate::tangent_gpui_catalog_unreadable() };
-        assert!(unreadable());
-        assert_eq!(
-            standing_notice(TopBarSource::Window, unreadable()),
-            Some(crate::state::CATALOG_UNREADABLE_MESSAGE)
-        );
-        assert_eq!(standing_notice(TopBarSource::Peek, unreadable()), None);
-        assert!(crate::state::CATALOG_UNREADABLE_MESSAGE.contains("TANGENT-CATALOG-UNREADABLE"));
-    }
 
     #[test]
     fn draft_projection_exposes_no_committed_page_state() {

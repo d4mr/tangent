@@ -24,9 +24,14 @@ use gpui::{
 use crate::theme::{InkRole, Theme};
 
 /// The key context every keyboard-reachable chrome control carries.
-/// While one holds focus, Enter and Space activate it, Tab and Shift-Tab move
-/// to the next or previous control, and Escape hands focus back to the page.
+/// While one holds focus, Enter and Space activate it.
 pub(crate) const CHROME_CONTROL: &str = "ChromeControl";
+
+/// The key context the frame's root carries while the host's keyboard focus
+/// is on the chrome. Tab and Shift-Tab move to the next or previous
+/// control and Escape hands focus back to the page, even when the control
+/// that had focus has gone away.
+pub(crate) const CHROME_KEYBOARD: &str = "ChromeKeyboard";
 
 gpui::actions!(
     chrome,

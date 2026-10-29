@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "ui/gfx/native_ui_types.h"
+
 namespace tangent::sheet_test {
 
 // The text of the native sheet attached to any of the app's windows (an
@@ -19,6 +21,9 @@ std::optional<std::string> SheetText();
 // Clicks the button titled `title` on that sheet, as the user would: the
 // sheet's completion handler runs. False when no sheet has that button.
 bool PressSheetButton(std::string_view title);
+
+// Whether `window` has a sheet attached.
+bool HasSheet(gfx::NativeWindow window);
 
 }  // namespace tangent::sheet_test
 

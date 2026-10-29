@@ -305,6 +305,11 @@ pub enum HostEvent {
         target: SavedTarget,
         value: String,
     },
+    /// The user confirmed deleting a saved folder and everything inside it,
+    /// in Tangent's alert (`tangent_gpui_window_confirm_saved_folder_delete`).
+    SavedFolderDeleteConfirmed {
+        target: SavedTarget,
+    },
     /// Commit of the inline saved-folder rename. The retained target carries
     /// the folder node UUID and its immutable profile/space authority scope.
     SavedFolderRenamed {
@@ -756,6 +761,14 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_folder_icon_changed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"value":"phosphor:folder"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedFolderDeleteConfirmed {
+                target: saved_target(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_delete_confirmed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
             HostEvent::SavedFolderRenamed {

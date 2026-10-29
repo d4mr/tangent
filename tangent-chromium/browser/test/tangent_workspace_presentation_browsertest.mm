@@ -34,7 +34,9 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
@@ -88,6 +90,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/find_in_page/find_tab_helper.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/prefs/pref_service.h"
@@ -100,6 +103,7 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/sync_util.h"
 #include "components/version_info/channel.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
@@ -125,6 +129,7 @@
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -148,7 +153,9 @@
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/events/test/cocoa_test_event_utils.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -1089,6 +1096,96 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(moved_folder->GetMetaInfo("tangent.icon", &moved_icon))
       << "a rejected stale picker target must not follow a same-profile UUID "
          "outside its captured space";
+  ExpectSystemInvariants();
+}
+
+// "Delete folder and N items…" asks first, in Tangent's own alert: a native
+// sheet in GPUI's words, never a Views dialog. Only its Delete deletes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletingAFolderWithContentsAsksInTangentsAlert) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const base::Uuid space = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> folder_id =
+      bridge->CreateFolder(space, "Test space", u"Recipes");
+  ASSERT_TRUE(folder_id);
+  bookmarks::BookmarkModel *model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const bookmarks::BookmarkNode *folder = model->GetNodeByUuid(
+      *folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(folder, nullptr);
+  model->AddURL(folder, 0, u"Soup", GURL("https://soup.example/"));
+  model->AddURL(folder, 1, u"Bread", GURL("https://bread.example/"));
+  SelectSpace(space_id);
+  const workspace::SavedTarget target{
+      workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
+      workspace::SavedId(folder_id->AsLowercaseString())};
+
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto says = [](NSView *view, NSString *text, auto &self) -> bool {
+    if ([view isKindOfClass:[NSTextField class]] &&
+        [[(NSTextField *)view stringValue] isEqualToString:text]) {
+      return true;
+    }
+    for (NSView *child in view.subviews) {
+      if (self(child, text, self)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto alert_sheet = [&]() -> NSWindow * {
+    NSWindow *sheet = window.attachedSheet;
+    return sheet && says(sheet.contentView,
+                         @"Delete “Recipes” and the 2 items inside it?", says)
+               ? sheet
+               : nil;
+  };
+  const auto press = [&](NSString *title) {
+    const auto find = [](NSView *view, NSString *title,
+                         auto &self) -> NSButton * {
+      if ([view isKindOfClass:[NSButton class]] &&
+          [[(NSButton *)view title] isEqualToString:title]) {
+        return (NSButton *)view;
+      }
+      for (NSView *child in view.subviews) {
+        if (NSButton *button = self(child, title, self)) {
+          return button;
+        }
+      }
+      return nil;
+    };
+    NSButton *button = find(alert_sheet().contentView, title, find);
+    ASSERT_NE(button, nil) << base::SysNSStringToUTF8(title);
+    [button performClick:nil];
+  };
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }))
+      << "the menu choice never reached the window as Tangent's alert";
+  EXPECT_EQ(
+      views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(alert_sheet())),
+      nullptr)
+      << "the confirmation is a Views dialog, not a native one";
+  press(@"Cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(bridge->GetFolderInfo(space, *folder_id))
+      << "Cancel deleted the folder";
+
+  view_->DeleteSavedFolderWithContentsForTesting(target);
+  ASSERT_TRUE(base::test::RunUntil([&] { return alert_sheet() != nil; }));
+  press(@"Delete");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !bridge->GetFolderInfo(space, *folder_id); }))
+      << "Delete did not delete the folder";
+  EXPECT_FALSE(window.attachedSheet);
   ExpectSystemInvariants();
 }
 
@@ -5716,8 +5813,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(host->tab_strip_model()->count(), host_count);
 
   // Each refusal is reported once, in order, with its kind, for GPUI to
-  // decide whether the user hears about it. A URL reaches the report as its
-  // origin only.
+  // decide whether the user hears about it. The arguments travel as the
+  // extension sent them; GPUI reduces them before anything is shown or saved.
   base::RunLoop().RunUntilIdle();
   std::vector<ExtensionRefusalKind> kinds;
   for (const ExtensionRefusalFact& fact : extension_refusals()) {
@@ -5736,7 +5833,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const ExtensionRefusalFact& last = extension_refusals().back();
   EXPECT_EQ(last.extension_id, extension->id());
   EXPECT_EQ(last.api, "windows.create");
-  EXPECT_EQ(last.arguments_json, R"([{"url":"https://example.com"}])");
+  EXPECT_EQ(last.arguments_json,
+            R"([{"url":"https://example.com/private/path?q=1"}])");
   ExpectSingle(space_id, tab, host);
   ExpectSystemInvariants();
 }
@@ -6364,6 +6462,243 @@ IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
   EXPECT_TRUE(base::test::RunUntil([&] {
     return service_->DisplayedContents(view_->viewport_id()) == expected;
   }));
+}
+
+// peek.md §8 "Command routing": page commands prefer the viewport's attached
+// Peek. Each family below runs through the window's one command entry (the
+// key path, or the palette's browser_command event), first with a Peek
+// attached over a displayed favourite, then with that Peek dismissed. The
+// anchor and the Peek are on different hosts so per-host zoom tells them
+// apart.
+class TangentPeekPageCommandTest : public TangentPeekNavigationBrowserTest {
+protected:
+  struct AttachedPeek {
+    raw_ptr<content::WebContents> anchor = nullptr;
+    raw_ptr<content::WebContents> peek = nullptr;
+    workspace::PeekCommandTarget target;
+  };
+
+  // Displays a favourite at anchor.test and opens a Live Peek of peek.test
+  // over it, attached in this window.
+  void AttachPeek(AttachedPeek *out) {
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *space_host = AddBoundSpace(space_id);
+    ASSERT_NE(space_host, nullptr);
+    const GURL anchor_url =
+        embedded_test_server()->GetURL("anchor.test", "/anchor");
+    const std::string anchor_tab =
+        AddTab(space_host, /*foreground=*/true, anchor_url);
+    content::WebContents *anchor = TangentTabId::FindInModel(
+        space_host->tab_strip_model(), base::Uuid::ParseLowercase(anchor_tab));
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(anchor));
+    ASSERT_EQ(anchor->GetLastCommittedURL(), anchor_url);
+    SelectSpace(space_id);
+    SelectTab(anchor_tab);
+
+    TangentSavedTabBridge *bridge =
+        TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+    ASSERT_NE(bridge, nullptr);
+    const base::Uuid saved_id =
+        bridge
+            ->AddRow(base::Uuid::ParseLowercase(space_id), "Test space",
+                     anchor_url, u"Peek anchor", std::nullopt,
+                     base::Uuid::ParseLowercase(anchor_tab))
+            .value();
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space_id, saved_id.AsLowercaseString()),
+                          anchor_tab, /*favorite=*/true,
+                          favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+    SelectTab(anchor_tab);
+
+    // Where GPUI would lay the Peek card; the native attach needs it.
+    view_->SetGpuiPeekBounds(gfx::Rect(40, 40, 640, 480), /*corner_radius=*/12);
+    workspace::PeekOpenIntent intent;
+    intent.source_viewport_id = workspace::ViewportId(view_->viewport_id());
+    intent.profile_key = workspace::ProfileKey(profile_key_);
+    intent.anchor_saved_id = workspace::SavedId(saved_id.AsLowercaseString());
+    intent.anchor_tab_id = workspace::TabId(anchor_tab);
+    intent.trigger.favorite_row_url = anchor_url;
+    intent.trigger.source_last_committed_url = anchor->GetLastCommittedURL();
+    intent.trigger.destination_url =
+        embedded_test_server()->GetURL("peek.test", "/peek");
+    intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+    intent.trigger.source_is_primary_main_frame = true;
+    intent.trigger.source_is_exact_displayed_favorite = true;
+    intent.trigger.renderer_initiated = true;
+    intent.trigger.initiated_by_link_click = true;
+    intent.trigger.has_transient_user_activation = true;
+    base::test::TestFuture<workspace::PeekOpenOutcome> opened;
+    service_->OpenPeek(std::move(intent), opened.GetCallback());
+    ASSERT_EQ(opened.Get(), workspace::PeekOpenOutcome::kOpened);
+    const workspace::WorkspaceSnapshot snapshot = service_->CatalogSnapshot();
+    ASSERT_EQ(snapshot.peeks.size(), 1u);
+    const workspace::PeekRecord opening = snapshot.peeks.front();
+    service_->CompletePeekOpening(opening.target(),
+                                  PeekResponseDecision::kCommitLive);
+    const workspace::PeekRecord *live =
+        service_->state().FindPeek(opening.target());
+    ASSERT_NE(live, nullptr);
+    ASSERT_EQ(live->phase, workspace::PeekPhase::kLive);
+    Browser *peek_host =
+        TangentPresenterManager::GetInstance()->ResolvePeekHost(
+            opening.peek_host_incarnation);
+    ASSERT_NE(peek_host, nullptr);
+    content::WebContents *peek = TangentTabId::FindInModel(
+        peek_host->tab_strip_model(),
+        base::Uuid::ParseLowercase(opening.peek_tab_id.value()));
+    ASSERT_NE(peek, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(peek));
+    ASSERT_EQ(peek->GetLastCommittedURL().host(), "peek.test");
+    PeekOverlayPresenter *presenter =
+        view_->transplant_controller()->peek_presenter();
+    ASSERT_NE(presenter, nullptr);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return presenter->is_attached() &&
+             presenter->target().contents == peek;
+    })) << "the Peek must be attached in this window";
+    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), anchor);
+    out->anchor = anchor;
+    out->peek = peek;
+    out->target = workspace::PeekCommandTarget{
+        workspace::ViewportId(view_->viewport_id()), live->anchor.profile_key,
+        live->anchor.anchor_tab_id, live->generation, live->peek_tab_id};
+  }
+
+  void DismissPeek(const AttachedPeek &peek) {
+    base::test::TestFuture<workspace::PeekCommandOutcome> dismissed;
+    service_->DismissPeek(peek.target, dismissed.GetCallback());
+    ASSERT_EQ(dismissed.Get(), workspace::PeekCommandOutcome::kCommitted);
+    ASSERT_TRUE(service_->CatalogSnapshot().peeks.empty());
+    ASSERT_FALSE(view_->transplant_controller()->peek_presenter()->is_attached());
+    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), peek.anchor);
+  }
+
+  void RunFromPalette(int command) {
+    base::DictValue palette;
+    palette.Set("type", "browser_command");
+    palette.Set("command", command);
+    view_->OnGpuiEvent(EventJson(std::move(palette)));
+  }
+
+  static bool FindActive(content::WebContents *contents) {
+    find_in_page::FindTabHelper *helper =
+        find_in_page::FindTabHelper::FromWebContents(contents);
+    return helper && helper->find_ui_active();
+  }
+
+  // Runs Find from a key or the palette with a Peek attached, then with it
+  // dismissed. A surface cannot render over the Peek layer yet
+  // (owned-surfaces.md: a Peek page's surface is "never" displayable), so
+  // Find reaching the Peek shows as the audit ending its find bar as
+  // undisplayable:find, the receipt that it was raised on the Peek's page.
+  void ExpectFindFollowsTheAttachedPeek(bool from_palette) {
+    const auto run = [&] {
+      if (from_palette) {
+        RunFromPalette(IDC_FIND);
+      } else {
+        chrome::ExecuteCommand(browser(), IDC_FIND);
+      }
+    };
+    const auto undisplayable_finds = [] {
+      const std::map<std::string, int> &counts =
+          surfaces::SurfaceAudit::UnownedCountsForTesting();
+      const auto it = counts.find("undisplayable:find");
+      return it == counts.end() ? 0 : it->second;
+    };
+    surfaces::SurfaceAudit::EnsureStarted();
+    AttachedPeek peek;
+    ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+    {
+      surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting peek_find(
+          "undisplayable:find");
+      const int before = undisplayable_finds();
+      run();
+      EXPECT_TRUE(
+          base::test::RunUntil([&] { return undisplayable_finds() > before; }))
+          << "Find must open on the attached Peek's page";
+      EXPECT_TRUE(base::test::RunUntil([&] { return !FindActive(peek.peek); }))
+          << "the audit ends a find bar no window can show";
+      EXPECT_FALSE(FindActive(peek.anchor))
+          << "Find must leave the page under the Peek alone";
+    }
+
+    ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+    run();
+    EXPECT_TRUE(base::test::RunUntil([&] { return FindActive(peek.anchor); }))
+        << "with no Peek, Find opens on the displayed page";
+    ExpectSystemInvariants();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, CmdFFindsInTheAttachedPeek) {
+  ExpectFindFollowsTheAttachedPeek(/*from_palette=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       PaletteFindFindsInTheAttachedPeek) {
+  ExpectFindFollowsTheAttachedPeek(/*from_palette=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       CmdRReloadsTheAttachedPeek) {
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  int anchor_navigations = 0;
+  int peek_navigations = 0;
+  content::DidFinishNavigationObserver anchor_observer(
+      peek.anchor.get(),
+      base::BindLambdaForTesting(
+          [&](content::NavigationHandle *) { ++anchor_navigations; }));
+  content::DidFinishNavigationObserver peek_observer(
+      peek.peek.get(),
+      base::BindLambdaForTesting(
+          [&](content::NavigationHandle *) { ++peek_navigations; }));
+  chrome::ExecuteCommand(browser(), IDC_RELOAD);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return peek_navigations == 1 && !peek.peek->IsLoading();
+  })) << "Cmd+R must reload the attached Peek's page";
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(anchor_navigations, 0)
+      << "Cmd+R must leave the page under the Peek alone";
+
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  chrome::ExecuteCommand(browser(), IDC_RELOAD);
+  EXPECT_TRUE(base::test::RunUntil([&] { return anchor_navigations == 1; }))
+      << "with no Peek, Cmd+R reloads the displayed page";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, ZoomZoomsTheAttachedPeek) {
+  // Chromium's zoom bubble is not Tangent's yet (owned-surfaces.md, Zoom:
+  // "todo, step 5"); every zoom change raises it on a hidden host. This test
+  // is about which page zooms.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting zoom_bubble(
+      "ZoomBubbleView");
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  const double anchor_level = content::HostZoomMap::GetZoomLevel(peek.anchor);
+  const double peek_level = content::HostZoomMap::GetZoomLevel(peek.peek);
+
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.peek) > peek_level;
+  })) << "Zoom In must zoom the attached Peek's page";
+  RunFromPalette(IDC_ZOOM_NORMAL);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.peek) == peek_level;
+  })) << "palette Actual Size must reset the attached Peek's page";
+  EXPECT_EQ(content::HostZoomMap::GetZoomLevel(peek.anchor), anchor_level)
+      << "zoom must leave the page under the Peek alone";
+
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::HostZoomMap::GetZoomLevel(peek.anchor) > anchor_level;
+  })) << "with no Peek, Zoom In zooms the displayed page";
+  ExpectSystemInvariants();
 }
 
 } // namespace tangent

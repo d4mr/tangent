@@ -12,8 +12,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include <memory>
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,6 +37,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -45,6 +46,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/agent/tangent_agent_bridge.h"
 #include "tangent/browser/agent/tangent_agent_sessions.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/agent_test_util.h"
 #include "tangent/browser/test/sheet_test_util.h"
@@ -128,6 +130,12 @@ class SocketClient {
       return false;
     })) << "no connection-level message";
     return found ? std::move(*found) : base::DictValue();
+  }
+
+  // The reply to command `id`, if it has come.
+  std::optional<base::DictValue> Poll(int id) {
+    Drain();
+    return Take(id);
   }
 
   // Sends one command without waiting: its id.
@@ -434,6 +442,52 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, PairingSheetDeclines) {
   EXPECT_TRUE(base::test::RunUntil([] {
     return !sheet_test::SheetText() && !AgentPendingPromptGpuiMac();
   }));
+}
+
+// A pairing sheet goes with its window: closing the window answers nothing,
+// and the prompt is asked again in a window still open.
+IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, PairingSheetOutlivesItsWindow) {
+  Browser* first = BrowserForInterface(browser());
+  Browser* second = BrowserForInterface(CreateBrowser(browser()->GetProfile()));
+  ASSERT_NE(second, nullptr);
+  // A test-made browser gets its GPUI chrome when its viewport is set up.
+  auto* second_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(second));
+  ASSERT_NE(second_view, nullptr);
+  if (second_view->viewport_id().empty()) {
+    second_view->InitializeWorkspaceViewportForTesting();
+  }
+  ASSERT_TRUE(second_view->has_gpui_bridge());
+  SocketClient client;
+  ASSERT_TRUE(client.Connect());
+  const int asked = client.Send("Target.getTargets");
+  auto has_sheet = [](Browser* window) {
+    return sheet_test::HasSheet(window->GetWindow()->GetNativeWindow());
+  };
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return has_sheet(first) || has_sheet(second); }));
+  // The sheet is on the active window, else the first; close that one and
+  // touch only the other from here on.
+  Browser* holder = has_sheet(second) ? second : first;
+  Browser* other = holder == second ? first : second;
+  const uint64_t prompt = AgentPendingPromptGpuiMac();
+  ASSERT_NE(prompt, 0u);
+
+  holder->GetWindow()->Close();
+  ui_test_utils::WaitForBrowserToClose(holder);
+  ASSERT_TRUE(base::test::RunUntil([&] { return has_sheet(other); }))
+      << "the prompt was not asked again";
+  EXPECT_EQ(AgentPendingPromptGpuiMac(), prompt)
+      << "closing the window answered the prompt";
+
+  ASSERT_TRUE(sheet_test::PressSheetButton("Allow"));
+  std::optional<base::DictValue> reply;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    reply = client.Poll(asked);
+    return reply.has_value();
+  }));
+  EXPECT_FALSE(reply->FindDict("error")) << *reply;
+  EXPECT_TRUE(reply->FindDict("result")) << *reply;
 }
 
 // The background drive, end to end over the socket: pairing, a tab created

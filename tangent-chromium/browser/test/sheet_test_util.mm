@@ -66,4 +66,8 @@ bool PressSheetButton(std::string_view title) {
   return false;
 }
 
+bool HasSheet(gfx::NativeWindow window) {
+  return window.GetNativeNSWindow().attachedSheet != nil;
+}
+
 }  // namespace tangent::sheet_test

@@ -210,6 +210,9 @@ bool TangentFindBar::OnSurfaceAction(const SurfaceAnswer& answer) {
       text_ = answer.query->text;
       selected_range_ = gfx::Range(text_.size());
       controller_->OnUserChangedFindText(text_);
+      // Published at once, so the facts never still hold the text the bar
+      // had before (on a Mac, the find pasteboard's when the bar opened).
+      Publish();
       find_tab_helper->StartFinding(text_, /*forward_direction=*/true,
                                     /*case_sensitive=*/false,
                                     /*find_match=*/true);

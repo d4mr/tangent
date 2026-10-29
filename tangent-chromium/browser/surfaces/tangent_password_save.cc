@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -96,6 +97,11 @@ class PasswordSaveSurface : public SurfaceClient {
     controller_->OnBubbleClosing();
   }
 
+  // Inside one of the controller's answers. Closing the card now would take
+  // the controller's delegate away in the middle of that call
+  // (OnBubbleClosing), so the owner waits for the answer to return.
+  bool answering() const { return answering_; }
+
   // SurfaceClient:
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {
     if (!surface_.is_registered()) {
@@ -119,25 +125,27 @@ class PasswordSaveSurface : public SurfaceClient {
     if (!chosen) {
       return false;
     }
-    // The answer may re-enter Show / Hide for this tab, which closes this
-    // card (and may open the next); the owner destroys it only after this
-    // call returns.
-    switch (*chosen) {
-      case Answer::kSave:
-        controller_->OnSaveClicked();
-        break;
-      case Answer::kNever:
-        controller_->OnNeverForThisSiteClicked();
-        break;
-      case Answer::kNotNow:
-        controller_->OnNotNowClicked();
-        break;
-      case Answer::kNoThanks:
-        controller_->OnNoThanksClicked();
-        break;
-      case Answer::kTrustedVault:
-        controller_->OnTrustedVaultUnlockClicked();
-        break;
+    // The answer may re-enter Show / Hide for this tab. The owner holds both
+    // until it returns (see answering()), then closes this card first.
+    {
+      base::AutoReset<bool> answering(&answering_, true);
+      switch (*chosen) {
+        case Answer::kSave:
+          controller_->OnSaveClicked();
+          break;
+        case Answer::kNever:
+          controller_->OnNeverForThisSiteClicked();
+          break;
+        case Answer::kNotNow:
+          controller_->OnNotNowClicked();
+          break;
+        case Answer::kNoThanks:
+          controller_->OnNoThanksClicked();
+          break;
+        case Answer::kTrustedVault:
+          controller_->OnTrustedVaultUnlockClicked();
+          break;
+      }
     }
     // Every stock button closes the bubble after it runs.
     std::move(close_).Run(this);
@@ -219,6 +227,7 @@ class PasswordSaveSurface : public SurfaceClient {
   const PasswordSaveFacts facts_;
   ScopedSurface surface_;
   Closer close_;
+  bool answering_ = false;
 };
 
 // The one owner of a tab's password save / update card. It closes the card
@@ -235,20 +244,57 @@ class TangentPasswordSaves
   ~TangentPasswordSaves() override = default;
 
   void Show(base::WeakPtr<PasswordsModelDelegate> delegate, bool user_action) {
-    Close();
+    if (card_ && card_->answering()) {
+      // Chromium asked for the next prompt from inside the current card's
+      // answer: it opens once that answer has closed its own card.
+      next_ = Next{std::move(delegate), user_action};
+      return;
+    }
+    CloseCurrent();
     card_ = std::make_unique<PasswordSaveSurface>(
         &GetWebContents(), std::move(delegate), user_action,
         base::BindOnce(&TangentPasswordSaves::CloseCard,
                        weak_factory_.GetWeakPtr()));
   }
 
+  // A card's own close, after its answer (or its dismissal). A prompt asked
+  // for during that answer opens now, if Chromium still has it pending.
   void CloseCard(PasswordSaveSurface* card) {
-    if (card_.get() == card) {
-      Close();
+    if (card_.get() != card) {
+      return;
+    }
+    CloseCurrent();
+    std::optional<Next> next = std::exchange(next_, std::nullopt);
+    if (next && next->delegate && OwnedState(next->delegate->GetState())) {
+      Show(std::move(next->delegate), next->user_action);
     }
   }
 
+  // Every other close: the tab hidden or fullscreen, or no prompt pending.
+  // It also drops a prompt asked for earlier in an answer. The answering
+  // card itself closes when its answer returns.
   void Close() {
+    next_.reset();
+    if (card_ && card_->answering()) {
+      return;
+    }
+    CloseCurrent();
+  }
+
+ private:
+  friend class content::WebContentsUserData<TangentPasswordSaves>;
+
+  // A prompt asked for while a card was answering.
+  struct Next {
+    base::WeakPtr<PasswordsModelDelegate> delegate;
+    bool user_action = false;
+  };
+
+  explicit TangentPasswordSaves(content::WebContents* contents)
+      : content::WebContentsUserData<TangentPasswordSaves>(*contents),
+        content::WebContentsObserver(contents) {}
+
+  void CloseCurrent() {
     // Detached first: closing reports the bubble hidden, which may show the
     // next one for this tab, and that card must survive this call.
     std::unique_ptr<PasswordSaveSurface> card = std::move(card_);
@@ -269,14 +315,8 @@ class TangentPasswordSaves
   }
   void DidToggleFullscreenModeForTab(bool, bool) override { Close(); }
 
- private:
-  friend class content::WebContentsUserData<TangentPasswordSaves>;
-
-  explicit TangentPasswordSaves(content::WebContents* contents)
-      : content::WebContentsUserData<TangentPasswordSaves>(*contents),
-        content::WebContentsObserver(contents) {}
-
   std::unique_ptr<PasswordSaveSurface> card_;
+  std::optional<Next> next_;
   base::WeakPtrFactory<TangentPasswordSaves> weak_factory_{this};
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();

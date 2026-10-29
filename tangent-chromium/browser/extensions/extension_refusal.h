@@ -8,7 +8,6 @@
 #include <string>
 
 #include "base/files/file_path.h"
-#include "base/values.h"
 
 class ExtensionFunction;
 
@@ -39,15 +38,11 @@ struct ExtensionRefusalFact {
   std::string extension_version;
   // The extension API, e.g. "windows.create".
   std::string api;
-  // The call's arguments with every URL reduced to its origin.
+  // The call's arguments as JSON, exactly as the extension sent them.
   std::string arguments_json;
   std::string tangent_version;
   base::FilePath user_data_dir;
 };
-
-// `arguments` as JSON, with every string that is a URL with a host replaced
-// by that URL's origin, so a report never carries a path or query.
-std::string ArgumentsWithOrigins(const base::ListValue& arguments);
 
 // Reports that Tangent refused `function` with `kind`. Calls without an
 // extension (WebUI) report nothing. The fact reaches GPUI on a later task,

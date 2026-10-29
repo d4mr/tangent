@@ -7,6 +7,8 @@
 // (plus a test-only sidecar for UUIDs minted by Chromium). A same-process
 // write/read is not restart evidence.
 
+#import <Cocoa/Cocoa.h>
+
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -28,6 +30,7 @@
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -48,7 +51,6 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
-#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -59,7 +61,9 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 namespace tangent {
@@ -735,13 +739,33 @@ std::vector<Browser*> LiveSpaceHosts(Profile* profile,
 class TangentUnreadableCatalogRestoreBrowserTest
     : public TangentRestoreBrowserTest {
  protected:
-  // An unreadable catalog makes startup warn in a stock message box
-  // (TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded), which
-  // Tangent does not draw yet. This test raises
-  // it on purpose; the audit still counts it, and any other unowned surface
-  // still fails the test.
-  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting
-      expected_catalog_warning_{"MessageBoxView"};
+  // An unreadable catalog is Tangent's own alert: a native sheet on the window
+  // in GPUI's words, never a Views dialog, which strict surfaces would fail the
+  // test on.
+  NSWindow* BrowserNSWindow() {
+    return browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+  }
+
+  NSWindow* CatalogAlertSheet() {
+    NSWindow* sheet = BrowserNSWindow().attachedSheet;
+    return sheet && SheetSays(sheet.contentView,
+                              @"Saved Spaces are unavailable")
+               ? sheet
+               : nil;
+  }
+
+  static bool SheetSays(NSView* view, NSString* text) {
+    if ([view isKindOfClass:[NSTextField class]] &&
+        [[(NSTextField*)view stringValue] isEqualToString:text]) {
+      return true;
+    }
+    for (NSView* child in view.subviews) {
+      if (SheetSays(child, text)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   bool SetUpUserDataDirectory() override {
     base::FilePath user_data_dir;
@@ -773,11 +797,20 @@ IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
          /*foreground=*/false);
   ASSERT_EQ(TabPaths(host),
             (std::vector<std::string>{"/kept/one", "/kept/two"}));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(CatalogAlertSheet());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
                        PRE_RestoredHostsSurviveAnUnreadableCatalog) {
   ASSERT_TRUE(service_->catalog_authority_unestablished());
+  ASSERT_TRUE(base::test::RunUntil([&] { return CatalogAlertSheet() != nil; }))
+      << "the catalog failure never reached the window as Tangent's alert";
+  NSWindow* sheet = CatalogAlertSheet();
+  EXPECT_EQ(views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(sheet)),
+            nullptr)
+      << "the alert is a Views dialog, not a native one";
+  [BrowserNSWindow() endSheet:sheet];
   Profile* profile = browser()->GetProfile();
   // Production replays the primary profile's session at startup; the harness
   // does not, so run the same restore here.
@@ -806,6 +839,7 @@ IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
             (std::vector<std::string>{"/kept/one", "/kept/two"}));
   EXPECT_EQ(LiveSpaceHosts(browser()->GetProfile(), kFirstSpaceId).size(), 1u);
   ExpectCleanInvariants();
+  EXPECT_FALSE(CatalogAlertSheet());
 }
 
 // Only a tab the user closed is history. Closing a host as a whole (here a

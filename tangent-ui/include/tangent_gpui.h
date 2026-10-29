@@ -754,10 +754,11 @@ void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
 /* Tangent refused an extension call. The host carries the fact: which
- * refusal, which extension, which API, and its arguments as JSON with every
- * URL reduced to its origin, plus the Tangent version and the user data dir a
+ * refusal, which extension, which API, and its arguments as JSON exactly as
+ * the extension sent them, plus the Tangent version and the user data dir a
  * saved report goes under. The chrome decides whether the user hears about it (on
- * macOS a native alert, once per extension per API per session). An unknown
+ * macOS a native alert, once per extension per API per session) and reduces
+ * the arguments before anything is shown or saved. An unknown
  * kind or a NULL/empty extension id or API is dropped. */
 #define TANGENT_EXTENSION_REFUSED_NEW_WINDOW 1u
 #define TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW 2u
@@ -778,11 +779,12 @@ void tangent_gpui_extension_refused(uint8_t kind,
                                     const char* arguments_json,
                                     const char* tangent_version,
                                     const char* user_data_dir);
-/* The saved Spaces catalog could not be read this launch
- * (TANGENT-CATALOG-UNREADABLE): nothing creates or saves Spaces until a
- * restart. One-way for the process; the host may repeat it. GPUI owns the
- * wording, and every window's top bar shows it for the rest of the session. */
-void tangent_gpui_catalog_unreadable(void);
+/* The saved Spaces catalog could not be established this run: the host left
+ * TangentSpaces.json untouched and creates or saves no Spaces until
+ * relaunch. The chrome presents its own alert on the window, a native sheet
+ * in its own words, once per window; nothing
+ * comes back. */
+void tangent_gpui_window_catalog_unavailable(void* window);
 
 /* ===== Window state from the host: scalars ===== */
 
@@ -1014,6 +1016,14 @@ void tangent_gpui_window_begin_saved_folder_icon_picker(
     const char* folder_id,
     const char* profile_key,
     const char* space_id);
+/* The user chose "Delete folder and N items…" for a saved folder in the
+ * host's native menu. The chrome asks in its own alert, a native sheet in its
+ * own words, from its saved projection; only
+ * Delete answers, as saved_folder_delete_confirmed. */
+void tangent_gpui_window_confirm_saved_folder_delete(void* window,
+                                                     const char* folder_id,
+                                                     const char* profile_key,
+                                                     const char* space_id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,
@@ -1131,6 +1141,11 @@ void tangent_gpui_agent_selection(const char* target_id,
 size_t tangent_gpui_agent_indicators(const char* target_id,
                                      char* out,
                                      size_t capacity);
+
+/* The host's keyboard focus moved onto (held) or off the window's chrome: its
+ * pane cycling reached the chrome, or the page or another pane took the
+ * keyboard. Entering resumes on the control that had focus, else the first. */
+void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
 
 #ifdef __cplusplus
 }

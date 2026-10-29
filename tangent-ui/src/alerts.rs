@@ -19,6 +19,8 @@ pub struct Alert {
     pub title: String,
     pub message: String,
     pub buttons: Vec<String>,
+    /// The first button destroys something (`hasDestructiveAction`).
+    pub destructive: bool,
 }
 
 /// The saved Spaces catalog could not be established this run: the host
@@ -36,12 +38,31 @@ pub fn catalog_unavailable() -> Alert {
                   delete TangentSpaces.json before relaunching."
             .into(),
         buttons: vec!["OK".into()],
+        destructive: false,
+    }
+}
+
+/// The user chose "Delete folder and N items…" for a saved folder: its
+/// title and how many rows it holds, read from this window's saved
+/// projection. Delete (index 0) is the only answer that deletes.
+pub fn delete_folder_with_contents(title: &str, items: usize) -> Alert {
+    let items = match items {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    };
+    Alert {
+        style: AlertStyle::Warning,
+        title: format!("Delete “{title}” and the {items} inside it?"),
+        message: "This can’t be undone.".into(),
+        buttons: vec!["Delete".into(), "Cancel".into()],
+        destructive: true,
     }
 }
 
 /// Presents `alert` as a sheet on the window holding `ns_view`, queued
-/// behind any sheet already there. `on_answer` runs once with the chosen
-/// button's index, after the sheet closes and outside every GPUI borrow.
+/// behind any sheet already there. `on_answer` runs once after the sheet
+/// closes, outside every borrow of the window's state, with the chosen button's index, or
+/// `None` when the sheet ended without a button (its window went away).
 /// False, presenting nothing, off the main thread or when the view has no
 /// window.
 ///
@@ -51,7 +72,7 @@ pub fn catalog_unavailable() -> Alert {
 pub unsafe fn present_sheet(
     ns_view: std::ptr::NonNull<std::ffi::c_void>,
     alert: &Alert,
-    on_answer: impl FnOnce(usize) + 'static,
+    on_answer: impl FnOnce(Option<usize>) + 'static,
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe { begin_sheet(ns_view, alert, on_answer) }.is_some()
@@ -67,9 +88,9 @@ pub struct Sheet {
 
 #[cfg(target_os = "macos")]
 impl Sheet {
-    /// Takes the sheet down unanswered. Its `on_answer` still runs, with the
-    /// first button's index, possibly before this returns: an owner that
-    /// withdraws forgets the sheet first and ignores that answer.
+    /// Takes the sheet down unanswered. Its `on_answer` still runs, with
+    /// `None`, possibly before this returns: an owner that withdraws forgets
+    /// the sheet first and ignores that answer.
     pub fn end(&self) {
         self.window
             .endSheet_returnCode(&self.alert.window(), objc2_app_kit::NSModalResponseAbort);
@@ -85,10 +106,12 @@ impl Sheet {
 pub unsafe fn begin_sheet(
     ns_view: std::ptr::NonNull<std::ffi::c_void>,
     alert: &Alert,
-    on_answer: impl FnOnce(usize) + 'static,
+    on_answer: impl FnOnce(Option<usize>) + 'static,
 ) -> Option<Sheet> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponse, NSView};
+    use objc2_app_kit::{
+        NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponse, NSView,
+    };
     use objc2_foundation::NSString;
 
     let mtm = MainThreadMarker::new()?;
@@ -103,17 +126,28 @@ pub unsafe fn begin_sheet(
     });
     ns_alert.setMessageText(&NSString::from_str(&alert.title));
     ns_alert.setInformativeText(&NSString::from_str(&alert.message));
-    for button in &alert.buttons {
-        ns_alert.addButtonWithTitle(&NSString::from_str(button));
+    for (index, button) in alert.buttons.iter().enumerate() {
+        let button = ns_alert.addButtonWithTitle(&NSString::from_str(button));
+        if index == 0 && alert.destructive {
+            button.setHasDestructiveAction(true);
+        }
     }
+    let buttons = alert.buttons.len();
     let on_answer = std::cell::Cell::new(Some(on_answer));
     let handler = block2::RcBlock::new(move |response: NSModalResponse| {
         if let Some(on_answer) = on_answer.take() {
-            on_answer((response - NSAlertFirstButtonReturn).max(0) as usize);
+            on_answer(button_index(response - NSAlertFirstButtonReturn, buttons));
         }
     });
     ns_alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
     Some(Sheet { alert: ns_alert, window })
+}
+
+/// The button an NSAlert response names. Stop and abort responses, which a
+/// sheet gets when its window closes under it, name none: an alert whose
+/// first button destroys something must never read them as that button.
+fn button_index(offset: isize, buttons: usize) -> Option<usize> {
+    usize::try_from(offset).ok().filter(|index| *index < buttons)
 }
 
 #[cfg(test)]
@@ -128,5 +162,29 @@ mod tests {
         assert!(alert.message.contains("TANGENT-CATALOG-UNREADABLE"));
         assert!(alert.message.contains("delete TangentSpaces.json"));
         assert_eq!(alert.buttons, ["OK"]);
+        assert!(!alert.destructive);
+    }
+
+    #[test]
+    fn deleting_a_folder_names_it_counts_its_items_and_can_be_cancelled() {
+        let alert = delete_folder_with_contents("Recipes", 3);
+        assert_eq!(alert.title, "Delete “Recipes” and the 3 items inside it?");
+        assert_eq!(alert.buttons, ["Delete", "Cancel"]);
+        assert!(alert.destructive);
+        assert_eq!(
+            delete_folder_with_contents("Recipes", 1).title,
+            "Delete “Recipes” and the 1 item inside it?"
+        );
+    }
+
+    #[test]
+    fn only_a_pressed_button_is_an_answer() {
+        // NSAlertFirstButtonReturn = 1000, NSModalResponseStop = -1000,
+        // NSModalResponseAbort = -1001: offsets 0, -2000 and -2001.
+        assert_eq!(button_index(0, 2), Some(0));
+        assert_eq!(button_index(1, 2), Some(1));
+        assert_eq!(button_index(2, 2), None);
+        assert_eq!(button_index(-2000, 2), None);
+        assert_eq!(button_index(-2001, 2), None);
     }
 }

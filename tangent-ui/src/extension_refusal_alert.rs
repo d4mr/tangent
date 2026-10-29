@@ -34,15 +34,15 @@ pub fn report(refusal: ExtensionRefusal) {
     }
 }
 
-/// The notice closed with `answer`. [Send Feedback…] opens the form in the
-/// window the notice was on; anything else, or a window that has since gone,
-/// settles the alert.
-fn answered(handle: u64, id: AlertId, answer: usize) {
+/// The notice closed with `answer` (`None` when no button was pressed).
+/// [Send Feedback…] opens the form in the window the notice was on; anything
+/// else, or a window that has since gone, settles the alert.
+fn answered(handle: u64, id: AlertId, answer: Option<usize>) {
     let Some(entry) = frame::window_entry(handle) else {
         BROWSER.with(|browser| browser.borrow_mut().extension_refusals.dismiss(id));
         return;
     };
-    if answer == SEND_FEEDBACK {
+    if answer == Some(SEND_FEEDBACK) {
         BROWSER.with(|browser| browser.borrow_mut().extension_refusals.open_form(id));
     } else {
         entry.state.borrow_mut().settle_extension_alert(id);

@@ -75,6 +75,8 @@ enum class TabSelectionOutcome;
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
 class TangentBrowserViewLayout;
+class TangentChromePane;
+class TangentPagePane;
 class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentDevToolsDockPresenter;
@@ -117,6 +119,7 @@ class TangentBrowserView : public BrowserView,
   ~TangentBrowserView() override;
 
   views::View* gpui_host() { return gpui_host_; }
+  views::View* chrome_pane();
   views::View* extension_popup_anchor() { return extension_popup_anchor_; }
 
   // The per-viewport native-attachment controller. The workspace service's
@@ -202,6 +205,8 @@ class TangentBrowserView : public BrowserView,
   void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
   void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
+  // The saved-folder menu's "Delete folder and N items…".
+  void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -285,6 +290,10 @@ class TangentBrowserView : public BrowserView,
   // every window shows the notice.
   static void ReportProfileDeletionRefused(const std::string& profile_key,
                                            ProfileDeletionRefusal reason);
+  // The workspace service could not establish the saved Spaces catalog:
+  // every regular viewport that has finished starting shows Tangent's alert
+  // (the rest show it as they finish).
+  static void SurfaceCatalogAuthorityFailureInEveryWindow();
   // Tangent refused an extension call (ReportExtensionRefusal). GPUI decides
   // whether the user hears about it.
   static void ReportExtensionRefusal(ExtensionRefusalFact fact);
@@ -409,6 +418,17 @@ class TangentBrowserView : public BrowserView,
   // GetActiveWebContents() (this window's own active tab).
   content::WebContents* EffectiveActiveWebContents();
 
+  // The Peek attached in this viewport: WorkspaceState's Live Peek placed here,
+  // resolved to its exact host incarnation and tab, and checked against the
+  // native presenter showing exactly that page. Page commands act on its page;
+  // Cmd-W dismisses and Cmd-O promotes it.
+  struct AttachedPeek {
+    workspace::PeekTarget target;
+    raw_ptr<Browser> host = nullptr;
+    raw_ptr<content::WebContents> contents = nullptr;
+  };
+  std::optional<AttachedPeek> AttachedPeekPage() const;
+
   // Page chrome follows an attached Peek in the active pane, while tab
   // membership commands continue to use EffectiveActiveWebContents(). This
   // separation is what keeps Cmd-D/Cmd-W from admitting Peek into ordinary
@@ -522,6 +542,7 @@ class TangentBrowserView : public BrowserView,
   void Activate() override;
   bool CanActivate() const override;
   void GetAccessiblePanes(std::vector<views::View*>* panes) override;
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
 
   // BrowserView's version casts the layout manager to BrowserViewLayout —
   // undefined behavior with our custom layout (a crash on opening any native
@@ -541,8 +562,6 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
-  std::optional<workspace::PeekCommandTarget>
-  AttachedPeekCommandTarget() const;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
   TangentBrowserView* TangentCommandTarget();
@@ -555,8 +574,9 @@ class TangentBrowserView : public BrowserView,
   // operations can re-enter a half-built BrowserActions/page-action tree.
   void FinishStartupInitialization();
   // A durable catalog load failure leaves the workspace uninitialized. Every
-  // surviving regular viewport shows the same actionable, non-repair warning
-  // once; there is deliberately no continue-with-empty path.
+  // surviving regular viewport shows the same actionable, non-repair alert
+  // once (GPUI's own, a native sheet; GPUI keeps the once); there is
+  // deliberately no continue-with-empty path.
   void SurfaceCatalogAuthorityFailureIfNeeded();
   void InstallCustomLayoutManager();
 
@@ -579,6 +599,11 @@ class TangentBrowserView : public BrowserView,
   // inverse: key routing + focus return to the active web contents.
   void GrabKeyboardForGpui();
   void ReleaseKeyboardFromGpui();
+
+  // TangentChromePane's keyboard edges, pushed to GPUI.
+  void OnChromeKeyboard(bool held);
+  // TangentPagePane's focus: the displayed page takes the keyboard.
+  void FocusDisplayedPage();
 
   // Drives one GPUI frame; called at display cadence (the display link, or
   // frame_timer_ as the fallback).
@@ -752,6 +777,7 @@ class TangentBrowserView : public BrowserView,
                          const base::DictValue& event) override;
   void OnEventKeyboardClaimChanged(const base::DictValue& event);
   void OnEventPaletteClosed(const base::DictValue& event);
+  void OnEventChromeFocusReleased(const base::DictValue& event);
   void OnEventPaletteQuery(const base::DictValue& event);
   void OnEventPaletteSuggestionChosen(const base::DictValue& event);
   void OnEventTabSelected(const base::DictValue& event);
@@ -776,6 +802,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedFolderContextRequested(const base::DictValue& event);
   void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
+  void OnEventSavedFolderDeleteConfirmed(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);
@@ -909,6 +936,11 @@ class TangentBrowserView : public BrowserView,
   // bridge) lives; paints nothing itself.
   raw_ptr<views::View> gpui_host_ = nullptr;
 
+  // The chrome's and the page's views focus stops for pane cycling, and the
+  // chrome's node in Chromium's accessibility tree (tangent_keyboard_panes.h).
+  raw_ptr<TangentChromePane> chrome_pane_ = nullptr;
+  raw_ptr<TangentPagePane> page_pane_ = nullptr;
+
   // Invisible Views anchor whose bounds mirror the clicked GPUI extension
   // tile. Supplying this before ExtensionPopup construction avoids showing a
   // whole-window-anchored bubble and moving it afterward.
@@ -998,7 +1030,6 @@ class TangentBrowserView : public BrowserView,
   // FinishStartupInitialization flips this once the surviving viewport shell
   // is known and the startup selection has been dispatched.
   bool startup_initialization_finished_ = false;
-  bool catalog_authority_failure_surfaced_ = false;
 
   // True from a press forwarded to GPUI until its release: while set, EVERY
   // mouse event is forwarded regardless of location, so GPUI sees the full

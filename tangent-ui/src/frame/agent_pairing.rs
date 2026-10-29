@@ -24,6 +24,9 @@ const ALLOW: usize = 1;
 struct Showing {
     prompt: PromptId,
     window: u64,
+    /// Which sheet: a prompt asked again has a new one, and a late answer
+    /// from the sheet before it is not its answer.
+    serial: u64,
     sheet: Sheet,
 }
 
@@ -34,6 +37,7 @@ thread_local! {
     /// Presenting moves key status, which reaches the host and can call
     /// back into a frame tick before the sheet is recorded.
     static SYNCING: Cell<bool> = const { Cell::new(false) };
+    static SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The sheet's words.
@@ -46,6 +50,7 @@ pub(crate) fn alert(prompt: &PairingPrompt) -> Alert {
             prompt.executable.display()
         ),
         buttons: vec!["Don’t Allow".into(), "Allow".into()],
+        destructive: false,
     }
 }
 
@@ -88,10 +93,32 @@ fn step(showing: Option<(PromptId, bool)>, pending: &[PromptId]) -> Step {
 /// one is waiting for a window.
 pub(crate) fn follow(moved: bool) {
     let watching = WAITING.get() || SHOWING.with(|showing| showing.borrow().is_some());
-    if (moved || watching) && !SYNCING.replace(true) {
-        sync();
-        SYNCING.set(false);
+    if moved || watching {
+        sync_now();
     }
+}
+
+/// The host destroyed `window`. A sheet on it went with it, and AppKit may
+/// never run its handler, so the prompt is asked again in another window
+/// now: no frame may come to notice (an idle window draws none).
+pub(crate) fn window_destroyed(window: u64) {
+    let lost = SHOWING.with(|showing| {
+        let mut showing = showing.borrow_mut();
+        showing.as_ref().is_some_and(|s| s.window == window).then(|| showing.take())
+    });
+    if lost.is_some() {
+        sync_now();
+    }
+}
+
+fn sync_now() {
+    if SYNCING.replace(true) {
+        // Re-entered from presenting: the outer sync, or the next frame, sees it.
+        WAITING.set(true);
+        return;
+    }
+    sync();
+    SYNCING.set(false);
 }
 
 fn sync() {
@@ -133,29 +160,38 @@ fn present(prompt: &PairingPrompt) -> bool {
         return false;
     };
     let id = prompt.prompt;
+    let serial = SERIAL.get() + 1;
+    SERIAL.set(serial);
     // SAFETY: the entry is live, so its host view is.
     let sheet = unsafe {
-        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |answer| answered(id, answer))
+        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |answer| answered(serial, id, answer))
     };
     let Some(sheet) = sheet else {
         return false;
     };
-    SHOWING.with(|showing| *showing.borrow_mut() = Some(Showing { prompt: id, window, sheet }));
+    SHOWING.with(|showing| *showing.borrow_mut() = Some(Showing { prompt: id, window, serial, sheet }));
     true
 }
 
 /// The sheet for `prompt` closed with `answer`, outside every borrow of the frame.
-/// A withdrawn or moved prompt is not answered; Allow with the window gone
-/// grants nothing, which declines.
-fn answered(prompt: PromptId, answer: usize) {
+/// A withdrawn prompt is not answered. A sheet that ended without a button
+/// went with its window: the prompt is asked again in another. Allow with
+/// the window gone grants nothing, which declines.
+fn answered(serial: u64, prompt: PromptId, answer: Option<usize>) {
     let window = SHOWING.with(|showing| {
         let mut showing = showing.borrow_mut();
         match &*showing {
-            Some(s) if s.prompt == prompt => showing.take().map(|s| s.window),
+            Some(s) if s.serial == serial => showing.take().map(|s| s.window),
             _ => None,
         }
     });
     let Some(window) = window else {
+        return;
+    };
+    let Some(answer) = answer else {
+        // Nothing else draws a frame for the windows left.
+        WAITING.set(true);
+        super::notify_all_windows();
         return;
     };
     let (profile, sealed) = match answer {
