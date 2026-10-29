@@ -25,6 +25,7 @@
 #include "tangent/browser/workspace/workspace_state.h"
 
 class Browser;
+class GURL;
 class Profile;
 
 namespace bookmarks {
@@ -137,6 +138,9 @@ public:
       workspace::WorkspaceCoordinator::OutsideFavoriteWriteCallback;
   using RebindCallback = workspace::WorkspaceCoordinator::RebindCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
+  // The tab the gateway created, or nullopt when it could not.
+  using OpenTabCallback =
+      base::OnceCallback<void(std::optional<workspace::TabTarget>)>;
 
   static TangentWorkspaceService *GetInstance();
 
@@ -188,6 +192,24 @@ public:
                      StatusCallback callback = {});
   void ReorderSpace(const std::string &space_id, size_t to_index,
                     StatusCallback callback = {});
+
+  // Window-free gateways. They name no viewport and never select, present or
+  // focus anything: agent work happens in spaces nobody may be looking at, and
+  // must not move the user's view.
+  //
+  // A catalog row no viewport selects, persisted like any catalog edit.
+  void CreateDetachedSpace(const std::string &space_id,
+                           const std::string &profile_key,
+                           const std::string &name, const std::string &icon,
+                           StatusCallback callback = {});
+  // Prepares the space's host if it has none, then adds one background tab
+  // to it. The host's active tab and every viewport stay as they were.
+  void OpenTabInSpace(const std::string &space_id, const GURL &url,
+                      OpenTabCallback callback);
+  // The user-close path for one tab, resolved by identity: the same close a
+  // gesture takes, so saved rows and history stay consistent. False when
+  // the target does not resolve to a workspace tab.
+  bool CloseTab(const workspace::TabTarget &target);
 
   // Internal physical-host lifecycle seams. The presenter creates/registers
   // Browsers, but only these serialized coordinator operations may change

@@ -360,6 +360,10 @@ class WorkspaceState {
   // Convenience overload retained for browser-free tests and callers that do
   // not care about presentation metadata.
   Status AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key);
+  // A catalog row no viewport selects: an agent client's space. Validated like
+  // CreateSpaceForViewport's seed; the host binds later, through
+  // EnsureSpaceHost.
+  Status CreateDetachedSpace(SpaceSeed seed, bool profile_exists);
   // Final commit for the create-space coordinator operation. The catalog row
   // and viewport Landing commitment enter one revision or neither enters.
   Status CreateSpaceForViewport(SpaceSeed seed,

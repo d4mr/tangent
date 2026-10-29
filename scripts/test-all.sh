@@ -34,6 +34,29 @@ run_rust_tests() {
     )
 }
 
+# The agent classifier and scrubber are proven against a vendored copy of
+# Chromium's protocol (docs/agent-endpoint.md). A Chromium repin that adds a
+# command must fail here until the vendored copy, and so the classification
+# test, sees it.
+run_cdp_protocol_check() {
+    python3 "$TANGENT_PROJECT_ROOT/scripts/vendor-cdp-protocol.py" --check
+}
+
+# The agent endpoint's hostile-input parsers. The fuzz crate compiles only
+# those modules, never GPUI; nightly is required by cargo-fuzz.
+run_agent_fuzz_smoke() {
+    (
+        cd "$TANGENT_PROJECT_ROOT/tangent-ui"
+        local target
+        for target in agent_wire agent_scrub agent_endpoint; do
+            # The fuzz build needs nightly flags; an inherited RUSTC naming the
+            # pinned stable compiler would override +nightly.
+            env -u RUSTC cargo +nightly fuzz run "$target" -- -runs=20000 -max_len=8192 \
+                || return $?
+        done
+    )
+}
+
 build_chromium_target() {
     "$TANGENT_SCRIPT_DIR/build-chromium.sh" "$1"
 }
@@ -69,6 +92,8 @@ run_full_pyramid() {
     # reaches the test pyramid instead of aborting at its first prerequisite.
     run_ui_build || return $?
     run_rust_tests || return $?
+    run_cdp_protocol_check || return $?
+    run_agent_fuzz_smoke || return $?
 
     # Build every executable before running it. This prevents stale binaries
     # from turning source regressions or newly-added tests into false greens.
@@ -129,6 +154,12 @@ run_self_test() {
     run_rust_tests() {
         record_event "rust-tests"
     }
+    run_cdp_protocol_check() {
+        record_event "cdp-protocol-check"
+    }
+    run_agent_fuzz_smoke() {
+        record_event "agent-fuzz-smoke"
+    }
     build_chromium_target() {
         record_event "build:$1"
     }
@@ -147,6 +178,8 @@ run_self_test() {
         "npm:release/crash-worker:run typecheck"
         "ui-build"
         "rust-tests"
+        "cdp-protocol-check"
+        "agent-fuzz-smoke"
         "build:chrome"
         "build:unit_tests"
         "build:tangent_browser_tests"
@@ -170,6 +203,8 @@ run_self_test() {
     local mutation
     for mutation in \
         "npm:release/crash-worker:test" \
+        "cdp-protocol-check" \
+        "agent-fuzz-smoke" \
         "signin-surfaces-gate" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
@@ -179,7 +214,7 @@ run_self_test() {
             return 1
         fi
     done
-    echo "PASS: full pyramid includes both Worker suites, the signin-surfaces gate, and all fuzz smokes, and propagates their failures"
+    echo "PASS: full pyramid includes both Worker suites, the CDP protocol check, the signin-surfaces gate, and all fuzz smokes, and propagates their failures"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
