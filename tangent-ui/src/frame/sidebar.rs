@@ -52,7 +52,6 @@ pub(super) enum SidebarEvent {
     BeginTabDrag {
         identity: crate::state::DragIdentity,
         title: String,
-        url: String,
         favicon_png: Option<crate::state::Png>,
         source: crate::state::DragSource,
         position: gpui::Point<gpui::Pixels>,
@@ -111,7 +110,6 @@ fn row_title_role(is_active: bool, is_dormant: bool, viewed_elsewhere: bool) -> 
 struct FavoriteItem {
     identity: FavoriteIdentity,
     title: String,
-    url: String,
     favicon_png: Option<crate::state::Png>,
     is_loading: bool,
     is_active: bool,
@@ -1388,7 +1386,6 @@ impl SidebarView {
                                 is_active: Some(&tab.key) == active_tab_id.as_ref(),
                                 identity: FavoriteIdentity::Live(key),
                                 title: tab.title.clone(),
-                                url: tab.url.clone(),
                                 favicon_png: tab.favicon_png.clone(),
                                 is_loading: tab.is_loading,
                                 has_peek: row.is_some_and(|row| row.has_peek),
@@ -1404,7 +1401,6 @@ impl SidebarView {
                             Some(FavoriteItem {
                                 identity: FavoriteIdentity::Saved(saved.target()),
                                 title: saved.title.clone(),
-                                url: saved.url.clone(),
                                 // Bound row ⇒ cmd-click demotes this exact
                                 // live instance.
                                 demote_target: saved.tab_key.clone(),
@@ -2732,7 +2728,6 @@ mod row_title_role_tests {
                 uuid::Uuid::from_u128(2),
             )),
             title: "Anchor".into(),
-            url: "https://anchor.example".into(),
             favicon_png: None,
             is_loading: false,
             is_active: false,
@@ -2786,7 +2781,6 @@ mod row_title_role_tests {
                 uuid::Uuid::from_u128(2),
             )),
             title: "Anchor".into(),
-            url: "https://anchor.example".into(),
             favicon_png: Some(anchor_png.clone()),
             is_loading: false,
             is_active: false,

@@ -476,16 +476,6 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-impl HttpAuth {
-    /// The answers this card offers besides typing: the saved credential's
-    /// key when there is one.
-    pub fn saved_choice(&self) -> Option<(SurfaceAction, Vec<u64>)> {
-        self.saved
-            .as_ref()
-            .map(|saved| (SurfaceAction::Choose, vec![saved.key]))
-    }
-}
-
 impl PermissionPrompt {
     /// The answers this prompt offers, primary first.
     pub fn actions(&self) -> Vec<SurfaceAction> {
@@ -559,19 +549,6 @@ mod tests {
         assert!(find.no_match());
         find.result = Some(FindResult { matches: 3, active: 1 });
         assert!(!find.no_match());
-    }
-
-    #[test]
-    fn a_saved_credential_is_chosen_by_its_key() {
-        let mut auth = HttpAuth {
-            origin: "http://a.test".into(),
-            proxy: false,
-            not_private: true,
-            saved: None,
-        };
-        assert_eq!(auth.saved_choice(), None);
-        auth.saved = Some(SavedCredential { key: 7, username: "ada".into() });
-        assert_eq!(auth.saved_choice(), Some((SurfaceAction::Choose, vec![7])));
     }
 
     #[test]

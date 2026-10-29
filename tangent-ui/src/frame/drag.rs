@@ -215,7 +215,6 @@ impl BrowserFrame {
         &mut self,
         identity: crate::state::DragIdentity,
         title: &str,
-        url: &str,
         favicon_png: Option<crate::state::Png>,
         source: crate::state::DragSource,
         position: gpui::Point<gpui::Pixels>,
@@ -224,7 +223,6 @@ impl BrowserFrame {
         ui.tab_drag = Some(crate::state::TabDrag {
             identity,
             title: title.to_string(),
-            url: url.to_string(),
             favicon_png,
             source,
             started_at: position,

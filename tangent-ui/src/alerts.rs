@@ -8,7 +8,6 @@
 pub enum AlertStyle {
     Informational,
     Warning,
-    Critical,
 }
 
 /// One alert's words. `buttons` are in NSAlert order: the first is the
@@ -92,7 +91,6 @@ pub unsafe fn present_sheet(
     ns_alert.setAlertStyle(match alert.style {
         AlertStyle::Informational => NSAlertStyle::Informational,
         AlertStyle::Warning => NSAlertStyle::Warning,
-        AlertStyle::Critical => NSAlertStyle::Critical,
     });
     ns_alert.setMessageText(&NSString::from_str(&alert.title));
     ns_alert.setInformativeText(&NSString::from_str(&alert.message));

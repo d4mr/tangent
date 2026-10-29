@@ -115,7 +115,7 @@ impl Platform for TangentPlatform {
 
     fn open_window(
         &self,
-        handle: AnyWindowHandle,
+        _handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let (ns_view, scale_factor, surface) = self.next_parent_view.take().ok_or_else(|| {
@@ -126,7 +126,6 @@ impl Platform for TangentPlatform {
         })?;
 
         let (window, inner) = TangentEmbeddedWindow::open(
-            handle,
             params,
             &self.gpu_context,
             ns_view,

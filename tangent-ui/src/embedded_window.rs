@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
+    Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
@@ -423,8 +423,6 @@ impl gpui::accesskit::ActionHandler for A11yAction {
 /// The `PlatformWindow` handed to GPUI.
 pub struct TangentEmbeddedWindow {
     inner: Rc<EmbeddedWindowInner>,
-    #[allow(dead_code)]
-    handle: AnyWindowHandle,
 }
 
 /// Populate the shared GpuContext with a Metal-backed instance. Upstream's
@@ -460,7 +458,6 @@ fn ensure_metal_context(gpu_context: &GpuContext, ns_view: &NsViewHandle) -> any
 
 impl TangentEmbeddedWindow {
     pub(crate) fn open(
-        handle: AnyWindowHandle,
         params: WindowParams,
         gpu_context: &GpuContext,
         ns_view: NonNull<c_void>,
@@ -522,7 +519,6 @@ impl TangentEmbeddedWindow {
         Ok((
             Self {
                 inner: inner.clone(),
-                handle,
             },
             inner,
         ))
