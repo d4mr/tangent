@@ -75,6 +75,8 @@ enum class TabSelectionOutcome;
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
 class TangentBrowserViewLayout;
+class TangentChromePane;
+class TangentPagePane;
 class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentDevToolsDockPresenter;
@@ -117,6 +119,7 @@ class TangentBrowserView : public BrowserView,
   ~TangentBrowserView() override;
 
   views::View* gpui_host() { return gpui_host_; }
+  views::View* chrome_pane();
   views::View* extension_popup_anchor() { return extension_popup_anchor_; }
 
   // The per-viewport native-attachment controller. The workspace service's
@@ -522,6 +525,7 @@ class TangentBrowserView : public BrowserView,
   void Activate() override;
   bool CanActivate() const override;
   void GetAccessiblePanes(std::vector<views::View*>* panes) override;
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
 
   // BrowserView's version casts the layout manager to BrowserViewLayout —
   // undefined behavior with our custom layout (a crash on opening any native
@@ -579,6 +583,11 @@ class TangentBrowserView : public BrowserView,
   // inverse: key routing + focus return to the active web contents.
   void GrabKeyboardForGpui();
   void ReleaseKeyboardFromGpui();
+
+  // TangentChromePane's keyboard edges, pushed to GPUI.
+  void OnChromeKeyboard(bool held);
+  // TangentPagePane's focus: the displayed page takes the keyboard.
+  void FocusDisplayedPage();
 
   // Drives one GPUI frame; called at display cadence (the display link, or
   // frame_timer_ as the fallback).
@@ -752,6 +761,7 @@ class TangentBrowserView : public BrowserView,
                          const base::DictValue& event) override;
   void OnEventKeyboardClaimChanged(const base::DictValue& event);
   void OnEventPaletteClosed(const base::DictValue& event);
+  void OnEventChromeFocusReleased(const base::DictValue& event);
   void OnEventPaletteQuery(const base::DictValue& event);
   void OnEventPaletteSuggestionChosen(const base::DictValue& event);
   void OnEventTabSelected(const base::DictValue& event);
@@ -908,6 +918,11 @@ class TangentBrowserView : public BrowserView,
   // Layout placeholder marking where the GPUI NSView (managed in the mac
   // bridge) lives; paints nothing itself.
   raw_ptr<views::View> gpui_host_ = nullptr;
+
+  // The chrome's and the page's views focus stops for pane cycling, and the
+  // chrome's node in Chromium's accessibility tree (tangent_keyboard_panes.h).
+  raw_ptr<TangentChromePane> chrome_pane_ = nullptr;
+  raw_ptr<TangentPagePane> page_pane_ = nullptr;
 
   // Invisible Views anchor whose bounds mirror the clicked GPUI extension
   // tile. Supplying this before ExtensionPopup construction avoids showing a

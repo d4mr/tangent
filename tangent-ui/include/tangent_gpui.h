@@ -1115,6 +1115,11 @@ void tangent_gpui_agent_answer_pairing(uint64_t prompt,
 /* The oldest pairing prompt waiting for an answer, or 0. */
 uint64_t tangent_gpui_agent_pending_prompt(void);
 
+/* The host's keyboard focus moved onto (held) or off the window's chrome: its
+ * pane cycling reached the chrome, or the page or another pane took the
+ * keyboard. Entering resumes on the control that had focus, else the first. */
+void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
+
 #ifdef __cplusplus
 }
 #endif

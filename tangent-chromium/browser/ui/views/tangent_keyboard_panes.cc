@@ -1,0 +1,113 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/ui/views/tangent_keyboard_panes.h"
+
+#include <string>
+#include <utility>
+
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/events/event.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/focus/focus_manager.h"
+#include "ui/views/widget/widget.h"
+
+namespace tangent {
+
+TangentChromePane::TangentChromePane(
+    base::RepeatingCallback<void(bool held)> on_keyboard)
+    : on_keyboard_(std::move(on_keyboard)) {
+  SetFocusBehavior(FocusBehavior::ALWAYS);
+  SetCanProcessEventsWithinSubtree(false);
+  // The default focus handling announces this view's own accessibility node
+  // as focused, a node no assistive client ever sees (the tree descends
+  // through GetNativeViewAccessible instead); AccessKit announces the GPUI
+  // control that took focus. OnFocus keeps the half that matters.
+  set_suppress_default_focus_handling();
+}
+
+TangentChromePane::~TangentChromePane() = default;
+
+void TangentChromePane::SetAccessible(gfx::NativeViewAccessible accessible) {
+  accessible_ = std::move(accessible);
+}
+
+void TangentChromePane::RequestFocus() {
+  const views::FocusManager* focus_manager = GetFocusManager();
+  if (focus_manager && focus_manager->is_restoring_focused_view() &&
+      !holds_keyboard_) {
+    return;
+  }
+  views::View::RequestFocus();
+}
+
+bool TangentChromePane::SkipDefaultKeyEventProcessing(
+    const ui::KeyEvent& event) {
+  // Inside the chrome, Tab and Shift+Tab move between its controls and
+  // Escape hands the keyboard back to the page (GPUI's bindings). The
+  // FocusManager sees keys before any view on macOS: left to it, Tab would
+  // move views focus off the chrome and Escape would run Stop.
+  constexpr int kChordFlags =
+      ui::EF_CONTROL_DOWN | ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN;
+  if (event.flags() & kChordFlags) {
+    return false;
+  }
+  return event.key_code() == ui::VKEY_TAB ||
+         (event.key_code() == ui::VKEY_ESCAPE && !event.IsShiftDown());
+}
+
+gfx::NativeViewAccessible TangentChromePane::GetNativeViewAccessible() {
+  return accessible_ ? accessible_ : views::View::GetNativeViewAccessible();
+}
+
+void TangentChromePane::OnFocus() {
+  holds_keyboard_ = true;
+  // Keys reach views only while the window's content view is first
+  // responder, not the page's.
+  if (views::FocusManager* focus_manager = GetFocusManager()) {
+    focus_manager->ClearNativeFocus();
+  }
+  on_keyboard_.Run(true);
+}
+
+void TangentChromePane::OnBlur() {
+  const views::Widget* widget = GetWidget();
+  if (!widget || !widget->IsActive()) {
+    return;
+  }
+  holds_keyboard_ = false;
+  on_keyboard_.Run(false);
+}
+
+BEGIN_METADATA(TangentChromePane)
+END_METADATA
+
+TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page)
+    : focus_page_(std::move(focus_page)) {
+  SetFocusBehavior(FocusBehavior::ALWAYS);
+  SetCanProcessEventsWithinSubtree(false);
+  // With Full Keyboard Access on, views focuses only accessibility-focusable
+  // views (RequestFocus and pane cycling both), and an ignored view is never
+  // one: the page would be unreachable. A nameless pane says nothing; the
+  // page's own tree is the web contents', under the transplant host.
+  GetViewAccessibility().SetRole(ax::mojom::Role::kPane);
+  GetViewAccessibility().SetName(
+      std::u16string(), ax::mojom::NameFrom::kAttributeExplicitlyEmpty);
+  // Clearing native focus would take first responder back from the page
+  // this stop just gave it to.
+  set_suppress_default_focus_handling();
+}
+
+TangentPagePane::~TangentPagePane() = default;
+
+void TangentPagePane::OnFocus() {
+  focus_page_.Run();
+}
+
+BEGIN_METADATA(TangentPagePane)
+END_METADATA
+
+}  // namespace tangent

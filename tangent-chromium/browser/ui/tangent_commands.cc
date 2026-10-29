@@ -47,6 +47,11 @@ bool IsVisibleWindowCommand(int command_id) {
 #endif
   case IDC_TOGGLE_FULLSCREEN_TOOLBAR:
   case IDC_EXIT:
+  // Pane cycling moves the keyboard between this window's own regions (GPUI
+  // chrome, page, devtools dock); the hidden owner's window has none a
+  // person can see.
+  case IDC_FOCUS_NEXT_PANE:
+  case IDC_FOCUS_PREVIOUS_PANE:
     return true;
   default:
     return false;

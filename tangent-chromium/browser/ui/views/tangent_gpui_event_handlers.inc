@@ -7,6 +7,7 @@
 
 TANGENT_GPUI_EVENT_HANDLER(kKeyboardClaimChanged, OnEventKeyboardClaimChanged)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteClosed, OnEventPaletteClosed)
+TANGENT_GPUI_EVENT_HANDLER(kChromeFocusReleased, OnEventChromeFocusReleased)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteQuery, OnEventPaletteQuery)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteSuggestionChosen,
                            OnEventPaletteSuggestionChosen)

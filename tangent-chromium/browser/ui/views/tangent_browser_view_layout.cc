@@ -105,9 +105,13 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
 
   gfx::Rect host_bounds = host->GetLocalBounds();
 
-  // 1. GPUI host: full window, at the back.
+  // 1. GPUI host: full window, at the back. The chrome's pane covers the
+  //    same rect: accessibility hit testing reaches GPUI's tree through it.
   if (views::View* gpui_host = browser_view_->gpui_host()) {
     gpui_host->SetBoundsRect(host_bounds);
+  }
+  if (views::View* chrome_pane = browser_view_->chrome_pane()) {
+    chrome_pane->SetBoundsRect(host_bounds);
   }
 
   // 2. Contents container: the rect GPUI reports (fallback until it does).
@@ -218,11 +222,13 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     }
   };
   views::View* gpui_host_view = browser_view_->gpui_host();
+  views::View* chrome_pane = browser_view_->chrome_pane();
   views::View* extension_popup_anchor =
       browser_view_->extension_popup_anchor();
   views::View* contents_container_view = browser_view_->contents_container();
   for (views::View* child : host->children()) {
-    if (child == gpui_host_view || child == extension_popup_anchor ||
+    if (child == gpui_host_view || child == chrome_pane ||
+        child == extension_popup_anchor ||
         child == contents_container_view || child == pane0 ||
         child == pane1 || child == peek_scrim ||
         (devtools && devtools->IsManagedView(child))) {

@@ -489,17 +489,19 @@ pub(crate) fn alert_window() -> Option<(u64, WindowEntry)> {
 /// stops; Escape hands keyboard focus back to the page.
 pub(crate) fn bind_chrome_focus_keys(cx: &mut App) {
     use crate::components::{
-        Activate, CHROME_CONTROL, FocusNextControl, FocusPreviousControl, ReleaseChromeFocus,
+        Activate, CHROME_CONTROL, CHROME_KEYBOARD, FocusNextControl, FocusPreviousControl,
+        ReleaseChromeFocus,
     };
     use gpui::KeyBinding;
 
-    const CONTEXT: Option<&str> = Some(CHROME_CONTROL);
+    const CONTROL: Option<&str> = Some(CHROME_CONTROL);
+    const KEYBOARD: Option<&str> = Some(CHROME_KEYBOARD);
     cx.bind_keys([
-        KeyBinding::new("enter", Activate, CONTEXT),
-        KeyBinding::new("space", Activate, CONTEXT),
-        KeyBinding::new("tab", FocusNextControl, CONTEXT),
-        KeyBinding::new("shift-tab", FocusPreviousControl, CONTEXT),
-        KeyBinding::new("escape", ReleaseChromeFocus, CONTEXT),
+        KeyBinding::new("enter", Activate, CONTROL),
+        KeyBinding::new("space", Activate, CONTROL),
+        KeyBinding::new("tab", FocusNextControl, KEYBOARD),
+        KeyBinding::new("shift-tab", FocusPreviousControl, KEYBOARD),
+        KeyBinding::new("escape", ReleaseChromeFocus, KEYBOARD),
     ]);
 }
 
@@ -810,6 +812,19 @@ pub fn notify_window(entry: &WindowEntry) {
     // firewall swallowed it, and the dirty state was then never painted.
     // The 120 Hz host frame tick consumes this latch once the app is free.
     entry.pending_repaint.request();
+}
+
+/// The host's keyboard focus moved onto or off a window's chrome
+/// ([`BrowserFrame::set_chrome_keyboard`]).
+pub fn set_chrome_keyboard(entry: &WindowEntry, held: bool) {
+    let handle = entry.gpui_window;
+    update_app_later(move |cx| {
+        handle
+            .update(cx, |frame, window, cx| {
+                frame.set_chrome_keyboard(held, window, cx)
+            })
+            .ok();
+    });
 }
 
 /// Redraw every window (global state changed).
@@ -1465,6 +1480,7 @@ impl BrowserFrame {
             surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
             bridge,
             focus_handle,
+            chrome_keyboard: false,
             theme: initial_theme,
             theme_shared,
             theme_picker,
@@ -1511,6 +1527,18 @@ impl BrowserFrame {
             extension_pending_id: None,
         };
         frame._subscriptions = frame.subscribe_to_children(window, cx);
+        // A control can leave the tree while it holds the keyboard (Back at
+        // the start of history, a closed tab's row). As the DOM hands focus to
+        // the body, the root takes it: Escape and Tab still reach the chrome,
+        // and Tab resumes at the first stop.
+        frame
+            ._subscriptions
+            .push(cx.on_focus_lost(window, |this, window, cx| {
+                if this.chrome_keyboard {
+                    log::info!("chrome focus lost under the keyboard; the root takes it");
+                    window.focus(&this.focus_handle, cx);
+                }
+            }));
         frame
     }
 
@@ -1880,32 +1908,54 @@ pub fn destroy_window(handle: u64) {
 }
 
 impl BrowserFrame {
-    /// Move keyboard focus into the chrome, onto its first tab stop.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the host's focus-chrome entry point lands with the PX-5 C++ splice"
-        )
-    )]
-    pub(crate) fn focus_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.blur(cx);
-        window.focus_next(cx);
+    /// The host's keyboard focus moved onto (`held`) or off the chrome (its
+    /// pane cycling, a click on the page, a window coming back to the
+    /// front). Entering keeps a control that already has focus, so the
+    /// keyboard resumes where it left; otherwise it starts on the first tab
+    /// stop. Leaving takes focus off a chrome control, so no focus ring stays
+    /// where the keys no longer go; any other focus (the palette's field, a
+    /// card's) is not the chrome's to drop.
+    pub(crate) fn set_chrome_keyboard(
+        &mut self,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chrome_keyboard != held {
+            self.chrome_keyboard = held;
+            cx.notify();
+        }
+        let on_control = window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(components::CHROME_CONTROL));
+        log::info!("chrome keyboard: held={held} on_control={on_control}");
+        if held && !on_control {
+            window.blur(cx);
+            window.focus_next(cx);
+        } else if !held && on_control {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     /// The root's handlers for keyboard focus moving between chrome controls
     /// and back to the page (the bindings are [`bind_chrome_focus_keys`]).
     fn chrome_focus_actions(
+        &self,
         root: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         use crate::components::{FocusNextControl, FocusPreviousControl, ReleaseChromeFocus};
-        root.on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
-            .on_action(cx.listener(|this, _: &ReleaseChromeFocus, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                this.bridge.emit(HostEvent::ChromeFocusReleased);
-            }))
+        root.when(self.chrome_keyboard, |root| {
+            root.key_context(components::CHROME_KEYBOARD)
+        })
+        .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
+        .on_action(cx.listener(|this, _: &ReleaseChromeFocus, window, cx| {
+            log::info!("chrome focus released");
+            window.focus(&this.focus_handle, cx);
+            this.bridge.emit(HostEvent::ChromeFocusReleased);
+        }))
     }
 
     /// Build the root view and its child entities. `create_window` calls this
@@ -1989,6 +2039,12 @@ pub struct BrowserFrame {
     /// here, and child entities split out of this view get their own clone.
     bridge: HostBridge,
     focus_handle: FocusHandle,
+    /// The host's keyboard focus is on the chrome's stop
+    /// ([`BrowserFrame::set_chrome_keyboard`]). While it is, Tab and Escape
+    /// are the chrome's wherever GPUI focus sits, including nowhere: the
+    /// focused control can go away under the keyboard (Back at the start of
+    /// history).
+    chrome_keyboard: bool,
     /// Resolved design tokens for this window's chrome. Currently
     /// [`Theme::default_dark`]; per-space `SpaceTheme` plumbing over FFI will
     /// later re-resolve this on space switches. Cheap to clone per render.
@@ -4255,7 +4311,7 @@ impl Render for BrowserFrame {
             // below — push the zones empty (deduped) so no host-claimed rect
             // can steal clicks over the fullscreen content.
             drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
-            return Self::chrome_focus_actions(
+            return self.chrome_focus_actions(
                 div()
                     .id("browser-frame")
                     .size_full()
@@ -4350,7 +4406,7 @@ impl Render for BrowserFrame {
             cx,
         );
 
-        let root = Self::chrome_focus_actions(self.frame_root(cx), cx);
+        let root = self.chrome_focus_actions(self.frame_root(cx), cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
         if draft_open {
