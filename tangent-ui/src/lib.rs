@@ -640,6 +640,81 @@ pub struct ExtensionActionInfo {
     pub pinned: bool,
 }
 
+/// `TangentSitePermissionInfo`: two u32, two char* -- natural alignment.
+#[repr(C)]
+pub struct SitePermissionInfo {
+    pub kind: u32,
+    pub flags: u32,
+    pub title: *const c_char,
+    pub state: *const c_char,
+}
+
+pub const SITE_PERMISSION_ON: u32 = 1 << 0;
+pub const SITE_PERMISSION_SETTABLE: u32 = 1 << 1;
+pub const SITE_PERMISSION_IN_USE: u32 = 1 << 2;
+
+/// `TangentSiteControlsInfo`: a u64, four pointers, a length, an i32, two
+/// u8 and three bools -- natural alignment, NOT packed.
+#[repr(C)]
+pub struct SiteControlsInfo {
+    pub generation: u64,
+    pub site: *const c_char,
+    pub security_summary: *const c_char,
+    pub security_details: *const c_char,
+    pub permissions: *const SitePermissionInfo,
+    pub permission_count: usize,
+    pub cookie_sites_allowed: i32,
+    pub security_level: u8,
+    pub cookies: u8,
+    pub cookies_enforced: bool,
+    pub has_certificate: bool,
+    pub in_reading_list: bool,
+}
+
+/// Copy one host push of site-menu facts. Host input is hostile: an unknown
+/// cookie state reads as no control, an unknown kind as `Other`, an unknown
+/// level as neutral.
+///
+/// # Safety
+/// `info` is null or points to a valid `SiteControlsInfo` whose strings and
+/// `permissions` (`permission_count` rows) are valid for the call.
+unsafe fn site_controls_from_ffi(info: *const SiteControlsInfo) -> Option<crate::state::SiteControls> {
+    use crate::state::{SiteControls, SiteCookies, SitePermission};
+    let info = unsafe { info.as_ref() }?;
+    let rows: &[SitePermissionInfo] = if info.permissions.is_null() || info.permission_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(info.permissions, info.permission_count) }
+    };
+    Some(SiteControls {
+        generation: info.generation,
+        site: unsafe { c_str_to_string(info.site) },
+        security_level: crate::state::SecurityLevel::from_host(info.security_level),
+        security_summary: unsafe { c_str_to_string(info.security_summary) },
+        security_details: unsafe { c_str_to_string(info.security_details) },
+        has_certificate: info.has_certificate,
+        cookies: match info.cookies {
+            1 => SiteCookies::Blocked,
+            2 => SiteCookies::Allowed,
+            _ => SiteCookies::Hidden,
+        },
+        cookies_enforced: info.cookies_enforced,
+        cookie_sites_allowed: u32::try_from(info.cookie_sites_allowed).ok(),
+        in_reading_list: info.in_reading_list,
+        permissions: rows
+            .iter()
+            .map(|row| SitePermission {
+                kind: crate::surfaces::PermissionKind::from_wire(row.kind),
+                title: unsafe { c_str_to_string(row.title) },
+                state: unsafe { c_str_to_string(row.state) },
+                on: row.flags & SITE_PERMISSION_ON != 0,
+                settable: row.flags & SITE_PERMISSION_SETTABLE != 0,
+                in_use: row.flags & SITE_PERMISSION_IN_USE != 0,
+            })
+            .collect(),
+    })
+}
+
 /// One per-kind entry of a [`SurfaceInfo`] row. Matches `TangentSurfaceItem`:
 /// two u32, a u64, a pointer -- natural alignment, NOT packed.
 #[repr(C)]
@@ -1806,6 +1881,18 @@ ffi_window_setter! {
         let changed = state.zoom_percent != percent || state.zoom_on_peek != on_peek;
         state.zoom_percent = percent;
         state.zoom_on_peek = on_peek;
+        changed
+    }
+}
+
+ffi_window_setter! {
+    /// Replace ONE window's site-menu facts (one Chromium PageInfo session for
+    /// the page the menu opened on). Stored whole; the menu renders a push
+    /// only while its generation is the menu's own opening.
+    fn tangent_gpui_window_set_site_controls(info: *const SiteControlsInfo) => |state| {
+        let controls = unsafe { site_controls_from_ffi(info) };
+        let changed = state.site_controls != controls;
+        state.site_controls = controls;
         changed
     }
 }
@@ -3156,10 +3243,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x6d35_d535_ce6e_10f6,
-    0x90f5_0577_fd9f_85ba,
-    0xe113_8181_593b_e94f,
-    0xce42_3834_a806_b4d2,
+    0x7f85_8473_4417_83dd,
+    0x4db6_a9ea_6316_50a7,
+    0x27e3_6b8f_ba46_3156,
+    0x5731_c7f8_3385_202d,
 ];
 
 #[cfg(test)]
@@ -3221,6 +3308,54 @@ mod surface_ingress_tests {
             SurfaceFacts::DeviceChooser(chooser) => Some(chooser),
             other => panic!("expected a device chooser, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn site_controls_parse_into_typed_facts_and_hostile_values_fail_closed() {
+        use crate::state::{SecurityLevel, SiteCookies};
+        use crate::surfaces::PermissionKind;
+        let rows = [
+            SitePermissionInfo {
+                kind: 1,
+                flags: SITE_PERMISSION_ON | SITE_PERMISSION_SETTABLE | SITE_PERMISSION_IN_USE,
+                title: c"Camera".as_ptr(),
+                state: c"Allowed".as_ptr(),
+            },
+            SitePermissionInfo {
+                kind: 9_999,
+                flags: 0,
+                title: c"Thing".as_ptr(),
+                state: c"Blocked by your organization".as_ptr(),
+            },
+        ];
+        let info = SiteControlsInfo {
+            generation: 4,
+            site: c"example.com".as_ptr(),
+            security_summary: c"Connection is secure".as_ptr(),
+            security_details: c"".as_ptr(),
+            permissions: rows.as_ptr(),
+            permission_count: rows.len(),
+            cookie_sites_allowed: -1,
+            security_level: 3,
+            cookies: 7,
+            cookies_enforced: false,
+            has_certificate: true,
+            in_reading_list: true,
+        };
+        let facts = unsafe { site_controls_from_ffi(&info) }.expect("a push parses");
+        assert_eq!(facts.generation, 4);
+        assert_eq!(facts.security_level, SecurityLevel::Secure);
+        // An unknown cookie state shows no control; an uncounted total, none.
+        assert_eq!(facts.cookies, SiteCookies::Hidden);
+        assert_eq!(facts.cookie_sites_allowed, None);
+        let camera = &facts.permissions[0];
+        assert_eq!(camera.kind, PermissionKind::Camera);
+        assert!(camera.on && camera.settable && camera.in_use);
+        let other = &facts.permissions[1];
+        assert_eq!(other.kind, PermissionKind::Other);
+        assert!(!other.on && !other.settable && !other.in_use);
+        assert_eq!(other.state, "Blocked by your organization");
+        assert!(unsafe { site_controls_from_ffi(std::ptr::null()) }.is_none());
     }
 
     #[test]

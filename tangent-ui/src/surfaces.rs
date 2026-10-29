@@ -57,12 +57,17 @@ pub enum PermissionKind {
     WebAppInstallation,
     CapturedSurfaceControl,
     IdentityProvider,
+    // Site settings no prompt asks for; only the site menu shows these.
+    Sound,
+    Popups,
+    JavaScript,
+    AutoPictureInPicture,
 }
 
 impl PermissionKind {
     /// Every kind in wire order: index = the C++ enum's value
     /// (tangent_surface.h). tests/surface_kinds.rs proves the two agree.
-    pub const WIRE_ORDER: [PermissionKind; 25] = {
+    pub const WIRE_ORDER: [PermissionKind; 29] = {
         use PermissionKind::*;
         [
             Other,
@@ -90,6 +95,10 @@ impl PermissionKind {
             WebAppInstallation,
             CapturedSurfaceControl,
             IdentityProvider,
+            Sound,
+            Popups,
+            JavaScript,
+            AutoPictureInPicture,
         ]
     };
 
@@ -481,7 +490,8 @@ mod tests {
         assert_eq!(PermissionKind::from_wire(0), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(1), PermissionKind::Camera);
         assert_eq!(PermissionKind::from_wire(24), PermissionKind::IdentityProvider);
-        assert_eq!(PermissionKind::from_wire(25), PermissionKind::Other);
+        assert_eq!(PermissionKind::from_wire(28), PermissionKind::AutoPictureInPicture);
+        assert_eq!(PermissionKind::from_wire(29), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(u32::MAX), PermissionKind::Other);
     }
 

@@ -396,6 +396,35 @@ struct GpuiExtensionActionInfo {
   bool pinned = false;  // ToolbarActionsModel pin state
 };
 
+// The site menu's per-page facts (TangentSiteControls), all Chromium's:
+// PageInfo's permission rows, cookie controls and identity. Strings are
+// Chromium's localized text, shown verbatim. Marshalled to
+// TangentSiteControlsInfo in SetSiteControlsGpuiMac.
+enum class GpuiSiteCookies : uint8_t { kHidden = 0, kBlocked, kAllowed };
+
+struct GpuiSitePermission {
+  uint32_t kind = 0;   // surfaces::PermissionKind wire value (row glyph)
+  std::string title;   // PageInfoUI::PermissionTypeToUIString
+  std::string state;   // PermissionStateToUIString, or the auto-block reason
+  bool on = false;     // PageInfoUI::IsToggleOn
+  bool settable = false;  // the stock row would show a toggle
+  bool in_use = false;    // the page is using it right now
+};
+
+struct GpuiSiteControls {
+  uint64_t generation = 0;  // the opening's, chosen by GPUI
+  std::string site;         // PageInfo::GetSubjectNameForDisplay
+  uint8_t security_level = 0;  // security_state::SecurityLevel
+  std::string security_summary;  // PageInfoUI SecurityDescription
+  std::string security_details;
+  bool has_certificate = false;
+  GpuiSiteCookies cookies = GpuiSiteCookies::kHidden;
+  bool cookies_enforced = false;  // policy/extension/setting owns the toggle
+  int32_t cookie_sites_allowed = -1;  // -1 until Chromium counts them
+  bool in_reading_list = false;
+  std::vector<GpuiSitePermission> permissions;
+};
+
 // One command-palette autocomplete row: omnibox history / search-suggestion /
 // URL-completion match. `kind`: 0 url, 1 search, 2 history. `url` is the exact
 // destination to navigate to when chosen.
@@ -567,6 +596,8 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
 // (100 = no indicator), and whether that page is the attached Peek's (its
 // indicator is the Peek bar's). GPUI shows a small pill when percent != 100.
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek);
+// Replace ONE window's site-menu facts (copied synchronously by Rust).
+void SetSiteControlsGpuiMac(uintptr_t handle, const GpuiSiteControls& controls);
 // Runs with the window handle, percent and `on_peek` after each zoom push.
 void SetZoomPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback);

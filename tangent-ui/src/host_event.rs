@@ -43,6 +43,24 @@ impl Serialize for InsertBefore {
     }
 }
 
+/// What a [`HostEvent::SiteControl`] asks Chromium to do. On the wire:
+/// `{"kind":"permission","row":2}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SiteControlAction {
+    /// Flip permission row `row` of the session's last push the way the stock
+    /// Page Info toggle does (`PageInfoUI::ToggleBetweenAllowAndBlock`).
+    Permission { row: usize },
+    /// Block (or allow) third-party cookies on this site.
+    ThirdPartyCookies { blocked: bool },
+    /// Add the page to the reading list, or remove it if it is there.
+    ReadingList,
+    /// Show the connection's certificate (the native certificate sheet).
+    Certificate,
+    /// Open Chromium's settings page for this site.
+    SiteSettings,
+}
+
 /// Trackpad haptic patterns (`NSHapticFeedbackManager` on the host side).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,7 +165,6 @@ pub enum HostEvent {
     ExtensionPinToggled {
         id: String,
     },
-    ExtensionsManage,
 
     // --- General ---
     /// A Chromium command id from the command table (`commands::Route::
@@ -362,6 +379,20 @@ pub enum HostEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         anchor: Option<AnchorRect>,
     },
+    /// The site menu opened: start a Chromium PageInfo session for the page
+    /// the viewport's commands route to (an attached Peek first). Its facts
+    /// come back through `tangent_gpui_window_set_site_controls` carrying
+    /// this `generation`; the session ends with the menu
+    /// (`TransientUiClosed`).
+    SiteControlsOpened {
+        generation: u64,
+    },
+    /// One write from the site menu, through Chromium's own gateway for it.
+    /// The host refuses it unless `generation` is its current session's.
+    SiteControl {
+        generation: u64,
+        control: SiteControlAction,
+    },
     TransientUiClosed,
     TransientUiOpened,
 
@@ -515,6 +546,41 @@ mod tests {
             uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             uuid::Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
         )
+    }
+
+    #[test]
+    fn site_controls_carry_their_opening_and_a_tagged_control() {
+        assert_eq!(
+            HostEvent::SiteControlsOpened { generation: 7 }.to_json().unwrap(),
+            r#"{"type":"site_controls_opened","generation":7}"#
+        );
+        assert_eq!(
+            HostEvent::SiteControl {
+                generation: 7,
+                control: SiteControlAction::Permission { row: 2 },
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_control","generation":7,"control":{"kind":"permission","row":2}}"#
+        );
+        assert_eq!(
+            HostEvent::SiteControl {
+                generation: 7,
+                control: SiteControlAction::ThirdPartyCookies { blocked: true },
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_control","generation":7,"control":{"kind":"third_party_cookies","blocked":true}}"#
+        );
+        assert_eq!(
+            HostEvent::SiteControl {
+                generation: 7,
+                control: SiteControlAction::SiteSettings,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_control","generation":7,"control":{"kind":"site_settings"}}"#
+        );
     }
 
     #[test]

@@ -254,6 +254,38 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
+/* One permission row of the site menu (Rust: SitePermissionInfo): Chromium's
+ * PageInfo row, its strings verbatim. Layout (64-bit): size 24, align 8.
+ * Fields are append-only. */
+#define TANGENT_SITE_PERMISSION_ON       (1u << 0) /* PageInfoUI::IsToggleOn */
+#define TANGENT_SITE_PERMISSION_SETTABLE (1u << 1) /* the row has a toggle */
+#define TANGENT_SITE_PERMISSION_IN_USE   (1u << 2) /* the page uses it now */
+typedef struct {
+    uint32_t kind;              /* TangentPermissionKind wire value (glyph) */
+    uint32_t flags;             /* TANGENT_SITE_PERMISSION_* */
+    const char* title;          /* PermissionTypeToUIString */
+    const char* state;          /* PermissionStateToUIString or the reason
+                                 * Chromium blocks it automatically */
+} TangentSitePermissionInfo;
+
+/* The site menu's per-page facts (Rust: SiteControlsInfo), from one Chromium
+ * PageInfo session for the page the menu opened on. Layout (64-bit): size
+ * 64, align 8. Fields are append-only. */
+typedef struct {
+    uint64_t generation;        /* the opening's (site_controls_opened) */
+    const char* site;           /* PageInfo::GetSubjectNameForDisplay */
+    const char* security_summary; /* SecurityDescription summary */
+    const char* security_details; /* SecurityDescription details */
+    const TangentSitePermissionInfo* permissions;
+    size_t permission_count;
+    int32_t cookie_sites_allowed; /* -1 until Chromium has counted */
+    uint8_t security_level;     /* security_state::SecurityLevel */
+    uint8_t cookies;            /* 0 hidden, 1 third-party blocked, 2 allowed */
+    bool cookies_enforced;      /* policy/extension/setting owns the toggle */
+    bool has_certificate;       /* the connection presented one */
+    bool in_reading_list;       /* this page is in the profile's list */
+} TangentSiteControlsInfo;
+
 /* Owned surfaces. Which presentation of the window
  * holds the surface's tab (TangentSurfaceInfo::pane); append-only. PEEK is
  * the attached Peek's page, a native layer above the overlay: its surfaces
@@ -864,6 +896,11 @@ void tangent_gpui_window_set_sidebar_width(void* window, double width);
  * Peek's, so the Peek bar shows the indicator and the window bar shows none;
  * otherwise it is the window's displayed page. */
 void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
+
+/* Replace ONE window's site-menu facts. A push whose generation is not the
+ * window's current site-menu opening is dropped. */
+void tangent_gpui_window_set_site_controls(void* window,
+                                           const TangentSiteControlsInfo* info);
 
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */

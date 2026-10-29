@@ -133,6 +133,7 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
+#include "tangent/browser/ui/views/tangent_site_controls.h"
 #include "tangent/browser/ui/views/tangent_surfaces_controller.h"
 #include "tangent/browser/surfaces/tangent_find_bar.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
@@ -3549,6 +3550,92 @@ void TangentBrowserView::OnEventTransientUiOpened(const base::DictValue&) {
 void TangentBrowserView::OnEventTransientUiClosed(const base::DictValue&) {
   gpui_transient_ui_open_ = false;
   UpdateGpuiMouseIntercept();
+  // The site menu's PageInfo session ends with the menu; PageInfo's "UI
+  // closing" raises Chromium's reload infobar when a change needs one.
+  site_controls_.reset();
+}
+
+void TangentBrowserView::OnEventSiteControlsOpened(
+    const base::DictValue& event) {
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
+  if (!generation) {
+    LOG(ERROR) << "site_controls_opened: missing generation";
+    return;
+  }
+  site_controls_.reset();
+  // The page the menu's commands route to: an attached Peek first.
+  content::WebContents* contents = EffectivePageWebContents();
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  site_controls_ = std::make_unique<TangentSiteControls>(
+      contents, *generation,
+      base::BindRepeating(&TangentBrowserView::PushSiteControls,
+                          weak_factory_.GetWeakPtr()),
+      base::BindOnce(&TangentBrowserView::OnSiteControlsStale,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void TangentBrowserView::PushSiteControls(const GpuiSiteControls& controls) {
+  SetSiteControlsGpuiMac(gpui_handle_, controls);
+}
+
+void TangentBrowserView::OnSiteControlsStale() {
+  if (!site_controls_) {
+    return;
+  }
+  // Closing the menu ends the session (transient_ui_closed); reset here too
+  // in case GPUI no longer holds the menu open.
+  if (gpui_handle_) {
+    WindowCloseTransientUiGpuiMac(gpui_handle_);
+  }
+  site_controls_.reset();
+}
+
+void TangentBrowserView::OnEventSiteControl(const base::DictValue& event) {
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
+  const base::DictValue* control = event.FindDict("control");
+  const std::string* kind = control ? control->FindString("kind") : nullptr;
+  if (!kind) {
+    LOG(ERROR) << "site_control: malformed control";
+    return;
+  }
+  if (!site_controls_ || generation != site_controls_->generation()) {
+    // An answer for a menu that is gone, or for another opening.
+    LOG(ERROR) << "site_control: no session for this opening";
+    return;
+  }
+  if (*kind == "permission") {
+    const std::optional<int> row = control->FindInt("row");
+    if (row && *row >= 0) {
+      site_controls_->TogglePermission(static_cast<size_t>(*row));
+    }
+  } else if (*kind == "third_party_cookies") {
+    if (const std::optional<bool> blocked = control->FindBool("blocked")) {
+      site_controls_->SetThirdPartyCookiesBlocked(*blocked);
+    }
+  } else if (*kind == "reading_list") {
+    site_controls_->ToggleReadingList();
+  } else if (*kind == "certificate") {
+    // Deferred: the certificate sheet may pump a nested run loop (see
+    // OnEventSpaceMenuRequested). The session may be gone by then.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<TangentBrowserView> view,
+                          uint64_t generation) {
+                         if (view && view->site_controls_ &&
+                             view->site_controls_->generation() == generation) {
+                           view->site_controls_->OpenCertificate();
+                         }
+                       },
+                       weak_factory_.GetWeakPtr(), *generation));
+  } else if (*kind == "site_settings") {
+    OpenGpuiUrl("new_tab", site_controls_->SiteSettingsUrl());
+  } else {
+    LOG(ERROR) << "site_control: unknown kind \"" << *kind << "\"";
+  }
 }
 
 void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
@@ -3797,10 +3884,6 @@ void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
   if (!chrome::ExecuteCommand(BrowserForInterface(browser()), *command)) {
     VLOG(1) << "browser_command: " << *command << " not executed";
   }
-}
-
-void TangentBrowserView::OnEventExtensionsManage(const base::DictValue&) {
-  HandleNavigate("new_tab", "chrome://extensions");
 }
 
 void TangentBrowserView::OnEventExtensionContextRequested(
@@ -5715,6 +5798,13 @@ void TangentBrowserView::SyncZoomToGpui() {
   }
   SetZoomGpuiMac(gpui_handle_, controller ? controller->GetZoomPercent() : 100,
                  /*on_peek=*/peek.has_value());
+  // Same trigger, the page the viewport's commands route to changed: an
+  // open site menu describes the page it opened on, so it closes.
+  if (site_controls_ && site_controls_->contents() != active) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&TangentBrowserView::OnSiteControlsStale,
+                                  weak_factory_.GetWeakPtr()));
+  }
 }
 
 void TangentBrowserView::ZoomChangedForActiveTab(bool can_show_bubble) {}

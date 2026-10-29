@@ -1530,7 +1530,7 @@ impl BrowserFrame {
             prev_empty_state: false,
             ghost_morph: None,
             prev_as_tile: false,
-            site_menu_open: false,
+            site_menu: menus::SiteMenu::new(),
             extension_pending_id: None,
         };
         frame._subscriptions = frame.subscribe_to_children(window, cx);
@@ -1618,7 +1618,7 @@ impl BrowserFrame {
             // state back so the button renders held.
             top_bar::TopBarEvent::ToggleSiteMenu => {
                 self.toggle_site_menu(cx);
-                let held = self.site_menu_open;
+                let held = self.site_menu.is_open();
                 self.top_bar
                     .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
             }
@@ -2203,7 +2203,8 @@ pub struct BrowserFrame {
     ghost_morph: Option<(std::time::Instant, bool)>,
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
-    site_menu_open: bool,
+    /// The site menu behind the top bar's sliders button (menus.rs).
+    site_menu: menus::SiteMenu,
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -2285,10 +2286,11 @@ impl BrowserFrame {
     }
 
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.site_menu_open;
-        self.site_menu_open = false;
+        let was_open = self.site_menu.close(cx.reduce_motion());
         self.extension_pending_id = None;
         if was_open {
+            // It folds back into its button; the facts stay for that motion.
+            self.animate_site_menu(cx);
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
             self.top_bar
@@ -3582,7 +3584,7 @@ impl BrowserFrame {
             && !resizing
             && !layout.library_open
             && !slide_live
-            && !self.site_menu_open
+            && !self.site_menu.is_open()
             && !palette_open
             && !history_open
             && !theme_open
@@ -3604,7 +3606,7 @@ impl BrowserFrame {
                 resizing,
                 layout.library_open,
                 slide_live,
-                self.site_menu_open,
+                self.site_menu.is_open(),
                 palette_open,
                 history_open,
                 theme_open,
@@ -4107,7 +4109,7 @@ impl BrowserFrame {
             root = root.child(self.render_space_icon_picker(cx));
         }
 
-        if self.site_menu_open {
+        if self.site_menu.is_visible() {
             root = root.child(self.render_site_menu(cx));
         }
 
@@ -4188,6 +4190,8 @@ impl Render for BrowserFrame {
         // grain tile must land one texel per DEVICE pixel, and the
         // renderers that draw it hold no Window.
         crate::components::set_scale_factor(window.scale_factor());
+        // Render-time motion state goes first, before any other borrow.
+        self.sync_site_menu_height(cx);
         // Window size in logical px: the Peek card's margin geometry and the
         // drag-zone assembler read it. (The frame fill itself is the
         // underlay's, one full-window stack — this root slices nothing.)
@@ -4195,7 +4199,7 @@ impl Render for BrowserFrame {
         // Native overlay glass follows the topmost supported surface in the
         // same order those children are appended below. Reset the probe slot
         // once per render; paint repopulates it with real laid-out bounds.
-        let frontmost_glass = if self.site_menu_open {
+        let frontmost_glass = if self.site_menu.is_visible() {
             Some(overlay_glass::OverlayGlassSurface::SiteMenu)
         } else if self.theme_picker.read(cx).is_open() {
             Some(overlay_glass::OverlayGlassSurface::ThemePicker)

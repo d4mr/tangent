@@ -542,6 +542,47 @@ pub struct ExtensionAction {
     pub pinned: bool,
 }
 
+/// Chromium's third-party-cookie control for one site
+/// (`CookieControlsState`), or none shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteCookies {
+    Hidden,
+    Blocked,
+    Allowed,
+}
+
+/// One permission row of the site menu: Chromium's PageInfo row, its strings
+/// verbatim. `on` is Chromium's toggle reading of the setting; only a
+/// `settable` row can be toggled, and toggling asks Chromium for its own
+/// "other state".
+#[derive(Clone, Debug, PartialEq)]
+pub struct SitePermission {
+    pub kind: crate::surfaces::PermissionKind,
+    pub title: String,
+    pub state: String,
+    pub on: bool,
+    pub settable: bool,
+    pub in_use: bool,
+}
+
+/// The site menu's per-page facts (host-pushed; see
+/// [`WindowState::site_controls`]). Every field is Chromium's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SiteControls {
+    pub generation: u64,
+    pub site: String,
+    pub security_level: SecurityLevel,
+    pub security_summary: String,
+    pub security_details: String,
+    pub has_certificate: bool,
+    pub cookies: SiteCookies,
+    pub cookies_enforced: bool,
+    /// Sites allowed to use cookies on this page; `None` until counted.
+    pub cookie_sites_allowed: Option<u32>,
+    pub in_reading_list: bool,
+    pub permissions: Vec<SitePermission>,
+}
+
 /// An entry in the profile's Reading List (Chromium's synced ReadingListModel,
 /// bridged over FFI). Newest-first as pushed.
 #[derive(Clone, Debug)]
@@ -970,6 +1011,11 @@ pub struct WindowState {
     /// percent): its indicator is then the Peek bar's, and the window bar,
     /// whose page is behind the Peek, shows none.
     pub zoom_on_peek: bool,
+    /// The site menu's facts for the page it opened on: one Chromium
+    /// PageInfo session, pushed whole on every change while the menu is open
+    /// and kept after it closes so the closing motion shows what it showed.
+    /// The menu renders only facts carrying its own opening's generation.
+    pub site_controls: Option<SiteControls>,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
@@ -1204,6 +1250,7 @@ impl WindowState {
             extension_alerts: Vec::new(),
             zoom_percent: 100,
             zoom_on_peek: false,
+            site_controls: None,
             local_hour: 255,
             reading_list: Vec::new(),
             history: Vec::new(),

@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x6d35_d535_ce6e_10f6;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x90f5_0577_fd9f_85ba;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xe113_8181_593b_e94f;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xce42_3834_a806_b4d2;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7f85_8473_4417_83dd;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4db6_a9ea_6316_50a7;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x27e3_6b8f_ba46_3156;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x5731_c7f8_3385_202d;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -119,6 +119,8 @@ fn rust_struct_schema(src: &str) -> String {
         "HistoryEntryInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
+        "SitePermissionInfo",
+        "SiteControlsInfo",
         "PaletteSuggestionInfo",
         "SurfaceItemInfo",
         "SurfaceInfo",
@@ -624,7 +626,8 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
-        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, SurfaceInfo, SurfaceItemInfo,
+        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
+        SpaceInfo, SurfaceInfo, SurfaceItemInfo,
         TabInfo,
     };
 
@@ -712,6 +715,23 @@ fn repr_c_struct_layouts_are_frozen() {
         }
     });
 
+    // header: TangentSitePermissionInfo
+    assert_layout!(SitePermissionInfo {
+        size: 24, align: 8,
+        offsets: { kind: 0, flags: 4, title: 8, state: 16 }
+    });
+
+    // header: TangentSiteControlsInfo
+    assert_layout!(SiteControlsInfo {
+        size: 64, align: 8,
+        offsets: {
+            generation: 0, site: 8, security_summary: 16, security_details: 24,
+            permissions: 32, permission_count: 40, cookie_sites_allowed: 48,
+            security_level: 52, cookies: 53, cookies_enforced: 54,
+            has_certificate: 55, in_reading_list: 56,
+        }
+    });
+
     // header: TangentPaletteSuggestion
     assert_layout!(PaletteSuggestionInfo {
         size: 24, align: 8,
@@ -792,6 +812,8 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "ProfileInfo",
         "ReadingListEntryInfo",
         "SavedTabInfo",
+        "SiteControlsInfo",
+        "SitePermissionInfo",
         "SpaceInfo",
         "SurfaceInfo",
         "SurfaceItemInfo",

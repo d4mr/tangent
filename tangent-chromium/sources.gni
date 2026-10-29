@@ -121,6 +121,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_peek_layer_view.mm",
   "//tangent/browser/ui/views/tangent_peek_scrim_view.cc",
   "//tangent/browser/ui/views/tangent_peek_scrim_view.h",
+  "//tangent/browser/ui/views/tangent_site_controls.cc",
+  "//tangent/browser/ui/views/tangent_site_controls.h",
   "//tangent/browser/ui/views/tangent_surfaces_controller.cc",
   "//tangent/browser/ui/views/tangent_surfaces_controller.h",
   "//tangent/browser/workspace/tangent_workspace_service.cc",

@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, App, AppContext, Context, Div, ElementId, Hsla, Image, ImageFormat,
+    Animation, AnimationExt, App, Context, Div, ElementId, Hsla, Image, ImageFormat,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
-    Point, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Point, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     StyledImage, Transformation, Window, div, img, percentage, px,
 };
 
@@ -427,213 +427,12 @@ pub fn dismiss_backdrop_on(
         })
 }
 
-pub const MENU_TILE_W: f32 = 66.0;
+/// Menu plate height: the library's captioned tiles share it.
 pub const MENU_TILE_H: f32 = 44.0;
-
-pub const MENU_TILE_ICON: f32 = 18.0;
 
 pub const MENU_ROW_HEIGHT: f32 = 34.0;
 
-/// Menu row label size, a step up from `text.sidebar_row` (12px): the menu is a
-/// focal surface, not chrome furniture, and 13px reads confident at this row
-/// height.
 pub const MENU_ROW_TEXT: f32 = 13.0;
-
-/// Hover dwell before a menu-tile tooltip appears.
-const MENU_TOOLTIP_DELAY: Duration = Duration::from_millis(450);
-
-/// The label pill a menu tile's tooltip renders. Built on CORE gpui's
-/// `.tooltip()` — that machinery lives in `Window` itself
-/// (`Window::set_tooltip` + the draw pass), so it works in the embedded
-/// window. gpui_component's `Tooltip` does NOT: it registers with `Root`'s
-/// per-window `TooltipOverlay`, and Tangent windows never mount `Root`
-/// (docs/idioms.md, "The gpui-component contract").
-struct TooltipLabel {
-    label: SharedString,
-    theme: Theme,
-}
-
-impl Render for TooltipLabel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // Outer padding offsets the pill from the cursor anchor gpui uses.
-        div().pl(px(6.0)).pt(px(12.0)).child(
-            div()
-                .px(self.theme.space.md)
-                .py(px(3.0))
-                .rounded(self.theme.radius.sm)
-                .bg(self.theme.palette_bg)
-                .border_1()
-                .border_color(self.theme.border)
-                .shadow_sm()
-                .text_size(self.theme.text.url_text)
-                .text_color(self.theme.text_secondary)
-                .child(self.label.clone()),
-        )
-    }
-}
-
-/// The one group name every menu tile carries (mirrors [`SIDEBAR_ROW_GROUP`]):
-/// the squircle rest/hover plates key off the tile's group, and the glyph
-/// brighten rides the same name. One shared name is safe — groups resolve on
-/// a paint-time stack, so each tile's `group_hover` binds to that tile alone.
-pub const MENU_TILE_GROUP: &str = "menu-tile";
-
-/// The shared group name for [`menu_row`]s, for the same squircle hover-plate
-/// keying as [`MENU_TILE_GROUP`].
-pub const MENU_ROW_GROUP: &str = "menu-row";
-
-/// The bare menu-tile plate: a soft luminance-opposing fill derived the same
-/// way [`favorite_tile_style`] derives favorites tiles (translucent ink
-/// overlay — near-white on a dark surface, near-black on a light one), NO
-/// border, gentle radius. Hover brightens the fill one legible alpha step.
-/// The rest/hover fills are squircle plates (superellipse corners,
-/// `crate::squircle` — the sidebar rows' treatment, one `CORNER_SMOOTHING`
-/// for the whole chrome); hover REPLACES rest via the rest/hover plate pair
-/// so the translucent fills never stack. The old `.active()` pressed step is
-/// gone with the quad fills — same trade the sidebar rows made. Shared base
-/// of [`menu_tile_base`] (tooltip-labeled, icon-only) and
-/// [`menu_action_tile`] (visibly labeled).
-fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let style = favorite_tile_style(theme, theme.palette_bg, &[]);
-    let (fill, fill_hover) = (style.fill, style.fill_hover);
-    div()
-        .id(id)
-        .group(MENU_TILE_GROUP)
-        .w(px(MENU_TILE_W))
-        .h(px(MENU_TILE_H))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .child(crate::squircle::rest_plate(
-            MENU_TILE_GROUP,
-            theme.radius.md,
-            Some(fill),
-            None,
-        ))
-        .child(crate::squircle::hover_plate(
-            MENU_TILE_GROUP,
-            theme.radius.md,
-            Some(fill_hover),
-            None,
-        ))
-}
-
-/// [`menu_tile_plate`] labeled by a hover-dwell `tooltip` — icon-only tiles
-/// (extension actions) carry no text, so the dwell label is their only name.
-/// Caller centers its own content (icon/img/badge) and attaches listeners.
-pub fn menu_tile_base(
-    id: impl Into<ElementId>,
-    tooltip: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let label = tooltip.into();
-    let tooltip_theme = theme.clone();
-    menu_tile_plate(id, theme)
-        .tooltip_show_delay(MENU_TOOLTIP_DELAY)
-        .tooltip(move |_, cx| {
-            cx.new(|_| TooltipLabel {
-                label: label.clone(),
-                theme: tooltip_theme.clone(),
-            })
-            .into()
-        })
-}
-
-/// [`menu_tile_base`] with a centered glyph that brightens on hover — the
-/// extension-action tiles and the "+" manage-extensions tile.
-pub fn menu_tile(
-    id: &'static str,
-    tooltip: impl Into<SharedString>,
-    glyph: &'static str,
-    theme: &Theme,
-) -> Stateful<Div> {
-    menu_tile_base(id, tooltip, theme).child(
-        crate::icons::icon(glyph, px(MENU_TILE_ICON), theme.text_secondary)
-            .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary)),
-    )
-}
-
-/// A VISIBLY labeled quick-action tile: glyph over a small caption, both
-/// brightening on hover. The site menu uses this where an unlabeled icon of
-/// ambiguous purpose cannot lean on a 450ms
-/// tooltip dwell to explain itself. The caption sets at `section_header`
-/// size (10px) so the tile still reads as a button, not a row; the glyph
-/// drops to 15px so icon + caption keep the icon-only tile's visual weight
-/// inside the same [`MENU_TILE_H`].
-pub fn menu_action_tile(
-    id: &'static str,
-    label: &'static str,
-    glyph: &'static str,
-    theme: &Theme,
-) -> Stateful<Div> {
-    menu_tile_plate(id, theme).child(
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(theme.space.xs)
-            .child(
-                crate::icons::icon(glyph, px(15.0), theme.text_secondary)
-                    .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary)),
-            )
-            .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .text_color(theme.text_secondary)
-                    .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary))
-                    .child(label),
-            ),
-    )
-}
-
-/// The leading icon chip of a [`menu_row`]: the glyph set in a small filled
-/// circle (the same translucent ink the tiles use). Exposed so inert
-/// placeholder rows (the extensions empty state) share the exact geometry;
-/// `ink` is `text_secondary` on interactive rows, `text_muted` on inert ones.
-pub fn menu_row_chip(glyph: &'static str, ink: Hsla, theme: &Theme) -> Div {
-    let chip_fill = favorite_tile_style(theme, theme.palette_bg, &[]).fill;
-    div()
-        .size(px(22.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(chip_fill)
-        .child(crate::icons::icon(glyph, px(13.0), ink))
-}
-
-pub fn menu_row(
-    id: &'static str,
-    label: &'static str,
-    glyph: &'static str,
-    theme: &Theme,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(MENU_ROW_GROUP)
-        .h(px(MENU_ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .gap(theme.space.md)
-        .px(theme.space.md)
-        .rounded(theme.radius.sm)
-        .cursor_pointer()
-        .hover(|s| s.text_color(theme.text_primary))
-        .text_size(px(MENU_ROW_TEXT))
-        .text_color(theme.text_secondary)
-        .child(crate::squircle::hover_plate(
-            MENU_ROW_GROUP,
-            theme.radius.sm,
-            Some(theme.surface_hover),
-            None,
-        ))
-        .child(menu_row_chip(glyph, theme.text_secondary, theme))
-        .child(label)
-}
 
 // =============================================================================
 // Rows, buttons, headers
@@ -918,18 +717,6 @@ pub fn icon_button_ink(
     } else {
         button
     }
-}
-
-pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(24.0))
-        .px(theme.space.md)
-        .text_size(px(MENU_ROW_TEXT))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text_primary.alpha(0.88))
-        .child(label.into())
 }
 
 // =============================================================================
