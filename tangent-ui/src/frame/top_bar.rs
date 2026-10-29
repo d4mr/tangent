@@ -786,6 +786,7 @@ fn zoom_indicator(
         .child(format!("{zoom}%"))
         .map(|button| {
             components::chrome_control(
+                &theme,
                 button,
                 components::activation(cx, |this, _, _| {
                     this.bridge.emit(HostEvent::ZoomReset)
@@ -1010,6 +1011,7 @@ impl Render for TopBar {
             .child({
                 let expand = sidebar_collapsed.then(|| {
                     components::chrome_control(
+                        &theme,
                         components::icon_button_ink(
                             "sidebar-expand",
                             "Show sidebar",
@@ -1051,6 +1053,7 @@ impl Render for TopBar {
                         return button;
                     }
                     components::chrome_control(
+                        &theme,
                         button,
                         components::activation(cx, move |this, _, _| this.emit_nav(verb)),
                     )
@@ -1149,6 +1152,7 @@ impl Render for TopBar {
                         NavVerb::Reload
                     };
                     reload = components::chrome_control(
+                        &theme,
                         reload,
                         components::activation(cx, move |this, _, _| this.emit_nav(verb)),
                     );
@@ -1284,6 +1288,7 @@ impl Render for TopBar {
                                         }),
                                     );
                                 let button = components::chrome_control(
+                                    &theme,
                                     button.role(gpui::Role::Button).aria_label("Copy link"),
                                     components::activation(cx, |this, _, cx| this.copy_url(cx)),
                                 );
@@ -1396,6 +1401,7 @@ impl Render for TopBar {
                                 }
                                 if url_interactive {
                                     text = components::chrome_control(
+                                        &theme,
                                         text,
                                         components::activation(cx, |_, _, cx| {
                                             cx.emit(TopBarEvent::OpenPalette)
@@ -1492,6 +1498,7 @@ impl Render for TopBar {
                     .children((zoom != 100).then(|| zoom_indicator(zoom, &theme, ink, cx)))
                     .child({
                         let btn = components::chrome_control(
+                            &theme,
                             components::icon_button_ink(
                                 "reader-toggle",
                                 "Reader mode",
@@ -1602,6 +1609,7 @@ impl Render for TopBar {
                     }))
                     .child({
                         let mut button = components::chrome_control(
+                            &theme,
                             components::icon_button_ink(
                                 "site-menu",
                                 "Site settings",

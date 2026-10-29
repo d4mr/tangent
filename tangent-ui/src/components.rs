@@ -49,16 +49,20 @@ gpui::actions!(
 
 /// Make `element` a keyboard-reachable chrome control that runs `activate`
 /// when a screen reader presses it or Enter or Space arrives while it holds
-/// keyboard focus. Pointer handlers stay the caller's: a press often does more
-/// than activate (a tab row also arms a drag).
+/// keyboard focus, and that shows [`focus_ring`] while focus arrived from the
+/// keyboard. Pointer handlers stay the caller's: a press often does more than
+/// activate (a tab row also arms a drag).
 pub(crate) fn chrome_control(
+    theme: &Theme,
     element: Stateful<Div>,
     activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let activate = std::rc::Rc::new(activate);
     let from_keyboard = activate.clone();
+    let ring = focus_ring(theme);
     element
         .tab_index(0)
+        .focus_visible(move |style| style.shadow(vec![ring]))
         .key_context(CHROME_CONTROL)
         .on_action(move |_: &Activate, window, cx| from_keyboard(window, cx))
         .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {

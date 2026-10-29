@@ -375,6 +375,7 @@ impl SidebarView {
         let select_key = tab.key.clone();
 
         let mut tab_element = components::chrome_control(
+            &theme,
             components::sidebar_row(
                 ElementId::Name(format!("tab-{}", tab.key.uuid()).into()),
                 &theme,
