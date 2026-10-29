@@ -15,7 +15,7 @@ use super::*;
 use super::anim;
 use crate::host_event::HostEvent;
 use crate::state::HistoryPanel;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 
 /// Events the panel emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -37,6 +37,10 @@ pub(super) struct HistoryPanelView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
+    /// Where the host puts the backdrop blur under the panel: over a native
+    /// page GPUI's own blur has nothing to sample. It follows `is_open`, so
+    /// the native blur leaves at the close instant, not after the fade.
+    overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
     /// The panel's live state, kept through the exit so the leaving panel
     /// still shows its rows; reset on every open. `None` = never opened.
     panel: Option<HistoryPanel>,
@@ -62,6 +66,7 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -90,6 +95,7 @@ impl HistoryPanelView {
             state,
             theme,
             bridge,
+            overlay_glass,
             panel: None,
             presence: anim::Presence::default(),
             search,
@@ -204,33 +210,6 @@ impl HistoryPanelView {
         let open = self.presence.is_open();
         let selection = panel.selection;
 
-        let input_row = div()
-            .flex()
-            .items_center()
-            .h(px(48.0))
-            .px(px(14.0))
-            .gap(theme.space.sm)
-            .child(crate::icons::icon(
-                crate::icons::HISTORY,
-                px(16.0),
-                theme.accent,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(theme.text.palette_input)
-                    .text_color(theme.text_primary)
-                    .child(crate::components::caret_follows_text())
-                    .child(
-                        Input::new(&self.search)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
-            );
-
         // Time-grouped result rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut last_bucket: i64 = -999;
@@ -309,21 +288,13 @@ impl HistoryPanelView {
                         .text_color(theme.text_secondary)
                         .child(mono),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(300.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(theme.text_secondary)
-                        .child(title),
-                )
+                .child(div().flex_shrink_1().min_w_0().max_w(px(300.0)).truncate().text_color(theme.text_secondary).child(title))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .ml(theme.space.sm)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .truncate()
                         .text_size(theme.text.section_header)
                         .text_color(theme.text_muted)
                         .child(host),
@@ -380,27 +351,32 @@ impl HistoryPanelView {
                 components::menu_surface(theme)
                     .id("history-panel")
                     .w(px(560.0))
-                    .h(px(480.0))
+                    .max_h(px(480.0))
                     .flex()
                     .flex_col()
-                    .rounded(theme.radius.lg)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(input_row)
-                    .child(div().h(px(1.0)).bg(theme.border))
+                    .child(super::overlay_glass::panel_probe(
+                        self.overlay_glass.clone(),
+                        super::overlay_glass::OverlayGlassSurface::History,
+                        theme.radius.lg,
+                    ))
+                    .child(components::search_field(theme, "history-search", &self.search))
                     .child(
                         div()
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_col()
                             .py(theme.space.xs)
+                            .border_t_1()
+                            .border_color(theme.border)
                             .overflow_hidden()
                             .when(empty, |c| {
                                 c.child(
                                     div()
-                                        .flex_1()
+                                        .py(px(48.0))
                                         .flex()
-                                        .items_center()
                                         .justify_center()
                                         .text_size(theme.text.sidebar_row)
                                         .text_color(theme.text_muted)
@@ -413,7 +389,6 @@ impl HistoryPanelView {
                             })
                             .children(rows),
                     )
-                    .child(div().h(px(1.0)).bg(theme.border))
                     .child(
                         div()
                             .flex()
@@ -421,15 +396,33 @@ impl HistoryPanelView {
                             .justify_between()
                             .h(px(28.0))
                             .px(px(14.0))
+                            .border_t_1()
+                            .border_color(theme.border)
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_muted)
                             .child("History")
-                            .child("↑↓ Select  ↵ Open  ⎋ Close"),
+                            .child(key_hints(theme)),
                     ),
                 &self.presence,
                 components::PanelAnchor::Below,
             ))
     }
+}
+
+/// The palette's footer grammar: Lucide glyphs and words, never unicode
+/// key symbols (the font has no Escape glyph).
+fn key_hints(theme: &Theme) -> gpui::Div {
+    let hint = |keys: Vec<gpui::AnyElement>, label: &'static str| {
+        div().flex().items_center().gap(theme.space.sm).child(div().flex().items_center().gap(theme.space.xs).children(keys)).child(label)
+    };
+    let glyph = |name| crate::icons::icon(name, px(11.0), theme.text_muted).into_any_element();
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.lg)
+        .child(hint(vec![glyph(crate::icons::ARROW_UP), glyph(crate::icons::ARROW_DOWN)], "Select"))
+        .child(hint(vec![glyph(crate::icons::CORNER_DOWN_LEFT)], "Open"))
+        .child(hint(vec!["esc".into_any_element()], "Close"))
 }
 
 impl Render for HistoryPanelView {

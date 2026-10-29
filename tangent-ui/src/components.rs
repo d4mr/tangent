@@ -66,6 +66,18 @@ pub(crate) fn chrome_control(
         })
 }
 
+/// The one keyboard-focus ring: a 2px accent halo outside the control's own
+/// corners. A shadow, never a border, so focus never moves layout.
+pub(crate) fn focus_ring(theme: &Theme) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: theme.accent,
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: false,
+    }
+}
+
 /// A screen reader's press, as a view method, for a control that is not a
 /// keyboard stop of its own (a tab row's close button: the row is the stop).
 pub(crate) fn a11y_press<V: 'static>(
@@ -731,8 +743,8 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         // ([`sidebar_gutter_inset`]); the inner padding tops the content
         // back up to the column's md inset, so row text/favicons share one
         // vertical axis with the space-header content.
-        .mx(sidebar_gutter_inset(theme))
-        .px(theme.space.md - sidebar_gutter_inset(theme))
+        .mx(sidebar_gutter_inset(&theme))
+        .px(theme.space.md - sidebar_gutter_inset(&theme))
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
@@ -1044,23 +1056,29 @@ impl RenderOnce for DragGhost {
         let k = tile_ness.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         let row_h = f32::from(theme.metrics.sidebar_row_height);
-        let row_w = f32::from(sidebar_width - theme.space.md * 2.0);
-        let md = f32::from(theme.space.md);
-        // Geometry interpolates row → tile: width condenses to 34, height grows
-        // to 34, the left edge slides from the sidebar inset toward the cursor,
-        // radius sm → md. The favicon is the shared element carrying continuity.
-        let w = lerp(row_w, 34.0);
-        let h = lerp(row_h, 34.0);
+        // The row form lies exactly over the row plates: the column's md pad
+        // plus the shared gutter, content back on the md axis.
+        let inset = f32::from(theme.space.md + sidebar_gutter_inset(&theme));
+        let pad = f32::from(theme.space.md - sidebar_gutter_inset(&theme));
+        let row_w = f32::from(sidebar_width) - 2.0 * inset;
+        // Geometry interpolates row -> the Favorites tile it would become:
+        // the tile's face size and radius, centred on the cursor. The
+        // favicon is the shared element carrying continuity.
+        let (tile_w, tile_h) = (FAVORITE_TILE_MIN_WIDTH, FAVORITE_TILE_HEIGHT);
+        let w = lerp(row_w, tile_w);
+        let h = lerp(row_h, tile_h);
         let px_x = f32::from(position.x);
         let px_y = f32::from(position.y);
-        let left = lerp(md, px_x - 17.0);
-        let top = lerp(px_y - row_h / 2.0, px_y - 17.0);
-        let radius = lerp(f32::from(theme.radius.sm), f32::from(theme.radius.md));
+        let left = lerp(inset, px_x - tile_w / 2.0);
+        let top = lerp(px_y - row_h / 2.0, px_y - tile_h / 2.0);
+        let radius = lerp(f32::from(theme.radius.sm), FAVORITE_TILE_RADIUS);
         // Title fades out over the first 40% of the morph (tile has no label).
         let title_op = (1.0 - k / 0.4).clamp(0.0, 1.0);
-        // Favicon leaves its 8px row seat and travels to dead center as it tiles.
-        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - md);
+        // Favicon leaves its row seat and travels to dead center as it tiles.
+        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - pad);
 
+        // A lifted object: the floating panels' opaque plate and elevation,
+        // so the rows it passes over never show through it.
         let mut ghost = div()
             .absolute()
             .left(px(left))
@@ -1069,14 +1087,15 @@ impl RenderOnce for DragGhost {
             .h(px(h))
             .flex()
             .items_center()
-            .px(px(md))
+            .px(px(pad))
             .rounded(px(radius))
-            .bg(theme.surface_active)
-            .shadow_lg()
+            .bg(theme.palette_bg)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(theme.panel_shadow())
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
-            .overflow_hidden()
-            .opacity(lerp(0.9, 1.0));
+            .overflow_hidden();
         // Favicon (or globe fallback) — the one element both forms share.
         ghost = ghost.child(
             div()
@@ -1085,7 +1104,7 @@ impl RenderOnce for DragGhost {
                 .justify_center()
                 .size(px(16.0))
                 .ml(px(fav_ml))
-                .mr(px(lerp(md, 0.0)))
+                .mr(px(lerp(pad, 0.0)))
                 .child(if let Some(image) = favicon {
                     img(image)
                         .size(px(16.0))
@@ -1098,12 +1117,7 @@ impl RenderOnce for DragGhost {
         );
         if title_op > 0.0 {
             ghost = ghost.child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .opacity(title_op)
-                    .child(title),
+                div().flex_1().min_w_0().truncate().opacity(title_op).child(title),
             );
         }
         ghost

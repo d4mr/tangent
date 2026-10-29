@@ -114,6 +114,7 @@
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/test/browser_test.h"
@@ -201,6 +202,18 @@ std::string EventJson(base::DictValue event) {
 std::string TypedEvent(std::string type) {
   base::DictValue event;
   event.Set("type", std::move(type));
+  return EventJson(std::move(event));
+}
+
+std::string SiteMenuGlassEvent(bool visible) {
+  base::DictValue event;
+  event.Set("type", "site_menu_glass");
+  event.Set("visible", visible);
+  event.Set("x", visible ? 600.0 : 0.0);
+  event.Set("y", visible ? 42.0 : 0.0);
+  event.Set("w", visible ? 296.0 : 0.0);
+  event.Set("h", visible ? 320.0 : 0.0);
+  event.Set("corner_radius", visible ? 12.0 : 0.0);
   return EventJson(std::move(event));
 }
 
@@ -1336,6 +1349,145 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(view_->transplant_controller()->pane_contents(0),
             service_->DisplayedContents(view_->viewport_id()));
   EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
+  ExpectSystemInvariants();
+}
+
+// The tab GPUI opens (Manage Extensions, Cmd+T with a URL) is the tab the
+// viewport shows: the model's displayed tab and the attached native content
+// both move to it.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AManageExtensionsTabIsTheTabTheViewportShows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string shown_tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(shown_tab);
+  ExpectSingle(space_id, shown_tab, host);
+  const int tabs_before = host->tab_strip_model()->count();
+
+  view_->OnGpuiEvent(TypedEvent("extensions_manage"));
+
+  ASSERT_EQ(host->tab_strip_model()->count(), tabs_before + 1);
+  content::WebContents *opened = host->tab_strip_model()->GetWebContentsAt(
+      host->tab_strip_model()->count() - 1);
+  const base::Uuid *opened_id = TangentTabId::Get(opened);
+  ASSERT_NE(opened_id, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == opened &&
+           view_->transplant_controller()->pane_count() == 1u &&
+           view_->transplant_controller()->pane_contents(0) == opened;
+  })) << "the opened tab never became the shown tab";
+  ExpectSingle(space_id, opened_id->AsLowercaseString(), host);
+  EXPECT_TRUE(view_->transplant_controller()->pane_is_attached(0));
+  ExpectSystemInvariants();
+}
+
+// A glass overlay open across a tab switch samples the page the viewport now
+// shows. The capture follows the workspace's displayed contents, not the
+// shell's tab strip (which holds no tabs in the host model), and the overlay's
+// close ends it.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       GlassOverlayCaptureFollowsTheDisplayedTab) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string shown_tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(shown_tab);
+  ExpectSingle(space_id, shown_tab, host);
+  content::WebContents *shown =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(shown, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    content::RenderWidgetHostView *page = shown->GetRenderWidgetHostView();
+    return page && !page->GetViewBounds().IsEmpty();
+  })) << "the shown page was never laid out";
+
+  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/true));
+  ASSERT_TRUE(shown->IsBeingVisiblyCaptured())
+      << "the open glass never captured the shown page";
+
+  view_->OnGpuiEvent(TypedEvent("extensions_manage"));
+  content::WebContents *opened = host->tab_strip_model()->GetWebContentsAt(
+      host->tab_strip_model()->count() - 1);
+  ASSERT_NE(opened, shown);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == opened &&
+           view_->transplant_controller()->pane_count() == 1u &&
+           view_->transplant_controller()->pane_contents(0) == opened;
+  })) << "the opened tab never became the shown tab";
+  EXPECT_FALSE(shown->IsBeingVisiblyCaptured())
+      << "the overlay still streams the page the viewport stopped showing";
+  // The opened page may attach before its first layout; post-layout starts
+  // its capture.
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return opened->IsBeingVisiblyCaptured(); }))
+      << "the overlay never sampled the page the viewport shows";
+
+  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/false));
+  EXPECT_FALSE(opened->IsBeingVisiblyCaptured());
+  EXPECT_FALSE(shown->IsBeingVisiblyCaptured());
+  ExpectSystemInvariants();
+}
+
+// The extension tile's "Manage extension" runs chrome::ShowExtensions on the
+// hidden space host while the site menu stays open, and its singleton tab
+// activates in the host model. The host-model reconcile moves what the focused
+// viewport shows, and the capture must move with it. Any Chromium command that
+// activates a host tab takes this path; the test activates one directly.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       GlassOverlayCaptureFollowsAHostCommandSwitch) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string shown_tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(shown_tab);
+  ExpectSingle(space_id, shown_tab, host);
+  content::WebContents *shown =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(shown, nullptr);
+  AddTab(host, /*foreground=*/false);
+  TabStripModel *model = host->tab_strip_model();
+  content::WebContents *other = model->GetWebContentsAt(model->count() - 1);
+  ASSERT_NE(other, shown);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    content::RenderWidgetHostView *page = shown->GetRenderWidgetHostView();
+    return page && !page->GetViewBounds().IsEmpty();
+  })) << "the shown page was never laid out";
+
+  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/true));
+  ASSERT_TRUE(shown->IsBeingVisiblyCaptured())
+      << "the open glass never captured the shown page";
+
+  // The user's window is focused: a focused viewport follows the host's
+  // activation (RefreshPresentation), an unfocused one keeps its own tab.
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(view_->viewport_id(), focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  model->ActivateTabAt(model->GetIndexOfWebContents(other));
+  content::WebContents *opened = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    opened = service_->DisplayedContents(view_->viewport_id());
+    return opened == other &&
+           view_->transplant_controller()->pane_count() == 1u &&
+           view_->transplant_controller()->pane_contents(0) == opened;
+  })) << "the host activation never moved what the viewport shows; host "
+         "active="
+      << model->active_index() << " displayed_is_shown=" << (opened == shown);
+  EXPECT_FALSE(shown->IsBeingVisiblyCaptured())
+      << "the overlay still streams the page the viewport stopped showing";
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return opened->IsBeingVisiblyCaptured(); }))
+      << "the overlay never sampled the page the viewport shows";
+
+  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/false));
+  EXPECT_FALSE(opened->IsBeingVisiblyCaptured());
+  EXPECT_FALSE(shown->IsBeingVisiblyCaptured());
   ExpectSystemInvariants();
 }
 
