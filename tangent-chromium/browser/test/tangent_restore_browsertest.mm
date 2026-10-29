@@ -37,6 +37,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
 #include "content/public/browser/web_contents.h"
@@ -46,6 +47,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
+#include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -992,6 +994,85 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
                             *live_row);
   ASSERT_TRUE(favorite);
   EXPECT_TRUE(favorite->is_favorite);
+  ExpectCleanInvariants();
+}
+
+// Every durable visible window, by session id, with its view.
+std::vector<std::pair<SessionID, TangentBrowserView*>> VisibleViewports() {
+  std::vector<std::pair<SessionID, TangentBrowserView*>> views;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled() || IsInternalBrowser(window)) {
+      continue;
+    }
+    BrowserView* browser_view =
+        BrowserView::GetBrowserViewForBrowser(BrowserForInterface(window));
+    auto* view = browser_view
+                     ? views::AsViewClass<TangentBrowserView>(browser_view)
+                     : nullptr;
+    if (view) {
+      views.emplace_back(window->GetSessionID(), view);
+    }
+  }
+  return views;
+}
+
+// Two windows, each on its own space. The session must carry each window's
+// SpaceId, beside its bounds, through quit.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_EveryWindowRestoresOnItsOwnSpace) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+
+  Browser* second = BrowserForInterface(CreateBrowser(browser()->GetProfile()));
+  auto* second_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(second));
+  ASSERT_NE(second_view, nullptr);
+  if (second_view->viewport_id().empty()) {
+    second_view->InitializeWorkspaceViewportForTesting();
+  }
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second_view->viewport_id(), kSecondSpaceId,
+                        selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+
+  EXPECT_EQ(ViewportSessionSpace(browser()), kFirstSpaceId);
+  EXPECT_EQ(ViewportSessionSpace(second), kSecondSpaceId);
+}
+
+// Relaunch brings both windows back and each selects its own space; the startup
+// reduction keeps both.
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       EveryWindowRestoresOnItsOwnSpace) {
+  std::vector<std::pair<SessionID, TangentBrowserView*>> restored =
+      VisibleViewports();
+  ASSERT_EQ(restored.size(), 2u);
+  std::set<std::string> restored_spaces;
+  for (const auto& [session_id, view] : restored) {
+    const std::optional<std::string> space =
+        service_->RestoredViewportSpace(session_id);
+    ASSERT_TRUE(space) << "window " << session_id.id()
+                       << " came back without its session SpaceId";
+    restored_spaces.insert(*space);
+    if (view->viewport_id().empty()) {
+      view->InitializeWorkspaceViewportForTesting();
+    }
+  }
+  EXPECT_EQ(restored_spaces,
+            (std::set<std::string>{kFirstSpaceId, kSecondSpaceId}));
+
+  // Each window's posted startup selection commits its own space.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const auto views = VisibleViewports();
+    return views.size() == 2u && std::ranges::all_of(views, [&](const auto& v) {
+             return !v.second->viewport_id().empty() &&
+                    service_->CommittedSpaceId(v.second->viewport_id()) ==
+                        service_->RestoredViewportSpace(v.first).value_or("");
+           });
+  })) << "a restored window was culled or did not select its own space";
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(VisibleViewports().size(), 2u);
   ExpectCleanInvariants();
 }
 

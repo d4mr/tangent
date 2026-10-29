@@ -584,6 +584,8 @@ base::NoDestructor<
     g_profile_deletion_refused_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t, const std::string&)>>
+    g_url_text_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -2062,6 +2064,12 @@ void SetSealPushCallbackForTesting(
   *g_seal_push_callback_for_testing = std::move(callback);
 }
 
+void SetUrlTextPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&)> callback) {
+  CHECK_IS_TEST();
+  *g_url_text_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -2441,6 +2449,9 @@ void WindowSetActiveTabGpuiMac(uintptr_t handle,
 void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url) {
   if (handle) {
     g_api.window_set_url_text(reinterpret_cast<void*>(handle), url.c_str());
+    if (*g_url_text_push_callback_for_testing) {
+      g_url_text_push_callback_for_testing->Run(handle, url);
+    }
   }
 }
 

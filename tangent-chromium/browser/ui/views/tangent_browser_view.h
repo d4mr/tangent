@@ -582,9 +582,9 @@ class TangentBrowserView : public BrowserView,
   // selection is in flight (identity-only "loading" rendering), else the
   // committed space. Never used for command routing.
   std::string DisplayedSpaceIdString();
-  // The startup selection candidate, read ONCE from the persisted catalog
-  // persisted startup default by FinishStartupInitialization. Not
-  // a runtime authority.
+  // The startup selection candidate, read ONCE by FinishStartupInitialization:
+  // the window's restored session SpaceId when it still names a durable space,
+  // else the persisted catalog startup default. Not a runtime authority.
   std::string StartupDefaultSpaceId();
 
   // Selection completion from the workspace service; logs the outcome and

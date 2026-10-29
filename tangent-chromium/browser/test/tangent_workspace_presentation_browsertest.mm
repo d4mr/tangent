@@ -68,6 +68,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
@@ -80,6 +81,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/command_storage_manager.h"
@@ -3352,6 +3354,106 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   view_->SyncSpaceWindowStateToGpui();
   EXPECT_TRUE(sealed_handles.empty());
   SetSealPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+// a window whose tab another window took shows RemoteActive. Its URL
+// bar used to keep the lost tab's URL, because only an empty-state space
+// cleared it and RemoteActive is not one.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AWindowThatLostItsTabClearsItsUrlBar) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab_id =
+      AddTab(host, /*foreground=*/true, GURL("data:text/html,lost-tab"));
+  content::WebContents *contents =
+      host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  SelectSpace(space_id);
+  SelectTab(tab_id);
+  ExpectSingle(space_id, tab_id, host);
+
+  std::vector<std::pair<uintptr_t, std::string>> pushes;
+  SetUrlTextPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<std::pair<uintptr_t, std::string>> *out, uintptr_t handle,
+         const std::string &url) { out->emplace_back(handle, url); },
+      &pushes));
+  view_->SyncTabsToGpui();
+  ASSERT_EQ(pushes.size(), 1u);
+  const uintptr_t handle = pushes.front().first;
+  ASSERT_FALSE(pushes.front().second.empty());
+
+  TangentBrowserView *taker = AddViewport();
+  base::test::TestFuture<SelectionOutcome> taker_space;
+  service_->SelectSpace(taker->viewport_id(), space_id,
+                        taker_space.GetCallback());
+  ASSERT_EQ(taker_space.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> taken;
+  service_->SelectTab(taker->viewport_id(), TabTarget(tab_id),
+                      taken.GetCallback());
+  ASSERT_EQ(taken.Get(), TabSelectionOutcome::kSelected);
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(view_->ProjectCommittedSurfaceForTesting(),
+            TangentBrowserView::CommittedSurface::kRemoteActive);
+
+  pushes.clear();
+  view_->SyncTabsToGpui();
+  const auto own = std::ranges::find_if(
+      pushes, [&](const auto &push) { return push.first == handle; });
+  ASSERT_NE(own, pushes.end());
+  EXPECT_EQ(own->second, std::string());
+
+  SetUrlTextPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+// quit asks a hidden tab's beforeunload in a window. The quit scan
+// admits the hidden host's tab, the gateway moves the window to the tab's
+// space and shows it, and only then does the handler run. Staying cancels
+// the quit. Before PX-4 the hidden host reported no beforeunload work and the
+// tab closed without asking.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       QuitAsksAHiddenTabsBeforeUnloadInAWindow) {
+  const std::string shown_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string hidden_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(shown_space), nullptr);
+  Browser *hidden_host = AddBoundSpace(hidden_space);
+  ASSERT_NE(hidden_host, nullptr);
+  const std::string tab_id = AddTab(
+      hidden_host, /*foreground=*/true,
+      GURL("data:text/html,<script>addEventListener('beforeunload', e => {"
+           "e.preventDefault(); e.returnValue = '';});</script>hidden"));
+  content::WebContents *contents =
+      hidden_host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  content::PrepContentsForBeforeUnloadTest(contents);
+  SelectSpace(shown_space);
+  ASSERT_EQ(service_->CommittedSpaceId(view_->viewport_id()), shown_space);
+
+  // Outside quit, the hidden-host gate still holds.
+  UnloadController *unload = UnloadController::From(hidden_host);
+  EXPECT_FALSE(unload->TabsNeedBeforeUnloadFired());
+
+  auto *dialogs =
+      javascript_dialogs::TabModalDialogManager::FromWebContents(contents);
+  ASSERT_NE(dialogs, nullptr);
+  base::RunLoop dialog_shown;
+  dialogs->SetDialogShownCallbackForTesting(dialog_shown.QuitClosure());
+  base::test::TestFuture<bool> confirmed;
+  ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
+      /*skip_beforeunload=*/false, confirmed.GetRepeatingCallback()));
+  dialog_shown.Run();
+
+  // The handler ran with its tab shown in the window.
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), hidden_space);
+  ExpectSingle(hidden_space, tab_id, hidden_host);
+
+  dialogs->ClickDialogButtonForTesting(/*accept=*/false, std::u16string());
+  EXPECT_FALSE(confirmed.Get());
   ExpectSystemInvariants();
 }
 

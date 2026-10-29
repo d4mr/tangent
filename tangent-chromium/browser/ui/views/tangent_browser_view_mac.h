@@ -149,6 +149,9 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
+// Runs with the window handle and the text after each URL-bar push.
+void SetUrlTextPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const std::string&)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on

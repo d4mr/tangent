@@ -7,8 +7,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,7 +18,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
+#include "components/sessions/core/session_id.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/workspace/workspace_coordinator.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -129,6 +133,8 @@ public:
       workspace::WorkspaceCoordinator::FavoriteMutationCallback;
   using ExternalSavedRowMoveCallback =
       workspace::WorkspaceCoordinator::ExternalSavedRowMoveCallback;
+  using OutsideFavoriteWriteCallback =
+      workspace::WorkspaceCoordinator::OutsideFavoriteWriteCallback;
   using RebindCallback = workspace::WorkspaceCoordinator::RebindCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
@@ -267,6 +273,10 @@ public:
   DemoteFavoriteInstances(const std::string &profile_key,
                                     std::vector<std::string> tab_ids,
                                     FavoriteMutationCallback callback = {});
+  void FollowOutsideFavoriteWrites(
+      const std::string &profile_key,
+      std::vector<workspace::OutsideFavoriteWrite> writes,
+      OutsideFavoriteWriteCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
   std::optional<workspace::SpaceRecord>
@@ -276,6 +286,21 @@ public:
   // the catalog persists (the focused durable viewport's space, else the last
   // one). Empty without a durable space.
   std::string InitialSpaceId() const;
+  // The SpaceId a restored viewport shell's session record carried ("" for
+  // none), handed over by the restore seam, read by the startup reduction and
+  // the shell's startup selection, and forgotten when the shell goes away.
+  // Session data, never a catalog fact.
+  void RecordRestoredViewportSpace(SessionID shell_id, std::string space_id);
+  std::optional<std::string> RestoredViewportSpace(SessionID shell_id) const;
+  void ForgetRestoredViewportSpace(SessionID shell_id);
+
+  // Quit's hidden-tab beforeunload gateway; the contract is on
+  // tangent::PresentHiddenTabForBeforeUnload. A tab a visible window shows
+  // dispatches. Otherwise the focused (else most recently focused) durable
+  // window moves to the tab's space and selects it once, then `resume` runs;
+  // a move that did not land skips the tab.
+  BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
+      Browser *host, content::WebContents *contents, base::OnceClosure resume);
   std::string CommittedSpaceId(const std::string &viewport_id) const;
   std::string PendingTargetSpaceId(const std::string &viewport_id) const;
   Browser *CommittedSpaceBrowser(const std::string &viewport_id) const;
@@ -357,6 +382,12 @@ private:
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   CatalogInitializationState catalog_initialization_state_ =
       CatalogInitializationState::kNotStarted;
+  // Restored viewport shells' session SpaceIds, keyed by the shell's
+  // SessionID, for each shell's lifetime.
+  std::map<SessionID::id_type, std::string> restored_viewport_spaces_;
+  // Hidden tabs quit already tried to show for their beforeunload. A second
+  // ask for one that is still not shown is a move that did not land.
+  std::set<workspace::TabTarget> quit_presentations_attempted_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

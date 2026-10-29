@@ -62,6 +62,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_infrastructure_tab.h"
@@ -3069,6 +3070,21 @@ private:
     view->SyncTabsToGpui();
     view->SyncSavedTabsToGpui();
     view->RebindExtensionActionsToDisplayedProfile();
+
+    // The window's session SpaceId follows its committed space: the
+    // one writer, at the one seam that observes the commit. An ephemeral
+    // space is not durable and is recorded as none.
+    std::string session_space;
+    if (viewport.committed_space_id) {
+      const std::optional<SpaceRecord> space =
+          TangentWorkspaceService::GetInstance()->FindSpace(
+              viewport.committed_space_id->value());
+      if (space && !space->ephemeral_owner) {
+        session_space = space->id.value();
+      }
+    }
+    RecordViewportSessionSpace(BrowserForInterface(view->browser()),
+                               session_space);
   }
 
   WorkspaceSnapshot last_snapshot_;
@@ -3579,6 +3595,27 @@ WorkspaceSnapshot TangentWorkspaceService::CatalogSnapshot() const {
   return coordinator_->state().Snapshot();
 }
 
+void TangentWorkspaceService::RecordRestoredViewportSpace(
+    SessionID shell_id, std::string space_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  restored_viewport_spaces_.insert_or_assign(shell_id.id(),
+                                             std::move(space_id));
+}
+
+std::optional<std::string> TangentWorkspaceService::RestoredViewportSpace(
+    SessionID shell_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const auto it = restored_viewport_spaces_.find(shell_id.id());
+  return it == restored_viewport_spaces_.end()
+             ? std::nullopt
+             : std::make_optional(it->second);
+}
+
+void TangentWorkspaceService::ForgetRestoredViewportSpace(SessionID shell_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  restored_viewport_spaces_.erase(shell_id.id());
+}
+
 std::string TangentWorkspaceService::InitialSpaceId() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const std::optional<SpaceId> startup =
@@ -3593,6 +3630,166 @@ void TangentWorkspaceService::SelectTab(const std::string &viewport_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SelectTab(ViewportId(viewport_id), std::move(target),
                           std::move(callback));
+}
+
+namespace {
+
+// The window a quit move may use: a durable viewport's live, shown (or
+// minimized) window.
+TangentBrowserView *QuitPresentableView(const ViewportRecord &viewport) {
+  if (viewport.sealed_ephemeral) {
+    return nullptr;
+  }
+  TangentBrowserView *view = ResolveViewportView(viewport.id.value());
+  if (!view || view->browser()->IsDeleteScheduled() || !view->GetWidget()) {
+    return nullptr;
+  }
+  views::Widget *widget = view->GetWidget();
+  return widget->IsVisible() || widget->IsMinimized() ? view : nullptr;
+}
+
+void FinishQuitPresentation(std::string viewport_id, base::OnceClosure resume,
+                            workspace::TabSelectionOutcome outcome) {
+  if (outcome == workspace::TabSelectionOutcome::kSelected) {
+    if (TangentBrowserView *view = ResolveViewportView(viewport_id);
+        view && view->GetWidget()) {
+      view->GetWidget()->Activate();
+    }
+  } else {
+    LOG(WARNING) << "tangent-diag: quit could not show a hidden tab for its "
+                    "beforeunload in viewport "
+                 << viewport_id << " (outcome " << static_cast<int>(outcome)
+                 << ")";
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                           std::move(resume));
+}
+
+void SelectQuitPresentationTab(std::string viewport_id, TabTarget target,
+                               base::OnceClosure resume,
+                               workspace::SelectionOutcome space_outcome) {
+  if (space_outcome != workspace::SelectionOutcome::kCommitted) {
+    FinishQuitPresentation(std::move(viewport_id), std::move(resume),
+                           workspace::TabSelectionOutcome::kPresentationFailed);
+    return;
+  }
+  const std::string id = viewport_id;
+  TangentWorkspaceService::GetInstance()->SelectTab(
+      id, std::move(target),
+      base::BindOnce(&FinishQuitPresentation, std::move(viewport_id),
+                     std::move(resume)));
+}
+
+}  // namespace
+
+BeforeUnloadPresentation
+TangentWorkspaceService::PresentHiddenTabForBeforeUnload(
+    Browser *host, content::WebContents *contents, base::OnceClosure resume) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!host || !IsInternalBrowser(host)) {
+    return BeforeUnloadPresentation::kDispatch;
+  }
+  const InternalBrowserInfo *info =
+      GetInternalBrowserInfo(host->GetSessionID().id());
+  const base::Uuid *tab_uuid = contents ? TangentTabId::Get(contents) : nullptr;
+  const bool space_host = info && info->role == InternalBrowserRole::kSpace &&
+                          !info->space_id.empty();
+  const bool favorites_host =
+      info && info->role == InternalBrowserRole::kFavoritesHost;
+  if ((!space_host && !favorites_host) || !tab_uuid || !host->GetProfile()) {
+    // A Peek host's tab has no window of its own to show it in.
+    return BeforeUnloadPresentation::kSkip;
+  }
+  const TabTarget target{ProfileKey(ProfileRuntimeKey(host->GetProfile())),
+                         TabId(tab_uuid->AsLowercaseString())};
+  const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
+
+  if (const ViewportRecord *shown = coordinator_->state().DisplayingViewport(
+          target.profile_key, target.tab_id)) {
+    if (TangentBrowserView *view = QuitPresentableView(*shown)) {
+      quit_presentations_attempted_.erase(target);
+      if (view->GetWidget()->IsMinimized()) {
+        view->GetWidget()->Activate();
+      }
+      return BeforeUnloadPresentation::kDispatch;
+    }
+  }
+  if (quit_presentations_attempted_.erase(target)) {
+    LOG(WARNING) << "tangent-diag: closing hidden tab "
+                 << target.tab_id.value()
+                 << " without its beforeunload: no window could show it";
+    return BeforeUnloadPresentation::kSkip;
+  }
+
+  // The focused durable window, else the most recently focused one.
+  const ViewportRecord *viewport = nullptr;
+  for (const ViewportRecord &candidate : snapshot.viewports) {
+    if (!QuitPresentableView(candidate)) {
+      continue;
+    }
+    if (!viewport || candidate.focused ||
+        (!viewport->focused &&
+         candidate.last_focus_rank > viewport->last_focus_rank)) {
+      viewport = &candidate;
+    }
+  }
+  if (!viewport) {
+    return BeforeUnloadPresentation::kSkip;
+  }
+
+  // The space the window must show first: the host's own space, or for a
+  // favorite, the window's committed space when it is the favorite's
+  // profile's, else any space of that profile.
+  std::optional<SpaceId> target_space;
+  if (space_host) {
+    target_space = SpaceId(info->space_id);
+  } else {
+    const auto profile_space = [&](const std::optional<SpaceId> &space_id) {
+      const auto it = space_id ? std::ranges::find(snapshot.spaces, *space_id,
+                                                   &SpaceRecord::id)
+                               : snapshot.spaces.end();
+      return it != snapshot.spaces.end() &&
+             it->profile_key == target.profile_key;
+    };
+    if (profile_space(viewport->committed_space_id)) {
+      target_space = viewport->committed_space_id;
+    } else {
+      const auto it = std::ranges::find_if(
+          snapshot.spaces, [&](const SpaceRecord &space) {
+            return space.profile_key == target.profile_key &&
+                   !space.ephemeral_owner;
+          });
+      if (it == snapshot.spaces.end()) {
+        return BeforeUnloadPresentation::kSkip;
+      }
+      target_space = it->id;
+    }
+  }
+
+  quit_presentations_attempted_.insert(target);
+  const std::string viewport_id = viewport->id.value();
+  const bool needs_space = viewport->committed_space_id != target_space;
+  // Off UnloadController's stack: the move commits through the same
+  // selection gateways as a click.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::string viewport_id, std::string space_id, bool needs_space,
+             TabTarget target, base::OnceClosure resume) {
+            auto select_tab =
+                base::BindOnce(&SelectQuitPresentationTab, viewport_id,
+                               std::move(target), std::move(resume));
+            if (!needs_space) {
+              std::move(select_tab).Run(
+                  workspace::SelectionOutcome::kCommitted);
+              return;
+            }
+            TangentWorkspaceService::GetInstance()->SelectSpace(
+                viewport_id, space_id, std::move(select_tab));
+          },
+          viewport_id, target_space->value(), needs_space, target,
+          std::move(resume)));
+  return BeforeUnloadPresentation::kDeferred;
 }
 
 std::optional<workspace::TabSelectionOutcome>
@@ -3689,6 +3886,15 @@ void TangentWorkspaceService::DemoteFavoriteInstances(
   }
   coordinator_->DemoteFavoriteInstances(
       ProfileKey(profile_key), std::move(typed_tab_ids), std::move(callback));
+}
+
+void TangentWorkspaceService::FollowOutsideFavoriteWrites(
+    const std::string &profile_key,
+    std::vector<workspace::OutsideFavoriteWrite> writes,
+    OutsideFavoriteWriteCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->FollowOutsideFavoriteWrites(
+      ProfileKey(profile_key), std::move(writes), std::move(callback));
 }
 
 std::string TangentWorkspaceService::CommittedSpaceId(

@@ -61,5 +61,47 @@ TEST(TangentRestoredWindowIdentityTest, HalfRecordsAreMalformedNotHosts) {
   }
 }
 
+// A viewport shell's record carries the SpaceId it showed (or none), restores
+// as a visible window, and is never an internal host.
+TEST(TangentRestoredWindowIdentityTest, ViewportRecordsParseAsVisibleWindows) {
+  const ExtraData with_space = {{kSessionWindowViewportSpaceKey, kSpaceId}};
+  const RestoredWindowIdentity viewport =
+      ParseRestoredWindowIdentity(with_space);
+  EXPECT_EQ(viewport.kind, Kind::kViewport);
+  EXPECT_EQ(viewport.space_id, kSpaceId);
+  EXPECT_FALSE(IsTangentInternalSessionWindow(with_space));
+
+  const ExtraData without_space = {{kSessionWindowViewportSpaceKey, ""}};
+  const RestoredWindowIdentity empty =
+      ParseRestoredWindowIdentity(without_space);
+  EXPECT_EQ(empty.kind, Kind::kViewport);
+  EXPECT_TRUE(empty.space_id.empty());
+  EXPECT_FALSE(IsTangentInternalSessionWindow(without_space));
+}
+
+// A viewport key beside a host role, or with no valid SpaceId, is half of two
+// identities: skipped like every malformed record, never shown.
+TEST(TangentRestoredWindowIdentityTest, MixedViewportRecordsAreMalformed) {
+  const ExtraData cases[] = {
+      {{kSessionWindowViewportSpaceKey, "not-a-uuid"}},
+      {{kSessionWindowViewportSpaceKey,
+        "10000000-0000-4000-8000-00000000000A"}},
+      {{kSessionWindowViewportSpaceKey, kSpaceId},
+       {kSessionWindowRoleKey, kSessionWindowRoleSpaceValue},
+       {kSessionWindowSpaceUuidKey, kSpaceId}},
+      {{kSessionWindowViewportSpaceKey, kSpaceId},
+       {kSessionWindowRoleKey, kSessionWindowRoleFavoritesValue}},
+      {{kSessionWindowViewportSpaceKey, ""},
+       {kSessionWindowSpaceUuidKey, kSpaceId}},
+  };
+  for (const ExtraData& extra_data : cases) {
+    const RestoredWindowIdentity identity =
+        ParseRestoredWindowIdentity(extra_data);
+    EXPECT_EQ(identity.kind, Kind::kMalformed);
+    EXPECT_TRUE(identity.space_id.empty());
+    EXPECT_TRUE(IsTangentInternalSessionWindow(extra_data));
+  }
+}
+
 }  // namespace
 }  // namespace tangent

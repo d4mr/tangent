@@ -4866,6 +4866,142 @@ EDITS = [
         "}\n",
         "tangent::IsInternalBrowser(&*browser_)",
     ),
+    # relaunch restores every window, each on its own space
+    # (docs/tab-model.md "Persistence and restore"). A viewport shell holds no
+    # tabs, and Chromium drops a tabless window at the load, the rebuild and
+    # the restore. Each seam admits one only when it carries the viewport
+    # key. components/sessions cannot depend on Tangent, so the load spells
+    # the key out; it is tangent::kSessionWindowViewportSpaceKey.
+    (
+        "components/sessions/core/session_service_commands.cc",
+        "    if (window->tabs.empty() || window->is_constrained) {\n"
+        "      discarded_window_ids->insert(window->window_id);\n",
+        "    // Tangent: a viewport shell holds no tabs and is kept for its window\n"
+        "    // and the space it showed (\"tangent.viewport_space\").\n"
+        "    const bool tangent_viewport_shell =\n"
+        "        window->extra_data.contains(\"tangent.viewport_space\");\n"
+        "    if ((window->tabs.empty() && !tangent_viewport_shell) ||\n"
+        "        window->is_constrained) {\n"
+        "      discarded_window_ids->insert(window->window_id);\n",
+        "const bool tangent_viewport_shell =",
+    ),
+    (
+        "components/sessions/core/session_service_commands.cc",
+        "  for (const auto& window : *valid_windows) {\n"
+        "    DCHECK(!window->tabs.empty());\n",
+        "  for (const auto& window : *valid_windows) {\n"
+        "    // Tangent: a viewport shell is the one tabless window kept.\n"
+        "    DCHECK(!window->tabs.empty() ||\n"
+        "           window->extra_data.contains(\"tangent.viewport_space\"));\n",
+        "the one tabless window kept",
+    ),
+    (
+        "chrome/browser/sessions/session_service_base.cc",
+        "        if (ShouldTrackBrowser(browser) &&\n"
+        "            browser->GetTabStripModel()->count() && browser->GetWindow()) {\n",
+        "        // Tangent: a viewport shell holds no tabs but is kept for its\n"
+        "        // window and the space it showed.\n"
+        "        if (ShouldTrackBrowser(browser) &&\n"
+        "            (browser->GetTabStripModel()->count() ||\n"
+        "             tangent::ViewportSessionSpace(browser)) &&\n"
+        "            browser->GetWindow()) {\n",
+        "tangent::ViewportSessionSpace(browser)) &&",
+    ),
+    (
+        "chrome/browser/sessions/session_service_base.cc",
+        "              tangent::kSessionWindowRoleFavoritesValue));\n"
+        "    }\n"
+        "  }\n",
+        "              tangent::kSessionWindowRoleFavoritesValue));\n"
+        "    }\n"
+        "    // Tangent: a viewport shell's SpaceId survives compaction too.\n"
+        "    if (const std::optional<std::string> viewport_space =\n"
+        "            tangent::ViewportSessionSpace(browser)) {\n"
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->GetSessionID(),\n"
+        "              tangent::kSessionWindowViewportSpaceKey,\n"
+        "              *viewport_space));\n"
+        "    }\n"
+        "  }\n",
+        "a viewport shell's SpaceId survives compaction too",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      if (window->window_id == active_window_id &&\n"
+        "          !tangent::IsInternalBrowser(browser)) {\n"
+        "        browser_to_activate = browser;\n"
+        "      }\n",
+        "      if (window->window_id == active_window_id &&\n"
+        "          !tangent::IsInternalBrowser(browser)) {\n"
+        "        browser_to_activate = browser;\n"
+        "      }\n"
+        "\n"
+        "      // Tangent: a viewport shell record restores its window and the\n"
+        "      // space it showed; it never holds tabs, so the tab steps below do\n"
+        "      // not apply (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                      tangent::BrowserForInterface(browser));\n"
+        "        if (browser != browser_) {\n"
+        "          browser->GetWindow()->Show();\n"
+        "          BrowserInitState::From(browser)->set_is_session_restore(false);\n"
+        "        }\n"
+        "        continue;\n"
+        "      }\n",
+        "tangent::RestoreViewportShell(window->extra_data,",
+    ),
+    # Quit runs beforeunload for every tab that has one, hidden spaces
+    # included, through one gateway. The shutdown scan admits hidden
+    # hosts' tabs; each is shown in a window before its handler runs, or
+    # skipped when no window can show it. Window close and tab close keep
+    # the hidden-host gate above.
+    (
+        "chrome/browser/ui/unload_controller.cc",
+        "  tabs_needing_before_unload_fired_ = GetTabsNeedingBeforeUnloadFired();\n"
+        "  if (tabs_needing_before_unload_fired_.empty()) {\n"
+        "    return false;\n"
+        "  }\n"
+        "\n"
+        "  on_close_confirmed_ = on_close_confirmed;\n",
+        "  {\n"
+        "    // Tangent: quit asks every tab with a beforeunload, hidden ones too.\n"
+        "    tangent::ScopedQuitBeforeUnloadScan quit_scan;\n"
+        "    tabs_needing_before_unload_fired_ = GetTabsNeedingBeforeUnloadFired();\n"
+        "  }\n"
+        "  if (tabs_needing_before_unload_fired_.empty()) {\n"
+        "    return false;\n"
+        "  }\n"
+        "\n"
+        "  on_close_confirmed_ = on_close_confirmed;\n",
+        "tangent::ScopedQuitBeforeUnloadScan quit_scan;",
+    ),
+    (
+        "chrome/browser/ui/unload_controller.cc",
+        "    // Null check render_view_host here as this gets called on a PostTask and\n"
+        "    // the tab's render_view_host may have been nulled out.\n"
+        "    if (web_contents->GetPrimaryMainFrame()->GetRenderViewHost()) {\n"
+        "      // If there's a devtools window attached to |web_contents|,\n",
+        "    // Null check render_view_host here as this gets called on a PostTask and\n"
+        "    // the tab's render_view_host may have been nulled out.\n"
+        "    if (web_contents->GetPrimaryMainFrame()->GetRenderViewHost()) {\n"
+        "      // Tangent: a tab in a hidden space is shown in a window first, so\n"
+        "      // its confirmation has somewhere to appear (the one gateway).\n"
+        "      switch (tangent::PresentHiddenTabForBeforeUnload(\n"
+        "          tangent::BrowserForInterface(browser_), web_contents,\n"
+        "          base::BindOnce(&UnloadController::ProcessPendingTabs,\n"
+        "                         weak_factory_.GetWeakPtr(), false))) {\n"
+        "        case tangent::BeforeUnloadPresentation::kDispatch:\n"
+        "          break;\n"
+        "        case tangent::BeforeUnloadPresentation::kDeferred:\n"
+        "          return;\n"
+        "        case tangent::BeforeUnloadPresentation::kSkip:\n"
+        "          ClearUnloadState(web_contents, true);\n"
+        "          return;\n"
+        "      }\n"
+        "      // If there's a devtools window attached to |web_contents|,\n",
+        "tangent::PresentHiddenTabForBeforeUnload(",
+    ),
 ]
 
 
