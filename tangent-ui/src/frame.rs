@@ -905,6 +905,434 @@ pub fn prepare_window_frame(entry: &WindowEntry) -> FrameGate {
     gate
 }
 
+impl BrowserFrame {
+    /// The root entity: every child view, sharing the window's state, the
+    /// theme cell and a bridge clone, never the root's own handle
+    /// (root->child updates only).
+    fn new(
+        state: Rc<RefCell<WindowState>>,
+        theme_shared: Rc<RefCell<Theme>>,
+        initial_theme: Theme,
+        focus_handle: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let bridge = HostBridge {
+            state: state.clone(),
+        };
+        let overlay_glass =
+            Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
+        // BrowserFrame owns the ephemeral create-space command
+        // controller. Children receive only a shared view/edit
+        // reference; it never enters WindowState/BROWSER.
+        let space_draft =
+            Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
+        let profile_creation = Rc::new(RefCell::new(
+            space_ftux::ProfileCreationController::default(),
+        ));
+        // Child entities get the shared window state, the
+        // shared theme cell, and a bridge clone — never the
+        // root entity handle (root→child updates only).
+        let theme_picker = cx.new(|_| {
+            theme_picker::ThemePickerView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                overlay_glass.clone(),
+                space_draft.clone(),
+            )
+        });
+        let history_panel = cx.new(|cx| {
+            history::HistoryPanelView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                window,
+                cx,
+            )
+        });
+        // The command palette owns the production text input
+        // (and its InputEvent subscription) plus the palette's
+        // mode/query/selection state and bloom clock.
+        let palette = cx.new(|cx| {
+            palette::PaletteView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                overlay_glass.clone(),
+                window,
+                cx,
+            )
+        });
+        // Landing is a real page, so its production new-tab
+        // input is a separate child entity from the modal
+        // palette. It shares only the host event contract.
+        let landing_input = cx.new(|cx| {
+            landing::LandingInputView::new(
+                theme_shared.clone(),
+                bridge.clone(),
+                focus_handle.clone(),
+                window,
+                cx,
+            )
+        });
+        // Space identity search uses the same production input
+        // component as the command palette: native caret,
+        // selection, clipboard, cursor movement, and IME.
+        let icon_picker_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search 1,500+ icons…")
+        });
+        let space_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+        let profile_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
+        // The window-drag dead-zone probe cell (frame/
+        // drag_regions.rs): the top bar writes its cluster
+        // bounds, the sidebar its first-content top, the
+        // root the toggle-button bounds + per-frame flags;
+        // the root's last paint probe assembles and pushes.
+        let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+        // The top bar owns the loading-pill clock and renders
+        // the gutter + URL strip; the root keeps only the
+        // positioned wrapper.
+        let top_bar = cx.new(|_| {
+            top_bar::TopBar::new(
+                state.clone(),
+                space_draft.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                drag_regions.clone(),
+                top_bar::TopBarSource::Window,
+            )
+        });
+        // Its probe cell is NOT the window bar's. Both bars
+        // write the same probe slots, so sharing one cell let
+        // whichever painted last clobber the other: the Peek
+        // bar's strip/cluster bounds published WINDOW-drag
+        // zones over Peek chrome and stripped the window
+        // bar's own exclusions. The assembler reads only
+        // `drag_regions`; this cell is a write-only sink that
+        // exists so the shared component keeps its probes.
+        let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+        let peek_bar = cx.new(|_| {
+            top_bar::TopBar::new(
+                state.clone(),
+                space_draft.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                peek_drag_regions,
+                top_bar::TopBarSource::Peek,
+            )
+        });
+        // The sidebar (E5a): rail + tab strip + sections +
+        // library + account. It reads the root's window-wide
+        // pointer tap through a shared cell (its own hitbox
+        // only covers the sidebar).
+        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
+            Rc::new(std::cell::Cell::new(None));
+        // The tab-drag machine's shared cell (E5b): the root
+        // owns the state machine (drag.rs) and the always-on
+        // window-level listeners; the sidebar's drop-zone
+        // probes and insert-line rendering share the cell.
+        let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
+        // The continuous space-swipe cell (T3/T4): the root
+        // owns the gesture machine (frame/swipe.rs); the
+        // sidebar view holds a clone to render the live
+        // two-column sheet. Created before the sidebar entity
+        // so both ends share one cell.
+        let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
+        let sidebar = cx.new(|cx| {
+            SidebarView::new(
+                state.clone(),
+                theme_shared.clone(),
+                bridge.clone(),
+                last_mouse.clone(),
+                drag_ui.clone(),
+                swipe_ui.clone(),
+                drag_regions.clone(),
+                space_draft.clone(),
+                space_name_input.clone(),
+                window,
+                cx,
+            )
+        });
+        let mut frame = BrowserFrame {
+            state,
+            drag_ui,
+            drag_regions,
+            overlay_glass,
+            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
+            bridge,
+            focus_handle,
+            theme: initial_theme,
+            theme_shared,
+            theme_picker,
+            history_panel,
+            palette,
+            landing_input,
+            icon_picker_input,
+            space_name_input,
+            profile_name_input,
+            top_bar,
+            peek_bar,
+            sidebar,
+            space_draft,
+            profile_creation,
+            rebind_notice: None,
+            _subscriptions: Vec::new(),
+            slide_clock: AnimClock::new(),
+            sidebar_clock: AnimClock::new(),
+            theme_travel: None,
+            keyboard_claim: KeyboardClaim::default(),
+            last_mouse,
+            // The swipe cell, shared with the sidebar view
+            // above (root = machine, view = sheet rendering).
+            swipe_ui,
+            swipe_clock: AnimClock::new(),
+            swipe_scroll_last: None,
+            swipe_armed: None,
+            landing_clock: AnimClock::new(),
+            peek_clock: AnimClock::new(),
+            peek_recede_from: 0.0,
+            peek_recede_to: 0.0,
+            peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
+            peek_recede_ease_in: false,
+            peek_close: None,
+            peek_open_clock: AnimClock::new(),
+            peek_open_generation: 0,
+            peek_origin_image: None,
+            peek_first_frame_logged: 0,
+            last_presentation: None,
+            prev_empty_state: false,
+            ghost_morph: None,
+            prev_as_tile: false,
+            site_menu_open: false,
+            extension_pending_id: None,
+        };
+        frame._subscriptions = frame.subscribe_to_children(window, cx);
+        frame
+    }
+
+    /// A child notify alone does not dirty the root: every child event the
+    /// root paints or routes arrives here.
+    fn subscribe_to_children(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Subscription> {
+        vec![
+            // Live picker edits mutate the active space's theme
+            // directly; the frame re-resolves its chrome tokens on
+            // render, so it must repaint on the picker's Edited
+            // events (a child notify alone doesn't dirty the root).
+            cx.subscribe(
+                &self.theme_picker,
+                |_this, _picker, _event: &theme_picker::ThemePickerEvent, cx| cx.notify(),
+            ),
+            cx.subscribe(
+                &self.history_panel,
+                |_this, _panel, _event: &history::HistoryPanelEvent, cx| cx.notify(),
+            ),
+            cx.subscribe_in(&self.palette, window, Self::on_palette_event),
+            // Landing's launcher/result projection follows
+            // the child-owned input query.
+            cx.subscribe(
+                &self.landing_input,
+                |_this, _input, _event: &landing::LandingInputEvent, cx| cx.notify(),
+            ),
+            cx.subscribe(&self.icon_picker_input, Self::on_icon_picker_input),
+            cx.subscribe(&self.space_name_input, Self::on_space_name_input),
+            cx.subscribe(&self.profile_name_input, Self::on_profile_name_input),
+            // Window-aware: opening the palette moves focus into its input.
+            cx.subscribe_in(&self.top_bar, window, Self::on_top_bar_event),
+            cx.subscribe_in(&self.sidebar, window, Self::on_sidebar_event),
+        ]
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _palette: &Entity<palette::PaletteView>,
+        event: &palette::PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Cross-region commands execute on the root
+            // (sidebar, history panel, library, clipboard).
+            palette::PaletteEvent::RunCommand(command) => {
+                self.run_palette_command(*command, window, cx)
+            }
+            // The root paints the New Tab button's active
+            // state — a child notify alone doesn't dirty it.
+            palette::PaletteEvent::Changed => cx.notify(),
+            palette::PaletteEvent::Closed => cx.notify(),
+        }
+    }
+
+    fn on_top_bar_event(
+        &mut self,
+        _bar: &Entity<top_bar::TopBar>,
+        event: &top_bar::TopBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            top_bar::TopBarEvent::OpenPalette => {
+                self.open_palette(PaletteMode::Navigate, window, cx)
+            }
+            // The site-menu overlay stays root-owned
+            // (menus.rs); flip it here and mirror the new
+            // state back so the button renders held.
+            top_bar::TopBarEvent::ToggleSiteMenu => {
+                self.toggle_site_menu(cx);
+                let held = self.site_menu_open;
+                self.top_bar
+                    .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
+            }
+            // The collapsed strip's inline expand button:
+            // same animated path as the chrome button.
+            top_bar::TopBarEvent::ToggleSidebar => {
+                self.toggle_sidebar_animated(cx)
+            }
+        }
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        _sidebar: &Entity<SidebarView>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::OpenPalette(mode) => {
+                self.open_palette(*mode, window, cx)
+            }
+            // The library displaces the history panel (a
+            // sibling entity) — the root delegate closes
+            // it first, then opens the library in the view.
+            SidebarEvent::OpenLibrary(section) => {
+                self.open_library(*section, window, cx)
+            }
+            // Root-owned menus close BEFORE the host event
+            // is queued — same relative order as when the
+            // row lived on the root.
+            SidebarEvent::TabContextRequested { target } => {
+                self.close_transient_ui(cx);
+                self.emit(HostEvent::TabContextRequested {
+                    target: target.clone(),
+                });
+            }
+            // The tab-drag state machine is root-owned
+            // (drag.rs, over the shared DragUi cell);
+            // rows hand the payload up.
+            SidebarEvent::BeginTabDrag {
+                identity,
+                title,
+                url,
+                favicon_png,
+                source,
+                position,
+            } => {
+                self.begin_tab_drag(
+                    identity.clone(),
+                    title,
+                    url,
+                    favicon_png.clone(),
+                    *source,
+                    *position,
+                );
+                cx.notify();
+            }
+            SidebarEvent::OpenSpaceDraft => self.open_space_draft(window, cx),
+            SidebarEvent::CancelSpaceDraft => {
+                self.discard_space_draft(cx);
+            }
+            SidebarEvent::SubmitSpaceDraft => self.submit_space_draft(cx),
+            SidebarEvent::OpenDraftIconPicker => self.open_icon_picker(
+                crate::state::IconPickerTarget::Draft,
+                window,
+                cx,
+            ),
+            SidebarEvent::OpenDraftThemePicker => {
+                self.open_theme_picker_for_draft(cx)
+            }
+            SidebarEvent::OpenNewProfile => {
+                let draft_generation = self.space_draft.borrow().generation();
+                if let Some(draft_generation) = draft_generation {
+                    self.open_profile_creation(
+                        space_ftux::ProfileCreationTarget::Draft {
+                            draft_generation,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            SidebarEvent::RequestSpaceSwitch { space_id, source } => {
+                self.request_space_switch(*space_id, *source, Some(cx))
+            }
+        }
+    }
+
+    fn on_profile_name_input(
+        &mut self,
+        _input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                self.submit_profile_creation(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn on_space_name_input(
+        &mut self,
+        input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                self.space_draft.borrow_mut().edit(|draft| draft.name = value);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                self.submit_space_draft(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn on_icon_picker_input(
+        &mut self,
+        input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                self.state.borrow_mut().icon_picker_query = value;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(value) = self.first_filtered_space_icon() {
+                    self.choose_icon(&value, cx);
+                }
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+}
+
 pub struct CreateWindowOptions {
     pub width: f64,
     pub height: f64,
@@ -989,410 +1417,14 @@ pub fn create_window(
                 move |window, cx| {
                     let focus_handle = cx.focus_handle();
                     cx.new(|cx| {
-                        let bridge = HostBridge {
-                            state: state_for_view.clone(),
-                        };
-                        let overlay_glass =
-                            Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
-                        // BrowserFrame owns the ephemeral create-space command
-                        // controller. Children receive only a shared view/edit
-                        // reference; it never enters WindowState/BROWSER.
-                        let space_draft =
-                            Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
-                        let profile_creation = Rc::new(RefCell::new(
-                            space_ftux::ProfileCreationController::default(),
-                        ));
-                        // Child entities get the shared window state, the
-                        // shared theme cell, and a bridge clone — never the
-                        // root entity handle (root→child updates only).
-                        let theme_picker = cx.new(|_| {
-                            theme_picker::ThemePickerView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                overlay_glass.clone(),
-                                space_draft.clone(),
-                            )
-                        });
-                        // Live picker edits mutate the active space's theme
-                        // directly; the frame re-resolves its chrome tokens on
-                        // render, so it must repaint on the picker's Edited
-                        // events (a child notify alone doesn't dirty the root).
-                        let theme_picker_subscription = cx.subscribe(
-                            &theme_picker,
-                            |_this: &mut BrowserFrame,
-                             _picker,
-                             _event: &theme_picker::ThemePickerEvent,
-                             cx| {
-                                cx.notify();
-                            },
-                        );
-                        let history_panel = cx.new(|cx| {
-                            history::HistoryPanelView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        let history_panel_subscription = cx.subscribe(
-                            &history_panel,
-                            |_this: &mut BrowserFrame,
-                             _panel,
-                             _event: &history::HistoryPanelEvent,
-                             cx| {
-                                cx.notify();
-                            },
-                        );
-                        // The command palette owns the production text input
-                        // (and its InputEvent subscription) plus the palette's
-                        // mode/query/selection state and bloom clock.
-                        let palette = cx.new(|cx| {
-                            palette::PaletteView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                overlay_glass.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        let palette_subscription = cx.subscribe_in(
-                            &palette,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _palette,
-                             event: &palette::PaletteEvent,
-                             window,
-                             cx| match event {
-                                // Cross-region commands execute on the root
-                                // (sidebar, history panel, library, clipboard).
-                                palette::PaletteEvent::RunCommand(command) => {
-                                    this.run_palette_command(*command, window, cx)
-                                }
-                                // The root paints the New Tab button's active
-                                // state — a child notify alone doesn't dirty it.
-                                palette::PaletteEvent::Changed => cx.notify(),
-                                palette::PaletteEvent::Closed => cx.notify(),
-                            },
-                        );
-                        // Landing is a real page, so its production new-tab
-                        // input is a separate child entity from the modal
-                        // palette. It shares only the host event contract.
-                        let landing_input = cx.new(|cx| {
-                            landing::LandingInputView::new(
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                focus_handle.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        // Space identity search uses the same production input
-                        // component as the command palette: native caret,
-                        // selection, clipboard, cursor movement, and IME.
-                        let icon_picker_input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder("Search 1,500+ icons…")
-                        });
-                        let space_name_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
-                        let profile_name_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
-                        let profile_name_input_subscription = cx.subscribe(
-                            &profile_name_input,
-                            |this: &mut BrowserFrame, _input, event, cx| match event {
-                                InputEvent::Change => cx.notify(),
-                                InputEvent::PressEnter { .. } => {
-                                    this.submit_profile_creation(cx);
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            },
-                        );
-                        let space_name_input_subscription = cx.subscribe(&space_name_input, {
-                            let space_draft = space_draft.clone();
-                            move |_this: &mut BrowserFrame, input, event, cx| match event {
-                                InputEvent::Change => {
-                                    let value = input.read(cx).value().to_string();
-                                    space_draft.borrow_mut().edit(|draft| draft.name = value);
-                                    cx.notify();
-                                }
-                                InputEvent::PressEnter { .. } => {
-                                    _this.submit_space_draft(cx);
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            }
-                        });
-                        let icon_picker_input_subscription = cx.subscribe(
-                            &icon_picker_input,
-                            |this: &mut BrowserFrame, input, event, cx| match event {
-                                InputEvent::Change => {
-                                    let value = input.read(cx).value().to_string();
-                                    this.state.borrow_mut().icon_picker_query = value;
-                                    cx.notify();
-                                }
-                                InputEvent::PressEnter { .. } => {
-                                    if let Some(value) = this.first_filtered_space_icon() {
-                                        this.choose_icon(&value, cx);
-                                    }
-                                }
-                                InputEvent::Focus | InputEvent::Blur => {}
-                            },
-                        );
-                        // The window-drag dead-zone probe cell (frame/
-                        // drag_regions.rs): the top bar writes its cluster
-                        // bounds, the sidebar its first-content top, the
-                        // root the toggle-button bounds + per-frame flags;
-                        // the root's last paint probe assembles and pushes.
-                        let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-                        // The top bar owns the loading-pill clock and renders
-                        // the gutter + URL strip; the root keeps only the
-                        // positioned wrapper.
-                        let top_bar = cx.new(|_| {
-                            top_bar::TopBar::new(
-                                state_for_view.clone(),
-                                space_draft.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                drag_regions.clone(),
-                                top_bar::TopBarSource::Window,
-                            )
-                        });
-                        // Its probe cell is NOT the window bar's. Both bars
-                        // write the same probe slots, so sharing one cell let
-                        // whichever painted last clobber the other: the Peek
-                        // bar's strip/cluster bounds published WINDOW-drag
-                        // zones over Peek chrome and stripped the window
-                        // bar's own exclusions. The assembler reads only
-                        // `drag_regions`; this cell is a write-only sink that
-                        // exists so the shared component keeps its probes.
-                        let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
-                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-                        let peek_bar = cx.new(|_| {
-                            top_bar::TopBar::new(
-                                state_for_view.clone(),
-                                space_draft.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                peek_drag_regions,
-                                top_bar::TopBarSource::Peek,
-                            )
-                        });
-                        let landing_input_subscription = cx.subscribe(
-                            &landing_input,
-                            |_this: &mut BrowserFrame,
-                             _input,
-                             _event: &landing::LandingInputEvent,
-                             cx| {
-                                // Landing's launcher/result projection follows
-                                // the child-owned input query.
-                                cx.notify();
-                            },
-                        );
-                        // Window-aware subscription: opening the palette moves
-                        // focus into its input, which needs `&mut Window`.
-                        let top_bar_subscription = cx.subscribe_in(
-                            &top_bar,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _bar,
-                             event: &top_bar::TopBarEvent,
-                             window,
-                             cx| match event {
-                                top_bar::TopBarEvent::OpenPalette => {
-                                    this.open_palette(PaletteMode::Navigate, window, cx)
-                                }
-                                // The site-menu overlay stays root-owned
-                                // (menus.rs); flip it here and mirror the new
-                                // state back so the button renders held.
-                                top_bar::TopBarEvent::ToggleSiteMenu => {
-                                    this.toggle_site_menu(cx);
-                                    let held = this.site_menu_open;
-                                    this.top_bar
-                                        .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
-                                }
-                                // The collapsed strip's inline expand button:
-                                // same animated path as the chrome button.
-                                top_bar::TopBarEvent::ToggleSidebar => {
-                                    this.toggle_sidebar_animated(cx)
-                                }
-                            },
-                        );
-                        // The sidebar (E5a): rail + tab strip + sections +
-                        // library + account. It reads the root's window-wide
-                        // pointer tap through a shared cell (its own hitbox
-                        // only covers the sidebar).
-                        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
-                            Rc::new(std::cell::Cell::new(None));
-                        // The tab-drag machine's shared cell (E5b): the root
-                        // owns the state machine (drag.rs) and the always-on
-                        // window-level listeners; the sidebar's drop-zone
-                        // probes and insert-line rendering share the cell.
-                        let drag_ui: Rc<RefCell<DragUi>> = Rc::new(RefCell::new(DragUi::default()));
-                        // The continuous space-swipe cell (T3/T4): the root
-                        // owns the gesture machine (frame/swipe.rs); the
-                        // sidebar view holds a clone to render the live
-                        // two-column sheet. Created before the sidebar entity
-                        // so both ends share one cell.
-                        let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
-                        let sidebar = cx.new(|cx| {
-                            SidebarView::new(
-                                state_for_view.clone(),
-                                theme_shared.clone(),
-                                bridge.clone(),
-                                last_mouse.clone(),
-                                drag_ui.clone(),
-                                swipe_ui.clone(),
-                                drag_regions.clone(),
-                                space_draft.clone(),
-                                space_name_input.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        // Window-aware subscription: opening the palette moves
-                        // focus into its input, which needs `&mut Window`.
-                        let sidebar_subscription = cx.subscribe_in(
-                            &sidebar,
-                            window,
-                            |this: &mut BrowserFrame,
-                             _sidebar,
-                             event: &SidebarEvent,
-                             window,
-                             cx| match event {
-                                SidebarEvent::OpenPalette(mode) => {
-                                    this.open_palette(*mode, window, cx)
-                                }
-                                // The library displaces the history panel (a
-                                // sibling entity) — the root delegate closes
-                                // it first, then opens the library in the view.
-                                SidebarEvent::OpenLibrary(section) => {
-                                    this.open_library(*section, window, cx)
-                                }
-                                // Root-owned menus close BEFORE the host event
-                                // is queued — same relative order as when the
-                                // row lived on the root.
-                                SidebarEvent::TabContextRequested { target } => {
-                                    this.close_transient_ui(cx);
-                                    this.emit(HostEvent::TabContextRequested {
-                                        target: target.clone(),
-                                    });
-                                }
-                                // The tab-drag state machine is root-owned
-                                // (drag.rs, over the shared DragUi cell);
-                                // rows hand the payload up.
-                                SidebarEvent::BeginTabDrag {
-                                    identity,
-                                    title,
-                                    url,
-                                    favicon_png,
-                                    source,
-                                    position,
-                                } => {
-                                    this.begin_tab_drag(
-                                        identity.clone(),
-                                        title,
-                                        url,
-                                        favicon_png.clone(),
-                                        *source,
-                                        *position,
-                                    );
-                                    cx.notify();
-                                }
-                                SidebarEvent::OpenSpaceDraft => this.open_space_draft(window, cx),
-                                SidebarEvent::CancelSpaceDraft => {
-                                    this.discard_space_draft(cx);
-                                }
-                                SidebarEvent::SubmitSpaceDraft => this.submit_space_draft(cx),
-                                SidebarEvent::OpenDraftIconPicker => this.open_icon_picker(
-                                    crate::state::IconPickerTarget::Draft,
-                                    window,
-                                    cx,
-                                ),
-                                SidebarEvent::OpenDraftThemePicker => {
-                                    this.open_theme_picker_for_draft(cx)
-                                }
-                                SidebarEvent::OpenNewProfile => {
-                                    let draft_generation = this.space_draft.borrow().generation();
-                                    if let Some(draft_generation) = draft_generation {
-                                        this.open_profile_creation(
-                                            space_ftux::ProfileCreationTarget::Draft {
-                                                draft_generation,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                                SidebarEvent::RequestSpaceSwitch { space_id, source } => {
-                                    this.request_space_switch(*space_id, *source, Some(cx))
-                                }
-                            },
-                        );
-                        BrowserFrame {
-                            state: state_for_view.clone(),
-                            drag_ui,
-                            drag_regions,
-                            overlay_glass,
-                            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
-                            bridge,
-                            focus_handle,
-                            theme: initial_theme,
+                        BrowserFrame::new(
+                            state_for_view,
                             theme_shared,
-                            theme_picker,
-                            history_panel,
-                            palette,
-                            landing_input,
-                            icon_picker_input,
-                            space_name_input,
-                            profile_name_input,
-                            top_bar,
-                            peek_bar,
-                            sidebar,
-                            space_draft,
-                            profile_creation,
-                            rebind_notice: None,
-                            _subscriptions: vec![
-                                theme_picker_subscription,
-                                history_panel_subscription,
-                                palette_subscription,
-                                landing_input_subscription,
-                                icon_picker_input_subscription,
-                                space_name_input_subscription,
-                                profile_name_input_subscription,
-                                top_bar_subscription,
-                                sidebar_subscription,
-                            ],
-                            slide_clock: AnimClock::new(),
-                            sidebar_clock: AnimClock::new(),
-                            theme_travel: None,
-                            keyboard_claim: KeyboardClaim::default(),
-                            last_mouse,
-                            // The swipe cell, shared with the sidebar view
-                            // above (root = machine, view = sheet rendering).
-                            swipe_ui,
-                            swipe_clock: AnimClock::new(),
-                            swipe_scroll_last: None,
-                            swipe_armed: None,
-                            landing_clock: AnimClock::new(),
-                            peek_clock: AnimClock::new(),
-                            peek_recede_from: 0.0,
-                            peek_recede_to: 0.0,
-                            peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
-                            peek_recede_ease_in: false,
-                            peek_close: None,
-                            peek_open_clock: AnimClock::new(),
-                            peek_open_generation: 0,
-                            peek_origin_image: None,
-                            peek_first_frame_logged: 0,
-                            last_presentation: None,
-                            prev_empty_state: false,
-                            ghost_morph: None,
-                            prev_as_tile: false,
-                            site_menu_open: false,
-                            extension_pending_id: None,
-                        }
+                            initial_theme,
+                            focus_handle,
+                            window,
+                            cx,
+                        )
                     })
                 },
             )
@@ -2597,77 +2629,72 @@ pub(crate) fn scrim_argb(theme: &Theme, recede: f32) -> u32 {
 /// state at t>=1.
 pub(super) const SPACE_SLIDE_MS: f32 = 200.0;
 
-impl Render for BrowserFrame {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Record the backing scale before anything builds a backdrop: the
-        // grain tile must land one texel per DEVICE pixel, and the
-        // renderers that draw it hold no Window.
-        crate::components::set_scale_factor(window.scale_factor());
-        // Window size in logical px: the Peek card's margin geometry and the
-        // drag-zone assembler read it. (The frame fill itself is the
-        // underlay's, one full-window stack — this root slices nothing.)
-        let viewport_size = window.viewport_size();
-        // Native overlay glass follows the topmost supported surface in the
-        // same order those children are appended below. Reset the probe slot
-        // once per render; paint repopulates it with real laid-out bounds.
-        let frontmost_glass = if self.site_menu_open {
-            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
-        } else if self.theme_picker.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
-        } else if self.palette.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::Palette)
-        } else {
-            None
-        };
-        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
-        // Drop zones are facts of the frame that paints them: forget the last
-        // frame's, this paint's probes record what is on screen.
-        let refuses_durable = self.state.borrow().seal.refuses_durable();
-        self.drag_ui.borrow_mut().zones.begin_frame(refuses_durable);
-        // Library exit-slide drain FIRST, before any other state borrow this
-        // frame: at t>=1 the library is gone and this very frame paints the
-        // plain sidebar at the snapped-back width. This stays ROOT-side even
-        // though the library renders inside the sidebar view: the root
-        // renders on every window redraw, while the view unmounts whenever
-        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
-        // strand `WindowState::library` (and the widened content reflow)
-        // behind a hidden sidebar.
-        let library_open = {
-            let (done, animating, open) = {
-                let mut s = self.state.borrow_mut();
-                let slide_ms = crate::state::LIBRARY_SLIDE_MS as u128;
-                let (done, animating) = match s.library.as_ref() {
-                    Some(lib) => match lib.closing {
-                        Some(closing) => {
-                            let done = closing.elapsed().as_millis() >= slide_ms;
-                            (done, !done)
-                        }
-                        None => (false, lib.opened_at.elapsed().as_millis() < slide_ms),
-                    },
-                    None => (false, false),
-                };
-                if done {
-                    s.library = None;
-                }
-                (done, animating, s.library.is_some())
-            };
-            if done || animating {
-                // Borrow released above: the bounds callback re-enters the
-                // host (relayout). While the open/close slide runs, the
-                // library WIDTH eases every frame (`effective_sidebar_width`
-                // is time-derived) — re-report per frame so the island
-                // reflow rides the animation, exactly as the collapse
-                // ease's clock ticks do. The drain's final report lands on
-                // the plain sidebar width.
-                WindowState::report_viewport_geometry(&self.state);
-            }
-            open
-        };
+/// The sidebar facts one frame lays out by, read once in `render` and
+/// shared by the drag-zone gate, the sidebar column and the chrome.
+#[derive(Clone, Copy)]
+struct SidebarLayout {
+    /// The width the content reserves (`effective_sidebar_width`).
+    width: gpui::Pixels,
+    /// The persisted width the sidebar's content lays out at.
+    real_width: gpui::Pixels,
+    autohide: bool,
+    peek: bool,
+    /// The Cmd+S flag, not a zero width: a collapsed sidebar still
+    /// reserves the 8px frame edge (`WindowState::effective_sidebar_width`).
+    collapsed: bool,
+    animating: bool,
+    library_open: bool,
+    hidden: bool,
+}
 
-        // Space-switch/draft slide clock + drain. The positional sheet lives
-        // in the sidebar view; this root owns the one shared clock and the
-        // matching color travel. A Draft→Space drain also retires the inert
-        // draft snapshot and releases its exact layout lease on this frame.
+/// The content island's edges this frame, with the Peek recede applied.
+#[derive(Clone, Copy)]
+struct IslandFrame {
+    left: gpui::Pixels,
+    edge: gpui::Pixels,
+    /// The frame edge without the recede.
+    frame_edge: gpui::Pixels,
+    recede: gpui::Pixels,
+    bar_height: gpui::Pixels,
+}
+
+/// `render`'s stages, in the order it runs them.
+impl BrowserFrame {
+    /// Drain the library's exit slide. Returns whether the library is open.
+    fn drain_library_slide(&self) -> bool {
+        let (done, animating, open) = {
+            let mut s = self.state.borrow_mut();
+            let slide_ms = crate::state::LIBRARY_SLIDE_MS as u128;
+            let (done, animating) = match s.library.as_ref() {
+                Some(lib) => match lib.closing {
+                    Some(closing) => {
+                        let done = closing.elapsed().as_millis() >= slide_ms;
+                        (done, !done)
+                    }
+                    None => (false, lib.opened_at.elapsed().as_millis() < slide_ms),
+                },
+                None => (false, false),
+            };
+            if done {
+                s.library = None;
+            }
+            (done, animating, s.library.is_some())
+        };
+        if done || animating {
+            // Borrow released above: the bounds callback re-enters the
+            // host (relayout). While the open/close slide runs, the
+            // library WIDTH eases every frame (`effective_sidebar_width`
+            // is time-derived) — re-report per frame so the island
+            // reflow rides the animation, exactly as the collapse
+            // ease's clock ticks do. The drain's final report lands on
+            // the plain sidebar width.
+            WindowState::report_viewport_geometry(&self.state);
+        }
+        open
+    }
+
+    /// Drain the space-switch/draft slide. Returns whether it is still live.
+    fn drain_space_slide(&mut self, cx: &mut Context<Self>) -> bool {
         let (slide_live, draft_exit_drained): (bool, bool) = {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
@@ -2699,37 +2726,19 @@ impl Render for BrowserFrame {
         } else {
             self.slide_clock.stop();
         }
+        slide_live
+    }
 
-        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
-            let state = self.state.borrow();
-            (
-                state.effective_sidebar_width(),
-                state.ghost.clone(),
-                state.peek.clone(),
-                state.peek_recede,
-                state.empty_state,
-                state.fullscreen_hides_chrome(),
-                state.content_frame.clone(),
-            )
-        };
-        // Peek recede clock. The target is a pure function of whether a Peek
-        // is attached, so opening, dismissing, and dismissing an open that is
-        // still in flight are all one transition — no state machine, and no
-        // path that leaves the island parked halfway.
-        //
-        // Render only ARMS the clock; the tick owns the write. The recede is
-        // a PRESENTATION fact: the reported content rect
-        // never moves with it — the host shrinks the page by a native layer
-        // transform from the presentation report below — so nothing is
-        // republished here at either edge.
-        //
-        // A close melt in flight (`peek_close`) belongs to exactly one
-        // snapshot generation: if the snapshot is gone or a different Peek is
-        // showing, the melt is over. While it runs, the recede target is 0
-        // on the MELT's clock shape (220ms ease-in), so the island comes
-        // back in sync with the card.
+    /// Arm the Peek recede and growth clocks and read this frame's motion.
+    fn advance_peek_motion(
+        &mut self,
+        peeks: Option<&PeekSnapshot>,
+        peek_recede: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PeekMotion {
         if let Some(close) = &self.peek_close
-            && peeks.as_ref().map(|peek| peek.generation) != Some(close.generation)
+            && peeks.map(|peek| peek.generation) != Some(close.generation)
         {
             self.peek_close = None;
         }
@@ -2757,7 +2766,7 @@ impl Render for BrowserFrame {
         // stamp, and an unstamped clock reads progress 1.0, so a later
         // reattach under the SAME generation renders settled BY RULE — not
         // because the old stamp happens to be more than 190ms in the past.
-        let peek_motion = match peeks.as_ref() {
+        match peeks {
             // A close melt runs the growth backwards on its own clock: the
             // card (and the presented page with it) travels from settled back
             // to its start rect at the link, accelerating in.
@@ -2848,48 +2857,16 @@ impl Render for BrowserFrame {
                     plate: gpui::black(),
                 }
             }
-        };
-        let peek_progress = peek_motion.progress;
+        }
+    }
 
-        // One scoped snapshot drives every draft projection in this frame.
-        // The draft is root-owned ephemeral state, never a host/workspace fact.
-        let draft_presentation = self.space_draft.borrow().presentation();
-        let draft_open = draft_presentation.is_some();
-        // Inline Landing query text drives its frost depth/tile recession.
-        // The modal palette is deliberately independent from the page.
-        let landing_input = self.landing_input.read(cx).input_text().to_string();
-        // Auto-hide: the sidebar is a floating overlay, shown only while the
-        // left edge is peeked. Real width + flags read directly (effective
-        // width is 0 in autohide, which would otherwise look "collapsed").
-        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
-            let s = self.state.borrow();
-            (
-                s.sidebar_autohide && !draft_open,
-                s.sidebar_peek && !draft_open,
-                s.sidebar_width,
-                s.sidebar_collapsed && !draft_open,
-                s.sidebar_transition_width.is_some() && !draft_open,
-            )
-        };
-
-        // Collapsed is the FLAG, not a zero width: a collapsed sidebar now
-        // reserves the 8px frame edge (symmetric island insets — see
-        // `WindowState::effective_sidebar_width`), so width alone no longer
-        // identifies the state.
-        let sidebar_collapsed = collapsed_flag;
-        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
-        // Favorites-zone hover for the live drag: the root still renders the
-        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
-        // rest of the zone-hover state is consumed inside the sidebar view.
-        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
-            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
-        // The active space is PER-WINDOW (windows can host different
-        // profiles); only the space list is global.
-        let (active_space_id, spaces) = {
-            let state = self.state.borrow();
-            (state.active_space_id, state.presented_spaces())
-        };
-
+    /// Resolve `self.theme` for this frame and mirror it to child entities.
+    fn resolve_frame_theme(
+        &mut self,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        draft_presentation: Option<&space_ftux::SpaceDraftPresentation>,
+    ) {
         // The slide destination chooses the target theme. At rest an inert
         // exit snapshot still presents the draft while a requested space is
         // loading; Draft→Space starts blending only when the authoritative
@@ -2900,11 +2877,9 @@ impl Render for BrowserFrame {
         let slide_now = self.state.borrow().space_slide;
         let target_draft = match slide_now {
             Some(slide) if slide.to == crate::state::SpaceSlideSurface::Space => None,
-            _ => draft_presentation
-                .as_ref()
-                .map(|presentation| &presentation.draft),
+            _ => draft_presentation.map(|presentation| &presentation.draft),
         };
-        let target_theme = resolved_frame_target_theme(&spaces, active_space_id, target_draft);
+        let target_theme = resolved_frame_target_theme(spaces, active_space_id, target_draft);
         // Theme resolution priority is deliberate:
         //   1. LIVE SWIPE — finger-linear color travel.
         //   2. DISCRETE space_slide — eased Space↔Space or Space↔Draft travel.
@@ -2914,7 +2889,7 @@ impl Render for BrowserFrame {
         let swipe_theme = self.swipe_theme_override();
         self.theme = if let Some(swiped) = swipe_theme {
             debug_assert!(
-                !draft_open,
+                draft_presentation.is_none(),
                 "a presented draft must keep the continuous swipe path inert"
             );
             self.theme_travel = None;
@@ -2951,35 +2926,21 @@ impl Render for BrowserFrame {
         // Mirror the resolved tokens into the shared cell for child entities
         // (borrow scoped to this statement — nothing may dispatch under it).
         *self.theme_shared.borrow_mut() = self.theme.clone();
-        let theme = self.theme.clone();
-        // Mirror root-read display inputs into the sidebar view: the active
-        // space's brightened seed accent (split-pair rail; the accent math
-        // stays root-side — `active_space_accent`, theme_picker.rs) and the
-        // palette's mode (New Tab button active state; the palette is a
-        // sibling entity). The setter dedups.
-        let space_accent = self.active_space_accent();
-        let palette_mode = self.palette.read(cx).mode();
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
-        });
+    }
 
-        // THE Peek presentation report: the one site that hands the host the
-        // live recede, the scrim colour, and the Peek page's presented rect
-        // (scale-to-fill transform + clip). It sits here, after the theme is
-        // resolved (the scrim samples it) and BEFORE the fullscreen
-        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
-        // has a fullscreen branch, and its page must be placed and clipped
-        // there as well). Delivered only when a fact changed since the last
-        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
-        // (`advance_peek_recede`), so each edge is reported exactly once; a
-        // late-installed callback receives the current facts on the next
-        // render because the memo is written only on delivery. No borrow is
-        // held across the callback — the gateway releases its own before
-        // calling, and `settled` below is a scoped read.
+    /// Deliver the Peek presentation report when a fact changed.
+    fn report_peek_presentation_frame(
+        &mut self,
+        peeks: Option<&PeekSnapshot>,
+        peek_recede: f32,
+        peek_motion: &PeekMotion,
+        closing: bool,
+    ) {
+        let peek_progress = peek_motion.progress;
         let presentation = crate::state::PeekPresentationReport {
             recede: peek_recede,
-            scrim_argb: scrim_argb(&theme, peek_recede),
-            presented: peeks.as_ref().map(|peek| {
+            scrim_argb: scrim_argb(&self.theme, peek_recede),
+            presented: peeks.map(|peek| {
                 let settled = self.state.borrow().peek_card_rect();
                 peek_presented_rect(peek.origin, settled, peek_progress)
             }),
@@ -2996,7 +2957,6 @@ impl Render for BrowserFrame {
         {
             let settled = self.state.borrow().peek_card_rect();
             let card = peeks
-                .as_ref()
                 .map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
             log::info!(
                 "peek melt frame: progress {peek_progress:.3} card {card:?} presented {presented:?}"
@@ -3007,222 +2967,165 @@ impl Render for BrowserFrame {
         {
             self.last_presentation = Some(presentation);
         }
+    }
 
-        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
-        // The reported content rect is the whole window
-        // (report_content_bounds returns full-window while fullscreen), so
-        // the web content fills the screen; the underlay paints nothing
-        // either. Keep focus + key routing so Escape/F exit fullscreen reach
-        // the page.
-        if fullscreen {
-            // Fullscreen paints no chrome and skips the drag-zone assembler
-            // below — push the zones empty (deduped) so no host-claimed rect
-            // can steal clicks over the fullscreen content.
-            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
-            return div()
-                .id("browser-frame")
-                .size_full()
-                .track_focus(&self.focus_handle)
-                .on_key_down(cx.listener(Self::on_key_down));
-        }
-
-        let edge = theme.metrics.edge_padding;
-        let radius = theme.metrics.island_radius;
-        let bar_height = theme.metrics.top_bar_height;
-        // Peek recede: the island CHROME (this root's URL strip, the
-        // underlay's plate) draws inset while a Peek sits above it, and the
-        // host transforms the page by the same live value from the
-        // presentation report — so strip, plate, and page recede as one
-        //. The
-        // reported content rect stays flush.
-        //
-        // The SIDEBAR is deliberately untouched. Receding it too would read as
-        // the whole browser stepping back, and the point of a Peek is that the
-        // rest of the session is still right there.
-        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
-        let island_left = sidebar_width + recede;
-        let island_edge = edge + recede;
-
-        // Sidebar: the child entity (E5a) wrapped in the root's positioned
-        // container. The root keeps the width math and the two-finger swipe
-        // listener (it drives root-owned space switching); everything inside
-        // — backdrop, library, chrome column, downloads sheet — is the
-        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
-        // auto-hidden and not currently peeked. When auto-hidden it renders
-        // at its REAL width (effective is 0 so content fills) as a floating
-        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
-        // column (which the library renders inside) must exist at the eased
-        // library width even though the sidebar proper is put away.
-        let sidebar_hidden = fullscreen
-            || (!library_open
-                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
-
-        // Keyboard claim: derived every render from every surface
-        // that takes typing, sent only when it changes. One fact, one owner:
-        // a surface closing cannot release keys another open surface uses.
-        {
-            let claimed = self.palette.read(cx).is_open()
-                || self.landing_input.read(cx).is_focused()
-                || self.history_panel.read(cx).is_open()
-                || self.sidebar.read(cx).downloads_panel_open()
-                || self.space_draft.borrow().is_open()
-                || self.profile_creation.borrow().is_open()
-                || {
-                    let s = self.state.borrow();
-                    s.editor.is_some()
-                };
-            if let Some(event) = self.keyboard_claim.update(claimed) {
-                self.emit(event);
-            }
-        }
-
-        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
-        // enable/geometry flags into the probe cell; the assembler (the LAST
-        // child below) reads it at paint time. `enabled` goes false in every
-        // state where an overlay, a live gesture, or an animation could make
-        // the probed bounds lie about what is on screen — the zones push
-        // empty then, so interactive surfaces always win.
-        //
-        // INVARIANT (idioms.md "Transient UI state"): every term of the
-        // `zones_enabled` expression must be either derived from live
-        // layout/state-machine facts each frame (modal Options with explicit
-        // dismiss paths, gesture machines with always-registered window
-        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
-        // read through `is_live()`. A bare stored `bool`/`Option` whose
-        // clear rides a skippable event is a review rejection — one such
-        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
-        // every window-drag zone empty for a whole session.
-        {
-            let (state_terms_ok, resizing) = {
+    /// Send the keyboard claim when it changed.
+    fn update_keyboard_claim(&mut self, cx: &App) {
+        let claimed = self.palette.read(cx).is_open()
+            || self.landing_input.read(cx).is_focused()
+            || self.history_panel.read(cx).is_open()
+            || self.sidebar.read(cx).downloads_panel_open()
+            || self.space_draft.borrow().is_open()
+            || self.profile_creation.borrow().is_open()
+            || {
                 let s = self.state.borrow();
-                (
-                    s.tab_menu.is_none()
-                        && s.editor.is_none(),
-                    s.sidebar_resizing,
-                )
+                s.editor.is_some()
             };
-            let palette_open = self.palette.read(cx).is_open();
-            let history_open = self.history_panel.read(cx).is_open();
-            let theme_open = self.theme_picker.read(cx).is_open();
-            let profile_creation_open = self.profile_creation.borrow().is_open();
-            let swipe_none = self.swipe_ui.borrow().is_none();
-            let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
-            let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
-            // A Peek makes the probed strip geometry a lie twice over: the
-            // recede slides the very chrome the probes measured (in-flight
-            // both ways), and while attached/scrimmed a press there must
-            // dismiss the Peek, not drag the window. Both terms are live
-            // per-frame facts (host-pushed snapshot; tick-written recede).
-            let peek_inert = peeks.is_none() && peek_recede == 0.0;
-            let zones_enabled = state_terms_ok
-                && !resizing
-                && !library_open
-                && !slide_live
-                && !self.site_menu_open
-                && !palette_open
-                && !history_open
-                && !theme_open
-                && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
-                && swipe_none
-                && tab_drag_none
-                && !sidebar_sup
-                && peek_inert;
-            let mut dz = self.drag_regions.borrow_mut();
-            if dz.enabled != zones_enabled {
-                // Gate-flip diagnostic: names the term holding the gate. RUST_LOG=debug.
-                log::debug!(
-                    "drag zones gate -> {}: state_ok={} resize={} lib={} \
-                     slide={} site={} palette={} history={} \
-                     theme={} draft={} profile={} swipeNone={} tabDragNone={} \
-                     sidebarSup={} peekInert={}",
-                    zones_enabled,
-                    state_terms_ok,
-                    resizing,
-                    library_open,
-                    slide_live,
-                    self.site_menu_open,
-                    palette_open,
-                    history_open,
-                    theme_open,
-                    draft_open,
-                    profile_creation_open,
-                    swipe_none,
-                    tab_drag_none,
-                    sidebar_sup,
-                    peek_inert,
-                );
-            }
-            dz.enabled = zones_enabled;
-            dz.window = (
-                f32::from(viewport_size.width),
-                f32::from(viewport_size.height),
-            );
-            dz.sidebar_width = f32::from(sidebar_width);
-            dz.sidebar_expanded = !sidebar_hidden && !collapsed_flag && !sidebar_animating;
-            dz.edge_strip = !library_open
-                && ((collapsed_flag && !sidebar_animating)
-                    || (sidebar_autohide && !sidebar_peek && !collapsed_flag));
-            if collapsed_flag {
-                // The toggle button is not built while collapsed; a paint
-                // probe cannot clear itself.
-                dz.toggle_button = None;
-            }
+        if let Some(event) = self.keyboard_claim.update(claimed) {
+            self.emit(event);
         }
-        let sidebar = if sidebar_hidden {
-            None
-        } else {
-            Some(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(sidebar_width)
-                    .h_full()
-                    .overflow_hidden()
-                    // Peeked (auto-hide) sidebar gets a right-edge hairline so
-                    // it reads as slid-in over the reflowed content.
-                    .when(sidebar_autohide, |el| {
-                        el.border_r_1().border_color(theme.border)
-                    })
-                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                        this.handle_space_swipe_scroll(event, cx);
-                    }))
-                    // Slide, never squish: the outer div above
-                    // is only the animated CLIP — the content lays out in
-                    // this inner wrapper at the sidebar's FULL persisted
-                    // width, anchored to the clip's right edge. Collapsing
-                    // narrows the clip while the content translates out to
-                    // the left, so rows/grid/header stay pixel-identical and
-                    // are progressively revealed/hidden instead of reflowing
-                    // to impossible widths mid-animation. (The view's own
-                    // layout reads `sidebar_width`, not the effective width,
-                    // for the same reason — frame/sidebar.rs.)
-                    //
-                    // LIBRARY open: the wrapper instead lays out at the
-                    // library's panel width (max(sidebar, LIBRARY_MIN_WIDTH))
-                    // and anchors LEFT, so wrapper coordinates equal clip
-                    // coordinates while the clip's width eases — the library
-                    // fills its final geometry from frame one and is
-                    // progressively revealed left-to-right as the strip
-                    // slides out by the same panel width (sidebar.rs
-                    // lib_shift). At both endpoints of the open/close slide
-                    // the wrapper and clip widths coincide, so the
-                    // anchor flip is invisible.
-                    .child({
-                        let inner = div().absolute().top_0().h_full();
-                        let inner =
-                            if library_open {
-                                inner.left_0().w(px(f32::from(real_sidebar_width)
-                                    .max(crate::state::LIBRARY_MIN_WIDTH)))
-                            } else {
-                                inner.right_0().w(real_sidebar_width)
-                            };
-                        inner.child(self.sidebar.clone())
-                    }),
+    }
+
+    /// Write this frame's window-drag zone gate and geometry.
+    fn write_drag_zone_gate(
+        &self,
+        layout: SidebarLayout,
+        slide_live: bool,
+        draft_open: bool,
+        peek_inert: bool,
+        viewport_size: gpui::Size<gpui::Pixels>,
+        cx: &App,
+    ) {
+        let (state_terms_ok, resizing) = {
+            let s = self.state.borrow();
+            (
+                s.tab_menu.is_none()
+                    && s.editor.is_none(),
+                s.sidebar_resizing,
             )
         };
+        let palette_open = self.palette.read(cx).is_open();
+        let history_open = self.history_panel.read(cx).is_open();
+        let theme_open = self.theme_picker.read(cx).is_open();
+        let profile_creation_open = self.profile_creation.borrow().is_open();
+        let swipe_none = self.swipe_ui.borrow().is_none();
+        let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
+        let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+        let zones_enabled = state_terms_ok
+            && !resizing
+            && !layout.library_open
+            && !slide_live
+            && !self.site_menu_open
+            && !palette_open
+            && !history_open
+            && !theme_open
+            && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
+            && swipe_none
+            && tab_drag_none
+            && !sidebar_sup
+            && peek_inert;
+        let mut dz = self.drag_regions.borrow_mut();
+        if dz.enabled != zones_enabled {
+            // Names the term holding the gate. RUST_LOG=debug.
+            log::debug!(
+                "drag zones gate -> {}: state_ok={} resize={} lib={} \
+                 slide={} site={} palette={} history={} \
+                 theme={} draft={} profile={} swipeNone={} tabDragNone={} \
+                 sidebarSup={} peekInert={}",
+                zones_enabled,
+                state_terms_ok,
+                resizing,
+                layout.library_open,
+                slide_live,
+                self.site_menu_open,
+                palette_open,
+                history_open,
+                theme_open,
+                draft_open,
+                profile_creation_open,
+                swipe_none,
+                tab_drag_none,
+                sidebar_sup,
+                peek_inert,
+            );
+        }
+        dz.enabled = zones_enabled;
+        dz.window = (
+            f32::from(viewport_size.width),
+            f32::from(viewport_size.height),
+        );
+        dz.sidebar_width = f32::from(layout.width);
+        dz.sidebar_expanded = !layout.hidden && !layout.collapsed && !layout.animating;
+        dz.edge_strip = !layout.library_open
+            && ((layout.collapsed && !layout.animating)
+                || (layout.autohide && !layout.peek && !layout.collapsed));
+        if layout.collapsed {
+            // The toggle button is not built while collapsed; a paint
+            // probe cannot clear itself.
+            dz.toggle_button = None;
+        }
+    }
 
-        let mut root = div()
+    /// The sidebar's positioned clip, or `None` while it is hidden.
+    fn render_sidebar_column(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if layout.hidden {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(layout.width)
+                .h_full()
+                .overflow_hidden()
+                // Peeked (auto-hide) sidebar gets a right-edge hairline so
+                // it reads as slid-in over the reflowed content.
+                .when(layout.autohide, |el| {
+                    el.border_r_1().border_color(self.theme.border)
+                })
+                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                    this.handle_space_swipe_scroll(event, cx);
+                }))
+                // Slide, never squish: the outer div above
+                // is only the animated CLIP — the content lays out in
+                // this inner wrapper at the sidebar's FULL persisted
+                // width, anchored to the clip's right edge. Collapsing
+                // narrows the clip while the content translates out to
+                // the left, so rows/grid/header stay pixel-identical and
+                // are progressively revealed/hidden instead of reflowing
+                // to impossible widths mid-animation. (The view's own
+                // layout reads `sidebar_width`, not the effective width,
+                // for the same reason — frame/sidebar.rs.)
+                //
+                // LIBRARY open: the wrapper instead lays out at the
+                // library's panel width (max(sidebar, LIBRARY_MIN_WIDTH))
+                // and anchors LEFT, so wrapper coordinates equal clip
+                // coordinates while the clip's width eases — the library
+                // fills its final geometry from frame one and is
+                // progressively revealed left-to-right as the strip
+                // slides out by the same panel width (sidebar.rs
+                // lib_shift). At both endpoints of the open/close slide
+                // the wrapper and clip widths coincide, so the
+                // anchor flip is invisible.
+                .child({
+                    let inner = div().absolute().top_0().h_full();
+                    let inner =
+                        if layout.library_open {
+                            inner.left_0().w(px(f32::from(layout.real_width)
+                                .max(crate::state::LIBRARY_MIN_WIDTH)))
+                        } else {
+                            inner.right_0().w(layout.real_width)
+                        };
+                    inner.child(self.sidebar.clone())
+                }),
+        )
+    }
+
+    /// The root element with its window-level listeners.
+    fn frame_root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.theme;
+        div()
             .id("browser-frame")
             .size_full()
             // Position tap only — no notify; the sidebar view's downloads
@@ -3331,6 +3234,21 @@ impl Render for BrowserFrame {
                     }
                 }),
             )
+    }
+
+    /// The chrome around the island: captured frame, sidebar, top bar and
+    /// the sidebar's toggle and resize controls.
+    fn frame_chrome(
+        &self,
+        root: gpui::Stateful<gpui::Div>,
+        layout: SidebarLayout,
+        island: IslandFrame,
+        content_frame: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
+        draft_open: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.theme;
+        root
             // Theme-picker puck / grain drags track the pointer through the
             // picker entity's own full-window capture layer (see
             // `ThemePickerView::render_drag_capture`) — no root-level
@@ -3350,18 +3268,18 @@ impl Render for BrowserFrame {
                     gpui::surface(buffer)
                         .object_fit(gpui::ObjectFit::Fill)
                         .absolute()
-                        .left(island_left)
-                        .top(island_edge + bar_height)
-                        .right(island_edge)
-                        .bottom(island_edge),
+                        .left(island.left)
+                        .top(island.edge + island.bar_height)
+                        .right(island.edge)
+                        .bottom(island.edge),
                 )
             })
-            .children(sidebar)
+            .children(self.render_sidebar_column(layout, cx))
             // Auto-hide peek hot-zone: a thin strip down the left edge that,
             // while the sidebar is hidden, reveals it on hover. Painted AFTER
             // the sidebar so it wins the hit-test only when the sidebar is
             // absent.
-            .when(sidebar_autohide && !sidebar_peek && !fullscreen, |root| {
+            .when(layout.autohide && !layout.peek, |root| {
                 // Thin frame-colored grabber at the very left (the 8px the
                 // content reserves in auto-hide); hovering it reflows the
                 // full sidebar in. It sits in the frame region so its
@@ -3388,14 +3306,14 @@ impl Render for BrowserFrame {
             })
             // While peeked, hide again once the pointer moves clear of the
             // reflowed sidebar (window-level tracking, like sidebar-resize).
-            .when(sidebar_autohide && sidebar_peek && !fullscreen, |root| {
+            .when(layout.autohide && layout.peek, |root| {
                 // Retract as the pointer nears the sidebar's right edge —
                 // still inside the frame region (x < width), so this fires
                 // reliably (moves past the edge into content aren't forwarded
                 // to GPUI). A MouseExited (pointer into content) also retracts.
                 root.on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if event.position.x >= real_sidebar_width - px(6.0) {
+                        if event.position.x >= layout.real_width - px(6.0) {
                             let mut s = this.state.borrow_mut();
                             if s.sidebar_peek {
                                 s.sidebar_peek = false;
@@ -3431,10 +3349,10 @@ impl Render for BrowserFrame {
             .child(
                 div()
                     .absolute()
-                    .left(island_left)
+                    .left(island.left)
                     .top(px(0.0))
-                    .right(island_edge)
-                    .h(edge + recede + bar_height)
+                    .right(island.edge)
+                    .h(island.frame_edge + island.recede + island.bar_height)
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
@@ -3457,7 +3375,7 @@ impl Render for BrowserFrame {
             // report that covers the x==0 fullscreen case) and this button
             // disappear; the expand affordance moves inline into the top
             // bar's nav cluster (top_bar.rs "sidebar-expand").
-            .when(!collapsed_flag, |root| {
+            .when(!layout.collapsed, |root| {
                 root.child(
                     div()
                         .id("sidebar-toggle")
@@ -3498,12 +3416,12 @@ impl Render for BrowserFrame {
             // NSView claims that zone in hitTest and forwards the raw press
             // here — without the claim, island-side presses die in the web
             // view (the old 1-in-5 dead-drag bug).
-            .when(!sidebar_collapsed && !sidebar_animating, |root| {
+            .when(!layout.collapsed && !layout.animating, |root| {
                 root.child(
                     div()
                         .id("sidebar-resize-handle")
                         .absolute()
-                        .left(sidebar_width - px(6.0))
+                        .left(layout.width - px(6.0))
                         .top_0()
                         .bottom_0()
                         .w(px(12.0))
@@ -3516,7 +3434,429 @@ impl Render for BrowserFrame {
                             }),
                         ),
                 )
-            });
+            })
+    }
+
+    /// Landing, with its arrival clock, while the space is empty.
+    fn landing_layer(
+        &mut self,
+        empty_state: bool,
+        draft_open: bool,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        sidebar_width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        // Inline Landing query text drives its frost depth/tile recession.
+        // The modal palette is deliberately independent from the page.
+        let landing_input = self.landing_input.read(cx).input_text().to_string();
+        let mut layer = None;
+        if empty_state && !self.prev_empty_state {
+            self.landing_clock.stamp();
+        }
+        self.prev_empty_state = empty_state;
+        if empty_state && !draft_open {
+            let space_name = spaces
+                .iter()
+                .find(|s| Some(s.id) == active_space_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let (tabs, saved_tabs) = {
+                let state = self.state.borrow();
+                // Landing "recent tabs" show the ACTIVE space only —
+                // `state.tabs` is the whole profile's union, space-tagged.
+                let tabs: Vec<crate::state::Tab> = state
+                    .active_space_id
+                    .map(|id| state.today_tabs(id).cloned().collect())
+                    .unwrap_or_default();
+                (tabs, state.saved_tabs.clone())
+            };
+            // The active space's saved tabs (the landing page's Saved tiles).
+            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
+                .into_iter()
+                .filter(|saved| Some(saved.space_id()) == active_space_id)
+                .collect();
+            let landing = self.render_landing(
+                &tabs,
+                &active_saved,
+                &space_name,
+                &landing_input,
+                sidebar_width,
+                cx,
+            );
+            layer = Some(landing.into_any_element());
+            // 16ms arrival clock, alive until the last tile settles (~400ms).
+            let arriving = self.landing_clock.progress(400.0) < 1.0;
+            if arriving {
+                self.landing_clock
+                    .ensure_running(cx, |frame| frame.landing_clock.progress(400.0) < 1.0);
+                // The embedded host owns frame delivery. During cold startup
+                // GPUI's timer task may not receive its first poll until a
+                // dirty frame already exists; if the arrival begins at zero
+                // opacity, relying only on that task can strand Landing on a
+                // transparent first frame. Keep the entity dirty directly
+                // while the bounded arrival is live. The host tick advances
+                // it and this stops after 400 ms.
+                cx.notify();
+            } else {
+                self.landing_clock.stop();
+            }
+        } else {
+            self.landing_clock.stop();
+        }
+        layer
+    }
+
+    /// Every overlay above the page, ending with the two assemblers that
+    /// must paint last.
+    fn overlay_layers(
+        &mut self,
+        mut root: gpui::Stateful<gpui::Div>,
+        draft_open: bool,
+        tab_drag: Option<&crate::state::TabDrag>,
+        drag_over_favorites: bool,
+        sidebar_width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        // Owned surfaces (permission prompts and the like) belong to the
+        // page: over it, under every chrome overlay.
+        root = root.child(self.render_surfaces(cx));
+
+        // Command palette: a child entity that renders Empty while closed,
+        // unconditionally mounted at the palette's z-position (over the
+        // landing page, under the theme picker).
+        if !draft_open {
+            root = root.child(self.palette.clone());
+        }
+
+        // Space theme picker: a child entity that renders Empty while closed,
+        // so it is unconditionally mounted at the picker's z-position.
+        root = root.child(self.theme_picker.clone());
+
+        if self.state.borrow().icon_picker_target().is_some() {
+            root = root.child(self.render_space_icon_picker(cx));
+        }
+
+        if self.site_menu_open {
+            root = root.child(self.render_site_menu(cx));
+        }
+
+        if self.profile_creation.borrow().is_open() {
+            root = root.child(self.render_profile_creation_sheet(cx));
+        }
+        if self.rebind_notice.is_some() {
+            root = root.child(self.render_rebind_notice(cx));
+        }
+
+        // Tab context menu: a small popover (Split / Rename / Copy / Close)
+        // anchored at the right-click, over a transparent full-window backdrop
+        // that dismisses it on an outside click.
+        let tab_menu = self.state.borrow().tab_menu.clone();
+        if let Some((menu_tab_id, pos)) = tab_menu {
+            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
+        }
+
+        // History browse panel (palette's bigger sibling): a child entity
+        // that renders Empty while closed, mounted unconditionally at the
+        // panel's z-position; its open bloom rides the entity's own clock.
+        // (The old render-side reconcile for `open_library`'s silent mirror
+        // clear is gone: the `open_library` delegate force-closes the panel
+        // through the entity directly — library.rs.)
+        root = root.child(self.history_panel.clone());
+
+        // (The library slide clock and the account popover moved into the
+        // sidebar view — both are sidebar-scoped surfaces now.)
+
+        // Drag ghost: a floating favicon+title pill trailing the pointer while
+        // a tab drag is past the threshold. Offset from the cursor so it never
+        // sits under it (the pointer must keep hitting rows and drop zones).
+        if let Some(drag) = tab_drag.filter(|drag| drag.active) {
+            // Tile form over the favorites zone for every source that can
+            // live there: a Today row previews the tile it would pin into,
+            // and a favorite dragged OUT morphs to the row (tab) ghost —
+            // dragging back over the zone morphs it back. Saved rows keep the row form even over the zone (the
+            // promote-to-favorite drop reads fine as a row).
+            let as_tile = drag_over_favorites
+                && matches!(
+                    drag.source,
+                    crate::state::DragSource::List
+                        | crate::state::DragSource::Favorites
+                        | crate::state::DragSource::SavedFavorite
+                );
+            // §3.3: morph between row and tile over 120ms when the zone flips
+            // (the drag already repaints every frame — this is the clock).
+            if as_tile != self.prev_as_tile {
+                self.ghost_morph = Some((std::time::Instant::now(), as_tile));
+                self.prev_as_tile = as_tile;
+            }
+            let tile_ness = match self.ghost_morph {
+                Some((started, target)) => {
+                    let t = (started.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
+                    let eased = eased_out_cubic(t);
+                    if target { eased } else { 1.0 - eased }
+                }
+                None => {
+                    if as_tile {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
+        } else {
+            self.ghost_morph = None;
+            self.prev_as_tile = false;
+        }
+
+        // Window-drag dead zones: keep the assembler after every drag probe so
+        // it sees this frame's bounds. It computes the zones, dedups, and pushes
+        // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
+        root = root.child(drag_regions::drag_zone_assembler(
+            self.drag_regions.clone(),
+            self.drag_ui.clone(),
+            self.bridge.clone(),
+        ));
+        // Must remain the last child, after every supported panel's probe.
+        root = root.child(overlay_glass::assembler(
+            self.overlay_glass.clone(),
+            self.bridge.clone(),
+        ));
+        root
+    }
+}
+
+impl Render for BrowserFrame {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Record the backing scale before anything builds a backdrop: the
+        // grain tile must land one texel per DEVICE pixel, and the
+        // renderers that draw it hold no Window.
+        crate::components::set_scale_factor(window.scale_factor());
+        // Window size in logical px: the Peek card's margin geometry and the
+        // drag-zone assembler read it. (The frame fill itself is the
+        // underlay's, one full-window stack — this root slices nothing.)
+        let viewport_size = window.viewport_size();
+        // Native overlay glass follows the topmost supported surface in the
+        // same order those children are appended below. Reset the probe slot
+        // once per render; paint repopulates it with real laid-out bounds.
+        let frontmost_glass = if self.site_menu_open {
+            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
+        } else if self.theme_picker.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
+        } else if self.palette.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else {
+            None
+        };
+        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
+        // Drop zones are facts of the frame that paints them: forget the last
+        // frame's, this paint's probes record what is on screen.
+        let refuses_durable = self.state.borrow().seal.refuses_durable();
+        self.drag_ui.borrow_mut().zones.begin_frame(refuses_durable);
+        // Library exit-slide drain FIRST, before any other state borrow this
+        // frame: at t>=1 the library is gone and this very frame paints the
+        // plain sidebar at the snapped-back width. This stays ROOT-side even
+        // though the library renders inside the sidebar view: the root
+        // renders on every window redraw, while the view unmounts whenever
+        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
+        // strand `WindowState::library` (and the widened content reflow)
+        // behind a hidden sidebar.
+        let library_open = self.drain_library_slide();
+
+        // Space-switch/draft slide clock + drain. The positional sheet lives
+        // in the sidebar view; this root owns the one shared clock and the
+        // matching color travel. A Draft→Space drain also retires the inert
+        // draft snapshot and releases its exact layout lease on this frame.
+        let slide_live = self.drain_space_slide(cx);
+
+        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
+            let state = self.state.borrow();
+            (
+                state.effective_sidebar_width(),
+                state.ghost.clone(),
+                state.peek.clone(),
+                state.peek_recede,
+                state.empty_state,
+                state.fullscreen_hides_chrome(),
+                state.content_frame.clone(),
+            )
+        };
+        // Peek recede clock. The target is a pure function of whether a Peek
+        // is attached, so opening, dismissing, and dismissing an open that is
+        // still in flight are all one transition — no state machine, and no
+        // path that leaves the island parked halfway.
+        //
+        // Render only ARMS the clock; the tick owns the write. The recede is
+        // a PRESENTATION fact: the reported content rect
+        // never moves with it — the host shrinks the page by a native layer
+        // transform from the presentation report below — so nothing is
+        // republished here at either edge.
+        //
+        // A close melt in flight (`peek_close`) belongs to exactly one
+        // snapshot generation: if the snapshot is gone or a different Peek is
+        // showing, the melt is over. While it runs, the recede target is 0
+        // on the MELT's clock shape (220ms ease-in), so the island comes
+        // back in sync with the card.
+        let peek_motion = self.advance_peek_motion(peeks.as_ref(), peek_recede, window, cx);
+        let closing = self.peek_close.is_some();
+
+        // One scoped snapshot drives every draft projection in this frame.
+        // The draft is root-owned ephemeral state, never a host/workspace fact.
+        let draft_presentation = self.space_draft.borrow().presentation();
+        let draft_open = draft_presentation.is_some();
+        // Auto-hide: the sidebar is a floating overlay, shown only while the
+        // left edge is peeked. Real width + flags read directly (effective
+        // width is 0 in autohide, which would otherwise look "collapsed").
+        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
+            let s = self.state.borrow();
+            (
+                s.sidebar_autohide && !draft_open,
+                s.sidebar_peek && !draft_open,
+                s.sidebar_width,
+                s.sidebar_collapsed && !draft_open,
+                s.sidebar_transition_width.is_some() && !draft_open,
+            )
+        };
+
+        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
+        // Favorites-zone hover for the live drag: the root still renders the
+        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
+        // rest of the zone-hover state is consumed inside the sidebar view.
+        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
+            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
+        // The active space is PER-WINDOW (windows can host different
+        // profiles); only the space list is global.
+        let (active_space_id, spaces) = {
+            let state = self.state.borrow();
+            (state.active_space_id, state.presented_spaces())
+        };
+
+        self.resolve_frame_theme(&spaces, active_space_id, draft_presentation.as_ref());
+        let theme = self.theme.clone();
+        // Mirror root-read display inputs into the sidebar view: the active
+        // space's brightened seed accent (split-pair rail; the accent math
+        // stays root-side — `active_space_accent`, theme_picker.rs) and the
+        // palette's mode (New Tab button active state; the palette is a
+        // sibling entity). The setter dedups.
+        let space_accent = self.active_space_accent();
+        let palette_mode = self.palette.read(cx).mode();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
+        });
+
+        // THE Peek presentation report: the one site that hands the host the
+        // live recede, the scrim colour, and the Peek page's presented rect
+        // (scale-to-fill transform + clip). It sits here, after the theme is
+        // resolved (the scrim samples it) and BEFORE the fullscreen
+        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
+        // has a fullscreen branch, and its page must be placed and clipped
+        // there as well). Delivered only when a fact changed since the last
+        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
+        // (`advance_peek_recede`), so each edge is reported exactly once; a
+        // late-installed callback receives the current facts on the next
+        // render because the memo is written only on delivery. No borrow is
+        // held across the callback — the gateway releases its own before
+        // calling, and `settled` below is a scoped read.
+        self.report_peek_presentation_frame(peeks.as_ref(), peek_recede, &peek_motion, closing);
+
+        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
+        // The reported content rect is the whole window
+        // (report_content_bounds returns full-window while fullscreen), so
+        // the web content fills the screen; the underlay paints nothing
+        // either. Keep focus + key routing so Escape/F exit fullscreen reach
+        // the page.
+        if fullscreen {
+            // Fullscreen paints no chrome and skips the drag-zone assembler
+            // below — push the zones empty (deduped) so no host-claimed rect
+            // can steal clicks over the fullscreen content.
+            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
+            return div()
+                .id("browser-frame")
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_key_down));
+        }
+
+        let edge = theme.metrics.edge_padding;
+        let radius = theme.metrics.island_radius;
+        let bar_height = theme.metrics.top_bar_height;
+        // Peek recede: the island CHROME (this root's URL strip, the
+        // underlay's plate) draws inset while a Peek sits above it, and the
+        // host transforms the page by the same live value from the
+        // presentation report — so strip, plate, and page recede as one
+        //. The
+        // reported content rect stays flush.
+        //
+        // The SIDEBAR is deliberately untouched. Receding it too would read as
+        // the whole browser stepping back, and the point of a Peek is that the
+        // rest of the session is still right there.
+        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
+        let island_left = sidebar_width + recede;
+        let island_edge = edge + recede;
+
+        // Sidebar: the child entity (E5a) wrapped in the root's positioned
+        // container. The root keeps the width math and the two-finger swipe
+        // listener (it drives root-owned space switching); everything inside
+        // — backdrop, library, chrome column, downloads sheet — is the
+        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
+        // auto-hidden and not currently peeked. When auto-hidden it renders
+        // at its REAL width (effective is 0 so content fills) as a floating
+        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
+        // column (which the library renders inside) must exist at the eased
+        // library width even though the sidebar proper is put away.
+        let sidebar_hidden = fullscreen
+            || (!library_open
+                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
+
+        let layout = SidebarLayout {
+            width: sidebar_width,
+            real_width: real_sidebar_width,
+            autohide: sidebar_autohide,
+            peek: sidebar_peek,
+            collapsed: collapsed_flag,
+            animating: sidebar_animating,
+            library_open,
+            hidden: sidebar_hidden,
+        };
+        let island = IslandFrame {
+            left: island_left,
+            edge: island_edge,
+            frame_edge: edge,
+            recede,
+            bar_height,
+        };
+
+        // Keyboard claim: derived every render from every surface
+        // that takes typing, sent only when it changes. One fact, one owner:
+        // a surface closing cannot release keys another open surface uses.
+        self.update_keyboard_claim(cx);
+
+        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
+        // enable/geometry flags into the probe cell; the assembler (the LAST
+        // child below) reads it at paint time. `enabled` goes false in every
+        // state where an overlay, a live gesture, or an animation could make
+        // the probed bounds lie about what is on screen — the zones push
+        // empty then, so interactive surfaces always win.
+        //
+        // INVARIANT (idioms.md "Transient UI state"): every term of the
+        // `zones_enabled` expression must be either derived from live
+        // layout/state-machine facts each frame (modal Options with explicit
+        // dismiss paths, gesture machines with always-registered window
+        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
+        // read through `is_live()`. A bare stored `bool`/`Option` whose
+        // clear rides a skippable event is a review rejection — one such
+        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
+        // every window-drag zone empty for a whole session.
+            // A Peek makes the probed strip geometry a lie twice over: the
+            // recede slides the very chrome the probes measured (in-flight
+            // both ways), and while attached/scrimmed a press there must
+            // dismiss the Peek, not drag the window. Both terms are live
+            // per-frame facts (host-pushed snapshot; tick-written recede).
+        let peek_inert = peeks.is_none() && peek_recede == 0.0;
+        self.write_drag_zone_gate(layout, slide_live, draft_open, peek_inert, viewport_size, cx);
+
+        let root = self.frame_root(cx);
+        let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
         if draft_open {
             // The viewport presents the draft theme's Landing material at its
@@ -3591,167 +3931,13 @@ impl Render for BrowserFrame {
                 cx,
             ));
         }
-        // Landing arrival edge: when the empty state first appears, arm the
-        // arrival clock (greeting settle + tile stagger).
-        if empty_state && !self.prev_empty_state {
-            self.landing_clock.stamp();
-        }
-        self.prev_empty_state = empty_state;
-        if empty_state && !draft_open {
-            let space_name = spaces
-                .iter()
-                .find(|s| Some(s.id) == active_space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (tabs, saved_tabs) = {
-                let state = self.state.borrow();
-                // Landing "recent tabs" show the ACTIVE space only —
-                // `state.tabs` is the whole profile's union, space-tagged.
-                let tabs: Vec<crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.today_tabs(id).cloned().collect())
-                    .unwrap_or_default();
-                (tabs, state.saved_tabs.clone())
-            };
-            // The active space's saved tabs (the landing page's Saved tiles).
-            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
-                .into_iter()
-                .filter(|saved| Some(saved.space_id()) == active_space_id)
-                .collect();
-            root = root.child(self.render_landing(
-                &tabs,
-                &active_saved,
-                &space_name,
-                &landing_input,
-                sidebar_width,
-                cx,
-            ));
-            // 16ms arrival clock, alive until the last tile settles (~400ms).
-            let arriving = self.landing_clock.progress(400.0) < 1.0;
-            if arriving {
-                self.landing_clock
-                    .ensure_running(cx, |frame| frame.landing_clock.progress(400.0) < 1.0);
-                // The embedded host owns frame delivery. During cold startup
-                // GPUI's timer task may not receive its first poll until a
-                // dirty frame already exists; if the arrival begins at zero
-                // opacity, relying only on that task can strand Landing on a
-                // transparent first frame. Keep the entity dirty directly
-                // while the bounded arrival is live. The host tick advances
-                // it and this stops after 400 ms.
-                cx.notify();
-            } else {
-                self.landing_clock.stop();
-            }
-        } else {
-            self.landing_clock.stop();
+        if let Some(landing) =
+            self.landing_layer(empty_state, draft_open, &spaces, active_space_id, sidebar_width, cx)
+        {
+            root = root.child(landing);
         }
 
-        // Owned surfaces (permission prompts and the like) belong to the
-        // page: over it, under every chrome overlay.
-        root = root.child(self.render_surfaces(cx));
-
-        // Command palette: a child entity that renders Empty while closed,
-        // unconditionally mounted at the palette's z-position (over the
-        // landing page, under the theme picker).
-        if !draft_open {
-            root = root.child(self.palette.clone());
-        }
-
-        // Space theme picker: a child entity that renders Empty while closed,
-        // so it is unconditionally mounted at the picker's z-position.
-        root = root.child(self.theme_picker.clone());
-
-        if self.state.borrow().icon_picker_target().is_some() {
-            root = root.child(self.render_space_icon_picker(cx));
-        }
-
-        if self.site_menu_open {
-            root = root.child(self.render_site_menu(cx));
-        }
-
-        if self.profile_creation.borrow().is_open() {
-            root = root.child(self.render_profile_creation_sheet(cx));
-        }
-        if self.rebind_notice.is_some() {
-            root = root.child(self.render_rebind_notice(cx));
-        }
-
-        // Tab context menu: a small popover (Split / Rename / Copy / Close)
-        // anchored at the right-click, over a transparent full-window backdrop
-        // that dismisses it on an outside click.
-        let tab_menu = self.state.borrow().tab_menu.clone();
-        if let Some((menu_tab_id, pos)) = tab_menu {
-            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
-        }
-
-        // History browse panel (palette's bigger sibling): a child entity
-        // that renders Empty while closed, mounted unconditionally at the
-        // panel's z-position; its open bloom rides the entity's own clock.
-        // (The old render-side reconcile for `open_library`'s silent mirror
-        // clear is gone: the `open_library` delegate force-closes the panel
-        // through the entity directly — library.rs.)
-        root = root.child(self.history_panel.clone());
-
-        // (The library slide clock and the account popover moved into the
-        // sidebar view — both are sidebar-scoped surfaces now.)
-
-        // Drag ghost: a floating favicon+title pill trailing the pointer while
-        // a tab drag is past the threshold. Offset from the cursor so it never
-        // sits under it (the pointer must keep hitting rows and drop zones).
-        if let Some(drag) = tab_drag.as_ref().filter(|drag| drag.active) {
-            // Tile form over the favorites zone for every source that can
-            // live there: a Today row previews the tile it would pin into,
-            // and a favorite dragged OUT morphs to the row (tab) ghost —
-            // dragging back over the zone morphs it back. Saved rows keep the row form even over the zone (the
-            // promote-to-favorite drop reads fine as a row).
-            let as_tile = drag_over_favorites
-                && matches!(
-                    drag.source,
-                    crate::state::DragSource::List
-                        | crate::state::DragSource::Favorites
-                        | crate::state::DragSource::SavedFavorite
-                );
-            // §3.3: morph between row and tile over 120ms when the zone flips
-            // (the drag already repaints every frame — this is the clock).
-            if as_tile != self.prev_as_tile {
-                self.ghost_morph = Some((std::time::Instant::now(), as_tile));
-                self.prev_as_tile = as_tile;
-            }
-            let tile_ness = match self.ghost_morph {
-                Some((started, target)) => {
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
-                    let eased = eased_out_cubic(t);
-                    if target { eased } else { 1.0 - eased }
-                }
-                None => {
-                    if as_tile {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
-            };
-            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
-        } else {
-            self.ghost_morph = None;
-            self.prev_as_tile = false;
-        }
-
-        // Window-drag dead zones: keep the assembler after every drag probe so
-        // it sees this frame's bounds. It computes the zones, dedups, and pushes
-        // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
-        root = root.child(drag_regions::drag_zone_assembler(
-            self.drag_regions.clone(),
-            self.drag_ui.clone(),
-            self.bridge.clone(),
-        ));
-        // Must remain the last child, after every supported panel's probe.
-        root = root.child(overlay_glass::assembler(
-            self.overlay_glass.clone(),
-            self.bridge.clone(),
-        ));
-
-        root
+        self.overlay_layers(root, draft_open, tab_drag.as_ref(), drag_over_favorites, sidebar_width, cx)
     }
 }
 
