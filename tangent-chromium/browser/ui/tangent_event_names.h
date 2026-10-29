@@ -32,9 +32,9 @@ inline constexpr std::string_view kHaptic = "haptic";
 inline constexpr std::string_view kHistoryClosed = "history_closed";
 inline constexpr std::string_view kHistoryDelete = "history_delete";
 inline constexpr std::string_view kHistoryOpen = "history_open";
-inline constexpr std::string_view kHistoryOpened = "history_opened";
 inline constexpr std::string_view kHistoryQuery = "history_query";
 inline constexpr std::string_view kInputClaims = "input_claims";
+inline constexpr std::string_view kKeyboardClaimChanged = "keyboard_claim_changed";
 inline constexpr std::string_view kMediaControl = "media_control";
 inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kNavBack = "nav_back";
@@ -42,7 +42,6 @@ inline constexpr std::string_view kNavForward = "nav_forward";
 inline constexpr std::string_view kNavReload = "nav_reload";
 inline constexpr std::string_view kNavigate = "navigate";
 inline constexpr std::string_view kPaletteClosed = "palette_closed";
-inline constexpr std::string_view kPaletteOpened = "palette_opened";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
 inline constexpr std::string_view kPeekDismissed = "peek_dismissed";
@@ -59,7 +58,6 @@ inline constexpr std::string_view kReadingListAdd = "reading_list_add";
 inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
 inline constexpr std::string_view kReadingListOpen = "reading_list_open";
 inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
-inline constexpr std::string_view kRenameEnded = "rename_ended";
 inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_context_requested";
 inline constexpr std::string_view kSavedFolderCreate = "saved_folder_create";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
@@ -102,7 +100,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 85> kAll = {
+inline constexpr std::array<std::string_view, 83> kAll = {
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -119,9 +117,9 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kHistoryClosed,
     kHistoryDelete,
     kHistoryOpen,
-    kHistoryOpened,
     kHistoryQuery,
     kInputClaims,
+    kKeyboardClaimChanged,
     kMediaControl,
     kMediaTabSelected,
     kNavBack,
@@ -129,7 +127,6 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kNavReload,
     kNavigate,
     kPaletteClosed,
-    kPaletteOpened,
     kPaletteQuery,
     kPaletteSuggestionChosen,
     kPeekDismissed,
@@ -146,7 +143,6 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kReadingListMarkRead,
     kReadingListOpen,
     kReadingListRemove,
-    kRenameEnded,
     kSavedFolderContextRequested,
     kSavedFolderCreate,
     kSavedFolderIconChanged,

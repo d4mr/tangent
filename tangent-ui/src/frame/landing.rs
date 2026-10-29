@@ -44,17 +44,16 @@ impl LandingInputView {
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
+                // Focus is this field's keyboard claim: the frame derives the
+                // host's claim from it.
                 InputEvent::Focus => {
-                    if !this.focused {
-                        this.focused = true;
-                        // Existing host lifecycle: claim keys/mouse routing,
-                        // without changing PaletteView::mode.
-                        this.bridge.emit(HostEvent::PaletteOpened);
-                    }
+                    this.focused = true;
+                    cx.emit(LandingInputEvent::Changed);
                     cx.notify();
                 }
                 InputEvent::Blur => {
-                    this.release_keyboard_claim();
+                    this.focused = false;
+                    cx.emit(LandingInputEvent::Changed);
                     cx.notify();
                 }
             },
@@ -90,23 +89,17 @@ impl LandingInputView {
     }
 
     /// Escape, an outside click, or Landing disappearing moves focus back to
-    /// the root after the current entity/effect stack unwinds. Releasing the
-    /// host claim first makes this safe even if the eventual blur is skipped.
+    /// the root after the current entity/effect stack unwinds. The field
+    /// stops claiming keys now, even if the eventual blur is skipped.
     pub(super) fn release_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focused {
             return;
         }
-        self.release_keyboard_claim();
+        self.focused = false;
+        cx.emit(LandingInputEvent::Changed);
         let release_focus = self.release_focus.clone();
         window.defer(cx, move |window, cx| release_focus.focus(window, cx));
         cx.notify();
-    }
-
-    fn release_keyboard_claim(&mut self) {
-        if self.focused {
-            self.focused = false;
-            self.bridge.emit(HostEvent::PaletteClosed);
-        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -161,6 +154,7 @@ impl Render for LandingInputView {
                             .flex_1()
                             .min_w_0()
                             .text_color(theme.text_primary)
+                            .child(crate::components::caret_follows_text())
                             .child(
                                 Input::new(&self.input_state)
                                     .appearance(false)
@@ -233,7 +227,7 @@ impl BrowserFrame {
         &self,
         target: crate::state::TabTarget,
         title: &str,
-        favicon_png: Option<&std::sync::Arc<Vec<u8>>>,
+        favicon_png: Option<&crate::state::Png>,
         sidebar_width: gpui::Pixels,
         content_top: gpui::Pixels,
         cx: &mut Context<Self>,
@@ -245,7 +239,7 @@ impl BrowserFrame {
         } else {
             title.to_string()
         };
-        let favicon = favicon_png.map(|png| self.cached_image(png));
+        let favicon = favicon_png.cloned();
         // Covers the empty content island. The card is pure GPUI; no native
         // contents view remains attached in RemoteActive.
         div()
@@ -376,7 +370,7 @@ impl BrowserFrame {
         struct Fav {
             event: HostEvent,
             url: String,
-            favicon: Option<std::sync::Arc<Vec<u8>>>,
+            favicon: Option<crate::state::Png>,
             loading: bool,
         }
         let fav_tile = |s: &crate::state::SavedTab| Fav {
@@ -494,7 +488,7 @@ impl BrowserFrame {
                         .into_any_element()
                 } else if let Some(png) = &fav.favicon {
                     let image =
-                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+                        png.clone();
                     img(image)
                         .size(px(24.0))
                         .rounded(theme.radius.xs)

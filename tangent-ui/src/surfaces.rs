@@ -140,7 +140,7 @@ pub struct ExtensionInstall {
     /// `None` when the prompt offers no accept (it can only be closed).
     pub accept_label: Option<String>,
     pub abort_label: String,
-    pub icon_png: Option<std::sync::Arc<Vec<u8>>>,
+    pub icon_png: Option<crate::state::Png>,
 }
 
 impl ExtensionInstall {

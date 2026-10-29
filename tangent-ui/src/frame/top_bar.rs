@@ -105,8 +105,6 @@ pub(super) struct TopBar {
     /// cluster bounds; the strip's dead space between them becomes window
     /// drag handles.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-    /// Shared content-keyed decode cache for host-pushed extension icons.
-    favicon_cache: FaviconCache,
     /// Whose page this bar shows. Set once at construction; the root builds
     /// one bar per source.
     source: TopBarSource,
@@ -364,7 +362,6 @@ impl TopBar {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-        favicon_cache: FaviconCache,
         source: TopBarSource,
     ) -> Self {
         TopBar {
@@ -374,7 +371,6 @@ impl TopBar {
             theme,
             bridge,
             drag_regions,
-            favicon_cache,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
@@ -1178,7 +1174,7 @@ impl Render for TopBar {
                             );
                         button = if let Some(png) = &action.icon_png {
                             button.child(
-                                img(self.favicon_cache.get_or_insert(png))
+                                img(png.clone())
                                     .size(px(17.0))
                                     .rounded(theme.radius.xs),
                             )

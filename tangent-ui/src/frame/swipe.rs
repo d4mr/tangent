@@ -47,9 +47,6 @@ pub(crate) const SPRING_RATE: f32 = 16.0;
 pub(crate) const VELOCITY_DECAY: f32 = 12.0;
 /// The settle is done within this distance of its target.
 pub(crate) const SETTLE_EPSILON: f32 = 0.004;
-/// A committed swipe whose host push never lands is force-cleared (cell AND
-/// suppression mirror) after this hold at ±1 — never a stuck sheet.
-const COMMIT_HOLD_TIMEOUT_MS: u128 = 400;
 /// Mouse-wheel fallback: a strong-horizontal move only STARTS a gesture after
 /// this much scroll silence (so mid-scroll wheel noise can't begin one)…
 const WHEEL_QUIET_START_MS: u128 = 350;
@@ -101,8 +98,6 @@ pub(crate) struct SpaceSwipe {
     /// release comes from the silence timer, never from a TouchPhase. A
     /// trackpad drag must NOT silence-release: resting fingers emit nothing.
     pub wheel_driven: bool,
-    /// When the commit was emitted; anchors [`COMMIT_HOLD_TIMEOUT_MS`].
-    pub committed_at: Option<Instant>,
 }
 
 impl SpaceSwipe {
@@ -261,6 +256,17 @@ fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
     }
 }
 
+/// Whether a settling swipe is finished. A spring-back ends on arrival; a
+/// commit ends only once the host has made its target the active space.
+/// Time is deliberately not an input: the host's terminal selection receipt
+/// ([`BrowserFrame::swipe_selection_receipt`]) ends a refused commit.
+fn settle_is_over(committed: Option<Uuid>, active: Option<Uuid>, spring_done: bool) -> bool {
+    match committed {
+        None => spring_done,
+        Some(committed) => spring_done && active == Some(committed),
+    }
+}
+
 fn wheel_silence_release_due(dragging: bool, wheel_driven: bool, silence_ms: u128) -> bool {
     dragging && wheel_driven && silence_ms >= WHEEL_END_SILENCE_MS
 }
@@ -416,8 +422,8 @@ impl BrowserFrame {
                 }
                 if swipe.committed != Some(anchor) {
                     // A commit is still waiting for its host push; a new
-                    // gesture during that (≤400ms) window is ambiguous —
-                    // ignore it, the teardown timeout guarantees recovery.
+                    // gesture before it is ambiguous — ignore it. The host's
+                    // terminal selection receipt ends the wait either way.
                     return false;
                 }
                 // The commit landed (active == committed): fall through to a
@@ -427,20 +433,17 @@ impl BrowserFrame {
         self.clear_space_swipe();
         // Neighbor themes resolved once, at gesture start; `None` doubles as
         // "no neighbor in that direction" for the rubber-band and decision.
-        let (left_theme, right_theme) = BROWSER.with(|browser| {
-            let browser = browser.borrow();
-            match browser.spaces.iter().position(|space| space.id == anchor) {
+        let (left_theme, right_theme) = {
+            let spaces = self.state.borrow().presented_spaces();
+            match spaces.iter().position(|space| space.id == anchor) {
                 Some(pos) => (
                     pos.checked_sub(1)
-                        .map(|i| Theme::resolve(&browser.spaces[i].theme)),
-                    browser
-                        .spaces
-                        .get(pos + 1)
-                        .map(|space| Theme::resolve(&space.theme)),
+                        .map(|i| Theme::resolve(&spaces[i].theme)),
+                    spaces.get(pos + 1).map(|space| Theme::resolve(&space.theme)),
                 ),
                 None => (None, None),
             }
-        });
+        };
         // Shows restarts from momentum phases after a commit, at
         // RUST_LOG=debug.
         log::debug!("space swipe START wheel_driven={wheel_driven}");
@@ -457,7 +460,6 @@ impl BrowserFrame {
             right_theme,
             last_event: Instant::now(),
             wheel_driven,
-            committed_at: None,
         });
         true
     }
@@ -513,7 +515,6 @@ impl BrowserFrame {
             Some(space_id) => {
                 if let Some(swipe) = self.swipe_ui.borrow_mut().as_mut() {
                     swipe.committed = Some(space_id);
-                    swipe.committed_at = Some(Instant::now());
                 }
                 // Suppression mirror BEFORE the (deferred-FIFO) emit: by the
                 // time the host's set_active_space push arrives, the flag is
@@ -571,37 +572,14 @@ impl BrowserFrame {
                         swipe.last_event = now;
                         swipe.progress =
                             spring_step(swipe.progress, target, &mut swipe.velocity, dt);
-                        match swipe.committed {
-                            // Spring-back: clear on arrival.
-                            None => {
-                                if spring_done(swipe.progress, target) {
-                                    After::Clear
-                                } else {
-                                    After::Keep
-                                }
-                            }
-                            Some(committed) => {
-                                let timed_out = swipe
-                                    .committed_at
-                                    .map(|t| {
-                                        now.duration_since(t).as_millis() >= COMMIT_HOLD_TIMEOUT_MS
-                                    })
-                                    .unwrap_or(true);
-                                if active == Some(committed) && spring_done(swipe.progress, target)
-                                {
-                                    // Settle-done for a commit requires the
-                                    // host push to have landed.
-                                    After::Clear
-                                } else if timed_out {
-                                    // Push never landed: hold at ±1 expired —
-                                    // clear the cell AND the mirror regardless
-                                    // (never a stuck sheet, never a leaked
-                                    // mirror).
-                                    After::Clear
-                                } else {
-                                    After::Keep
-                                }
-                            }
+                        if settle_is_over(
+                            swipe.committed,
+                            active,
+                            spring_done(swipe.progress, target),
+                        ) {
+                            After::Clear
+                        } else {
+                            After::Keep
                         }
                     }
                 }
@@ -620,6 +598,32 @@ impl BrowserFrame {
                 false
             }
         }
+    }
+
+    /// The host's terminal receipt for a `SpaceSelected`. A swipe's commit ends
+    /// here when the host refused it: the sheet springs back to its anchor and
+    /// the suppression mirror is dropped. A committed receipt needs nothing:
+    /// the active-space push ends the settle. The wait has no time limit:
+    /// ending it early would let a late push animate the switch a second time.
+    pub(super) fn swipe_selection_receipt(
+        &mut self,
+        target: Uuid,
+        outcome: crate::SpaceSelectionRequestOutcome,
+    ) {
+        if outcome == crate::SpaceSelectionRequestOutcome::Committed {
+            return;
+        }
+        {
+            let mut cell = self.swipe_ui.borrow_mut();
+            let Some(swipe) = cell.as_mut().filter(|swipe| swipe.committed == Some(target))
+            else {
+                return;
+            };
+            swipe.committed = None;
+            swipe.phase = SwipePhase::Settling { target: 0.0 };
+            swipe.last_event = Instant::now();
+        }
+        self.state.borrow_mut().suppress_space_slide_for = None;
     }
 
     /// Teardown: drop the gesture and clear the suppression mirror. The swipe
@@ -676,6 +680,20 @@ impl BrowserFrame {
 
 #[cfg(test)]
 mod tests {
+    /// No amount of waiting ends a commit: only its push, or the host's
+    /// refusal, does. Ending it early would clear the slide suppression, and
+    /// the late push would animate the space switch a second time.
+    #[test]
+    fn a_commit_settles_on_its_push_never_on_a_clock() {
+        let (anchor, target) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert!(!settle_is_over(Some(target), Some(anchor), true));
+        assert!(!settle_is_over(Some(target), Some(target), false));
+        assert!(settle_is_over(Some(target), Some(target), true));
+        // A spring-back (no commit, or a refused one) ends on arrival.
+        assert!(settle_is_over(None, Some(anchor), true));
+        assert!(!settle_is_over(None, Some(anchor), false));
+    }
+
     use super::*;
 
     struct TestRng(u64);

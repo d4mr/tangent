@@ -83,18 +83,6 @@ impl AnimClock {
         self.spawn(FRAME_MS, cx, live);
     }
 
-    /// [`AnimClock::start`] at a custom tick interval (the caret blink's
-    /// 530ms half-period).
-    pub(crate) fn start_every<T: 'static>(
-        &mut self,
-        interval_ms: u64,
-        cx: &mut Context<T>,
-        live: impl FnMut(&mut T) -> bool + 'static,
-    ) {
-        self.started = Some(Instant::now());
-        self.spawn(interval_ms, cx, live);
-    }
-
     /// Spawn the notify loop if it isn't already running, WITHOUT touching
     /// the stamp — the render-side gating pattern, where the clock may have
     /// been stamped earlier (or belongs to external state entirely).
@@ -157,7 +145,7 @@ impl AnimClock {
                     .await;
                 // A tick is a GPUI dispatch like any host entry: hold a
                 // DispatchGuard around the entity update so any host event
-                // the tick emits (`run_or_defer`) is DEFERRED until the
+                // the tick emits (`call_host`) is DEFERRED until the
                 // AppCell borrow is released, then drained by the guard's
                 // drop. Without it a tick-emitted event reached the host
                 // synchronously from inside the update; the host's own

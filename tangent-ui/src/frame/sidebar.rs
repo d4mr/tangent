@@ -51,7 +51,7 @@ pub(super) enum SidebarEvent {
         identity: crate::state::DragIdentity,
         title: String,
         url: String,
-        favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+        favicon_png: Option<crate::state::Png>,
         source: crate::state::DragSource,
         position: gpui::Point<gpui::Pixels>,
     },
@@ -111,12 +111,12 @@ struct FavoriteItem {
     identity: FavoriteIdentity,
     title: String,
     url: String,
-    favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+    favicon_png: Option<crate::state::Png>,
     is_loading: bool,
     is_active: bool,
     has_peek: bool,
     peek_is_loading: bool,
-    peek_favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+    peek_favicon_png: Option<crate::state::Png>,
     /// The live instance a cmd-click demotes: the row's bound tab, present
     /// only on the `Saved` stratum. A LOADED favourite is always a `Saved`
     /// tile (`today_tabs` filters row-bound tabs out of the `Live` stratum),
@@ -148,7 +148,7 @@ fn favorite_row<'a>(
 ) -> Option<&'a crate::state::SavedTab> {
     match tile {
         crate::state::FavoriteTile::Live(_) => None,
-        crate::state::FavoriteTile::Saved(key) => rows.iter().find(|row| &row.key == key),
+        crate::state::FavoriteTile::Saved(key) => rows.iter().find(|row| &row.key() == key),
     }
 }
 
@@ -183,7 +183,7 @@ fn peek_badge_visual(favorite: &FavoriteItem) -> PeekBadgeVisual {
 
 // Palette and active border belong exclusively to the anchor tile favicon.
 // Peek's independent page favicon is a badge input and may never tint either.
-fn favorite_palette_png(favorite: &FavoriteItem) -> Option<&std::sync::Arc<Vec<u8>>> {
+fn favorite_palette_png(favorite: &FavoriteItem) -> Option<&crate::state::Png> {
     favorite.favicon_png.as_ref()
 }
 
@@ -207,27 +207,17 @@ pub(super) struct SidebarView {
     /// (begin/update/end/cancel) stays on the root — this view only writes
     /// the zone bounds (probe `try_borrow_mut`) and reads for display.
     drag_ui: Rc<RefCell<DragUi>>,
-    /// Content-keyed favicon/thumbnail decode cache, shared with the root
-    /// (`BrowserFrame::cached_image` serves menus.rs from the same cache).
-    favicon_cache: FaviconCache,
     /// Favorites-tile palette cache, keyed by the decoded gpui
     /// `Image`'s content id (stable across host favicon re-pushes with
     /// identical bytes). Empty entries are favicons with no usable chromatic
     /// pixels — cached so they aren't rescanned every frame.
-    /// Bounded the same way [`FaviconCache`] is.
+    /// Cleared when it passes 256 entries.
     tile_palettes: std::collections::HashMap<u64, Vec<gpui::Hsla>>,
     /// Last window-local pointer position, written by the ROOT's mouse-move
     /// tap (the root hitbox spans the window; this view only covers the
     /// sidebar). The downloads hover pump reads it to EVICT the sheet when
     /// hover-false never fires.
     pub(super) last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
-    /// Current on/off phase of the rename/library-search carets this view
-    /// renders. Starts (and rests) `true` so a caret is solid whenever the
-    /// blink timer isn't running.
-    pub(super) blink_on: bool,
-    /// Drives this view's caret blink (530ms half-period), alive while a
-    /// rename editor or the Downloads panel is open.
-    blink_clock: AnimClock,
     /// Tab arrival: when a tab id first appears in this window's list,
     /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
     /// expire after the 140ms arrival; the whole map drives `list_clock`.
@@ -299,6 +289,16 @@ pub(super) struct SidebarView {
     pub(super) space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     /// Root-owned production input rendered in the draft name row.
     pub(super) space_name_input: Entity<InputState>,
+    /// The Library's Downloads search field. Its `Change` is the one
+    /// query source.
+    pub(super) downloads_search: Entity<InputState>,
+    _downloads_search_subscription: gpui::Subscription,
+    /// The inline rename editor, shared by every rename target. The
+    /// host seeds [`WindowState::rename`]; render loads the seed here once.
+    rename_input: Entity<InputState>,
+    /// The rename last loaded into `rename_input`.
+    rename_loaded: Option<crate::state::Rename>,
+    _rename_subscription: gpui::Subscription,
     /// Draft-only profile dropdown; selecting a row edits the root-owned
     /// command buffer and never touches a catalog projection.
     pub(super) draft_profile_menu_open: bool,
@@ -451,24 +451,46 @@ impl SidebarView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
-        favicon_cache: FaviconCache,
         last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
         drag_ui: Rc<RefCell<DragUi>>,
         swipe_ui: swipe::SwipeUi,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
         space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
         space_name_input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        let downloads_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search Downloads…"));
+        let downloads_search_subscription = cx.subscribe(
+            &downloads_search,
+            |this: &mut SidebarView, input, event, cx| match event {
+                gpui_component::input::InputEvent::Change => {
+                    let query = input.read(cx).value().to_string();
+                    this.downloads_search_changed(query, cx);
+                }
+                gpui_component::input::InputEvent::PressEnter { .. } => {
+                    this.open_armed_download(cx)
+                }
+                _ => {}
+            },
+        );
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let rename_subscription = cx.subscribe(
+            &rename_input,
+            |this: &mut SidebarView, _input, event, cx| match event {
+                gpui_component::input::InputEvent::PressEnter { .. } => this.end_rename(true, cx),
+                gpui_component::input::InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         SidebarView {
             state,
             theme,
             bridge,
             drag_ui,
-            favicon_cache,
             tile_palettes: std::collections::HashMap::new(),
             last_mouse,
-            blink_on: true,
-            blink_clock: AnimClock::new(),
             row_born: std::collections::HashMap::new(),
             known_tab_ids: std::collections::HashSet::new(),
             row_dying: std::collections::HashMap::new(),
@@ -492,6 +514,11 @@ impl SidebarView {
             swipe_ui,
             space_draft,
             space_name_input,
+            downloads_search,
+            _downloads_search_subscription: downloads_search_subscription,
+            rename_input,
+            rename_loaded: None,
+            _rename_subscription: rename_subscription,
             draft_profile_menu_open: false,
             illustration_hovered: false,
             // The first render is the settled, partially fanned rest state.
@@ -568,27 +595,6 @@ impl SidebarView {
         }
     }
 
-    /// (Re)spawn this view's caret-blink loop: toggles roughly twice a second
-    /// while a rename editor or the Downloads panel is open, then rests
-    /// solid.
-    fn ensure_caret_blink(&mut self, cx: &mut Context<Self>) {
-        if self.blink_clock.is_running() {
-            return;
-        }
-        self.blink_clock.start_every(530, cx, |view| {
-            let caret_visible = view.downloads_panel.is_some() || {
-                let s = view.state.borrow();
-                s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
-            };
-            if !caret_visible {
-                view.blink_on = true;
-                return false;
-            }
-            view.blink_on = !view.blink_on;
-            true
-        });
-    }
-
     pub(super) fn toggle_saved_tabs(&mut self, cx: &mut Context<Self>) {
         self.saved_collapsed = !self.saved_collapsed;
         self.saved_clock
@@ -596,130 +602,138 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Keystrokes while an inline space rename is active. Enter commits, Escape
-    /// cancels; both tear down via `end_rename`. Plain characters + Backspace
-    /// edit the live buffer. (The rename buffers live in [`WindowState`] —
-    /// they are host-seeded via FFI; the root routes keys here.)
+    /// Keystrokes while an inline rename is active: Escape cancels. Text
+    /// editing and Enter (commit) belong to the rename [`InputState`].
     pub(super) fn handle_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        self.blink_on = true;
-        match keystroke.key.as_str() {
-            "escape" => self.end_rename(false, cx),
-            "enter" => self.end_rename(true, cx),
-            "backspace" => {
-                {
-                    let mut state = self.state.borrow_mut();
-                    if let Some((_, buf)) = state.rename_space.as_mut() {
-                        buf.pop();
-                    } else if let Some((_, buf)) = state.rename_tab.as_mut() {
-                        buf.pop();
-                    } else if let Some((_, buf, _)) = state.rename_saved.as_mut() {
-                        buf.pop();
-                    }
-                }
-                cx.notify();
-            }
-            _ => {
-                // Chords are commands, not text.
-                if modifiers.platform || modifiers.control {
-                    return;
-                }
-                if let Some(key_char) = &keystroke.key_char {
-                    {
-                        let mut state = self.state.borrow_mut();
-                        if let Some((_, buf)) = state.rename_space.as_mut() {
-                            buf.push_str(key_char);
-                        } else if let Some((_, buf)) = state.rename_tab.as_mut() {
-                            buf.push_str(key_char);
-                        } else if let Some((_, buf, _)) = state.rename_saved.as_mut() {
-                            buf.push_str(key_char);
-                        }
-                    }
-                    cx.notify();
-                }
-            }
+        if event.keystroke.key == "escape" {
+            self.end_rename(false, cx);
         }
     }
 
-    /// Tear down the inline rename (space or tab). On commit with a non-empty
-    /// name, emit `space_renamed` / `tab_renamed` (host applies it). Always emit
-    /// `rename_ended` so the host hands key focus back to the web contents.
-    pub(super) fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let (space, tab, saved) = {
-            let mut state = self.state.borrow_mut();
-            (
-                state.rename_space.take(),
-                state.rename_tab.take(),
-                state.rename_saved.take(),
-            )
-        };
-        if commit {
-            if let Some((id, name)) = &space {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    self.bridge.emit(HostEvent::SpaceRenamed {
-                        space_id: id.to_string(),
-                        name: trimmed.to_string(),
-                    });
-                }
-            } else if let Some((id, name)) = &tab {
-                // A tab rename commits even when empty: clearing the custom
-                // title restores the page's real title (host erases the entry).
-                self.bridge.emit(HostEvent::TabRenamed {
-                    target: id.clone(),
-                    name: name.trim().to_string(),
-                });
-            } else if let Some((id, name, is_folder)) = &saved {
-                // Saved-row names never commit empty; Escape/empty keeps the
-                // BookmarkModel title unchanged.
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    self.bridge.emit(if *is_folder {
-                        HostEvent::SavedFolderRenamed {
-                            target: id.clone(),
-                            name: trimmed.to_string(),
-                        }
-                    } else {
-                        HostEvent::SavedTabRenamed {
-                            target: id.clone(),
-                            name: trimmed.to_string(),
-                        }
-                    });
-                }
-            }
+    /// Load a newly opened rename into the editor: its seed, selected, with
+    /// focus. Runs from render, so the input work is deferred past the draw.
+    fn load_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.state.borrow().rename().cloned();
+        if current == self.rename_loaded {
+            return;
         }
-        self.bridge.emit(HostEvent::RenameEnded);
+        self.rename_loaded = current.clone();
+        let Some(rename) = current else {
+            return;
+        };
+        let input = self.rename_input.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value(rename.seed, window, cx);
+                input.focus(window, cx);
+            });
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
+    }
+
+    /// The inline editor for a row whose rename is open.
+    fn rename_editor(&self, color: gpui::Hsla) -> gpui::AnyElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_color(color)
+            .child(crate::components::caret_follows_text())
+            .child(
+                gpui_component::input::Input::new(&self.rename_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .w_full(),
+            )
+            .into_any_element()
+    }
+
+    /// Tear down the inline rename. On commit, emit the target's typed rename
+    /// event with the editor's text (the host applies it). Key routing
+    /// follows the window's keyboard claim.
+    pub(super) fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let rename = self.state.borrow_mut().take_rename();
+        self.rename_loaded = None;
+        let name = self.rename_input.read(cx).value().to_string();
+        let trimmed = name.trim().to_string();
+        let event = match rename.map(|rename| rename.target) {
+            Some(_) if !commit => None,
+            None => None,
+            Some(crate::state::RenameTarget::Space(id)) => {
+                (!trimmed.is_empty()).then(|| HostEvent::SpaceRenamed {
+                    space_id: id.to_string(),
+                    name: trimmed,
+                })
+            }
+            // A tab rename commits even when empty: clearing the custom title
+            // restores the page's real title (host erases the entry).
+            Some(crate::state::RenameTarget::Tab(target)) => {
+                Some(HostEvent::TabRenamed { target, name: trimmed })
+            }
+            // Saved-row names never commit empty; Escape/empty keeps the
+            // BookmarkModel title unchanged.
+            Some(crate::state::RenameTarget::Saved { target, is_folder }) => {
+                (!trimmed.is_empty()).then_some(if is_folder {
+                    HostEvent::SavedFolderRenamed { target, name: trimmed }
+                } else {
+                    HostEvent::SavedTabRenamed { target, name: trimmed }
+                })
+            }
+        };
+        if let Some(event) = event {
+            self.bridge.emit(event);
+        }
         cx.notify();
     }
 
     /// Records a drop zone's window-space bounds into the shared [`DragUi`]
     /// cell each paint so the ROOT's window-level drag handlers (drag.rs) can
     /// map an absolute pointer position onto the probed region. Parent must
-    /// be `relative()`; the probe overlays it. `try_borrow_mut` because paint
-    /// can run while a render helper still holds the cell's borrow. Zones:
-    /// 1 = favorites grid, 2 = saved rows, 3 = Today tab list, 4 = the fixed
-    /// space-header row (the "drop under the space name" half of the saved
-    /// target), 5 = the scroll viewport (clips zone 2/3 hit-tests in
-    /// drag.rs — those zones live in scroll-content space).
-    pub(super) fn drop_zone_probe(&self, zone: u8) -> impl IntoElement + use<> {
+    /// be `relative()`; the probe overlays it. The root clears the cell's
+    /// [`super::drag::PaintedZones`] every render, so only zones painted this
+    /// frame can be hit.
+    pub(super) fn drop_zone_probe(&self, zone: super::drag::ZoneProbe) -> impl IntoElement + use<> {
         let drag_ui = self.drag_ui.clone();
         gpui::canvas(
-            move |bounds, _window, _cx| {
-                if let Ok(mut ui) = drag_ui.try_borrow_mut() {
-                    match zone {
-                        1 => ui.favorites_zone_bounds = Some(bounds),
-                        2 => ui.saved_zone_bounds = Some(bounds),
-                        4 => ui.saved_header_bounds = Some(bounds),
-                        5 => ui.scroll_viewport_bounds = Some(bounds),
-                        _ => ui.today_zone_bounds = Some(bounds),
-                    }
-                }
+            move |bounds, _window, _cx| match drag_ui.try_borrow_mut() {
+                Ok(mut ui) => ui.zones.record(zone, bounds),
+                Err(_) => log::warn!("drop_zone_probe: drag cell busy; {zone:?} not recorded"),
             },
             |_bounds, _prepaint, _window, _cx| {},
         )
         .absolute()
         .inset_0()
+    }
+
+    /// Wrap one list row with a paint probe recording its real bounds, the
+    /// only geometry the drag's insertion slots are computed from. `indices`
+    /// are the list positions the element shows (two for a split pair).
+    fn probed_row(
+        &self,
+        list: super::drag::RowList,
+        indices: std::ops::Range<usize>,
+        row: gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        let drag_ui = self.drag_ui.clone();
+        div()
+            .relative()
+            .child(row)
+            .child(
+                gpui::canvas(
+                    move |bounds, _window, _cx| match drag_ui.try_borrow_mut() {
+                        Ok(mut ui) => {
+                            for ix in indices.clone() {
+                                ui.zones.record_row(list, ix, bounds);
+                            }
+                        }
+                        Err(_) => log::warn!("probed_row: drag cell busy; {list:?} row not recorded"),
+                    },
+                    |_bounds, _prepaint, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
     }
 
     /// The scroll region's paint probe: derives the hairline-indicator facts
@@ -805,12 +819,6 @@ impl SidebarView {
             .child("New Tab")
     }
 
-    /// A cached gpui Image for host-pushed PNG bytes (favicons, file icons,
-    /// media thumbnails) — the shared [`FaviconCache`].
-    pub(super) fn cached_image(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
-        self.favicon_cache.get_or_insert(png)
-    }
-
     /// A tab's leading favicon slot — thin adapter over
     /// [`components::FaviconSlot`]: resolves the host-pushed PNG through the
     /// shared decode cache and derives the per-tab loader-animation id; the
@@ -824,7 +832,7 @@ impl SidebarView {
             // Loading wins over a cached favicon; skip the cache lookup.
             None
         } else {
-            tab.favicon_png.as_ref().map(|png| self.cached_image(png))
+            tab.favicon_png.as_ref().map(|png| png.clone())
         };
         let theme = self.theme_tokens();
         components::FaviconSlot::new(
@@ -965,37 +973,18 @@ impl SidebarView {
                 // Inline rename: show an editable field (buffer + caret) in
                 // place of the name when this space is the rename target.
                 // Neighbor columns are display-only — never an editor.
-                let renaming = if role == ColumnRole::Active {
-                    self.state
+                let renaming = role == ColumnRole::Active
+                    && self
+                        .state
                         .borrow()
-                        .rename_space
-                        .as_ref()
-                        .filter(|(id, _)| *id == space.id)
-                        .map(|(_, buf)| buf.clone())
-                } else {
-                    None
-                };
-                if let Some(buf) = renaming {
+                        .rename()
+                        .is_some_and(|rename| rename.is_space(space.id));
+                if renaming {
                     div()
                         .flex_1()
                         .flex()
-                        .items_center()
-                        .overflow_hidden()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .child(buf)
-                        .child(
-                            // Blinking caret, matching the palette's.
-                            div()
-                                .w(px(1.5))
-                                .h(px(14.0))
-                                .ml(px(1.0))
-                                .bg(if self.blink_on {
-                                    theme.text_primary
-                                } else {
-                                    theme.text_primary.alpha(0.0)
-                                }),
-                        )
+                        .child(self.rename_editor(theme.text_primary))
                         .into_any_element()
                 } else {
                     div()
@@ -1168,7 +1157,7 @@ impl SidebarView {
         // loading has no cached bytes and never gains any.
         let row_favicon = self.state.borrow().saved_favicon(saved);
         let favicon: gpui::AnyElement = if let Some(png) = &row_favicon {
-            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            let image = png.clone();
             favicon_slot
                 .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
                 .into_any_element()
@@ -1194,7 +1183,7 @@ impl SidebarView {
         let control_id = saved.target();
         let context_id = control_id.clone();
         let mut row = components::sidebar_row(
-            ElementId::Name(format!("saved-{}", saved.key.uuid()).into()),
+            ElementId::Name(format!("saved-{}", saved.key().uuid()).into()),
             &theme,
             is_active,
         )
@@ -1232,31 +1221,10 @@ impl SidebarView {
         let renaming = self
             .state
             .borrow()
-            .rename_saved
-            .as_ref()
-            .filter(|(target, _, is_folder)| !*is_folder && target.matches_key(&saved.key))
-            .map(|(_, buf, _)| buf.clone());
-        if let Some(buf) = renaming {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .text_color(theme.text_primary)
-                    .child(buf)
-                    .child(
-                        div()
-                            .w(px(1.5))
-                            .h(px(13.0))
-                            .ml(px(1.0))
-                            .bg(if self.blink_on {
-                                theme.text_primary
-                            } else {
-                                theme.text_primary.alpha(0.0)
-                            }),
-                    ),
-            );
+            .rename()
+            .is_some_and(|rename| rename.is_saved(&saved.key(), false));
+        if renaming {
+            row = row.child(self.rename_editor(theme.text_primary));
         } else {
             row = row.child(
                 div()
@@ -1332,7 +1300,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
-        let folder_id = folder.key.clone();
+        let folder_id = folder.key().clone();
         let folder_label = folder_id.uuid();
         let collapse_folder_id = folder_id.clone();
         let context_folder_id = folder.target();
@@ -1411,31 +1379,10 @@ impl SidebarView {
         let renaming = self
             .state
             .borrow()
-            .rename_saved
-            .as_ref()
-            .filter(|(target, _, is_folder)| *is_folder && target.matches_key(&folder_id))
-            .map(|(_, buf, _)| buf.clone());
-        if let Some(buf) = renaming {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .text_color(theme.text_primary)
-                    .child(buf)
-                    .child(
-                        div()
-                            .w(px(1.5))
-                            .h(px(13.0))
-                            .ml(px(1.0))
-                            .bg(if self.blink_on {
-                                theme.text_primary
-                            } else {
-                                theme.text_primary.alpha(0.0)
-                            }),
-                    ),
-            );
+            .rename()
+            .is_some_and(|rename| rename.is_saved(&folder_id, true));
+        if renaming {
+            row = row.child(self.rename_editor(theme.text_primary));
         } else {
             row = row.child(
                 div()
@@ -1613,31 +1560,10 @@ impl SidebarView {
         let renaming_tab = self
             .state
             .borrow()
-            .rename_tab
-            .as_ref()
-            .filter(|(key, _)| key == &tab.key)
-            .map(|(_, buf)| buf.clone());
-        if let Some(buf) = renaming_tab {
-            tab_element = tab_element.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .text_color(theme.ink(InkRole::RowTitleActive))
-                    .child(buf)
-                    .child(
-                        div()
-                            .w(px(1.5))
-                            .h(px(13.0))
-                            .ml(px(1.0))
-                            .bg(if self.blink_on {
-                                theme.text_primary
-                            } else {
-                                theme.text_primary.alpha(0.0)
-                            }),
-                    ),
-            );
+            .rename()
+            .is_some_and(|rename| rename.is_tab(&tab.key));
+        if renaming_tab {
+            tab_element = tab_element.child(self.rename_editor(theme.ink(InkRole::RowTitleActive)));
         } else {
             tab_element = tab_element.child(
                 div()
@@ -1772,7 +1698,7 @@ impl SidebarView {
                     favorite
                         .peek_favicon_png
                         .as_ref()
-                        .map(|png| self.cached_image(png))
+                        .map(|png| png.clone())
                 })
                 .flatten();
             div()
@@ -1935,7 +1861,7 @@ impl SidebarView {
                     favorite
                         .favicon_png
                         .as_ref()
-                        .map(|png| self.cached_image(png))
+                        .map(|png| png.clone())
                 };
                 components::FaviconSlot::new(
                     &theme,
@@ -2006,7 +1932,7 @@ impl SidebarView {
         self.column_theme = space.map(|space| Theme::resolve(&space.theme));
         let theme = self.theme_tokens();
         let interactive = role == ColumnRole::Active;
-        let sealed = self.state.borrow().durable_surfaces_refused;
+        let sealed = self.state.borrow().seal.refuses_durable();
         let bar_height = theme.metrics.top_bar_height;
         let space_id = space.map(|space| space.id);
 
@@ -2109,19 +2035,10 @@ impl SidebarView {
             match ui.tab_drag.as_ref().filter(|drag| drag.active) {
                 Some(drag) => (
                     drag.source == crate::state::DragSource::List,
-                    ui.favorites_zone_bounds
-                        .is_some_and(|bounds| bounds.contains(&drag.position)),
-                    // The saved target is the fixed header ∪ the rows zone;
-                    // the rows live in scroll-content space, so their hit is
-                    // clipped by the scroll viewport — mirrors drag.rs.
-                    ui.saved_header_bounds
-                        .is_some_and(|bounds| bounds.contains(&drag.position))
-                        || (ui
-                            .saved_zone_bounds
-                            .is_some_and(|bounds| bounds.contains(&drag.position))
-                            && ui
-                                .scroll_viewport_bounds
-                                .is_none_or(|viewport| viewport.contains(&drag.position))),
+                    // The hover fact the drag's last move computed, so the
+                    // highlight is the zone the drop will act on.
+                    ui.drag_hover_zone == super::drag::DropZone::Favorites,
+                    ui.drag_hover_zone == super::drag::DropZone::Saved,
                     (ui.drag_insert_slot, ui.saved_insert_slot),
                     (
                         ui.saved_folder_target.clone(),
@@ -2169,7 +2086,7 @@ impl SidebarView {
         // section renders `visible_saved` (the folder-aware walk above).
         let saved_favorites: Vec<crate::state::SavedTab> = saved_tabs
             .into_iter()
-            .filter(|saved| Some(saved.space_id) == space_id && saved.is_favorite)
+            .filter(|saved| Some(saved.space_id()) == space_id && saved.is_favorite)
             .collect();
         let saved_visibility = {
             let t = self.saved_clock.progress(170.0);
@@ -2307,7 +2224,7 @@ impl SidebarView {
             for favorite in &favorites {
                 let mut palette = Vec::new();
                 if let Some(png) = favorite_palette_png(favorite) {
-                    let image = self.favicon_cache.get_or_insert(png);
+                    let image = png.clone();
                     let image_id = image.id();
                     if let Some(cached) = self.tile_palettes.get(&image_id) {
                         palette.clone_from(cached);
@@ -2351,7 +2268,7 @@ impl SidebarView {
                     .relative()
                     .mb(theme.space.md)
                     .rounded(theme.radius.md)
-                    .when(interactive, |zone| zone.child(self.drop_zone_probe(1)));
+                    .when(interactive, |zone| zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites)));
                 if favorites.is_empty() {
                     zone = zone.child(self.render_favorites_card(hovered, cx));
                 } else {
@@ -2400,7 +2317,7 @@ impl SidebarView {
                 col.child(
                     div()
                         .relative()
-                        .when(interactive, |el| el.child(self.drop_zone_probe(4)))
+                        .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::SavedHeader)))
                         .child(self.render_space_header(
                             &space,
                             role,
@@ -2459,7 +2376,7 @@ impl SidebarView {
                                         fact.collapsed,
                                         fact.child_count,
                                         saved_folder_target.as_ref().is_some_and(|target| {
-                                            target.matches_key(&saved_tab.key)
+                                            target.matches_key(&saved_tab.key())
                                         }),
                                         cx,
                                     )
@@ -2467,16 +2384,19 @@ impl SidebarView {
                                 } else {
                                     self.render_saved_tab_row(saved_tab, cx).into_any_element()
                                 };
-                                if fact.depth > 0 {
-                                    rows.push(
-                                        div()
-                                            .pl(px(fact.depth as f32 * indent_step))
-                                            .child(row)
-                                            .into_any_element(),
-                                    );
+                                let row = if fact.depth > 0 {
+                                    div()
+                                        .pl(px(fact.depth as f32 * indent_step))
+                                        .child(row)
+                                        .into_any_element()
                                 } else {
-                                    rows.push(row);
-                                }
+                                    row
+                                };
+                                rows.push(self.probed_row(
+                                    super::drag::RowList::Saved,
+                                    ix..ix + 1,
+                                    row,
+                                ));
                             }
                             if saved_insert_slot == Some(visible_saved.len()) {
                                 rows.push(self.render_insert_line().into_any_element());
@@ -2492,7 +2412,7 @@ impl SidebarView {
                                 .flex()
                                 .flex_col()
                                 .rounded(theme.radius.md)
-                                .when(interactive, |el| el.child(self.drop_zone_probe(2)))
+                                .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::SavedRows)))
                                 .child({
                                     let visibility = if dragging_regular {
                                         1.0
@@ -2544,7 +2464,7 @@ impl SidebarView {
                         // probe — both AFTER the scroll child so its prepaint
                         // has already clamped the offset / measured the
                         // extent this frame.
-                        el.child(self.drop_zone_probe(5))
+                        el.child(self.drop_zone_probe(super::drag::ZoneProbe::ScrollViewport))
                             .child(self.hairline_probe())
                             .child(
                                 div()
@@ -2694,13 +2614,14 @@ impl SidebarView {
                     let bottom = self
                         .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
                         .into_any_element();
-                    rows.push(self.render_split_pair(
+                    let pair = self.render_split_pair(
                         tab.split_group,
                         tab.key.clone(),
                         top,
                         bottom,
                         cx,
-                    ));
+                    );
+                    rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 2, pair));
                     skip_next = true;
                     continue;
                 }
@@ -2719,16 +2640,15 @@ impl SidebarView {
                         let e = eased_out_cubic(t);
                         let row_h = f32::from(theme.metrics.sidebar_row_height);
                         let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
-                        rows.push(
-                            div()
-                                .h(px(row_h * e))
-                                .overflow_hidden()
-                                .opacity(op)
-                                .child(row)
-                                .into_any_element(),
-                        );
+                        let row = div()
+                            .h(px(row_h * e))
+                            .overflow_hidden()
+                            .opacity(op)
+                            .child(row)
+                            .into_any_element();
+                        rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row));
                     }
-                    _ => rows.push(row),
+                    _ => rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row)),
                 }
             }
             for (_, t, dead) in dying {
@@ -2753,7 +2673,7 @@ impl SidebarView {
                 // my(sm) above New Tab is the section break).
                 .pt(px(1.0))
                 .gap(px(1.0))
-                .when(interactive, |el| el.child(self.drop_zone_probe(3)))
+                .when(interactive, |el| el.child(self.drop_zone_probe(super::drag::ZoneProbe::Today)))
                 .children(rows)
         }
     }
@@ -2808,7 +2728,7 @@ impl Render for SidebarView {
         // — tabs, saved, drag-zone flags, favorite tints — is read
         // inside [`Self::render_space_column`], once per column the sheet
         // shows this frame.
-        let (active_space_id, sidebar_width, sealed_space, durable_surfaces_refused) = {
+        let (active_space_id, sidebar_width, spaces, durable_surfaces_refused) = {
             let state = self.state.borrow();
             // Persisted width, not effective: the view fills the root's
             // fixed full-width wrapper inside the animated collapse clip
@@ -2817,16 +2737,11 @@ impl Render for SidebarView {
             (
                 state.active_space_id,
                 state.sidebar_width,
-                state.sealed_space.clone(),
-                state.durable_surfaces_refused,
+                state.presented_spaces(),
+                state.seal.refuses_durable(),
             )
         };
         let sealed = durable_surfaces_refused;
-        let spaces = if sealed {
-            sealed_space.into_iter().collect()
-        } else {
-            BROWSER.with(|browser| browser.borrow().spaces.clone())
-        };
         let (draft_presentation, draft_command_open) = {
             let controller = self.space_draft.borrow();
             (controller.presentation(), controller.is_open())
@@ -3005,18 +2920,9 @@ impl Render for SidebarView {
             self.list_clock.stop();
         }
 
-        // Caret blink: keep the loop alive while a caret surface (rename
-        // editor / Downloads search) is up. Renames are host-seeded straight
-        // into WindowState (FFI), so render is the reliable arming point.
-        {
-            let renaming = {
-                let s = self.state.borrow();
-                s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
-            };
-            if renaming || self.downloads_panel.is_some() {
-                self.ensure_caret_blink(cx);
-            }
-        }
+        // Renames are host-seeded straight into WindowState (FFI), so render
+        // is the reliable point to load one into the editor.
+        self.load_rename(window, cx);
 
         // Library slide clock: while the enter/exit slide runs, keep frames
         // coming; the exit is drained at t=1 by the ROOT render (see the note
@@ -3492,11 +3398,10 @@ mod row_title_role_tests {
             space_id: uuid::Uuid::nil(),
         });
         let loaded = crate::state::SavedTab {
-            key: crate::state::SavedKey::new(profile.clone(), uuid::Uuid::from_u128(100)),
+            target: crate::state::SavedTarget::new(profile.clone(), space, uuid::Uuid::from_u128(100)),
             title: "Anchor".into(),
             url: "https://anchor.example".into(),
             favicon_png: None,
-            space_id: space,
             tab_key: Some(live_tab.clone()),
             is_favorite: true,
             favorite_index: 0,
@@ -3508,7 +3413,7 @@ mod row_title_role_tests {
             peek_favicon_png: None,
         };
         let mut unloaded = loaded.clone();
-        unloaded.key = crate::state::SavedKey::new(profile, uuid::Uuid::from_u128(200));
+        unloaded.target = crate::state::SavedTarget::new(profile, space, uuid::Uuid::from_u128(200));
         unloaded.tab_key = None;
         unloaded.has_peek = false;
         unloaded.favorite_index = 1;
@@ -3525,7 +3430,7 @@ mod row_title_role_tests {
                 .all(|tile| !matches!(tile, crate::state::FavoriteTile::Live(_))),
             "a loaded favourite must never surface on the Live stratum: {tiles:?}"
         );
-        assert!(matches!(&tiles[0], crate::state::FavoriteTile::Saved(key) if key == &loaded.key));
+        assert!(matches!(&tiles[0], crate::state::FavoriteTile::Saved(key) if key == &loaded.key()));
 
         // Badge facts flow on the row the tile resolves...
         let row = favorite_row(&state.saved_tabs, &tiles[0])
@@ -3605,8 +3510,8 @@ mod row_title_role_tests {
 
     #[test]
     fn peek_badge_is_distinct_and_never_supplies_the_tile_palette() {
-        let anchor_png = Arc::new(vec![1, 2, 3]);
-        let peek_png = Arc::new(vec![9, 8, 7]);
+        let anchor_png = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]));
+        let peek_png = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![9, 8, 7]));
         let mut favorite = FavoriteItem {
             identity: FavoriteIdentity::Saved(crate::state::SavedTarget::new(
                 crate::state::ProfileKey::new("Default"),

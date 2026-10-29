@@ -17,27 +17,9 @@ pub(super) struct DragUi {
     /// keeps the root's window-level move/up listeners live (like
     /// `sidebar_resizing`).
     pub(super) tab_drag: Option<crate::state::TabDrag>,
-    /// Window-space bounds of the Favorites (pinned) grid drop zone, captured
-    /// each paint by a sidebar `canvas` probe so drops can be hit-tested
-    /// manually.
-    pub(super) favorites_zone_bounds: Option<Bounds<gpui::Pixels>>,
-    /// Window-space bounds of the saved-tabs rows drop zone (the rows only —
-    /// the space header above them is FIXED while the rows scroll, so it
-    /// records separately as `saved_header_bounds`; "over saved" is the
-    /// union).
-    pub(super) saved_zone_bounds: Option<Bounds<gpui::Pixels>>,
-    /// Window-space bounds of the fixed space-header row ("drop under the
-    /// space name saves it" — the header half of the saved drop target).
-    pub(super) saved_header_bounds: Option<Bounds<gpui::Pixels>>,
-    /// Window-space bounds of the ephemeral (Today) tab list.
-    pub(super) today_zone_bounds: Option<Bounds<gpui::Pixels>>,
-    /// Window-space bounds of the sidebar's scroll viewport (the region
-    /// between the fixed space header and the spaces rail). The saved-rows
-    /// and Today zones live in SCROLL CONTENT space — their recorded bounds
-    /// can extend beyond the visible clip — so zone hit-tests intersect with
-    /// this viewport: a drop over the rail (or past the clip) must not land
-    /// in a zone that is merely laid out there.
-    pub(super) scroll_viewport_bounds: Option<Bounds<gpui::Pixels>>,
+    /// The drop zones and rows the last frame painted. The only input to
+    /// drop hit-testing.
+    pub(super) zones: PaintedZones,
     /// While a drag (any source) hovers the Today list: the insertion slot
     /// under the cursor (index into the regular-tab list; `len` = after the
     /// last row). Drives the insertion-line indicator and positioned drops.
@@ -56,9 +38,176 @@ pub(super) struct DragUi {
     /// the merged tile list (`WindowState::favorite_tiles`). The grid renders
     /// the live reflow preview from it; the drop emits `FavoriteReordered`.
     pub(super) favorite_insert_slot: Option<usize>,
-    /// Which drop zone the drag currently hovers (0 none / 1 favorites /
-    /// 2 saved / 3 today-list) — haptics fire on transitions only.
-    pub(super) drag_hover_zone: u8,
+    /// Which drop zone the drag currently hovers, from the last pointer move.
+    /// Renders read this fact instead of hit-testing again; haptics fire on
+    /// its transitions.
+    pub(super) drag_hover_zone: DropZone,
+}
+
+/// A region a sidebar `canvas` probe records each paint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoneProbe {
+    /// The Favorites grid.
+    Favorites,
+    /// The saved rows (scroll content).
+    SavedRows,
+    /// The fixed space-header row: "drop under the space name saves it".
+    SavedHeader,
+    /// The Today tab list (scroll content).
+    Today,
+    /// The sidebar's scroll viewport, which clips the scroll-content zones.
+    ScrollViewport,
+}
+
+impl ZoneProbe {
+    /// Zones whose drop writes a durable row: refused in a sealed window.
+    fn is_durable(self) -> bool {
+        match self {
+            ZoneProbe::Favorites | ZoneProbe::SavedRows | ZoneProbe::SavedHeader => true,
+            ZoneProbe::Today | ZoneProbe::ScrollViewport => false,
+        }
+    }
+}
+
+/// Which list a row probe belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowList {
+    Today,
+    Saved,
+}
+
+/// Window-space geometry of the drop zones and their rows, as the last frame
+/// painted them. The root clears it at the start of every render and the
+/// probes refill it at paint, so a zone or row that is no longer on screen
+/// cannot be hit. Slots come from the painted rows, never from an
+/// assumed row pitch, so padding, insert lines, animated rows and indents
+/// cannot shift them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PaintedZones {
+    favorites: Option<Bounds<gpui::Pixels>>,
+    saved_rows: Option<Bounds<gpui::Pixels>>,
+    saved_header: Option<Bounds<gpui::Pixels>>,
+    today: Option<Bounds<gpui::Pixels>>,
+    scroll_viewport: Option<Bounds<gpui::Pixels>>,
+    /// (row index, bounds) in paint order; a split pair records both of its
+    /// indices with the pair's bounds, so no slot falls between them.
+    today_rows: Vec<(usize, Bounds<gpui::Pixels>)>,
+    saved_row_bounds: Vec<(usize, Bounds<gpui::Pixels>)>,
+    /// This frame's window refuses durable surfaces, so no durable zone is
+    /// recorded however the sidebar paints.
+    refuses_durable: bool,
+}
+
+/// Where a pointer is, zone by zone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ZoneHit {
+    pub(super) favorites: bool,
+    pub(super) saved_header: bool,
+    pub(super) saved_rows: bool,
+    pub(super) today: bool,
+}
+
+impl ZoneHit {
+    /// The saved target is the fixed header and the rows together.
+    pub(super) fn saved(self) -> bool {
+        self.saved_header || self.saved_rows
+    }
+
+    pub(super) fn zone(self) -> DropZone {
+        drop_zone(self.favorites, self.saved(), self.today)
+    }
+}
+
+impl PaintedZones {
+    /// Forget the previous frame; the coming paint records what is on screen.
+    /// A window that refuses durable surfaces records none of their zones.
+    pub(super) fn begin_frame(&mut self, refuses_durable: bool) {
+        *self = PaintedZones {
+            refuses_durable,
+            ..PaintedZones::default()
+        };
+    }
+
+    pub(super) fn record(&mut self, probe: ZoneProbe, bounds: Bounds<gpui::Pixels>) {
+        if self.refuses_durable && probe.is_durable() {
+            return;
+        }
+        let slot = match probe {
+            ZoneProbe::Favorites => &mut self.favorites,
+            ZoneProbe::SavedRows => &mut self.saved_rows,
+            ZoneProbe::SavedHeader => &mut self.saved_header,
+            ZoneProbe::Today => &mut self.today,
+            ZoneProbe::ScrollViewport => &mut self.scroll_viewport,
+        };
+        *slot = Some(bounds);
+    }
+
+    pub(super) fn record_row(&mut self, list: RowList, ix: usize, bounds: Bounds<gpui::Pixels>) {
+        if self.refuses_durable && list == RowList::Saved {
+            return;
+        }
+        match list {
+            RowList::Today => self.today_rows.push((ix, bounds)),
+            RowList::Saved => self.saved_row_bounds.push((ix, bounds)),
+        }
+    }
+
+    /// The one hit-test. The favorites grid and the space header are fixed
+    /// chrome; the saved rows and Today list are scroll content, clipped by
+    /// the scroll viewport. Today counts everything below its top, so a drop
+    /// in the empty run beneath the last row appends.
+    pub(super) fn hit(&self, position: gpui::Point<gpui::Pixels>) -> ZoneHit {
+        let in_viewport = self
+            .scroll_viewport
+            .is_none_or(|viewport| viewport.contains(&position));
+        ZoneHit {
+            favorites: self.favorites.is_some_and(|b| b.contains(&position)),
+            saved_header: self.saved_header.is_some_and(|b| b.contains(&position)),
+            saved_rows: in_viewport && self.saved_rows.is_some_and(|b| b.contains(&position)),
+            today: in_viewport
+                && self.today.is_some_and(|b| {
+                    position.y >= b.top() && position.x >= b.left() && position.x <= b.right()
+                }),
+        }
+    }
+
+    /// The Today insertion slot at `y`: the number of rows whose middle lies
+    /// above it.
+    pub(super) fn today_slot(&self, y: gpui::Pixels, row_count: usize) -> usize {
+        slot_among(&self.today_rows, y).min(row_count)
+    }
+
+    /// The saved row under `y` and how far down it `y` sits (0..1), for the
+    /// folder middle band.
+    pub(super) fn saved_row_at(&self, y: gpui::Pixels) -> Option<(usize, f32)> {
+        self.saved_row_bounds.iter().find_map(|(ix, b)| {
+            (y >= b.top() && y < b.bottom()).then(|| {
+                let h = f32::from(b.size.height).max(1.0);
+                (*ix, (f32::from(y - b.top()) / h).clamp(0.0, 1.0))
+            })
+        })
+    }
+
+    /// The saved insertion slot at `y` (see [`Self::today_slot`]).
+    pub(super) fn saved_slot(&self, y: gpui::Pixels, row_count: usize) -> usize {
+        slot_among(&self.saved_row_bounds, y).min(row_count)
+    }
+
+    pub(super) fn scroll_viewport_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.scroll_viewport
+    }
+
+    pub(super) fn today_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.today
+    }
+
+    pub(super) fn favorites_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.favorites
+    }
+}
+
+fn slot_among(rows: &[(usize, Bounds<gpui::Pixels>)], y: gpui::Pixels) -> usize {
+    rows.iter().filter(|(_, b)| b.center().y < y).count()
 }
 
 impl BrowserFrame {
@@ -67,7 +216,7 @@ impl BrowserFrame {
         identity: crate::state::DragIdentity,
         title: &str,
         url: &str,
-        favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+        favicon_png: Option<crate::state::Png>,
         source: crate::state::DragSource,
         position: gpui::Point<gpui::Pixels>,
     ) {
@@ -86,7 +235,7 @@ impl BrowserFrame {
         ui.saved_insert_slot = None;
         ui.saved_folder_target = None;
         ui.favorite_insert_slot = None;
-        ui.drag_hover_zone = 0;
+        ui.drag_hover_zone = DropZone::None;
         drop(ui);
         // A favorite tile picked up inside its own zone starts as a TILE
         // ghost (no row→tile morph on pickup); the cross-zone morph machinery
@@ -159,50 +308,14 @@ impl BrowserFrame {
                 }
             }
             if drag.active {
-                // Zone under the cursor (haptic on transitions only). The
-                // favorites grid and the space header are fixed chrome; the
-                // saved rows and Today list are scroll content, so their hit
-                // is clipped by the scroll viewport (see the field docs).
-                let in_viewport = |bounds: &Bounds<gpui::Pixels>| {
-                    bounds.contains(&position)
-                        && ui
-                            .scroll_viewport_bounds
-                            .is_none_or(|viewport| viewport.contains(&position))
-                };
-                let over_favorites = ui
-                    .favorites_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&position));
-                let over_saved_header = ui
-                    .saved_header_bounds
-                    .is_some_and(|bounds| bounds.contains(&position));
-                let over_saved_rows = ui
-                    .saved_zone_bounds
-                    .is_some_and(|bounds| in_viewport(&bounds));
-                let over_saved = over_saved_header || over_saved_rows;
-                // Today: the zone is content-sized now that it scrolls, so
-                // everything BELOW its top (still clipped by the viewport)
-                // counts — a drop in the empty run beneath the last row
-                // appends, exactly as when the list was a flex-fill region.
-                let over_today = ui.today_zone_bounds.is_some_and(|bounds| {
-                    position.y >= bounds.top()
-                        && position.x >= bounds.left()
-                        && position.x <= bounds.right()
-                        && ui
-                            .scroll_viewport_bounds
-                            .is_none_or(|viewport| viewport.contains(&position))
-                });
-                let zone = if over_favorites {
-                    1
-                } else if over_saved {
-                    2
-                } else if over_today {
-                    3
-                } else {
-                    0
-                };
+                // Zone under the cursor (haptic on transitions only).
+                let hit = ui.zones.hit(position);
+                let (over_favorites, over_saved, over_saved_rows, over_today) =
+                    (hit.favorites, hit.saved(), hit.saved_rows, hit.today);
+                let zone = hit.zone();
                 if zone != ui.drag_hover_zone {
                     ui.drag_hover_zone = zone;
-                    if zone != 0 && haptic.is_none() {
+                    if zone != DropZone::None && haptic.is_none() {
                         haptic = Some(HapticPattern::Alignment);
                     }
                 }
@@ -210,18 +323,7 @@ impl BrowserFrame {
                 // Insertion slot within the Today list — for EVERY drag
                 // source (a favorite or saved tab dragged in should show
                 // exactly where it will land, same as a reorder).
-                let slot = if over_today {
-                    ui.today_zone_bounds.map(|zone_bounds| {
-                        let row_pitch: f32 = f32::from(self.theme.metrics.sidebar_row_height) + 1.0;
-                        // The list container has top padding before row 0.
-                        let top_pad: f32 = f32::from(self.theme.space.md);
-                        let y: f32 = (position.y - zone_bounds.top()).into();
-                        (((y - top_pad) / row_pitch + 0.5).floor().max(0.0) as usize)
-                            .min(regular_count)
-                    })
-                } else {
-                    None
-                };
+                let slot = over_today.then(|| ui.zones.today_slot(position.y, regular_count));
                 if slot != ui.drag_insert_slot {
                     ui.drag_insert_slot = slot;
                     if slot.is_some() && haptic.is_none() {
@@ -246,31 +348,19 @@ impl BrowserFrame {
                 );
                 let (saved_slot, folder_target) = if saved_sources && over_saved {
                     if over_saved_rows {
-                        ui.saved_zone_bounds
-                            .map(|zone_bounds| {
-                                let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
-                                // The zone is the rows themselves (the header
-                                // is fixed chrome above the scroll region).
-                                let y: f32 = (position.y - zone_bounds.top()).into();
-                                let row_ix = (y / row_h).floor().max(0.0) as usize;
-                                let frac = (y / row_h - (y / row_h).floor()).clamp(0.0, 1.0);
-                                let into_folders = drag.source != crate::state::DragSource::List;
-                                match visible_saved.get(row_ix) {
-                                    Some((true, folder_id))
-                                        if into_folders && (0.3..0.7).contains(&frac) =>
-                                    {
-                                        (None, Some(folder_id.clone()))
-                                    }
-                                    _ => (
-                                        Some(
-                                            ((y / row_h + 0.5).floor().max(0.0) as usize)
-                                                .min(saved_count),
-                                        ),
-                                        None,
-                                    ),
-                                }
-                            })
-                            .unwrap_or((None, None))
+                        let into_folders = drag.source != crate::state::DragSource::List;
+                        let folder = ui
+                            .zones
+                            .saved_row_at(position.y)
+                            .filter(|(_, frac)| into_folders && (0.3..0.7).contains(frac))
+                            .and_then(|(row_ix, _)| match visible_saved.get(row_ix) {
+                                Some((true, folder_id)) => Some(folder_id.clone()),
+                                _ => None,
+                            });
+                        match folder {
+                            Some(folder_id) => (None, Some(folder_id)),
+                            None => (Some(ui.zones.saved_slot(position.y, saved_count)), None),
+                        }
                     } else {
                         // Hovering the header: insert at the top of the list.
                         (Some(0), None)
@@ -300,7 +390,7 @@ impl BrowserFrame {
                     && favorite_count > 0
                     && drag.source == crate::state::DragSource::SavedFavorite
                 {
-                    ui.favorites_zone_bounds.map(|zone_bounds| {
+                    ui.zones.favorites_bounds().map(|zone_bounds| {
                         let inset = f32::from(components::sidebar_gutter_inset(&self.theme));
                         let gap = f32::from(self.theme.space.xs);
                         let available = f32::from(sidebar_width)
@@ -368,34 +458,11 @@ impl BrowserFrame {
                 let saved_slot = ui.saved_insert_slot.take();
                 let fav_slot = ui.favorite_insert_slot.take();
                 let folder_target = ui.saved_folder_target.take();
-                ui.drag_hover_zone = 0;
-                let over_favorites = ui
-                    .favorites_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&position));
-                // Same union + viewport clip as update_tab_drag: the header
-                // is fixed chrome, the rows are (clipped) scroll content.
-                let over_saved = ui
-                    .saved_header_bounds
-                    .is_some_and(|bounds| bounds.contains(&position))
-                    || (ui
-                        .saved_zone_bounds
-                        .is_some_and(|bounds| bounds.contains(&position))
-                        && ui
-                            .scroll_viewport_bounds
-                            .is_none_or(|viewport| viewport.contains(&position)));
-                // The drop handler resolved favorites and saved but never
-                // Today, leaving `slot.is_some()` as the only proxy for "in
-                // the tab list". A slot is a POSITION hint; its absence is not
-                // evidence the drop was outside the list. Mirror the move
-                // handler so both answer every zone the same way.
-                let over_today = ui.today_zone_bounds.is_some_and(|bounds| {
-                    position.y >= bounds.top()
-                        && position.x >= bounds.left()
-                        && position.x <= bounds.right()
-                        && ui
-                            .scroll_viewport_bounds
-                            .is_none_or(|viewport| viewport.contains(&position))
-                });
+                ui.drag_hover_zone = DropZone::None;
+                // The same hit-test as the move handler, so both answer every
+                // zone the same way.
+                let hit = ui.zones.hit(position);
+                let (over_favorites, over_saved, over_today) = (hit.favorites, hit.saved(), hit.today);
                 (
                     drag,
                     slot,
@@ -477,7 +544,7 @@ impl BrowserFrame {
                             before_saved_id: InsertBefore::saved(target.before.as_ref()),
                         })
                     };
-                let durable_zone = durable_drop_zone(over_favorites, over_saved, over_today);
+                let durable_zone = drop_zone(over_favorites, over_saved, over_today);
                 // Every durable arm below is guarded by these, so the
                 // tested table IS the production table rather than a
                 // description living alongside one.
@@ -658,7 +725,7 @@ impl BrowserFrame {
         ui.saved_insert_slot = None;
         ui.saved_folder_target = None;
         ui.favorite_insert_slot = None;
-        ui.drag_hover_zone = 0;
+        ui.drag_hover_zone = DropZone::None;
         drop(ui);
         cx.notify();
     }
@@ -678,7 +745,7 @@ impl BrowserFrame {
         let favicon = drag
             .favicon_png
             .as_ref()
-            .map(|png| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone())));
+            .map(|png| png.clone());
         components::DragGhost::new(
             &self.theme,
             drag.title.clone(),
@@ -693,30 +760,31 @@ impl BrowserFrame {
 
 /// Which zone a release landed in, for the two sources that carry a DURABLE
 /// row (a saved row, or a favourite tile backed by one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DurableDropZone {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum DropZone {
     Favorites,
     Saved,
     Today,
     /// Outside every zone. Cancel; never destructive.
+    #[default]
     None,
 }
 
-pub(super) fn durable_drop_zone(
+pub(super) fn drop_zone(
     over_favorites: bool,
     over_saved: bool,
     over_today: bool,
-) -> DurableDropZone {
+) -> DropZone {
     // Same precedence as the hover highlight, so the zone the user was shown
     // is the zone that acts.
     if over_favorites {
-        DurableDropZone::Favorites
+        DropZone::Favorites
     } else if over_saved {
-        DurableDropZone::Saved
+        DropZone::Saved
     } else if over_today {
-        DurableDropZone::Today
+        DropZone::Today
     } else {
-        DurableDropZone::None
+        DropZone::None
     }
 }
 
@@ -828,20 +896,20 @@ pub(super) fn materialize_then_unsave_events(target: crate::state::SavedTarget) 
     ]
 }
 
-pub(super) fn durable_drop_action(zone: DurableDropZone) -> DurableDropAction {
+pub(super) fn durable_drop_action(zone: DropZone) -> DurableDropAction {
     match zone {
-        DurableDropZone::Favorites => DurableDropAction::Favorite,
-        DurableDropZone::Saved => DurableDropAction::MoveWithinSaved,
-        DurableDropZone::Today => DurableDropAction::MaterializeThenUnsave,
-        DurableDropZone::None => DurableDropAction::Cancel,
+        DropZone::Favorites => DurableDropAction::Favorite,
+        DropZone::Saved => DurableDropAction::MoveWithinSaved,
+        DropZone::Today => DurableDropAction::MaterializeThenUnsave,
+        DropZone::None => DurableDropAction::Cancel,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DurableDropAction, DurableDropZone, durable_drop_action, durable_drop_zone,
-        favorite_reorder_anchor, materialize_then_unsave_events, today_reorder_anchor,
+        DurableDropAction, DropZone, durable_drop_action, drop_zone, favorite_reorder_anchor,
+        materialize_then_unsave_events, today_reorder_anchor,
     };
     use crate::host_event::{HostEvent, InsertBefore};
     use crate::state::{FavoriteTile, ProfileKey, SavedKey, TabKey};
@@ -911,13 +979,13 @@ mod tests {
         // The regression: Today was not a case, so a saved row dropped in the
         // tab list matched nothing and hit the removal arm.
         assert_eq!(
-            durable_drop_zone(false, false, true),
-            DurableDropZone::Today
+            drop_zone(false, false, true),
+            DropZone::Today
         );
         // And nothing at all must be a cancel, not a delete.
         assert_eq!(
-            durable_drop_zone(false, false, false),
-            DurableDropZone::None
+            drop_zone(false, false, false),
+            DropZone::None
         );
     }
 
@@ -926,10 +994,10 @@ mod tests {
         // Whatever the user saw highlighted is what must happen; ambiguity
         // resolving somewhere else is how a tile "went to the wrong place".
         assert_eq!(
-            durable_drop_zone(true, true, true),
-            DurableDropZone::Favorites
+            drop_zone(true, true, true),
+            DropZone::Favorites
         );
-        assert_eq!(durable_drop_zone(false, true, true), DurableDropZone::Saved);
+        assert_eq!(drop_zone(false, true, true), DropZone::Saved);
     }
 
     #[test]
@@ -937,17 +1005,17 @@ mod tests {
         for f in [false, true] {
             for s in [false, true] {
                 for today in [false, true] {
-                    let zone = durable_drop_zone(f, s, today);
+                    let zone = drop_zone(f, s, today);
                     // Total by construction, but pin it: a future zone added
                     // without a case would otherwise silently fall to None.
                     assert!(matches!(
                         zone,
-                        DurableDropZone::Favorites
-                            | DurableDropZone::Saved
-                            | DurableDropZone::Today
-                            | DurableDropZone::None
+                        DropZone::Favorites
+                            | DropZone::Saved
+                            | DropZone::Today
+                            | DropZone::None
                     ));
-                    assert_eq!(zone == DurableDropZone::None, !f && !s && !today);
+                    assert_eq!(zone == DropZone::None, !f && !s && !today);
                 }
             }
         }
@@ -961,7 +1029,7 @@ mod tests {
         // (`WindowState::today_tabs`), so leaving the row alive anywhere means
         // the tab renders under Saved no matter how it was activated.
         assert_eq!(
-            durable_drop_action(DurableDropZone::Today),
+            durable_drop_action(DropZone::Today),
             DurableDropAction::MaterializeThenUnsave
         );
     }
@@ -969,9 +1037,9 @@ mod tests {
     #[test]
     fn no_zone_is_the_only_outcome_that_changes_nothing() {
         for zone in [
-            DurableDropZone::Favorites,
-            DurableDropZone::Saved,
-            DurableDropZone::Today,
+            DropZone::Favorites,
+            DropZone::Saved,
+            DropZone::Today,
         ] {
             assert_ne!(
                 durable_drop_action(zone),
@@ -980,7 +1048,7 @@ mod tests {
             );
         }
         assert_eq!(
-            durable_drop_action(DurableDropZone::None),
+            durable_drop_action(DropZone::None),
             DurableDropAction::Cancel
         );
     }
@@ -1020,14 +1088,95 @@ mod tests {
         // missing zone must be a compile or assertion failure, not a delete.
         let mut seen = 0;
         for zone in [
-            DurableDropZone::Favorites,
-            DurableDropZone::Saved,
-            DurableDropZone::Today,
-            DurableDropZone::None,
+            DropZone::Favorites,
+            DropZone::Saved,
+            DropZone::Today,
+            DropZone::None,
         ] {
             let _ = durable_drop_action(zone);
             seen += 1;
         }
         assert_eq!(seen, 4);
+    }
+
+    use super::{PaintedZones, RowList, ZoneProbe};
+    use gpui::{Bounds, point, px, size};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    /// zone bounds used to survive the frame that painted them, so a
+    /// drop over the place a zone used to be (a collapsed Favorites grid, a
+    /// sidebar that hid) still landed in it.
+    #[test]
+    fn a_zone_not_painted_this_frame_cannot_be_hit() {
+        let mut zones = PaintedZones::default();
+        zones.record(ZoneProbe::Favorites, rect(0.0, 0.0, 200.0, 100.0));
+        let inside = point(px(50.0), px(50.0));
+        assert!(zones.hit(inside).favorites);
+        zones.begin_frame(false);
+        assert_eq!(zones.hit(inside).zone(), super::DropZone::None);
+    }
+
+    /// a sealed window painted the space header's drop probe, so a tab
+    /// dropped under the Incognito space name was offered to Saved.
+    #[test]
+    fn a_sealed_window_offers_no_durable_drop() {
+        let mut zones = PaintedZones::default();
+        zones.begin_frame(true);
+        zones.record(ZoneProbe::SavedHeader, rect(0.0, 60.0, 200.0, 30.0));
+        zones.record(ZoneProbe::Favorites, rect(0.0, 0.0, 200.0, 60.0));
+        zones.record(ZoneProbe::Today, rect(0.0, 100.0, 200.0, 300.0));
+        zones.record_row(RowList::Saved, 0, rect(0.0, 60.0, 200.0, 28.0));
+        assert_eq!(zones.hit(point(px(10.0), px(70.0))).zone(), super::DropZone::None);
+        assert_eq!(zones.hit(point(px(10.0), px(30.0))).zone(), super::DropZone::None);
+        assert_eq!(zones.saved_row_at(px(70.0)), None);
+        assert_eq!(zones.hit(point(px(10.0), px(150.0))).zone(), super::DropZone::Today);
+    }
+
+    /// the Today slot was `(y - space.md) / (row + 1) + 0.5` while the
+    /// list's real top pad is 1px and rows animate, nest and pair. Slots now
+    /// come from the painted rows.
+    #[test]
+    fn slots_follow_the_painted_rows_not_an_assumed_pitch() {
+        let mut zones = PaintedZones::default();
+        zones.record(ZoneProbe::Today, rect(0.0, 100.0, 200.0, 400.0));
+        // Row 0 at 101..129, a half-born row 1 at 130..144, a split pair
+        // (rows 2 and 3) at 145..201.
+        zones.record_row(RowList::Today, 0, rect(0.0, 101.0, 200.0, 28.0));
+        zones.record_row(RowList::Today, 1, rect(0.0, 130.0, 200.0, 14.0));
+        zones.record_row(RowList::Today, 2, rect(0.0, 145.0, 200.0, 56.0));
+        zones.record_row(RowList::Today, 3, rect(0.0, 145.0, 200.0, 56.0));
+        assert_eq!(zones.today_slot(px(110.0), 4), 0);
+        assert_eq!(zones.today_slot(px(120.0), 4), 1);
+        assert_eq!(zones.today_slot(px(140.0), 4), 2);
+        // Never between the halves of a split pair.
+        assert_eq!(zones.today_slot(px(170.0), 4), 2);
+        assert_eq!(zones.today_slot(px(180.0), 4), 4);
+        assert_eq!(zones.today_slot(px(900.0), 4), 4);
+    }
+
+    #[test]
+    fn the_folder_band_is_measured_on_the_row_under_the_pointer() {
+        let mut zones = PaintedZones::default();
+        zones.record_row(RowList::Saved, 0, rect(16.0, 50.0, 180.0, 28.0));
+        zones.record_row(RowList::Saved, 1, rect(32.0, 79.0, 164.0, 28.0));
+        let (row, frac) = zones.saved_row_at(px(93.0)).unwrap();
+        assert_eq!(row, 1);
+        assert!((0.3..0.7).contains(&frac));
+        assert_eq!(zones.saved_row_at(px(40.0)), None);
+        assert_eq!(zones.saved_slot(px(70.0), 2), 1);
+    }
+
+    #[test]
+    fn scroll_content_zones_are_clipped_by_the_viewport() {
+        let mut zones = PaintedZones::default();
+        zones.record(ZoneProbe::ScrollViewport, rect(0.0, 100.0, 200.0, 300.0));
+        zones.record(ZoneProbe::Today, rect(0.0, 150.0, 200.0, 600.0));
+        zones.record(ZoneProbe::SavedHeader, rect(0.0, 60.0, 200.0, 30.0));
+        assert!(zones.hit(point(px(10.0), px(200.0))).today);
+        assert!(!zones.hit(point(px(10.0), px(500.0))).today);
+        assert!(zones.hit(point(px(10.0), px(70.0))).saved());
     }
 }

@@ -440,7 +440,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let icon: gpui::AnyElement = match &prompt.icon_png {
-            Some(png) => img(self.cached_image(png))
+            Some(png) => img(png.clone())
                 .size(px(EXTENSION_ICON))
                 .flex_none()
                 .into_any_element(),

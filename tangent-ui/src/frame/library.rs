@@ -37,12 +37,13 @@ impl BrowserFrame {
     pub(super) fn open_library(
         &mut self,
         section: crate::state::LibrarySection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.history_panel
             .update(cx, |panel, cx| panel.force_close(cx));
         self.sidebar
-            .update(cx, |sidebar, cx| sidebar.open_library(section, cx));
+            .update(cx, |sidebar, cx| sidebar.open_library(section, window, cx));
         // The panel width eases from the sidebar's width to
         // max(sidebar_width, LIBRARY_MIN_WIDTH) — the root's positioned
         // wrapper must repaint now, not on the next push.
@@ -267,7 +268,7 @@ impl SidebarView {
             }
         };
         // (thumb, name, subtitle, open-id) — newest first, live download leads.
-        type DownloadSheetEntry = (Option<std::sync::Arc<Vec<u8>>>, String, String, Option<u32>);
+        type DownloadSheetEntry = (Option<crate::state::Png>, String, String, Option<u32>);
         let mut entries: Vec<DownloadSheetEntry> = Vec::new();
         if let Some(dl) = &active {
             let status = if dl.state == 1 {
@@ -353,7 +354,7 @@ impl SidebarView {
                                 };
                                 let thumb: gpui::AnyElement = match png {
                                     Some(png) => {
-                                        let image = self.cached_image(png);
+                                        let image = png.clone();
                                         img(image)
                                             .size(px(34.0))
                                             .rounded(theme.radius.sm)
@@ -437,6 +438,7 @@ impl SidebarView {
     pub(super) fn open_library(
         &mut self,
         section: crate::state::LibrarySection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         {
@@ -455,14 +457,12 @@ impl SidebarView {
         }
         self.downloads_panel = Some(crate::state::DownloadsPanel {
             input: String::new(),
-            cursor: 0,
-            select_all: false,
             selection: 0,
             opened_at: std::time::Instant::now(),
             kind_filter: 0,
             filter_open: false,
         });
-        self.blink_on = true;
+        self.reset_downloads_search(section, window, cx);
         // First frame of the width ease (≈ from_width); the root render
         // re-reports every frame while the open/close slide runs, so the
         // island reflow tracks the eased width continuously.
@@ -475,6 +475,7 @@ impl SidebarView {
     pub(super) fn set_library_section(
         &mut self,
         section: crate::state::LibrarySection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         {
@@ -486,9 +487,9 @@ impl SidebarView {
         // Fresh search per section visit (only Downloads consumes it).
         if let Some(p) = self.downloads_panel.as_mut() {
             p.input.clear();
-            p.cursor = 0;
             p.selection = 0;
         }
+        self.reset_downloads_search(section, window, cx);
         if section == crate::state::LibrarySection::Downloads {
             // Re-run the unfiltered enumeration on re-entry.
             self.bridge.emit(HostEvent::DownloadsQuery {
@@ -514,20 +515,70 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Keystrokes while the Downloads panel is open: edit the search field
-    /// (emit downloads_query on change), ↑↓ arm a row, ↵ opens it, ⎋ closes.
+    /// Empty the search field, and focus it when the Downloads section shows
+    /// it.
+    fn reset_downloads_search(
+        &mut self,
+        section: crate::state::LibrarySection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.downloads_search.update(cx, |search, cx| {
+            search.set_value("", window, cx);
+            if section == crate::state::LibrarySection::Downloads {
+                search.focus(window, cx);
+            }
+        });
+    }
+
+    /// The search field's text changed: re-query the host.
+    pub(super) fn downloads_search_changed(&mut self, query: String, cx: &mut Context<Self>) {
+        let Some(p) = self.downloads_panel.as_mut() else {
+            return;
+        };
+        if p.input == query {
+            return;
+        }
+        p.input = query.clone();
+        p.selection = 0;
+        self.bridge.emit(HostEvent::DownloadsQuery { query });
+        cx.notify();
+    }
+
+    /// Enter in the search field: open the armed visible row and close.
+    pub(super) fn open_armed_download(&mut self, cx: &mut Context<Self>) {
+        let target = self.downloads_panel.as_ref().and_then(|p| {
+            armed_download_id(&self.state.borrow().downloads_list, p.kind_filter, p.selection)
+        });
+        if let Some(id) = target {
+            self.bridge.emit(HostEvent::DownloadsOpen { id });
+            self.close_downloads_panel(cx);
+        }
+    }
+
+    /// Keystrokes while the Downloads panel is open: ↑↓ arm a row, ⎋ closes.
+    /// Text editing and Enter belong to the search [`InputState`].
     pub(super) fn handle_downloads_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        self.blink_on = true;
-        let mut query_changed = false;
+        if keystroke.key == "escape" {
+            self.close_downloads_panel(cx);
+            return;
+        }
+        // The search field and the list exist only in the Downloads section;
+        // elsewhere they are hidden and a key must not reach them.
+        let in_downloads = self
+            .state
+            .borrow()
+            .library
+            .as_ref()
+            .is_some_and(|lib| lib.section == crate::state::LibrarySection::Downloads);
+        if !in_downloads {
+            return;
+        }
         match keystroke.key.as_str() {
-            "escape" => {
-                self.close_downloads_panel(cx);
-                return;
-            }
             "down" => {
-                let n = self.state.borrow().downloads_list.len();
+                let filter = self.downloads_panel.as_ref().map_or(0, |p| p.kind_filter);
+                let n = visible_downloads(&self.state.borrow().downloads_list, filter).count();
                 if let Some(p) = self.downloads_panel.as_mut() {
                     p.selection = (p.selection + 1).min(n);
                 }
@@ -537,50 +588,7 @@ impl SidebarView {
                     p.selection = p.selection.saturating_sub(1);
                 }
             }
-            "enter" | "return" => {
-                let target = self.downloads_panel.as_ref().and_then(|p| {
-                    let sel = if p.selection == 0 { 1 } else { p.selection };
-                    self.state
-                        .borrow()
-                        .downloads_list
-                        .get(sel - 1)
-                        .map(|row| row.id)
-                });
-                if let Some(id) = target {
-                    self.bridge.emit(HostEvent::DownloadsOpen { id });
-                    self.close_downloads_panel(cx);
-                    return;
-                }
-            }
-            "backspace" => {
-                if let Some(p) = self.downloads_panel.as_mut() {
-                    p.input.pop();
-                    p.cursor = p.input.len();
-                    p.selection = 0;
-                    query_changed = true;
-                }
-            }
-            _ => {
-                if modifiers.platform || modifiers.control {
-                    return;
-                }
-                if let Some(key_char) = &keystroke.key_char
-                    && let Some(p) = self.downloads_panel.as_mut()
-                {
-                    p.input.push_str(key_char);
-                    p.cursor = p.input.len();
-                    p.selection = 0;
-                    query_changed = true;
-                }
-            }
-        }
-        if query_changed {
-            let text = self
-                .downloads_panel
-                .as_ref()
-                .map(|p| p.input.clone())
-                .unwrap_or_default();
-            self.bridge.emit(HostEvent::DownloadsQuery { query: text });
+            _ => return,
         }
         cx.notify();
     }
@@ -628,8 +636,8 @@ impl SidebarView {
                 .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_library_section(target, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_library_section(target, window, cx);
                     }),
                 )
                 .child(crate::icons::icon(
@@ -755,7 +763,6 @@ impl SidebarView {
         let downloads = self.state.borrow().downloads_list.clone();
         let input = panel.map(|p| p.input.clone()).unwrap_or_default();
         let selection = panel.map(|p| p.selection).unwrap_or(0);
-        let caret_on = self.blink_on;
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -786,58 +793,21 @@ impl SidebarView {
                         px(13.0),
                         theme.text_muted,
                     ))
-                    .child(if input.is_empty() {
+                    .child(
                         div()
+                            .flex_1()
                             .min_w(px(0.0))
-                            .flex()
-                            .items_center()
-                            .text_size(theme.text.sidebar_row)
-                            .text_color(theme.text_muted)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(2.0))
-                                    .h(px(13.0))
-                                    .rounded(px(1.0))
-                                    .bg(if caret_on {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_primary.alpha(0.0)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child("Search Downloads…"),
-                            )
-                    } else {
-                        div()
-                            .min_w(px(0.0))
-                            .flex()
-                            .items_center()
                             .text_size(theme.text.sidebar_row)
                             .text_color(theme.text_primary)
+                            .child(crate::components::caret_follows_text())
                             .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(input.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(2.0))
-                                    .h(px(13.0))
-                                    .ml(px(1.0))
-                                    .rounded(px(1.0))
-                                    .bg(if caret_on {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_primary.alpha(0.0)
-                                    }),
-                            )
-                    }),
+                                gpui_component::input::Input::new(&self.downloads_search)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .w_full(),
+                            ),
+                    ),
             )
             // Filter chip: click opens a kind menu; an active filter tints
             // the chip and shows its name.
@@ -918,6 +888,7 @@ impl SidebarView {
                                             if let Some(p) = this.downloads_panel.as_mut() {
                                                 p.kind_filter = k;
                                                 p.filter_open = false;
+                                                p.selection = 0;
                                             }
                                             cx.notify();
                                         }),
@@ -933,10 +904,7 @@ impl SidebarView {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut last_bucket: i64 = -999;
         let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
-        for (ix, row_data) in downloads.iter().enumerate() {
-            if !kind_matches_filter(&row_data.kind, kind_filter) {
-                continue;
-            }
+        for (ix, row_data) in visible_downloads(&downloads, kind_filter).enumerate() {
             let age = (now_unix - row_data.time_unix_sec).max(0);
             let (bucket, label) = match age {
                 a if a < 86_400 => (0, "Today".to_string()),
@@ -1011,7 +979,7 @@ impl SidebarView {
                         .size(px(28.0))
                         .mr(theme.space.md);
                     if let Some(png) = &row_data.icon_png {
-                        let image = self.cached_image(png);
+                        let image = png.clone();
                         slot.child(img(image).size(px(26.0)))
                     } else {
                         slot.rounded(theme.radius.sm)
@@ -1157,7 +1125,7 @@ impl SidebarView {
                         }),
                     );
                 if let Some(png) = &row.icon_png {
-                    let image = self.cached_image(png);
+                    let image = png.clone();
                     tile.child(img(image).size(px(72.0)).rounded(theme.radius.md))
                 } else {
                     tile.child(crate::icons::icon(
@@ -1175,7 +1143,7 @@ impl SidebarView {
     pub(super) fn render_library_spaces(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme.borrow().clone();
         let theme = &theme;
-        let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+        let spaces = self.state.borrow().presented_spaces();
         div()
             .flex_1()
             .flex()
@@ -1185,7 +1153,7 @@ impl SidebarView {
             .children(spaces.iter().map(|space| {
                 let space_uuid = space.id;
                 let icon = if space.icon.trim().is_empty() {
-                    "\u{1FA90}".to_string()
+                    crate::space_icon::default_emoji(&space.id).to_string()
                 } else {
                     space.icon.clone()
                 };
@@ -1249,6 +1217,25 @@ fn library_empty_state(theme: &Theme, message: &'static str) -> gpui::AnyElement
         .into_any_element()
 }
 
+/// The download rows the Library shows under `filter`, in list order. The
+/// render and the keyboard both index this sequence, so the armed row is the
+/// row on screen, never an unfiltered neighbour.
+fn visible_downloads(
+    rows: &[crate::state::DownloadRow],
+    filter: u8,
+) -> impl Iterator<Item = &crate::state::DownloadRow> {
+    rows.iter()
+        .filter(move |row| kind_matches_filter(&row.kind, filter))
+}
+
+/// The download Enter opens: the armed visible row (1-based selection), or
+/// the first visible row when none is armed.
+fn armed_download_id(rows: &[crate::state::DownloadRow], filter: u8, selection: usize) -> Option<u32> {
+    visible_downloads(rows, filter)
+        .nth(selection.max(1) - 1)
+        .map(|row| row.id)
+}
+
 /// Filter-chip labels for the Library's kind buckets.
 fn kind_filter_label(k: u8) -> &'static str {
     match k {
@@ -1297,5 +1284,36 @@ fn kind_matches_filter(kind: &str, filter: u8) -> bool {
                 || kind_matches_filter(kind, 3)
                 || kind_matches_filter(kind, 4))
         }
+    }
+}
+
+#[cfg(test)]
+mod visible_download_tests {
+    use super::*;
+    use crate::state::DownloadRow;
+
+    fn row(id: u32, kind: &str) -> DownloadRow {
+        DownloadRow {
+            filename: format!("f{id}"),
+            kind: kind.into(),
+            host: String::new(),
+            path: String::new(),
+            time_unix_sec: 0,
+            id,
+            icon_png: None,
+        }
+    }
+
+    /// with the Images filter on, Enter on the first armed row opened
+    /// `downloads_list[0]`, a PDF hidden by the filter.
+    #[test]
+    fn enter_opens_the_armed_row_of_the_filtered_list() {
+        let rows = [row(1, "PDF"), row(2, "PNG"), row(3, "zip"), row(4, "jpg")];
+        assert_eq!(armed_download_id(&rows, 1, 0), Some(2));
+        assert_eq!(armed_download_id(&rows, 1, 1), Some(2));
+        assert_eq!(armed_download_id(&rows, 1, 2), Some(4));
+        assert_eq!(armed_download_id(&rows, 1, 3), None);
+        assert_eq!(armed_download_id(&rows, 0, 3), Some(3));
+        assert_eq!(visible_downloads(&rows, 1).count(), 2);
     }
 }

@@ -26,6 +26,12 @@
 //!   [`Theme::grain`].
 
 use crate::oklch::{self, Oklch};
+
+#[cfg(test)]
+thread_local! {
+    /// How many resolutions actually ran (the memo's misses), for its tests.
+    static UNCACHED_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 use gpui::{
     Background, BoxShadow, Hsla, Pixels, hsla, linear_color_stop, linear_gradient, point, px,
 };
@@ -54,7 +60,7 @@ impl Appearance {
 /// control. An empty vec falls back to the Midnight default. `grain` is the
 /// texture knob's detent value in 0..=1; `translucency` is the one Glass
 /// strength in 0..=1.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpaceTheme {
     pub seed_colors: Vec<Hsla>,
     pub grain: f32,
@@ -133,19 +139,6 @@ impl SpaceTheme {
             .find(|preset| preset.name == "Linen")
             .expect("Linen preset exists")
             .space_theme()
-    }
-
-    /// The next preset after `self` in [`preset_ring`], matched by approximate
-    /// seed equality. A theme that matches no preset (a custom manifold pick)
-    /// advances to the first non-default preset so alt-click always visibly
-    /// changes something.
-    pub fn next_preset(&self) -> SpaceTheme {
-        let ring = Self::preset_ring();
-        let current = ring.iter().position(|p| p.approx_eq(self));
-        match current {
-            Some(ix) => ring[(ix + 1) % ring.len()].clone(),
-            None => ring[1].clone(),
-        }
     }
 
     /// Apply a preset's color/appearance/grain recipe without touching the
@@ -596,7 +589,41 @@ impl Theme {
     /// manifold projection, flat frame for one seed / even-offset gradient
     /// through N seeds, OKLCH accent from the primary seed, perceptual grain
     /// ramp.
+    ///
+    /// Memoized: a render resolves the frame's target theme and one per
+    /// sidebar column, every frame, from inputs that change only when a space
+    /// is edited. The memo keys on the whole `SpaceTheme`, so an edited theme
+    /// can never be served a stale resolution.
     pub fn resolve(input: &SpaceTheme) -> Self {
+        thread_local! {
+            static RESOLVED: std::cell::RefCell<std::collections::VecDeque<(SpaceTheme, Theme)>> =
+                const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        }
+        // Spaces on screen at once (a swipe shows two columns plus a blended
+        // frame) and a picker drag's previous value fit comfortably.
+        const ENTRIES: usize = 8;
+        if let Some(hit) = RESOLVED.with(|memo| {
+            memo.borrow()
+                .iter()
+                .find(|(key, _)| key == input)
+                .map(|(_, theme)| theme.clone())
+        }) {
+            return hit;
+        }
+        let theme = Self::resolve_uncached(input);
+        RESOLVED.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if memo.len() == ENTRIES {
+                memo.pop_front();
+            }
+            memo.push_back((input.clone(), theme.clone()));
+        });
+        theme
+    }
+
+    fn resolve_uncached(input: &SpaceTheme) -> Self {
+        #[cfg(test)]
+        UNCACHED_RESOLVES.with(|count| count.set(count.get() + 1));
         let dark = input.appearance.is_dark();
         // The one material knob controls every translucent chrome surface.
         let translucency = input.translucency.clamp(0.0, 1.0);
@@ -1039,19 +1066,6 @@ impl Theme {
             hsla(0.0, 0.0, 0.97, 1.0)
         };
         out
-    }
-
-    /// A single-`Background` approximation of the frame surface: solid for
-    /// one stop, a 2-stop top-to-bottom gradient otherwise. Exact for <= 2
-    /// seeds; for 3-4 seeds prefer [`Theme::sidebar_segments`]. NOTE: this
-    /// spans whatever element it fills — frame REGIONS must instead slice
-    /// the window-space gradient ([`Theme::frame_fill_band`] /
-    /// [`Theme::frame_fill_stack`]) or they seam against their neighbors.
-    pub fn frame_background(&self) -> Background {
-        match self.frame_stops.as_slice() {
-            [only] => (*only).into(),
-            stops => vertical_gradient((stops[0], 0.0), (*stops.last().expect("non-empty"), 1.0)),
-        }
     }
 
     /// EXACT multi-stop vertical gradient as stacked 2-stop segments, each
@@ -2398,22 +2412,10 @@ mod tests {
     }
 
     #[test]
-    fn preset_ring_cycles_the_spec_order() {
+    fn preset_ring_keeps_its_order() {
         let ring = SpaceTheme::preset_ring();
         assert_eq!(ring.len(), 6);
         assert!(ring[0].approx_eq(&SpaceTheme::default_dark()));
-        // Ring advances and wraps.
-        let next = SpaceTheme::default_dark().next_preset();
-        assert!(next.approx_eq(&ring[1]));
-        assert!(ring[5].next_preset().approx_eq(&ring[0]));
-        // A custom theme advances to the first non-default preset.
-        let custom = SpaceTheme {
-            seed_colors: vec![oklch::constrain(0.3, 0.5, 200.0).to_hsla()],
-            grain: 0.0,
-            appearance: Appearance::Dark,
-            translucency: 0.0,
-        };
-        assert!(custom.next_preset().approx_eq(&ring[1]));
         // A multi-seed theme NEVER matches a single-seed preset, even when
         // its primary coincides with one.
         let mut multi = SpaceTheme::default_dark();
@@ -2421,7 +2423,6 @@ mod tests {
             .seed_colors
             .push(oklch::constrain(0.28, 0.85, 152.0).to_hsla());
         assert!(!multi.approx_eq(&SpaceTheme::default_dark()));
-        assert!(multi.next_preset().approx_eq(&ring[1]));
     }
 
     #[test]
@@ -2764,10 +2765,6 @@ mod tests {
                 .color_space(GRADIENT_SPACE)
         };
 
-        assert_eq!(
-            theme.frame_background(),
-            expected(stops[0], 0.0, *stops.last().unwrap(), 1.0)
-        );
         for (i, (segment, _weight)) in theme.sidebar_segments().iter().enumerate() {
             assert_eq!(*segment, expected(stops[i], 0.0, stops[i + 1], 1.0));
         }
@@ -3159,5 +3156,33 @@ mod tests {
             assert!((weight - 1.0 / segments as f32).abs() < 1e-5);
         }
         assert_eq!(theme.sidebar_segments().len(), segments);
+    }
+}
+
+#[cfg(test)]
+mod resolve_memo_tests {
+    use super::{SpaceTheme, Theme, UNCACHED_RESOLVES};
+
+    fn misses() -> usize {
+        UNCACHED_RESOLVES.with(|count| count.get())
+    }
+
+    /// An unchanged theme resolves once, not once a render.
+    #[test]
+    fn an_unchanged_theme_resolves_once_and_an_edit_resolves_again() {
+        let mut space = SpaceTheme::preset_ring()[1].clone();
+        space.grain = 0.37;
+        let before = misses();
+        let first = Theme::resolve(&space);
+        for _ in 0..10 {
+            Theme::resolve(&space);
+        }
+        assert_eq!(misses() - before, 1);
+
+        space.translucency = (space.translucency + 0.25).min(1.0);
+        let edited = Theme::resolve(&space);
+        assert_eq!(misses() - before, 2);
+        assert_eq!(format!("{:?}", edited), format!("{:?}", Theme::resolve_uncached(&space)));
+        assert_ne!(format!("{:?}", edited), format!("{:?}", first));
     }
 }

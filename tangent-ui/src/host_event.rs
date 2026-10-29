@@ -151,9 +151,12 @@ pub enum HostEvent {
     HistoryOpen {
         url: String,
     },
-    HistoryOpened,
+    /// Run the History search. `generation` is echoed on the results push
+    /// (`tangent_gpui_window_set_history`); a push for any other generation
+    /// is stale and dropped. Opening the panel sends the first one.
     HistoryQuery {
         text: String,
+        generation: u64,
     },
 
     // --- Navigation ---
@@ -165,11 +168,21 @@ pub enum HostEvent {
     NavForward,
     NavReload,
 
+    // --- Keyboard ---
+    /// Whether this window's keys go to the chrome: true while any surface that
+    /// takes typing is open. The only grab/release signal.
+    KeyboardClaimChanged {
+        claimed: bool,
+    },
+
     // --- Palette ---
     PaletteClosed,
-    PaletteOpened,
+    /// Run omnibox autocomplete. `generation` is echoed on every results
+    /// push (`tangent_gpui_window_set_palette_suggestions`); a push for any
+    /// other generation is stale and dropped.
     PaletteQuery {
         input: String,
+        generation: u64,
     },
     PaletteSuggestionChosen {
         url: String,
@@ -296,7 +309,6 @@ pub enum HostEvent {
     },
 
     // --- Sidebar / transient chrome ---
-    RenameEnded,
     SidebarResizeEnded,
     SidebarResizeStarted,
     /// The frontmost floating glass panel. Geometry is window-local logical
@@ -703,6 +715,10 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        assert_eq!(
+            HostEvent::KeyboardClaimChanged { claimed: true }.to_json().unwrap(),
+            r#"{"type":"keyboard_claim_changed","claimed":true}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

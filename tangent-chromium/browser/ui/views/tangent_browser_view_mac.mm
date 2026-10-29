@@ -840,7 +840,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
+        0x5fb82e431c776f08ull, 0xabacd01de55d6a9cull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2569,7 +2569,8 @@ void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
 
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
-    const std::vector<GpuiPaletteSuggestion>& suggestions) {
+    const std::vector<GpuiPaletteSuggestion>& suggestions,
+    uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2598,13 +2599,14 @@ void SetPaletteSuggestionsGpuiMac(
 
   g_api.window_set_palette_suggestions(
       reinterpret_cast<void*>(handle),
-      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size());
+      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size(),
+      generation);
 }
 
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint32_t today_ymd) {
+                       uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2634,7 +2636,7 @@ void SetHistoryGpuiMac(uintptr_t handle,
   g_api.window_set_history(reinterpret_cast<void*>(handle),
                            ffi_entries.empty() ? nullptr : ffi_entries.data(),
                            ffi_entries.size(), local_midnight_unix_sec,
-                           today_ymd);
+                           generation);
 }
 
 void SetDownloadsListGpuiMac(uintptr_t handle,

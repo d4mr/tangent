@@ -40,7 +40,7 @@ use crate::theme::{Appearance, SpaceTheme, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, App, AppContext, Application, ApplicationHandle, Bounds, Context,
-    ElementId, Entity, FocusHandle, Image, ImageFormat, InteractiveElement, IntoElement,
+    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
     Transformation, Window, WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
 };
@@ -87,18 +87,132 @@ thread_local! {
     /// double-borrows and panics. Work needing the app while dispatching is
     /// queued and drained when the outermost dispatch unwinds.
     static DISPATCH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Which outermost dispatch is on the stack: bumped on every 0 -> 1 entry.
+    /// Events carry it, so a panicked dispatch discards exactly its own.
+    static DISPATCH_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Set by the panic hook when a panic starts inside a dispatch, whether or
+    /// not something inside the dispatch later catches it (the frame tick's
+    /// draw firewall does). Consumed when the outermost dispatch exits.
+    static DISPATCH_PANICKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// FIFO: deferred work and deferred host events share this queue so their
     /// relative order is exactly the order they were produced in. (An earlier
     /// Vec + pop() drain was LIFO, which reversed event order.)
-    static DEFERRED_HOST_WORK: RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+    static DEFERRED_HOST_WORK: RefCell<std::collections::VecDeque<Deferred>> =
         const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// One queued item: work that needs GPUI's app, or a call into the host.
+/// Neither may run while any borrow of GPUI's AppCell is live (see
+/// [`app_is_free`]); both kinds share one FIFO so they run in exactly the
+/// order they were produced.
+/// Queued host->GPUI work (see [`Deferred::App`]).
+type AppWork = Box<dyn FnOnce(&mut App)>;
+
+enum Deferred {
+    /// Host->GPUI work: a fact or receipt the projection must still observe
+    /// (a space-selection outcome, a profile-creation result, a window
+    /// removal). It survives a panic and runs at the next clean dispatch exit
+    /// — never during unwind, where a second panic aborts the process.
+    App(AppWork),
+    /// Rust->host call, tagged with the outermost dispatch that produced it.
+    Host { epoch: u64, call: HostCall },
+}
+
+/// Every Rust->host callback, as data. The window is resolved at delivery,
+/// never captured: a window destroyed meanwhile has no callbacks and the call
+/// is dropped instead of reaching a freed `user_data`.
+pub(crate) enum HostCall {
+    /// Chrome->host intent (a [`HostEvent`] as JSON).
+    Event {
+        state: std::rc::Weak<RefCell<WindowState>>,
+        json: std::ffi::CString,
+    },
+    /// The viewport's content and Peek rects, computed from the window's state
+    /// at delivery. Coalesced: at most one is queued per window.
+    ViewportGeometry {
+        state: std::rc::Weak<RefCell<WindowState>>,
+    },
+    /// The Peek's live presentation, as one render computed it.
+    PeekPresentation {
+        state: std::rc::Weak<RefCell<WindowState>>,
+        report: crate::state::PeekPresentationReport,
+    },
+}
+
+impl HostCall {
+    /// A dispatch that panicked may have produced half of a gesture's events
+    /// (unpin, then the activate that never came) and a render's half-made
+    /// presentation; those are discarded, never delivered. Geometry is
+    /// read from state at delivery, so it is still a fact.
+    fn survives_panic(&self) -> bool {
+        matches!(self, HostCall::ViewportGeometry { .. })
+    }
+
+    fn deliver(self) {
+        match self {
+            HostCall::Event { state, json } => {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let (callback, user_data) = {
+                    let state = state.borrow();
+                    (state.event_callback, state.user_data)
+                };
+                if let Some(callback) = callback {
+                    callback(user_data, json.as_ptr());
+                }
+            }
+            HostCall::ViewportGeometry { state } => {
+                if let Some(state) = state.upgrade() {
+                    state.borrow_mut().viewport_geometry_queued = false;
+                    WindowState::deliver_viewport_geometry(&state);
+                }
+            }
+            HostCall::PeekPresentation { state, report } => {
+                if let Some(state) = state.upgrade() {
+                    WindowState::deliver_peek_presentation(&state, report);
+                }
+            }
+        }
+    }
+}
+
+/// True when nothing on this thread holds GPUI's AppCell: no tangent dispatch
+/// is on the stack and GPUI's own foreground work (a task's update that
+/// pumped a nested native run loop) is not mid-update either. Host callbacks
+/// and app work run only then; otherwise they queue.
+fn app_is_free() -> bool {
+    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
+        return false;
+    }
+    GPUI_APP.with(|slot| match slot.try_borrow() {
+        Ok(slot) => slot
+            .as_ref()
+            .is_none_or(|(app, _)| app.try_update(|_| ()).is_ok()),
+        // create_window holds the slot while it opens the first window.
+        Err(_) => false,
+    })
+}
+
+/// Called from the panic hook: taint the dispatch on the stack, if any, so its
+/// queued host calls are discarded when it exits (even if the panic is caught
+/// inside it).
+pub(crate) fn note_panic() {
+    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
+        DISPATCH_PANICKED.with(|panicked| panicked.set(true));
+    }
 }
 
 pub(crate) struct DispatchGuard;
 
 impl DispatchGuard {
     pub(crate) fn enter() -> DispatchGuard {
-        DISPATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        DISPATCH_DEPTH.with(|depth| {
+            if depth.get() == 0 {
+                DISPATCH_EPOCH.with(|epoch| epoch.set(epoch.get() + 1));
+            }
+            depth.set(depth.get() + 1)
+        });
         DispatchGuard
     }
 }
@@ -110,26 +224,97 @@ impl Drop for DispatchGuard {
             depth.set(value);
             value
         });
-        if depth == 0 {
-            // Drain queued work now that GPUI's borrow is released. Work may
-            // queue more work (guarded again inside), so loop.
-            loop {
-                let next = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop_front());
-                match next {
-                    Some(work) => work(),
-                    None => break,
+        if depth != 0 {
+            return;
+        }
+        let unwinding = std::thread::panicking();
+        let panicked = DISPATCH_PANICKED.with(|panicked| panicked.replace(false)) || unwinding;
+        if panicked {
+            discard_host_calls_of_current_dispatch();
+        }
+        if unwinding {
+            // Running anything now risks a second panic, which aborts. The
+            // surviving items run at the next clean dispatch exit.
+            return;
+        }
+        drain_deferred();
+    }
+}
+
+/// Run queued items in order while the app is free. Items may queue more
+/// (each app item runs under its own guard), so loop. Stops at the first item
+/// that cannot run yet — GPUI's own work holds the app — leaving it and
+/// everything after it for the next dispatch exit: the host frame tick is
+/// one every vsync.
+fn drain_deferred() {
+    loop {
+        if !app_is_free() {
+            return;
+        }
+        let Some(item) = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop_front()) else {
+            return;
+        };
+        match item {
+            Deferred::App(work) => {
+                if let Err(work) = try_with_app(work) {
+                    DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_front(Deferred::App(work)));
+                    return;
                 }
             }
+            Deferred::Host { call, .. } => call.deliver(),
         }
     }
 }
 
-/// Run now when safe, or queue until the current GPUI dispatch unwinds.
-pub(crate) fn run_or_defer(work: impl FnOnce() + 'static) {
-    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
-        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Box::new(work)));
+fn discard_host_calls_of_current_dispatch() {
+    let current = DISPATCH_EPOCH.with(|epoch| epoch.get());
+    let discarded = DEFERRED_HOST_WORK.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let before = queue.len();
+        queue.retain(|item| match item {
+            Deferred::Host { epoch, call } => *epoch != current || call.survives_panic(),
+            Deferred::App(_) => true,
+        });
+        before - queue.len()
+    });
+    if discarded > 0 {
+        log::error!("dispatch panicked: discarded {discarded} undelivered host call(s) it produced");
+    }
+}
+
+/// Update GPUI's app now when it is free, else queue the update until the
+/// app is free at a dispatch exit. Every host->GPUI push that needs the app
+/// goes through here (or [`with_app`] when it needs an answer now).
+pub(crate) fn update_app_later(work: impl FnOnce(&mut App) + 'static) {
+    let work: AppWork = Box::new(work);
+    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+        if let Err(work) = try_with_app(work) {
+            DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+        }
     } else {
-        work();
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+    }
+}
+
+/// The one gateway for every Rust->host callback: delivered now when
+/// nothing holds GPUI's app and nothing is queued ahead of it, else queued
+/// (FIFO with app work) until a dispatch exits with the app free.
+pub(crate) fn call_host(call: HostCall) {
+    if let HostCall::ViewportGeometry { state } = &call {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let mut state = state.borrow_mut();
+        if state.viewport_geometry_queued {
+            return;
+        }
+        state.viewport_geometry_queued = true;
+    }
+    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+        call.deliver();
+    } else {
+        let epoch = DISPATCH_EPOCH.with(|epoch| epoch.get());
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::Host { epoch, call }));
     }
 }
 
@@ -159,22 +344,30 @@ struct Underlay {
     last_facts: Rc<RefCell<Option<UnderlayFacts>>>,
 }
 
-/// A coalescing, lossless repaint settle budget shared by every clone of a
-/// window entry. Host state setters can run while GPUI foreground work already
-/// owns the app's `RefCell`; recording intent here avoids re-entering that
-/// borrow. A short tail also guarantees that render-time animations reach
-/// their stable frame when the embedded executor misses its first cold-start
-/// timer wakeup.
-#[derive(Clone, Default)]
+/// A coalescing, lossless repaint request shared by every clone of a window
+/// entry. Host state setters can run while GPUI foreground work already owns
+/// the app's `RefCell`; recording intent here avoids re-entering that borrow.
+///
+/// A host push costs ONE render: it used to arm a 64-frame tail, so
+/// every push during a page load re-rendered the whole chrome for half a
+/// second. Animations keep themselves alive (their `AnimClock` timers notify
+/// per tick). The tail survives only at window creation, the case it was
+/// added for: render-time animations reaching their stable frame when the
+/// embedded executor misses its first cold-start timer wakeup.
+#[derive(Clone)]
 struct PendingRepaint(Rc<std::cell::Cell<u8>>);
 
 impl PendingRepaint {
     // The host ticks at 120 Hz. 64 accepted frames cover 533 ms, longer than
-    // the chrome's longest startup/transition animation (400 ms).
-    const SETTLE_FRAMES: u8 = 64;
+    // the chrome's longest startup animation (400 ms).
+    const COLD_START_FRAMES: u8 = 64;
+
+    fn for_new_window() -> Self {
+        Self(Rc::new(std::cell::Cell::new(Self::COLD_START_FRAMES)))
+    }
 
     fn request(&self) {
-        self.0.set(self.0.get().max(Self::SETTLE_FRAMES));
+        self.0.set(self.0.get().max(1));
     }
 
     fn is_pending(&self) -> bool {
@@ -355,21 +548,47 @@ pub(crate) fn dispatch_keystroke(entry: &WindowEntry, keystroke: gpui::Keystroke
     .flatten()
 }
 
+/// Update GPUI's app now and return the answer, or `None` when there is no
+/// app or something on this thread already holds it (a nested native run
+/// loop inside GPUI work): never a re-entrant borrow. Callers that need no
+/// answer use [`update_app_later`], which queues instead of dropping.
 pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    // Hold a DispatchGuard across the app.update so DISPATCH_DEPTH > 0 for its
-    // whole duration. Without this, a host-initiated push that runs OUTSIDE a
-    // GPUI dispatch (e.g. TabStripModel/session-restore calling
-    // window_close_palette) enters app.update at depth 0; if that update's
-    // send_event makes the host synchronously call another push FFI
-    // (palette_closed -> StopPaletteAutocomplete -> set_palette_suggestions),
-    // run_or_defer would see depth 0 and re-enter app.update -> the AppCell is
-    // already borrowed -> abort. With the guard, the re-entrant push defers and
-    // drains after this update unwinds. The GPUI_APP borrow is released before
-    // the guard drops, so the drain re-borrows GPUI_APP cleanly.
+    // Hold a DispatchGuard across the update so DISPATCH_DEPTH > 0 for its
+    // whole duration: a host push re-entered from inside it (a send that
+    // made the host call another push FFI) defers and drains after this
+    // update unwinds. The GPUI_APP borrow is released before the guard
+    // drops, so the drain re-borrows GPUI_APP cleanly.
     let _guard = DispatchGuard::enter();
     GPUI_APP.with(|slot| {
-        let slot = slot.borrow();
-        slot.as_ref().map(|(app, _)| app.update(f))
+        let slot = slot.try_borrow().ok()?;
+        let (app, _) = slot.as_ref()?;
+        app.try_update(f).ok()
+    })
+}
+
+/// `with_app` for queued work: hands the work back when the app is busy so it
+/// can stay queued.
+fn try_with_app(
+    work: AppWork,
+) -> Result<(), AppWork> {
+    let _guard = DispatchGuard::enter();
+    GPUI_APP.with(|slot| {
+        let Ok(slot) = slot.try_borrow() else {
+            return Err(work);
+        };
+        // No app: nothing to update, and nothing ever will be.
+        let Some((app, _)) = slot.as_ref() else {
+            return Ok(());
+        };
+        let mut work = Some(work);
+        match app.try_update(|cx| {
+            if let Some(work) = work.take() {
+                work(cx);
+            }
+        }) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(work.take().expect("try_update did not run the work")),
+        }
     })
 }
 
@@ -481,23 +700,25 @@ fn tick_underlay(entry: &WindowEntry) {
     if !dirty && !window.present_pending() {
         return;
     }
+    if window.is_poisoned() {
+        return;
+    }
     if dirty {
         // Same shape as `prepare_window_frame`: a dispatch guard around the
         // app update, the facts committed only once the notify was accepted
         // (a contended tick retries on the next one).
-        let _guard = DispatchGuard::enter();
-        let accepted = GPUI_APP.with(|slot| {
-            let slot = slot.borrow();
-            let Some((app, _)) = slot.as_ref() else {
-                return false;
-            };
-            app.try_update(|cx| gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok())
-                .unwrap_or(false)
-        });
-        if !accepted {
-            return;
+        let gate = {
+            let _guard = DispatchGuard::enter();
+            FrameGate::from_probe(probe_window(gpui_window, true))
+        };
+        match gate {
+            FrameGate::Skip => return,
+            FrameGate::Dead => {
+                window.poison("tick_underlay: underlay gpui window gone");
+                return;
+            }
+            FrameGate::Draw => *last_facts.borrow_mut() = Some(facts),
         }
-        *last_facts.borrow_mut() = Some(facts);
     }
     window.fire_frame();
 }
@@ -535,16 +756,31 @@ pub fn notify_window(entry: &WindowEntry) {
 /// use the same animated path as the visible chrome control.
 pub fn toggle_sidebar(entry: &WindowEntry) {
     let handle = entry.gpui_window;
-    run_or_defer(move || {
-        with_app(|cx| {
-            handle
-                .update(cx, |frame, _, cx| frame.toggle_sidebar_animated(cx))
-                .ok();
-        });
+    update_app_later(move |cx| {
+        handle
+            .update(cx, |frame, _, cx| frame.toggle_sidebar_animated(cx))
+            .ok();
     });
 }
 
 /// Redraw every window (global state changed).
+/// Install the host's space catalog: settle each window's picker preview
+/// against it, then repaint every window.
+pub fn publish_spaces(spaces: Vec<crate::state::Space>) {
+    WINDOWS.with(|windows| {
+        for entry in windows.borrow().entries() {
+            match entry.state.try_borrow_mut() {
+                Ok(mut state) => state.settle_space_theme_preview(&spaces),
+                // The preview stays until the picker closes; nothing
+                // presents it in another window either way.
+                Err(_) => log::warn!("publish_spaces: window state busy; preview not settled"),
+            }
+        }
+    });
+    BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+    notify_all_windows();
+}
+
 pub fn notify_all_windows() {
     WINDOWS.with(|windows| {
         for entry in windows.borrow().entries() {
@@ -553,32 +789,120 @@ pub fn notify_all_windows() {
     });
 }
 
-/// Prepare one host-driven frame without ever re-entering GPUI's AppCell.
-///
-/// Returns `false` only when GPUI foreground work currently owns the app. The
-/// host should treat that as a skipped tick (the window is still alive) and
-/// retry normally. A pending repaint is cleared only after `cx.notify()` was
-/// accepted, so contention cannot lose the dirty edge.
-pub fn prepare_window_frame(entry: &WindowEntry) -> bool {
-    let gpui_window = entry.gpui_window;
-    let pending_repaint = entry.pending_repaint.clone();
-    let should_notify = pending_repaint.is_pending();
+/// Whether the host routes this window's keys to GPUI: one per-window fact
+///. Surfaces used to grab and release the host's keyboard one by
+/// one, so Landing losing focus released keys while the palette it handed
+/// off to was still open.
+#[derive(Debug, Default)]
+struct KeyboardClaim {
+    claimed: bool,
+}
 
-    // Cover the successful app update with the same dispatch guard as every
-    // other host->GPUI entry. The AppCell borrow made by try_update is released
-    // before this guard drops and drains any re-entrant host work.
-    let _guard = DispatchGuard::enter();
+impl KeyboardClaim {
+    /// The event that tells the host about a changed claim, if it changed.
+    fn update(&mut self, claimed: bool) -> Option<HostEvent> {
+        (claimed != self.claimed).then(|| {
+            self.claimed = claimed;
+            HostEvent::KeyboardClaimChanged { claimed }
+        })
+    }
+}
+
+#[cfg(test)]
+mod keyboard_claim_tests {
+    use super::*;
+
+    /// Landing (focused) then Cmd+L. The palette opens, Landing blurs,
+    /// and Landing's blur used to send `palette_closed`, which released the
+    /// host's keyboard: typing went to the page under the open palette.
+    #[test]
+    fn one_surface_closing_does_not_release_keys_another_holds() {
+        let mut claim = KeyboardClaim::default();
+        let landing_focused = claim.update(true);
+        let palette_opened = claim.update(true);
+        let landing_blurred = claim.update(true);
+        let palette_closed = claim.update(false);
+        assert!(matches!(landing_focused, Some(HostEvent::KeyboardClaimChanged { claimed: true })));
+        assert!(palette_opened.is_none());
+        assert!(landing_blurred.is_none());
+        assert!(matches!(palette_closed, Some(HostEvent::KeyboardClaimChanged { claimed: false })));
+    }
+}
+
+/// What one host tick may do with a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGate {
+    /// GPUI foreground work owns the app: skip this tick, the window is alive.
+    Skip,
+    /// The window answered: fire its frame.
+    Draw,
+    /// The window is dead; the host must stop its frame clock.
+    Dead,
+}
+
+impl FrameGate {
+    /// `probe` is `None` when the app was borrowed, else whether the gpui
+    /// window answered an update.
+    fn from_probe(probe: Option<bool>) -> Self {
+        match probe {
+            None => FrameGate::Skip,
+            Some(true) => FrameGate::Draw,
+            Some(false) => FrameGate::Dead,
+        }
+    }
+}
+
+/// Probe one gpui window while the app is free: `Some(answered)`, or `None`
+/// when GPUI foreground work owns the app. With the app free no update is in
+/// progress, so no window is legitimately out of its slot: a window that
+/// cannot be updated now is gone for good — removed, or taken by an update a
+/// panic unwound through (gpui puts it back only on the normal return path).
+fn probe_window<V: Render>(window: WindowHandle<V>, notify: bool) -> Option<bool> {
     GPUI_APP.with(|slot| {
         let slot = slot.borrow();
-        let Some((app, _)) = slot.as_ref() else {
-            return false;
-        };
+        let (app, _) = slot.as_ref()?;
         app.try_update(|cx| {
-            let accepted = !should_notify || gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok();
-            pending_repaint.finish_attempt(accepted);
+            window
+                .update(cx, |_, _, cx: &mut Context<V>| {
+                    if notify {
+                        cx.notify();
+                    }
+                })
+                .is_ok()
         })
-        .is_ok()
+        .ok()
     })
+}
+
+/// Prepare one host-driven frame without ever re-entering GPUI's AppCell, and
+/// decide from the window's observable liveness what the tick does.
+///
+/// The liveness is probed every tick, not inferred from where a panic was
+/// caught: a panic in an input handler, a resize, or a host push kills the
+/// gpui window exactly like a panicking draw, and none of those paths can
+/// tell which window an unwind went through. A dead window is poisoned here,
+/// once, and the host stops its frame clock instead of ticking a corpse.
+///
+/// A pending repaint is cleared only after `cx.notify()` was accepted, so
+/// contention cannot lose the dirty edge.
+pub fn prepare_window_frame(entry: &WindowEntry) -> FrameGate {
+    if entry.window.is_poisoned() {
+        return FrameGate::Dead;
+    }
+    let pending_repaint = entry.pending_repaint.clone();
+    // Cover the app update with the same dispatch guard as every other
+    // host->GPUI entry. The AppCell borrow made by try_update is released
+    // before this guard drops and drains any re-entrant host work.
+    let gate = {
+        let _guard = DispatchGuard::enter();
+        FrameGate::from_probe(probe_window(entry.gpui_window, pending_repaint.is_pending()))
+    };
+    match gate {
+        FrameGate::Draw => pending_repaint.finish_attempt(true),
+        FrameGate::Dead => entry.window.poison("prepare_window_frame: overlay gpui window gone"),
+        FrameGate::Skip => {}
+    }
+    gate
 }
 
 pub struct CreateWindowOptions {
@@ -621,6 +945,11 @@ pub fn create_window(
     let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
     let theme_shared_for_entry = theme_shared.clone();
 
+    // The window's first render runs inside `open_window`, under the AppCell
+    // borrow and the GPUI_APP slot's borrow: any host call it makes (an
+    // event, a geometry report) must queue. The guard spans the whole
+    // function and drops after both borrows are released, delivering them.
+    let _guard = DispatchGuard::enter();
     let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
         let mut app_slot = app_slot.borrow_mut();
         if app_slot.is_none() {
@@ -642,7 +971,7 @@ pub fn create_window(
         platform.set_next_parent_view(parent_view, scale_factor);
 
         let state_for_view = state.clone();
-        let gpui_window = app.update(|cx: &mut App| {
+        let opened = app.try_update(|cx: &mut App| {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -698,11 +1027,13 @@ pub fn create_window(
                                 cx.notify();
                             },
                         );
-                        let history_panel = cx.new(|_| {
+                        let history_panel = cx.new(|cx| {
                             history::HistoryPanelView::new(
                                 state_for_view.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
+                                window,
+                                cx,
                             )
                         });
                         let history_panel_subscription = cx.subscribe(
@@ -737,8 +1068,8 @@ pub fn create_window(
                              cx| match event {
                                 // Cross-region commands execute on the root
                                 // (sidebar, history panel, library, clipboard).
-                                palette::PaletteEvent::RunCommand(label) => {
-                                    this.run_palette_command(label, window, cx)
+                                palette::PaletteEvent::RunCommand(command) => {
+                                    this.run_palette_command(*command, window, cx)
                                 }
                                 // The root paints the New Tab button's active
                                 // state — a child notify alone doesn't dirty it.
@@ -815,8 +1146,6 @@ pub fn create_window(
                         // the root's last paint probe assembles and pushes.
                         let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
                             Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
-                        let favicon_cache =
-                            FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
                         // The top bar owns the loading-pill clock and renders
                         // the gutter + URL strip; the root keeps only the
                         // positioned wrapper.
@@ -827,7 +1156,6 @@ pub fn create_window(
                                 theme_shared.clone(),
                                 bridge.clone(),
                                 drag_regions.clone(),
-                                favicon_cache.clone(),
                                 top_bar::TopBarSource::Window,
                             )
                         });
@@ -848,7 +1176,6 @@ pub fn create_window(
                                 theme_shared.clone(),
                                 bridge.clone(),
                                 peek_drag_regions,
-                                favicon_cache.clone(),
                                 top_bar::TopBarSource::Peek,
                             )
                         });
@@ -893,11 +1220,9 @@ pub fn create_window(
                             },
                         );
                         // The sidebar (E5a): rail + tab strip + sections +
-                        // library + account. It shares the favicon decode
-                        // cache with the root (menus.rs renders extension
-                        // icons through `cached_image`) and reads the root's
-                        // window-wide pointer tap through a shared cell (its
-                        // own hitbox only covers the sidebar).
+                        // library + account. It reads the root's window-wide
+                        // pointer tap through a shared cell (its own hitbox
+                        // only covers the sidebar).
                         let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
                             Rc::new(std::cell::Cell::new(None));
                         // The tab-drag machine's shared cell (E5b): the root
@@ -911,18 +1236,19 @@ pub fn create_window(
                         // two-column sheet. Created before the sidebar entity
                         // so both ends share one cell.
                         let swipe_ui: swipe::SwipeUi = Rc::new(RefCell::new(None));
-                        let sidebar = cx.new(|_| {
+                        let sidebar = cx.new(|cx| {
                             SidebarView::new(
                                 state_for_view.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
-                                favicon_cache.clone(),
                                 last_mouse.clone(),
                                 drag_ui.clone(),
                                 swipe_ui.clone(),
                                 drag_regions.clone(),
                                 space_draft.clone(),
                                 space_name_input.clone(),
+                                window,
+                                cx,
                             )
                         });
                         // Window-aware subscription: opening the palette moves
@@ -942,7 +1268,7 @@ pub fn create_window(
                                 // sibling entity) — the root delegate closes
                                 // it first, then opens the library in the view.
                                 SidebarEvent::OpenLibrary(section) => {
-                                    this.open_library(*section, cx)
+                                    this.open_library(*section, window, cx)
                                 }
                                 // Root-owned menus close BEFORE the host event
                                 // is queued — same relative order as when the
@@ -1041,8 +1367,8 @@ pub fn create_window(
                             slide_clock: AnimClock::new(),
                             sidebar_clock: AnimClock::new(),
                             theme_travel: None,
+                            keyboard_claim: KeyboardClaim::default(),
                             last_mouse,
-                            favicon_cache,
                             // The swipe cell, shared with the sidebar view
                             // above (root = machine, view = sheet rendering).
                             swipe_ui,
@@ -1066,13 +1392,15 @@ pub fn create_window(
                             prev_as_tile: false,
                             site_menu_open: false,
                             extension_pending_id: None,
-                            space_menu_pos: None,
                         }
                     })
                 },
             )
             .map_err(|e| format!("failed to open embedded window: {e:?}"))
-        })?;
+        });
+        // A host that creates a window from inside GPUI's own work (a nested
+        // native run loop) gets a recoverable error, not a re-entrant borrow.
+        let gpui_window = opened.map_err(|_| "GPUI app is busy; window not created".to_string())??;
 
         let window = platform
             .take_last_window()
@@ -1084,7 +1412,7 @@ pub fn create_window(
             state,
             theme_shared: theme_shared_for_entry,
             underlay: Rc::new(RefCell::new(None)),
-            pending_repaint: PendingRepaint::default(),
+            pending_repaint: PendingRepaint::for_new_window(),
         })
     })?;
 
@@ -1103,6 +1431,9 @@ pub fn destroy_window(handle: u64) {
     };
     entry.state.borrow_mut().clear_callbacks();
     entry.window.clear_callbacks();
+    // The survivors' "viewed elsewhere" rows read this window's active tab,
+    // which no longer exists.
+    notify_all_windows();
     // The underlay dies with its window: take it out of the shared slot
     // (clones of the entry see `None` from here on), silence its callbacks,
     // and remove both gpui windows under one app update.
@@ -1111,8 +1442,11 @@ pub fn destroy_window(handle: u64) {
         underlay.window.clear_callbacks();
     }
 
+    // Removal needs the app; when the host destroys a window from inside a
+    // GPUI dispatch or GPUI's own work, it queues instead of being dropped
+    // (a dropped removal leaked the gpui window and its renderer).
     let target = entry.gpui_window;
-    with_app(|cx| {
+    update_app_later(move |cx| {
         target
             .update(cx, |_, window, _| window.remove_window())
             .ok();
@@ -1151,52 +1485,14 @@ impl HostBridge {
         // outermost DispatchGuard drop (FIFO, so event order is preserved)
         // makes host re-entry structurally impossible mid-borrow; outside a
         // dispatch the event still fires immediately.
-        let (callback, user_data) = {
-            let state = self.state.borrow();
-            (state.event_callback, state.user_data)
-        };
-        let Some(callback) = callback else {
-            return;
-        };
         let Ok(c_str) = std::ffi::CString::new(event_json) else {
             log::warn!("send_event: payload contains NUL, dropped: {event_json:?}");
             return;
         };
-        // The deferred user_data pointer stays valid: the drain runs on this
-        // same thread before control returns to the host, and the host only
-        // invalidates it via destroy_window — which itself runs at depth 0,
-        // after any pending drain.
-        run_or_defer(move || {
-            callback(user_data, c_str.as_ptr());
+        call_host(HostCall::Event {
+            state: Rc::downgrade(&self.state),
+            json: c_str,
         });
-    }
-}
-
-/// Content-keyed favicon/thumbnail Image cache for child entities (see
-/// `BrowserFrame::image_cache` for the keying rationale). The palette view
-/// owns one; root-rendered rows still go through `cached_image`.
-#[derive(Clone)]
-pub(crate) struct FaviconCache(
-    pub(crate) Rc<RefCell<std::collections::HashMap<u64, std::sync::Arc<gpui::Image>>>>,
-);
-
-impl FaviconCache {
-    /// A cached gpui Image for host-pushed PNG bytes, keyed by CONTENT hash.
-    pub(crate) fn get_or_insert(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        png.as_slice().hash(&mut hasher);
-        let key = hasher.finish();
-        let mut cache = self.0.borrow_mut();
-        if cache.len() > 512 {
-            cache.clear();
-        }
-        cache
-            .entry(key)
-            .or_insert_with(|| {
-                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()))
-            })
-            .clone()
     }
 }
 
@@ -1235,7 +1531,7 @@ pub struct BrowserFrame {
     theme_shared: Rc<RefCell<Theme>>,
     /// The space theme picker, a child entity (E1 of the view decomposition):
     /// owns its open/drag/selection state and renders itself (Empty while
-    /// closed). The frame delegates `toggle_theme_picker` to it and re-renders
+    /// closed). The native space menu opens it through the frame, which re-renders
     /// on its `Edited` events via `_subscriptions`.
     theme_picker: Entity<theme_picker::ThemePickerView>,
     /// The History browse panel, a child entity (E2 of the view
@@ -1303,6 +1599,8 @@ pub struct BrowserFrame {
     /// current slide began, keyed by the slide's start Instant so the from-
     /// theme is captured exactly once when a new slide arms. Rides `slide_clock`.
     theme_travel: Option<(std::time::Instant, Theme)>,
+    /// The keyboard claim last sent to the host.
+    keyboard_claim: KeyboardClaim,
     /// Last window-local pointer position, written (no notify) by the root's
     /// mouse-move tap — the root hitbox spans the window. Shared with the
     /// sidebar view, whose downloads hover pump uses it to EVICT the sheet
@@ -1310,10 +1608,6 @@ pub struct BrowserFrame {
     /// pointers). A plain Cell, not entity state: position taps must not
     /// dirty anything.
     last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
-    /// Content-keyed Image decode cache, shared with the sidebar view (see
-    /// [`FaviconCache`]). The root's remaining consumer is menus.rs
-    /// (extension icons) via [`BrowserFrame::cached_image`].
-    favicon_cache: FaviconCache,
     /// The continuous space-swipe gesture (T3, frame/swipe.rs): the root owns
     /// the state machine (the sidebar wrapper's scroll listener, release
     /// physics, commit flow, theme morph); the sidebar view holds a clone of
@@ -1378,7 +1672,7 @@ pub struct BrowserFrame {
     /// `None` until the first delivery, and only ever written on delivery, so
     /// a callback installed late still receives the current facts on the
     /// next render.
-    last_presentation: Option<PeekPresentation>,
+    last_presentation: Option<crate::state::PeekPresentationReport>,
     /// Tracks the previous frame's empty_state to detect the arrival edge.
     prev_empty_state: bool,
     /// Favorite drag morph: the flip Instant + target form (true = tile)
@@ -1391,12 +1685,6 @@ pub struct BrowserFrame {
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
-    /// Space ellipsis popover anchor in window coordinates. Currently never
-    /// set to `Some`: the space context menu is native (the host's
-    /// ShowSpaceContextMenu, reached via `HostEvent::SpaceMenuRequested`), so
-    /// the GPUI `render_space_menu` path is parked until an in-chrome menu
-    /// replaces it.
-    space_menu_pos: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl BrowserFrame {
@@ -1419,19 +1707,11 @@ impl BrowserFrame {
         self.bridge.send_event(event_json);
     }
 
-    /// A cached gpui Image for host-pushed PNG bytes — the [`FaviconCache`]
-    /// shared with the sidebar view. Root-side consumer: menus.rs
-    /// (extension icons).
-    pub(super) fn cached_image(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
-        self.favicon_cache.get_or_insert(png)
-    }
-
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
         let tab_open = self.state.borrow_mut().tab_menu.take().is_some();
-        let was_open = tab_open || self.site_menu_open || self.space_menu_pos.is_some();
+        let was_open = tab_open || self.site_menu_open;
         self.site_menu_open = false;
         self.extension_pending_id = None;
-        self.space_menu_pos = None;
         if was_open {
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
@@ -1562,21 +1842,13 @@ impl BrowserFrame {
         cx: &App,
     ) -> Option<(std::sync::Arc<gpui::RenderImage>, gpui::Hsla)> {
         let png = peek.origin_snapshot.as_ref()?;
-        // Same CONTENT, not same allocation: every host push that changes any
-        // other Peek fact (the strip colour landing, Opening -> Live) rebuilds
-        // the snapshot with a fresh `Arc<Vec<u8>>` (lib.rs `copy_png`), and an
-        // address-keyed cache would decode and re-upload the link's pixels
-        // on each of those pushes mid-growth. The pointer check is only the
-        // fast path of the byte compare.
         if let Some(decoded) = &self.peek_origin_image
-            && (std::sync::Arc::ptr_eq(&decoded.source, png)
-                || decoded.source.as_slice() == png.as_slice())
+            && decoded.source == *png
         {
             return Some((decoded.image.clone(), decoded.background));
         }
         let decode_started = std::time::Instant::now();
-        let decoded = gpui::Image::from_bytes(gpui::ImageFormat::Png, (**png).clone())
-            .to_image_data(cx.svg_renderer());
+        let decoded = png.to_image_data(cx.svg_renderer());
         let image = match decoded {
             Ok(image) => image,
             Err(err) => {
@@ -1591,7 +1863,7 @@ impl BrowserFrame {
                 "peek link snapshot decoded: {}x{} px from {} PNG bytes in {:.2}ms",
                 size.width.0,
                 size.height.0,
-                png.len(),
+                png.bytes.len(),
                 decode_started.elapsed().as_secs_f64() * 1000.0
             );
         }
@@ -1847,10 +2119,7 @@ impl BrowserFrame {
                                 .justify_center()
                                 .children(peek.favicon_png.as_ref().filter(|_| show_favicon).map(
                                     |png| {
-                                        let image = std::sync::Arc::new(gpui::Image::from_bytes(
-                                            gpui::ImageFormat::Png,
-                                            (**png).clone(),
-                                        ));
+                                        let image = png.clone();
                                         gpui::img(image).size(px(28.0)).rounded(theme.radius.xs)
                                     },
                                 )),
@@ -1902,6 +2171,14 @@ impl BrowserFrame {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A live tab drag owns Escape before everything: it cancels the drag
+        // and nothing else.
+        if event.keystroke.key.as_str() == "escape"
+            && self.drag_ui.borrow().tab_drag.as_ref().is_some_and(|drag| drag.active)
+        {
+            self.cancel_tab_drag(cx);
+            return;
+        }
         // A create-space draft owns Escape before every child interception:
         // discard the command plus its icon/theme/profile overlays as one
         // lifecycle.
@@ -1921,7 +2198,7 @@ impl BrowserFrame {
         // host routes keys to GPUI for the duration (gpui_wants_keys_).
         let renaming = {
             let s = self.state.borrow();
-            s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
+            s.rename().is_some()
         };
         if renaming {
             // The rename editors render inside the sidebar view; the buffers
@@ -1931,7 +2208,7 @@ impl BrowserFrame {
                 .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
             return;
         }
-        if self.state.borrow().icon_picker_target.is_some() {
+        if self.state.borrow().icon_picker_target().is_some() {
             self.handle_icon_picker_key(event, window, cx);
             return;
         }
@@ -2145,21 +2422,9 @@ struct PeekMotion {
 /// the link's BACKGROUND colour sampled from it ([`snapshot_background`]) —
 /// the colour the plate starts from.
 struct PeekOriginImage {
-    source: std::sync::Arc<Vec<u8>>,
+    source: crate::state::Png,
     image: std::sync::Arc<gpui::RenderImage>,
     background: gpui::Hsla,
-}
-
-/// The Peek's live presentation facts, as last delivered to the host
-/// ([`WindowState::report_peek_presentation`]). Compared whole: the report
-/// fires when any field changed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PeekPresentation {
-    recede: f32,
-    scrim_argb: u32,
-    presented: Option<(i32, i32, i32, i32)>,
-    snapshot_alpha: f32,
-    plate_argb: u32,
 }
 
 /// The link snapshot's opacity over the Peek page at raw open-growth time
@@ -2345,9 +2610,7 @@ impl Render for BrowserFrame {
         // Native overlay glass follows the topmost supported surface in the
         // same order those children are appended below. Reset the probe slot
         // once per render; paint repopulates it with real laid-out bounds.
-        let frontmost_glass = if self.space_menu_pos.is_some() {
-            Some(overlay_glass::OverlayGlassSurface::SpaceMenu)
-        } else if self.site_menu_open {
+        let frontmost_glass = if self.site_menu_open {
             Some(overlay_glass::OverlayGlassSurface::SiteMenu)
         } else if self.theme_picker.read(cx).is_open() {
             Some(overlay_glass::OverlayGlassSurface::ThemePicker)
@@ -2357,6 +2620,10 @@ impl Render for BrowserFrame {
             None
         };
         self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
+        // Drop zones are facts of the frame that paints them: forget the last
+        // frame's, this paint's probes record what is on screen.
+        let refuses_durable = self.state.borrow().seal.refuses_durable();
+        self.drag_ui.borrow_mut().zones.begin_frame(refuses_durable);
         // Library exit-slide drain FIRST, before any other state borrow this
         // frame: at t>=1 the library is gone and this very frame paints the
         // plain sidebar at the snapped-back width. This stays ROOT-side even
@@ -2614,29 +2881,13 @@ impl Render for BrowserFrame {
         // Favorites-zone hover for the live drag: the root still renders the
         // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
         // rest of the zone-hover state is consumed inside the sidebar view.
-        let drag_over_favorites = {
-            let ui = self.drag_ui.borrow();
-            match tab_drag.as_ref().filter(|drag| drag.active) {
-                Some(drag) => ui
-                    .favorites_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&drag.position)),
-                None => false,
-            }
-        };
+        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
+            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
         // The active space is PER-WINDOW (windows can host different
         // profiles); only the space list is global.
-        let (active_space_id, sealed_space, durable_surfaces_refused) = {
+        let (active_space_id, spaces) = {
             let state = self.state.borrow();
-            (
-                state.active_space_id,
-                state.sealed_space.clone(),
-                state.durable_surfaces_refused,
-            )
-        };
-        let spaces = if durable_surfaces_refused {
-            sealed_space.into_iter().collect()
-        } else {
-            BROWSER.with(|browser| browser.borrow().spaces.clone())
+            (state.active_space_id, state.presented_spaces())
         };
 
         // The slide destination chooses the target theme. At rest an inert
@@ -2725,7 +2976,7 @@ impl Render for BrowserFrame {
         // render because the memo is written only on delivery. No borrow is
         // held across the callback — the gateway releases its own before
         // calling, and `settled` below is a scoped read.
-        let presentation = PeekPresentation {
+        let presentation = crate::state::PeekPresentationReport {
             recede: peek_recede,
             scrim_argb: scrim_argb(&theme, peek_recede),
             presented: peeks.as_ref().map(|peek| {
@@ -2752,14 +3003,7 @@ impl Render for BrowserFrame {
             );
         }
         if self.last_presentation != Some(presentation)
-            && WindowState::report_peek_presentation(
-                &self.state,
-                presentation.recede,
-                presentation.scrim_argb,
-                presentation.presented,
-                presentation.snapshot_alpha,
-                presentation.plate_argb,
-            )
+            && WindowState::report_peek_presentation(&self.state, presentation)
         {
             self.last_presentation = Some(presentation);
         }
@@ -2813,6 +3057,25 @@ impl Render for BrowserFrame {
             || (!library_open
                 && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
 
+        // Keyboard claim: derived every render from every surface
+        // that takes typing, sent only when it changes. One fact, one owner:
+        // a surface closing cannot release keys another open surface uses.
+        {
+            let claimed = self.palette.read(cx).is_open()
+                || self.landing_input.read(cx).is_focused()
+                || self.history_panel.read(cx).is_open()
+                || self.sidebar.read(cx).downloads_panel_open()
+                || self.space_draft.borrow().is_open()
+                || self.profile_creation.borrow().is_open()
+                || {
+                    let s = self.state.borrow();
+                    s.editor.is_some()
+                };
+            if let Some(event) = self.keyboard_claim.update(claimed) {
+                self.emit(event);
+            }
+        }
+
         // Window-drag dead zones (frame/drag_regions.rs): write this frame's
         // enable/geometry flags into the probe cell; the assembler (the LAST
         // child below) reads it at paint time. `enabled` goes false in every
@@ -2834,10 +3097,7 @@ impl Render for BrowserFrame {
                 let s = self.state.borrow();
                 (
                     s.tab_menu.is_none()
-                        && s.icon_picker_target.is_none()
-                        && s.rename_space.is_none()
-                        && s.rename_tab.is_none()
-                        && s.rename_saved.is_none(),
+                        && s.editor.is_none(),
                     s.sidebar_resizing,
                 )
             };
@@ -2859,7 +3119,6 @@ impl Render for BrowserFrame {
                 && !library_open
                 && !slide_live
                 && !self.site_menu_open
-                && self.space_menu_pos.is_none()
                 && !palette_open
                 && !history_open
                 && !theme_open
@@ -2873,7 +3132,7 @@ impl Render for BrowserFrame {
                 // Gate-flip diagnostic: names the term holding the gate. RUST_LOG=debug.
                 log::debug!(
                     "drag zones gate -> {}: state_ok={} resize={} lib={} \
-                     slide={} site={} spaceMenu={} palette={} history={} \
+                     slide={} site={} palette={} history={} \
                      theme={} draft={} profile={} swipeNone={} tabDragNone={} \
                      sidebarSup={} peekInert={}",
                     zones_enabled,
@@ -2882,7 +3141,6 @@ impl Render for BrowserFrame {
                     library_open,
                     slide_live,
                     self.site_menu_open,
-                    self.space_menu_pos.is_some(),
                     palette_open,
                     history_open,
                     theme_open,
@@ -3358,7 +3616,7 @@ impl Render for BrowserFrame {
             // The active space's saved tabs (the landing page's Saved tiles).
             let active_saved: Vec<crate::state::SavedTab> = saved_tabs
                 .into_iter()
-                .filter(|saved| Some(saved.space_id) == active_space_id)
+                .filter(|saved| Some(saved.space_id()) == active_space_id)
                 .collect();
             root = root.child(self.render_landing(
                 &tabs,
@@ -3403,16 +3661,12 @@ impl Render for BrowserFrame {
         // so it is unconditionally mounted at the picker's z-position.
         root = root.child(self.theme_picker.clone());
 
-        if self.state.borrow().icon_picker_target.is_some() {
+        if self.state.borrow().icon_picker_target().is_some() {
             root = root.child(self.render_space_icon_picker(cx));
         }
 
         if self.site_menu_open {
             root = root.child(self.render_site_menu(cx));
-        }
-
-        if let Some(pos) = self.space_menu_pos {
-            root = root.child(self.render_space_menu(pos, active_space_id, cx));
         }
 
         if self.profile_creation.borrow().is_open() {
@@ -3949,24 +4203,265 @@ mod peek_presentation_tests {
 mod repaint_tests {
     use super::PendingRepaint;
 
+    fn settled() -> PendingRepaint {
+        let repaint = PendingRepaint::for_new_window();
+        for _ in 0..PendingRepaint::COLD_START_FRAMES {
+            repaint.finish_attempt(true);
+        }
+        assert!(!repaint.is_pending());
+        repaint
+    }
+
     #[test]
-    fn repaint_request_is_shared_coalesced_and_retained_until_settled() {
-        let producer = PendingRepaint::default();
+    fn repaint_request_is_shared_coalesced_and_retained_until_accepted() {
+        let producer = settled();
         let frame_tick = producer.clone();
 
         producer.request();
         producer.request();
         assert!(frame_tick.is_pending());
 
-        // A busy AppCell leaves the budget untouched. Accepted frames consume
-        // it, while another request coalesces back to one bounded settle tail.
+        // A busy AppCell leaves the request untouched; one accepted frame
+        // consumes both coalesced requests.
         frame_tick.finish_attempt(false);
         assert!(frame_tick.is_pending());
         frame_tick.finish_attempt(true);
-        assert!(frame_tick.is_pending());
-        for _ in 1..PendingRepaint::SETTLE_FRAMES {
-            frame_tick.finish_attempt(true);
-        }
         assert!(!producer.is_pending());
+    }
+
+    /// a host push used to arm 64 full re-renders.
+    #[test]
+    fn a_host_push_costs_one_render() {
+        let repaint = settled();
+        repaint.request();
+        repaint.finish_attempt(true);
+        assert!(!repaint.is_pending());
+    }
+
+    #[test]
+    fn a_new_window_settles_its_startup_animations() {
+        let repaint = PendingRepaint::for_new_window();
+        repaint.request();
+        for _ in 1..PendingRepaint::COLD_START_FRAMES {
+            repaint.finish_attempt(true);
+            assert!(repaint.is_pending());
+        }
+        repaint.finish_attempt(true);
+        assert!(!repaint.is_pending());
+    }
+}
+
+#[cfg(test)]
+mod deferred_queue_tests {
+    //! the host-call gateway under panics, window teardown and
+    //! dispatches. Calls go through the production entry points
+    //! (`HostBridge::send_event`, `WindowState::report_*`) to recording host
+    //! callbacks. No GPUI app exists in unit tests, so "the app is free"
+    //! reduces to "no dispatch is on the stack".
+    use super::{DEFERRED_HOST_WORK, DispatchGuard, HostBridge, note_panic, update_app_later};
+    use crate::state::WindowState;
+    use std::cell::RefCell;
+    use std::ffi::{CStr, c_char, c_void};
+    use std::rc::Rc;
+
+    thread_local! {
+        static DELIVERED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// The window a "nest" event re-enters through, as a host would.
+        static NEST_TARGET: RefCell<Option<Rc<RefCell<WindowState>>>> = const { RefCell::new(None) };
+    }
+
+    extern "C" fn record(_user_data: *mut c_void, json: *const c_char) {
+        let json = unsafe { CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        DELIVERED.with(|delivered| delivered.borrow_mut().push(json.clone()));
+        if json == "nest" {
+            // The host reacts to this event by driving GPUI again: a second
+            // dispatch, which panics after emitting (a host callback cannot
+            // unwind, so the hook's taint stands in for the caught panic).
+            let target = NEST_TARGET.with(|target| target.borrow().clone()).unwrap();
+            let _guard = DispatchGuard::enter();
+            send(&target, "nested");
+            note_panic();
+        }
+    }
+
+    extern "C" fn record_bounds(
+        _user_data: *mut c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        _radius: i32,
+    ) {
+        DELIVERED.with(|delivered| {
+            delivered
+                .borrow_mut()
+                .push(format!("bounds {x},{y} {width}x{height}"))
+        });
+    }
+
+    fn delivered() -> Vec<String> {
+        DELIVERED.with(|delivered| delivered.borrow_mut().drain(..).collect())
+    }
+
+    fn queued() -> usize {
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow().len())
+    }
+
+    fn window() -> Rc<RefCell<WindowState>> {
+        delivered();
+        Rc::new(RefCell::new(WindowState::new(
+            900.0,
+            700.0,
+            std::ptr::null_mut(),
+            Some(record),
+            Some(record_bounds),
+        )))
+    }
+
+    fn send(state: &Rc<RefCell<WindowState>>, json: &str) {
+        HostBridge {
+            state: state.clone(),
+        }
+        .send_event(json);
+    }
+
+    #[test]
+    fn a_panic_unwinding_through_a_dispatch_runs_nothing_and_drops_its_events() {
+        let state = window();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DispatchGuard::enter();
+            send(&state, "unpin");
+            update_app_later(|_| {});
+            panic!("synthetic panic mid-gesture");
+        }));
+        assert!(caught.is_err());
+        // Half the gesture never reached the host, and nothing ran during the
+        // unwind: the host fact is still queued.
+        assert_eq!(delivered(), Vec::<String>::new());
+        assert_eq!(queued(), 1);
+        // It runs at the next clean dispatch exit; the event stays discarded.
+        drop(DispatchGuard::enter());
+        assert_eq!(queued(), 0);
+        assert_eq!(delivered(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_panic_caught_inside_a_dispatch_still_drops_its_events() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "unpin");
+            // The frame tick's draw firewall catches inside the guard.
+            let caught = std::panic::catch_unwind(|| {
+                // What the installed panic hook does first.
+                note_panic();
+                panic!("synthetic draw panic");
+            });
+            assert!(caught.is_err());
+        }
+        assert_eq!(delivered(), Vec::<String>::new());
+        // The taint is consumed: the next dispatch delivers normally.
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "next");
+        }
+        assert_eq!(delivered(), vec!["next"]);
+    }
+
+    #[test]
+    fn a_nested_panicking_dispatch_drops_only_its_own_events() {
+        let state = window();
+        NEST_TARGET.with(|target| *target.borrow_mut() = Some(state.clone()));
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "nest");
+            send(&state, "outer");
+        }
+        NEST_TARGET.with(|target| *target.borrow_mut() = None);
+        // "nest" ran the nested dispatch, whose event died with it; the outer
+        // dispatch's later event was not its to discard.
+        assert_eq!(delivered(), vec!["nest", "outer"]);
+    }
+
+    #[test]
+    fn a_panicked_dispatch_keeps_its_geometry_report() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            WindowState::report_viewport_geometry(&state);
+            note_panic();
+        }
+        assert_eq!(delivered().len(), 1, "geometry is read at delivery: still a fact");
+    }
+
+    #[test]
+    fn a_call_queued_for_a_window_destroyed_before_delivery_is_dropped() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "late");
+            WindowState::report_viewport_geometry(&state);
+            // destroy_window, re-entered from the host mid-dispatch.
+            state.borrow_mut().clear_callbacks();
+        }
+        assert_eq!(delivered(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn host_calls_inside_a_dispatch_wait_for_its_exit_in_order() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            send(&state, "first");
+            WindowState::report_viewport_geometry(&state);
+            send(&state, "last");
+            // nothing reaches the host while the dispatch holds GPUI.
+            assert_eq!(delivered(), Vec::<String>::new());
+        }
+        let delivered = delivered();
+        assert_eq!(delivered.len(), 3);
+        assert_eq!(delivered[0], "first");
+        assert!(delivered[1].starts_with("bounds "));
+        assert_eq!(delivered[2], "last");
+    }
+
+    #[test]
+    fn geometry_reports_in_one_dispatch_coalesce_into_the_final_geometry() {
+        let state = window();
+        {
+            let _guard = DispatchGuard::enter();
+            WindowState::report_viewport_geometry(&state);
+            state.borrow_mut().width = 1200.0;
+            WindowState::report_viewport_geometry(&state);
+        }
+        let reports = delivered();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let final_report = {
+            WindowState::report_viewport_geometry(&state);
+            delivered()
+        };
+        assert_eq!(reports, final_report, "the queued report carried stale geometry");
+    }
+
+    #[test]
+    fn outside_a_dispatch_host_calls_are_immediate() {
+        let state = window();
+        send(&state, "now");
+        assert_eq!(delivered(), vec!["now"]);
+    }
+}
+
+#[cfg(test)]
+mod frame_gate_tests {
+    use super::FrameGate;
+
+    /// a window that does not answer while the app is free is dead —
+    /// not "alive, notify not accepted, retry forever" — while a borrowed app
+    /// is only a skipped tick.
+    #[test]
+    fn an_unanswering_window_with_a_free_app_is_dead_and_contention_is_a_skip() {
+        assert_eq!(FrameGate::from_probe(None), FrameGate::Skip);
+        assert_eq!(FrameGate::from_probe(Some(true)), FrameGate::Draw);
+        assert_eq!(FrameGate::from_probe(Some(false)), FrameGate::Dead);
     }
 }

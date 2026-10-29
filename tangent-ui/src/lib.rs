@@ -101,16 +101,49 @@ fn panic_log_path() -> std::path::PathBuf {
         .join("Library/Logs/tangent_ui_panic.log")
 }
 
+/// The panic log's size cap. Past it the log moves to `<name>.1`, replacing
+/// the previous generation, so the two together stay under twice this.
+const PANIC_LOG_CAP_BYTES: u64 = 1 << 20;
+
 /// Append a line to the panic log. Best-effort: any IO error is dropped so the
 /// firewall itself can never panic or fail.
 fn append_panic_log(msg: &str) {
+    append_capped_log(&panic_log_path(), PANIC_LOG_CAP_BYTES, msg);
+}
+
+fn append_capped_log(path: &std::path::Path, cap_bytes: u64, msg: &str) {
     use std::io::Write as _;
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() >= cap_bytes) {
+        let mut rotated = path.as_os_str().to_owned();
+        rotated.push(".1");
+        let _ = std::fs::rename(path, rotated);
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(panic_log_path())
+        .open(path)
     {
         let _ = writeln!(file, "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod panic_log_tests {
+    /// Without a cap a crash loop would grow the panic log forever.
+    #[test]
+    fn the_panic_log_rotates_at_its_cap() {
+        let dir = std::env::temp_dir().join(format!("tangent-panic-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("panic.log");
+        for _ in 0..10 {
+            super::append_capped_log(&path, 64, "0123456789abcdef0123456789");
+        }
+        let current = std::fs::metadata(&path).unwrap().len();
+        let rotated = std::fs::metadata(dir.join("panic.log.1")).unwrap().len();
+        assert!(current < 64 + 27, "the live log passed its cap: {current}");
+        assert!(rotated >= 64, "the rotated generation should be the full one");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -121,6 +154,9 @@ fn install_panic_hook() {
     PANIC_HOOK_ONCE.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            // First, before anything here can fail: a panic inside a dispatch
+            // taints it, even if something inside the dispatch catches it.
+            frame::note_panic();
             let payload = info.payload();
             let message = if let Some(s) = payload.downcast_ref::<&str>() {
                 (*s).to_string()
@@ -170,9 +206,87 @@ fn ffi_guard<R>(name: &'static str, default: impl FnOnce() -> R, f: impl FnOnce(
 ///
 /// # Safety
 /// `ptr` must point to `len` readable bytes when non-null.
-unsafe fn copy_png(ptr: *const u8, len: usize) -> Option<std::sync::Arc<Vec<u8>>> {
-    (!ptr.is_null() && len > 0)
-        .then(|| std::sync::Arc::new(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()))
+unsafe fn copy_png(ptr: *const u8, len: usize) -> Option<crate::state::Png> {
+    (!ptr.is_null() && len > 0).then(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+    })
+}
+
+/// A complete live-tab identity from host input, or `None` when the host sent a
+/// null/empty profile key or a nil UUID (ingress rejects, never panics).
+///
+/// # Safety
+/// `profile_key` must be null or a valid NUL-terminated C string.
+unsafe fn parse_tab_key(profile_key: *const c_char, id: uuid::Uuid) -> Option<crate::state::TabKey> {
+    let profile = crate::state::ProfileKey::parse(unsafe { c_str_to_string(profile_key) })?;
+    crate::state::TabKey::parse(profile, id)
+}
+
+/// A complete saved-row target from host input (see [`parse_tab_key`]).
+///
+/// # Safety
+/// `profile_key` must be null or a valid NUL-terminated C string.
+unsafe fn parse_saved_target(
+    profile_key: *const c_char,
+    space_id: uuid::Uuid,
+    saved_id: uuid::Uuid,
+) -> Option<crate::state::SavedTarget> {
+    let profile = crate::state::ProfileKey::parse(unsafe { c_str_to_string(profile_key) })?;
+    crate::state::SavedTarget::parse(profile, space_id, saved_id)
+}
+
+/// One host tab row, or `None` when its identity is malformed (an empty
+/// profile key or a nil UUID): that row alone is rejected.
+///
+/// # Safety
+/// The row's pointers must satisfy the `TabInfo` contract for this call.
+unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
+    unsafe {
+        Some(Tab {
+            key: parse_tab_key(tab.profile_key, bytes_to_uuid(tab.id))?,
+            title: c_str_to_string(tab.title),
+            url: c_str_to_string(tab.url),
+            favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
+            is_pinned: tab.is_pinned,
+            is_loading: tab.is_loading,
+            is_audible: tab.is_audible,
+            is_muted: tab.is_muted,
+            split_group: tab.split_group,
+            is_reader: tab.is_reader,
+            space_id: bytes_to_uuid(tab.space_id),
+        })
+    }
+}
+
+/// One host saved row, or `None` when its identity is malformed (an empty
+/// profile key, or a nil row or space UUID). A nil `tab_id` is the documented
+/// "never live" value, not a malformed row.
+///
+/// # Safety
+/// The row's pointers must satisfy the `SavedTabInfo` contract for this call.
+unsafe fn parse_saved_row(tab: &SavedTabInfo) -> Option<SavedTab> {
+    unsafe {
+        Some(SavedTab {
+            target: parse_saved_target(
+                tab.profile_key,
+                bytes_to_uuid(tab.space_id),
+                bytes_to_uuid(tab.id),
+            )?,
+            title: c_str_to_string(tab.title),
+            url: c_str_to_string(tab.url),
+            favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
+            tab_key: parse_tab_key(tab.profile_key, bytes_to_uuid(tab.tab_id)),
+            is_favorite: tab.is_favorite,
+            favorite_index: tab.favorite_index,
+            icon: c_str_to_string(tab.icon),
+            is_folder: tab.is_folder,
+            depth: tab.depth,
+            has_peek: tab.has_peek,
+            peek_is_loading: tab.peek_is_loading,
+            peek_favicon_png: copy_png(tab.peek_favicon_png, tab.peek_favicon_png_len),
+        })
+    }
 }
 
 /// Wrap a captured IOSurface in a CVPixelBuffer for gpui's surface element.
@@ -203,7 +317,10 @@ fn pixel_buffer_over_io_surface(
 /// `borrow_mut` scope, and the trailing repaint are generated — none of them
 /// can be forgotten or misnamed. The body receives `&mut WindowState` and
 /// returns whether anything changed (`false` skips the repaint, which is the
-/// dedup idiom for high-frequency pushes).
+/// dedup idiom for high-frequency pushes). The body is a closure, so an early
+/// `return` leaves only the body and must say whether it changed anything: a
+/// bare `return;` does not compile, and none can skip the repaint and
+/// geometry report after a real change.
 macro_rules! ffi_window_setter {
     (
         $(#[$attr:meta])*
@@ -236,8 +353,7 @@ macro_rules! ffi_window_setter {
                 };
                 let (changed, report_content_bounds): (bool, bool) = {
                     let mut state_guard = handle.state.borrow_mut();
-                    let $state: &mut WindowState = &mut state_guard;
-                    let changed = $body;
+                    let changed = (|$state: &mut WindowState| -> bool { $body })(&mut state_guard);
                     let report = state_guard.content_bounds_report_pending;
                     state_guard.content_bounds_report_pending = false;
                     (changed, report)
@@ -255,13 +371,15 @@ macro_rules! ffi_window_setter {
 
 /// A per-window LIST setter: additionally generates the null/count guard and
 /// the borrowed-slice copy, so the unsafe pointer handling lives here once.
-/// `convert` maps one borrowed FFI row to an owned value; `assign` stores the
-/// collected `Vec` (it runs inside the state borrow and returns `changed`).
+/// `parse` maps one borrowed FFI row to an owned value, or `None` for a
+/// malformed row: that row alone is rejected (and logged), the rest of the
+/// push lands. `assign` stores the collected `Vec` (it runs inside the
+/// state borrow and returns `changed`).
 macro_rules! ffi_window_list_setter {
     (
         $(#[$attr:meta])*
         fn $name:ident($items:ident: *const $ffi_ty:ty, $count:ident: usize)
-            => convert |$item:ident| $convert:expr_2021,
+            => parse |$item:ident| $convert:expr_2021,
                assign |$state:ident, $list:ident| $assign:block
     ) => {
         $(#[$attr])*
@@ -283,11 +401,19 @@ macro_rules! ffi_window_list_setter {
                 } else {
                     &[]
                 };
-                let $list: Vec<_> = rows.iter().map(|$item| $convert).collect();
+                let parsed: Vec<Option<_>> = rows.iter().map(|$item| $convert).collect();
+                let rejected = parsed.iter().filter(|row| row.is_none()).count();
+                if rejected > 0 {
+                    log::error!(
+                        "{}: rejected {rejected} malformed row(s) of {}",
+                        stringify!($name),
+                        rows.len()
+                    );
+                }
+                let $list: Vec<_> = parsed.into_iter().flatten().collect();
                 let changed: bool = {
                     let mut state_guard = handle.state.borrow_mut();
-                    let $state: &mut WindowState = &mut state_guard;
-                    $assign
+                    (move |$state: &mut WindowState| -> bool { $assign })(&mut state_guard)
                 };
                 if changed {
                     frame::notify_window(&handle);
@@ -716,12 +842,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
                 }
             }
             let accept_label = unsafe { c_str_to_string(info.primary_label) };
-            let icon_png = (!info.icon_png.is_null() && info.icon_png_len > 0).then(|| {
-                std::sync::Arc::new(
-                    unsafe { std::slice::from_raw_parts(info.icon_png, info.icon_png_len) }
-                        .to_vec(),
-                )
-            });
+            let icon_png = unsafe { copy_png(info.icon_png, info.icon_png_len) };
             SurfaceFacts::ExtensionInstall(ExtensionInstall {
                 name: unsafe { c_str_to_string(info.origin) },
                 title: unsafe { c_str_to_string(info.title) },
@@ -812,11 +933,12 @@ pub extern "C" fn tangent_gpui_init() -> i32 {
         "tangent_gpui_init",
         || 0,
         || {
-            if std::env::var("RUST_LOG").is_err() {
-                // TODO: Audit that the environment access only happens in single-threaded code.
-                unsafe { std::env::set_var("RUST_LOG", "info") };
-            }
-            let _ = env_logger::try_init();
+            // A default filter, not `set_var`: the host process is threaded,
+            // and writing the environment races every reader of it.
+            let _ = env_logger::Builder::from_env(
+                env_logger::Env::default().default_filter_or("info"),
+            )
+            .try_init();
             log::info!("tangent-ui initialized");
             0
         },
@@ -830,30 +952,14 @@ ffi_window_list_setter! {
     /// from the same push). Tabs are per-window because windows can host
     /// different profiles.
     fn tangent_gpui_window_set_tabs(tabs: *const TabInfo, count: usize)
-        => convert |tab| Tab {
-            key: crate::state::TabKey::new(
-                crate::state::ProfileKey::new(c_str_to_string(tab.profile_key)),
-                bytes_to_uuid(tab.id),
-            ),
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
-            is_pinned: tab.is_pinned,
-            is_loading: tab.is_loading,
-            is_audible: tab.is_audible,
-            is_muted: tab.is_muted,
-            split_group: tab.split_group,
-            is_reader: tab.is_reader,
-            space_id: bytes_to_uuid(tab.space_id),
-        },
+        => parse |tab| parse_tab_row(tab),
         assign |state, list| {
             // A sealed window keeps only its OWN space's tabs. The host does
             // not resolve foreign profiles for a sealed viewport; this is the
             // second half of that boundary: a push already in flight when the
             // seal lands must not deposit another profile's titles, URLs and
             // favicon bytes in this window's memory.
-            let sealed_id = state.sealed_space.as_ref().map(|space| space.id);
-            state.tabs = state.sealed_tabs_only(list, |tab| Some(tab.space_id) == sealed_id);
+            state.tabs = state.sealed_tabs_only(list);
             true
         }
 }
@@ -894,8 +1000,7 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                     })
                     .collect();
 
-                BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
-                frame::notify_all_windows();
+                frame::publish_spaces(spaces);
             },
         )
     }
@@ -997,19 +1102,15 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek(window: *mut c_void, info:
                     let info = &*info;
                     let anchor_id = bytes_to_uuid(info.anchor_tab_id);
                     let peek_tab_id = bytes_to_uuid(info.peek_tab_id);
-                    let profile_key = c_str_to_string(info.profile_key);
-                    if info.generation == 0
-                        || anchor_id.is_nil()
-                        || peek_tab_id.is_nil()
-                        || anchor_id == peek_tab_id
-                        || profile_key.is_empty()
-                    {
+                    if info.generation == 0 || peek_tab_id.is_nil() || anchor_id == peek_tab_id {
                         return;
                     }
-                    let profile = crate::state::ProfileKey::new(profile_key);
+                    let Some(anchor) = parse_tab_key(info.profile_key, anchor_id) else {
+                        return;
+                    };
                     Some(crate::state::PeekSnapshot {
                         generation: info.generation,
-                        anchor: crate::state::TabTarget::new(profile, anchor_id),
+                        anchor,
                         peek_tab_id,
                         title: c_str_to_string(info.title),
                         url: c_str_to_string(info.url),
@@ -1072,7 +1173,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek_bounds_callback(
                 return;
             };
             handle.state.borrow_mut().peek_bounds_callback = callback;
-            WindowState::report_peek_bounds(&handle.state);
+            WindowState::report_viewport_geometry(&handle.state);
         },
     )
 }
@@ -1126,26 +1227,7 @@ ffi_window_list_setter! {
     /// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
     /// filters to the window's active space).
     fn tangent_gpui_window_set_saved_tabs(tabs: *const SavedTabInfo, count: usize)
-        => convert |tab| {
-            let profile = crate::state::ProfileKey::new(c_str_to_string(tab.profile_key));
-            SavedTab {
-            key: crate::state::SavedKey::new(profile.clone(), bytes_to_uuid(tab.id)),
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
-            space_id: bytes_to_uuid(tab.space_id),
-            tab_key: Some(bytes_to_uuid(tab.tab_id))
-                .filter(|id| !id.is_nil())
-                .map(|id| crate::state::TabKey::new(profile, id)),
-            is_favorite: tab.is_favorite,
-            favorite_index: tab.favorite_index,
-            icon: c_str_to_string(tab.icon),
-            is_folder: tab.is_folder,
-            depth: tab.depth,
-            has_peek: tab.has_peek,
-            peek_is_loading: tab.peek_is_loading,
-            peek_favicon_png: copy_png(tab.peek_favicon_png, tab.peek_favicon_png_len),
-        }},
+        => parse |tab| parse_saved_row(tab),
         assign |state, list| {
             state.saved_tabs = state.durable_only_rows(list);
             // Prune collapse state for folders that no longer exist so the
@@ -1154,7 +1236,7 @@ ffi_window_list_setter! {
                 .saved_tabs
                 .iter()
                 .filter(|row| row.is_folder)
-                .map(|row| row.key.clone())
+                .map(|row| row.key().clone())
                 .collect();
             state
                 .collapsed_saved_folders
@@ -1167,12 +1249,12 @@ ffi_window_list_setter! {
     /// Replace ONE window's Reading List (host-pushed newest-first from the
     /// profile's ReadingListModel). Strings are only valid for this call — copy.
     fn tangent_gpui_window_set_reading_list(entries: *const ReadingListEntryInfo, count: usize)
-        => convert |e| crate::state::ReadingListEntry {
+        => parse |e| Some(crate::state::ReadingListEntry {
             url: c_str_to_string(e.url),
             title: c_str_to_string(e.title),
             is_read: e.is_read,
             added_time_unix_sec: e.added_time_unix_sec,
-        },
+        }),
         assign |state, list| {
             state.reading_list = state.durable_only_rows(list);
             true
@@ -1181,7 +1263,7 @@ ffi_window_list_setter! {
 
 ffi_window_setter! {
     /// Replace ONE window's History result set (host-pushed newest-first for the
-    /// current query). `midnight_unix`/`today_ymd` anchor the panel's date grouping.
+    /// current query). `midnight_unix_sec` anchors the panel's date grouping.
     ///
     /// Uses the scalar macro (the extra anchor args don't fit the list macro's
     /// fixed signature) with the canonical null/count guard hand-inlined.
@@ -1189,10 +1271,14 @@ ffi_window_setter! {
         entries: *const HistoryEntryInfo,
         count: usize,
         midnight_unix_sec: i64,
-        today_ymd: u32,
+        generation: u64,
     ) => |state| {
         if entries.is_null() && count > 0 {
-            return;
+            return false;
+        }
+        // Results of an earlier query: never shown, never selectable.
+        if generation != state.history_query_generation {
+            return false;
         }
         let rows: &[HistoryEntryInfo] = if count > 0 {
             std::slice::from_raw_parts(entries, count)
@@ -1209,7 +1295,6 @@ ffi_window_setter! {
             })
             .collect();
         state.history_midnight_unix_sec = midnight_unix_sec;
-        state.history_today_ymd = today_ymd;
         true
     }
 }
@@ -1218,7 +1303,7 @@ ffi_window_list_setter! {
     /// Replace ONE window's Downloads-library rows (host-pushed, newest-first,
     /// already filtered by the current query). Strings only valid for the call.
     fn tangent_gpui_window_set_downloads(rows: *const DownloadRowInfo, count: usize)
-        => convert |row| crate::state::DownloadRow {
+        => parse |row| Some(crate::state::DownloadRow {
             filename: c_str_to_string(row.filename),
             kind: c_str_to_string(row.kind),
             host: c_str_to_string(row.host),
@@ -1226,7 +1311,7 @@ ffi_window_list_setter! {
             time_unix_sec: row.time_unix_sec,
             id: row.id,
             icon_png: copy_png(row.icon_png, row.icon_png_len),
-        },
+        }),
         assign |state, list| {
             state.downloads_list = list;
             true
@@ -1237,14 +1322,14 @@ ffi_window_list_setter! {
     /// Replace ONE window's extension toolbar actions (host-pushed for the active
     /// tab). Storage + copy only; the URL strip renders the action buttons.
     fn tangent_gpui_window_set_extension_actions(actions: *const ExtensionActionInfo, count: usize)
-        => convert |a| ExtensionAction {
+        => parse |a| Some(ExtensionAction {
             id: c_str_to_string(a.id),
             title: c_str_to_string(a.title),
             icon_png: copy_png(a.icon_png, a.icon_png_len),
             badge: c_str_to_string(a.badge),
             has_popup: a.has_popup,
             pinned: a.pinned,
-        },
+        }),
         assign |state, list| {
             state.extension_actions = list;
             true
@@ -1256,11 +1341,10 @@ ffi_window_list_setter! {
     /// window displays. The host pushes the whole list
     /// on every change; rows of unknown kind are dropped.
     fn tangent_gpui_window_set_surfaces(surfaces: *const SurfaceInfo, count: usize)
-        => convert |s| surface_from_ffi(s),
+        => parse |s| surface_from_ffi(s),
         assign |state, list| {
-            let next: Vec<surfaces::Surface> = list.into_iter().flatten().collect();
-            let changed = state.surfaces != next;
-            state.surfaces = next;
+            let changed = state.surfaces != list;
+            state.surfaces = list;
             changed
         }
 }
@@ -1285,22 +1369,38 @@ ffi_window_setter! {
     }
 }
 
-ffi_window_list_setter! {
+ffi_window_setter! {
     /// Replace ONE window's command-palette autocomplete rows (history + search
     /// suggestions + URL completion). The host runs a Chromium
     /// `AutocompleteController` on each `palette_query` and pushes the top
-    /// matches here; an empty push (count 0) clears them (palette closed /
-    /// input emptied). Storage + copy only — the frame renders these rows.
+    /// matches here with that query's `generation`; an empty push (count 0)
+    /// clears them (palette closed / input emptied). A push for any other
+    /// generation is an earlier query's and is dropped, so a stale row is
+    /// never selectable.
     fn tangent_gpui_window_set_palette_suggestions(
         items: *const PaletteSuggestionInfo,
-        count: usize
-    ) => convert |item| PaletteSuggestion {
-        title: c_str_to_string(item.title),
-        url: c_str_to_string(item.url),
-        kind: PaletteSuggestionKind::from_u8(item.kind),
-    },
-    assign |state, list| {
-        state.palette_suggestions = list;
+        count: usize,
+        generation: u64,
+    ) => |state| {
+        if items.is_null() && count > 0 {
+            return false;
+        }
+        if generation != state.palette_query_generation {
+            return false;
+        }
+        let rows: &[PaletteSuggestionInfo] = if count > 0 {
+            std::slice::from_raw_parts(items, count)
+        } else {
+            &[]
+        };
+        state.palette_suggestions = rows
+            .iter()
+            .map(|item| PaletteSuggestion {
+                title: c_str_to_string(item.title),
+                url: c_str_to_string(item.url),
+                kind: PaletteSuggestionKind::from_u8(item.kind),
+            })
+            .collect();
         true
     }
 }
@@ -1383,14 +1483,12 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
             // space instead of leaving it presented indefinitely.
             if let Some(new_id) = new_id {
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, _, cx| {
-                                frame.on_active_space_pushed(old_id, new_id, cx)
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.on_active_space_pushed(old_id, new_id, cx)
+                        })
+                        .ok();
                 });
             }
             // Repaint even on a same-space push.
@@ -1402,8 +1500,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
 /// Commit one window created sealed (`sealed_ephemeral`) to its ephemeral
 /// space. One-way: there is no unseal, a window created open refuses it, and
 /// a sealed window keeps its first space (`WindowState::seal_to_space`).
-/// Render and event gates consult `sealed_space`, so later host pushes cannot
-/// reach durable-only surfaces.
+/// Render and event gates consult [`state::Seal`], so later host pushes
+/// cannot reach durable-only surfaces.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_seal_to_space(
     handle: *mut c_void,
@@ -1455,17 +1553,15 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_selection_request_result(
                 };
                 let outcome = SpaceSelectionRequestOutcome::from_ffi(outcome);
                 let gpui_window = handle.gpui_window;
-                // The frame update may emit SpaceDraftOpened on rejection. The
-                // DispatchGuard inside run_or_defer keeps that host callback queued
-                // until every AppCell/RefCell borrow below has been released.
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, _, cx| {
-                                frame.on_space_selection_request_result(target, outcome, cx)
-                            })
-                            .ok();
-                    });
+                // The frame update may emit SpaceDraftOpened on rejection; the
+                // host-call gateway keeps that callback queued until every
+                // AppCell/RefCell borrow below has been released.
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.on_space_selection_request_result(target, outcome, cx)
+                        })
+                        .ok();
                 });
             },
         )
@@ -1489,14 +1585,12 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_draft_result(
                 };
                 let error = (!error.is_null()).then(|| c_str_to_string(error));
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, _, cx| {
-                                frame.finish_space_draft(generation, error, cx)
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.finish_space_draft(generation, error, cx)
+                        })
+                        .ok();
                 });
             },
         )
@@ -1522,18 +1616,16 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
                     return;
                 }
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, window, cx| {
-                                frame.open_profile_creation(
-                                    frame::ProfileCreationTarget::Rebind { space_id },
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.open_profile_creation(
+                                frame::ProfileCreationTarget::Rebind { space_id },
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
                 });
             },
         )
@@ -1564,20 +1656,18 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
                 let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
                 let error = (!error.is_null()).then(|| c_str_to_string(error));
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, _, cx| {
-                                frame.finish_profile_creation(
-                                    generation,
-                                    profile_key,
-                                    profile_name,
-                                    error,
-                                    cx,
-                                )
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.finish_profile_creation(
+                                generation,
+                                profile_key,
+                                profile_name,
+                                error,
+                                cx,
+                            )
+                        })
+                        .ok();
                 });
             },
         )
@@ -1624,7 +1714,7 @@ ffi_window_setter! {
     /// normal frame.
     fn tangent_gpui_window_set_fullscreen(fullscreen: bool) => |state| {
         if state.fullscreen == fullscreen {
-            return;
+            return false;
         }
         state.fullscreen = fullscreen;
         // Re-report content bounds so the host reflows web content to full window
@@ -1678,17 +1768,10 @@ ffi_window_setter! {
                 c_str_to_string(filename)
             };
             let status = DownloadStatus {
-                filename: filename.clone(),
+                filename,
                 progress,
                 state,
             };
-            // On completion, remember it for the downloads popover (newest
-            // first, deduped by filename, capped).
-            if state == 1 && !filename.is_empty() {
-                win.download_history.retain(|d| d.filename != filename);
-                win.download_history.insert(0, status.clone());
-                win.download_history.truncate(8);
-            }
             win.download = Some(status);
         }
         true
@@ -1756,8 +1839,9 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 // =============================================================================
 
 /// Drive one GPUI frame; call at display cadence. Returns false once the
-/// window is dead (a draw panicked and gpui dropped it) — the host should
-/// stop its frame timer for this window.
+/// window is dead (a panic unwound through any gpui update of it — a draw, an
+/// input handler, a host push — and gpui dropped it): the host should stop
+/// its frame timer for this window.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bool {
     ffi_guard(
@@ -1771,12 +1855,13 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
             // GPUI foreground work owns the AppCell. Skip that tick instead of
             // re-entering (which would panic and poison this window). This also
             // consumes any losslessly-latched host-state repaint once free.
-            if !frame::prepare_window_frame(&handle) {
-                return true;
+            match frame::prepare_window_frame(&handle) {
+                frame::FrameGate::Skip => true,
+                frame::FrameGate::Dead => false,
+                // Overlay first, then the underlay if one is attached and
+                // dirty; the return is the overlay's liveness.
+                frame::FrameGate::Draw => frame::fire_window_frame(&handle),
             }
-            // Overlay first, then the underlay if one is attached and dirty
-            //; the return is the overlay's liveness.
-            frame::fire_window_frame(&handle)
         },
     )
 }
@@ -2018,34 +2103,32 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
 
 ffi_window_setter! {
     /// Set which global tab this window is viewing; null clears selection when
-    /// the committed space host is empty.
+    /// the committed space host is empty. The URL bar is NOT derived here:
+    /// `url_text` has one writer, `tangent_gpui_window_set_url_text`, which
+    /// the host pushes in the same sync.
     fn tangent_gpui_window_set_active_tab(
         tab_id: *const u8,
         profile_key: *const c_char,
     ) => |state| {
-        if tab_id.is_null() {
-            state.active_tab_id = None;
+        let next = if tab_id.is_null() {
+            None
         } else {
             let id_bytes = std::slice::from_raw_parts(tab_id, 16);
             let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-            if profile_key.is_null() {
-                state.active_tab_id = None;
-                return;
+            let key = parse_tab_key(profile_key, bytes_to_uuid(id));
+            if key.is_none() {
+                // An identity this window cannot name is no displayed tab.
+                log::error!("set_active_tab: malformed tab identity; clearing selection");
             }
-            let tab_key = crate::state::TabKey::new(
-                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-                bytes_to_uuid(id),
-            );
-            state.active_tab_id = Some(tab_key.clone());
-            if let Some(url) = state
-                .tabs
-                .iter()
-                .find(|tab| tab.key == tab_key)
-                .map(|tab| tab.url.clone())
-            {
-                state.url_text = url;
-            }
+            key
+        };
+        if state.active_tab_id == next {
+            return false;
         }
+        state.active_tab_id = next;
+        // Every other window derives "viewed elsewhere" from this fact at
+        // render, so every window repaints, not just this one.
+        frame::notify_all_windows();
         true
     }
 }
@@ -2064,16 +2147,16 @@ ffi_window_setter! {
         artwork_png_len: usize,
     ) => |state| {
         if tab_id.is_null() {
-            state.media = None;
-            return;
+            return state.media.take().is_some();
         }
         let id_bytes = std::slice::from_raw_parts(tab_id, 16);
         let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+        let Some(key) = parse_tab_key(profile_key, bytes_to_uuid(id)) else {
+            log::error!("set_media: malformed tab identity; clearing the chip");
+            return state.media.take().is_some();
+        };
         state.media = Some(crate::state::MediaStatus {
-            key: crate::state::TabKey::new(
-                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-                bytes_to_uuid(id),
-            ),
+            key,
             title: c_str_to_string(title),
             playing,
             can_previous,
@@ -2088,7 +2171,7 @@ ffi_window_setter! {
     /// Set the URL bar text for this window (e.g. during navigation).
     fn tangent_gpui_window_set_url_text(url: *const c_char) => |state| {
         if url.is_null() {
-            return;
+            return false;
         }
         state.url_text = c_str_to_string(url);
         true
@@ -2107,7 +2190,7 @@ ffi_window_setter! {
             });
         // Dedup the idle case: repeated null pushes while nothing is shown.
         if frame.is_none() && state.content_frame.is_none() {
-            return;
+            return false;
         }
         state.content_frame = frame;
         true
@@ -2129,12 +2212,10 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
                 _ => PaletteMode::Navigate,
             };
             let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
-                        .ok();
-                });
+            frame::update_app_later(move |cx| {
+                gpui_window
+                    .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
+                    .ok();
             });
         },
     )
@@ -2154,12 +2235,10 @@ pub unsafe extern "C" fn tangent_gpui_window_select_visible_tab(handle: *mut c_v
                 return;
             };
             let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| frame.select_visible_tab(index))
-                        .ok();
-                });
+            frame::update_app_later(move |cx| {
+                gpui_window
+                    .update(cx, |frame, _, _| frame.select_visible_tab(index))
+                    .ok();
             });
         },
     )
@@ -2176,12 +2255,10 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
                 return;
             };
             let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| frame.close_palette(cx))
-                        .ok();
-                });
+            frame::update_app_later(move |cx| {
+                gpui_window
+                    .update(cx, |frame, _, cx| frame.close_palette(cx))
+                    .ok();
             });
         },
     )
@@ -2200,25 +2277,23 @@ pub unsafe extern "C" fn tangent_gpui_window_close_transient_ui(handle: *mut c_v
                 return;
             };
             let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| frame.close_transient_ui(cx))
-                        .ok();
-                });
+            frame::update_app_later(move |cx| {
+                gpui_window
+                    .update(cx, |frame, _, cx| frame.close_transient_ui(cx))
+                    .ok();
             });
         },
     )
 }
 
 ffi_window_setter! {
-    /// Start the inline space-rename editor for `space_id` (host-driven, from the
-    /// space context menu's Rename command). Seeds the edit buffer with the space's
-    /// current name; GPUI shows an editable field in the space header and routes
-    /// keys until it emits space_renamed / rename_ended.
+    /// Start the inline space-rename editor for `space_id` (host-driven, from
+    /// the space context menu's Rename command). Seeds the edit buffer with the
+    /// space's current name; the space header shows an editable field that
+    /// takes the keys until it emits space_renamed or the editor closes.
     fn tangent_gpui_window_begin_space_rename(space_id: *const c_char) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-            return;
+            return false;
         };
         // Seed with the current name from the global space list.
         let name = BROWSER.with(|browser| {
@@ -2229,7 +2304,10 @@ ffi_window_setter! {
                 .find(|s| s.id == uuid)
                 .map(|s| s.name.clone())
         });
-        state.rename_space = Some((uuid, name.unwrap_or_default()));
+        state.begin_rename(crate::state::Rename {
+            target: crate::state::RenameTarget::Space(uuid),
+            seed: name.unwrap_or_default(),
+        });
         true
     }
 }
@@ -2252,18 +2330,16 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
                     return;
                 };
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, window, cx| {
-                                frame.open_icon_picker(
-                                    crate::state::IconPickerTarget::Space(space_id),
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.open_icon_picker(
+                                crate::state::IconPickerTarget::Space(space_id),
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
                 });
             },
         )
@@ -2292,24 +2368,21 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                 let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
                     return;
                 };
-                let folder_target = crate::state::SavedTarget::new(
-                    crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-                    space_id,
-                    folder_id,
-                );
+                let Some(folder_target) = parse_saved_target(profile_key, space_id, folder_id)
+                else {
+                    return;
+                };
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, window, cx| {
-                                frame.open_icon_picker(
-                                    crate::state::IconPickerTarget::SavedFolder(folder_target),
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.open_icon_picker(
+                                crate::state::IconPickerTarget::SavedFolder(folder_target),
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
                 });
             },
         )
@@ -2336,14 +2409,12 @@ pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
                     return;
                 };
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, _, cx| {
-                                frame.open_theme_picker_for_space(space_id, cx)
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.open_theme_picker_for_space(space_id, cx)
+                        })
+                        .ok();
                 });
             },
         )
@@ -2351,31 +2422,30 @@ pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
 }
 
 ffi_window_setter! {
-    /// Start the inline tab-rename editor for `tab_id` (host-driven, in response to
-    /// the GPUI tab menu's Rename). Seeds the buffer with the tab's current title;
-    /// GPUI shows an editable field in the tab row and routes keys until it emits
-    /// tab_renamed / rename_ended.
+    /// Start the inline tab-rename editor for `tab_id` (host-driven, in
+    /// response to the tab menu's Rename). Seeds the buffer with the tab's
+    /// current title; the tab row shows an editable field that takes the keys
+    /// until it emits tab_renamed or the editor closes.
     fn tangent_gpui_window_begin_tab_rename(
         tab_id: *const c_char,
         profile_key: *const c_char,
     ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(tab_id)) else {
-            return;
+            return false;
         };
-        if profile_key.is_null() {
-            return;
-        }
-        let key = crate::state::TabKey::new(
-            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-            uuid,
-        );
+        let Some(key) = parse_tab_key(profile_key, uuid) else {
+            return false;
+        };
         // Seed with this exact profile-scoped tab's current title.
         let name = state
             .tabs
             .iter()
             .find(|t| t.key == key)
             .map(|t| t.title.clone());
-        state.rename_tab = Some((key, name.unwrap_or_default()));
+        state.begin_rename(crate::state::Rename {
+            target: crate::state::RenameTarget::Tab(key),
+            seed: name.unwrap_or_default(),
+        });
         true
     }
 }
@@ -2385,30 +2455,31 @@ ffi_window_setter! {
     /// (host-driven, right after the space menu's New Folder command creates
     /// one). Seeds the buffer with the folder row's current title; the folder
     /// row shows an editable field that takes the keys until it emits
-    /// saved_folder_renamed / rename_ended.
+    /// saved_folder_renamed or the editor closes.
     fn tangent_gpui_window_begin_saved_folder_rename(
         folder_id: *const c_char,
         profile_key: *const c_char,
         space_id: *const c_char,
     ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
-            return;
+            return false;
         };
         let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-            return;
+            return false;
         };
-        let target = crate::state::SavedTarget::new(
-            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-            space_id,
-            uuid,
-        );
+        let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
+            return false;
+        };
         // Seed with this exact profile-scoped folder's current title.
         let name = state
             .saved_tabs
             .iter()
-            .find(|row| row.is_folder && target.matches_key(&row.key))
+            .find(|row| row.is_folder && target.matches_key(&row.key()))
             .map(|row| row.title.clone());
-        state.rename_saved = Some((target, name.unwrap_or_default(), true));
+        state.begin_rename(crate::state::Rename {
+            target: crate::state::RenameTarget::Saved { target, is_folder: true },
+            seed: name.unwrap_or_default(),
+        });
         true
     }
 }
@@ -2422,22 +2493,23 @@ ffi_window_setter! {
         space_id: *const c_char,
     ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(saved_id)) else {
-            return;
+            return false;
         };
         let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-            return;
+            return false;
         };
-        let target = crate::state::SavedTarget::new(
-            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-            space_id,
-            uuid,
-        );
+        let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
+            return false;
+        };
         let name = state
             .saved_tabs
             .iter()
-            .find(|row| !row.is_folder && target.matches_key(&row.key))
+            .find(|row| !row.is_folder && target.matches_key(&row.key()))
             .map(|row| row.title.clone());
-        state.rename_saved = Some((target, name.unwrap_or_default(), false));
+        state.begin_rename(crate::state::Rename {
+            target: crate::state::RenameTarget::Saved { target, is_folder: false },
+            seed: name.unwrap_or_default(),
+        });
         true
     }
 }
@@ -2452,11 +2524,14 @@ ffi_window_setter! {
         favicon_png: *const u8,
         favicon_png_len: usize
     ) => |state| {
-        if profile_key.is_null() || tab_uuid.is_null() {
-            return;
+        if tab_uuid.is_null() {
+            return false;
         }
         let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
-            return;
+            return false;
+        };
+        let Some(target) = parse_tab_key(profile_key, tab_id) else {
+            return false;
         };
         let title = if title.is_null() {
             String::new()
@@ -2464,10 +2539,7 @@ ffi_window_setter! {
             c_str_to_string(title)
         };
         state.ghost = Some(crate::state::RemoteActiveOverlay {
-            target: crate::state::TabTarget::new(
-                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-                tab_id,
-            ),
+            target,
             title,
             favicon_png: copy_png(favicon_png, favicon_png_len),
         });
@@ -2486,8 +2558,8 @@ ffi_window_setter! {
 /// Set/clear this window's no-NTP empty (zero-tab) state. When Landing goes
 /// away, also release its inline input's keyboard claim. This is hand-written
 /// rather than using `ffi_window_setter!` because the entity update must happen
-/// only after the `WindowState` RefCell borrow is dropped and must obey
-/// `run_or_defer` at the host→GPUI boundary.
+/// only after the `WindowState` RefCell borrow is dropped and must go through
+/// `update_app_later` at the host→GPUI boundary.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
     ffi_guard(
@@ -2508,14 +2580,12 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
             }
             if !empty {
                 let gpui_window = handle.gpui_window;
-                frame::run_or_defer(move || {
-                    frame::with_app(|cx| {
-                        gpui_window
-                            .update(cx, |frame, window, cx| {
-                                frame.release_landing_input(window, cx)
-                            })
-                            .ok();
-                    });
+                frame::update_app_later(move |cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.release_landing_input(window, cx)
+                        })
+                        .ok();
                 });
             }
         },
@@ -2551,8 +2621,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xc1e6_0dcf_1aa8_9760,
     0x4530_2f2b_f088_9a4d,
-    0xe4a9_b23d_2f21_e176,
-    0xb0ad_122d_0426_6c0a,
+    0x5fb8_2e43_1c77_6f08,
+    0xabac_d01d_e55d_6a9c,
 ];
 
 #[cfg(test)]
@@ -2742,29 +2812,87 @@ mod scoped_identity_ingress_tests {
     #[test]
     fn null_or_empty_profile_key_cannot_form_a_scoped_identity() {
         let null_value = unsafe { c_str_to_string(std::ptr::null()) };
-        assert!(std::panic::catch_unwind(|| crate::state::ProfileKey::new(null_value)).is_err());
-
+        assert!(crate::state::ProfileKey::parse(null_value).is_none());
         let empty = std::ffi::CString::new("").unwrap();
-        let empty_value = unsafe { c_str_to_string(empty.as_ptr()) };
-        assert!(std::panic::catch_unwind(|| crate::state::ProfileKey::new(empty_value)).is_err());
+        assert!(unsafe { parse_tab_key(empty.as_ptr(), uuid::Uuid::from_u128(1)) }.is_none());
+        assert!(unsafe { parse_tab_key(std::ptr::null(), uuid::Uuid::from_u128(1)) }.is_none());
     }
 
     #[test]
     fn nil_uuid_cannot_form_a_live_or_saved_key() {
-        assert!(
-            std::panic::catch_unwind(|| crate::state::TabKey::new(
-                crate::state::ProfileKey::new("profile"),
-                uuid::Uuid::nil(),
-            ))
-            .is_err()
-        );
-        assert!(
-            std::panic::catch_unwind(|| crate::state::SavedKey::new(
-                crate::state::ProfileKey::new("profile"),
-                uuid::Uuid::nil(),
-            ))
-            .is_err()
-        );
+        let profile = std::ffi::CString::new("profile").unwrap();
+        assert!(unsafe { parse_tab_key(profile.as_ptr(), uuid::Uuid::nil()) }.is_none());
+        let some = uuid::Uuid::from_u128(1);
+        assert!(unsafe { parse_saved_target(profile.as_ptr(), uuid::Uuid::nil(), some) }.is_none());
+        assert!(unsafe { parse_saved_target(profile.as_ptr(), some, uuid::Uuid::nil()) }.is_none());
+        assert!(unsafe { parse_saved_target(profile.as_ptr(), some, some) }.is_some());
+    }
+
+    fn tab_row(profile: &std::ffi::CStr, id: u128) -> TabInfo {
+        TabInfo {
+            id: *uuid::Uuid::from_u128(id).as_bytes(),
+            title: std::ptr::null(),
+            url: std::ptr::null(),
+            favicon_png: std::ptr::null(),
+            favicon_png_len: 0,
+            is_pinned: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 0,
+            is_reader: false,
+            space_id: *uuid::Uuid::from_u128(0x5).as_bytes(),
+            profile_key: profile.as_ptr(),
+        }
+    }
+
+    /// One malformed row (empty profile key, nil UUID) is rejected on its own:
+    /// it neither panics inside the push nor drops the other rows.
+    #[test]
+    fn a_malformed_tab_row_is_rejected_alone() {
+        let good = std::ffi::CString::new("Default").unwrap();
+        let empty = std::ffi::CString::new("").unwrap();
+        let rows = [tab_row(&good, 1), tab_row(&empty, 2), tab_row(&good, 0), tab_row(&good, 3)];
+        let parsed: Vec<_> = rows
+            .iter()
+            .map(|row| std::panic::catch_unwind(|| unsafe { parse_tab_row(row) }).ok().flatten())
+            .collect();
+        let kept: Vec<_> = parsed.iter().flatten().map(|tab| tab.key.uuid().as_u128()).collect();
+        assert_eq!(kept, vec![1, 3]);
+    }
+
+    #[test]
+    fn a_malformed_saved_row_is_rejected_alone_and_a_nil_tab_id_is_not_malformed() {
+        let good = std::ffi::CString::new("Default").unwrap();
+        let row = |id: u128, space: u128, tab: u128| SavedTabInfo {
+            id: *uuid::Uuid::from_u128(id).as_bytes(),
+            title: std::ptr::null(),
+            url: std::ptr::null(),
+            favicon_png: std::ptr::null(),
+            favicon_png_len: 0,
+            space_id: *uuid::Uuid::from_u128(space).as_bytes(),
+            tab_id: *uuid::Uuid::from_u128(tab).as_bytes(),
+            is_favorite: false,
+            favorite_index: 0,
+            icon: std::ptr::null(),
+            is_folder: false,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: std::ptr::null(),
+            peek_favicon_png_len: 0,
+            profile_key: good.as_ptr(),
+        };
+        let rows = [row(1, 5, 0), row(0, 5, 0), row(2, 0, 0), row(3, 5, 9)];
+        let parsed: Vec<_> = rows
+            .iter()
+            .map(|row| std::panic::catch_unwind(|| unsafe { parse_saved_row(row) }).ok().flatten())
+            .collect();
+        let kept: Vec<_> = parsed.iter().flatten().map(|saved| saved.key().uuid().as_u128()).collect();
+        assert_eq!(kept, vec![1, 3]);
+        let unloaded = parsed[0].as_ref().unwrap();
+        assert!(unloaded.tab_key.is_none());
+        assert_eq!(parsed[3].as_ref().unwrap().tab_key.as_ref().unwrap().uuid().as_u128(), 9);
     }
 }
 

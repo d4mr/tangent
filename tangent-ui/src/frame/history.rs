@@ -12,6 +12,7 @@
 use super::*;
 use crate::host_event::HostEvent;
 use crate::state::HistoryPanel;
+use gpui_component::input::{Input, InputEvent, InputState};
 
 /// Events the panel emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -38,13 +39,18 @@ pub(super) struct HistoryPanelView {
     /// Short notify loop for the 120ms open bloom — this view's OWN clock
     /// (the panel used to ride the palette bloom clock's task slot).
     bloom_clock: AnimClock,
+    /// The search field: gpui-component's editor, so paste, cursor movement,
+    /// selection and IME work. Its `Change` is the one query source.
+    search: Entity<InputState>,
+    _search_subscription: gpui::Subscription,
 }
 
 impl BrowserFrame {
     /// Open the History browse panel. One-line delegate so the palette
     /// command (`palette.rs`) keeps calling through the frame.
-    pub(super) fn open_history_panel(&mut self, cx: &mut Context<Self>) {
-        self.history_panel.update(cx, |panel, cx| panel.open(cx));
+    pub(super) fn open_history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_panel
+            .update(cx, |panel, cx| panel.open(window, cx));
     }
 }
 
@@ -53,13 +59,38 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history…"));
+        let search_subscription = cx.subscribe(
+            &search,
+            |this: &mut HistoryPanelView, input, event, cx| match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    let Some(panel) = this.panel.as_mut() else {
+                        return;
+                    };
+                    if panel.input == text {
+                        return;
+                    }
+                    panel.input = text.clone();
+                    panel.selection = 0;
+                    this.query(text);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.open_armed(cx),
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
         HistoryPanelView {
             state,
             theme,
             bridge,
             panel: None,
             bloom_clock: AnimClock::new(),
+            search,
+            _search_subscription: search_subscription,
         }
     }
 
@@ -69,15 +100,17 @@ impl HistoryPanelView {
 
     /// Open the panel: seed empty search state, grab keys (the host runs the
     /// initial query on history_opened), start the open-bloom notify loop.
-    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = HistoryPanel {
             input: String::new(),
-            cursor: 0,
-            select_all: false,
             selection: 0,
             opened_at: std::time::Instant::now(),
         };
         self.panel = Some(panel);
+        self.search.update(cx, |search, cx| {
+            search.set_value("", window, cx);
+            search.focus(window, cx);
+        });
         // 16ms notify loop for the 120ms bloom (dies shortly after; the bloom
         // eases off this panel's own `opened_at`).
         self.bloom_clock.start(cx, |view| {
@@ -86,7 +119,7 @@ impl HistoryPanelView {
                 .map(|p| p.opened_at.elapsed().as_millis() < 160)
                 .unwrap_or(false)
         });
-        self.bridge.emit(HostEvent::HistoryOpened);
+        self.query(String::new());
         cx.notify();
     }
 
@@ -113,12 +146,34 @@ impl HistoryPanelView {
         cx.notify();
     }
 
-    /// Keystrokes while the panel is open: edit the search field (emit
-    /// history_query on change), ↑↓ arm a row, ↵ opens it, ⎋ closes.
+    /// Ask the host for `text`'s results; any earlier query's are now stale.
+    fn query(&self, text: String) {
+        let generation = self.state.borrow_mut().next_history_query();
+        self.bridge.emit(HostEvent::HistoryQuery { text, generation });
+    }
+
+    /// Open the armed row (the first when none is armed) and close.
+    fn open_armed(&mut self, cx: &mut Context<Self>) {
+        let target = {
+            let s = self.state.borrow();
+            self.panel.as_ref().and_then(|p| {
+                s.history
+                    .get(p.selection.max(1) - 1)
+                    .map(|e| e.url.clone())
+            })
+        };
+        if let Some(url) = target {
+            self.bridge.emit(HostEvent::HistoryOpen { url });
+            self.close(cx);
+        }
+    }
+
+    /// Keystrokes while the panel is open: ↑↓ arm a row, ⎋ closes. Text
+    /// editing and Enter belong to the search [`InputState`] (keys reach it
+    /// through `frame::dispatch_keystroke`), which emits the query and opens
+    /// the armed row.
     pub(super) fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let mut query_changed = false;
         match keystroke.key.as_str() {
             "escape" => {
                 self.close(cx);
@@ -135,49 +190,7 @@ impl HistoryPanelView {
                     p.selection = p.selection.saturating_sub(1);
                 }
             }
-            "enter" | "return" => {
-                let target = {
-                    let s = self.state.borrow();
-                    self.panel.as_ref().and_then(|p| {
-                        let sel = if p.selection == 0 { 1 } else { p.selection };
-                        s.history.get(sel - 1).map(|e| e.url.clone())
-                    })
-                };
-                if let Some(url) = target {
-                    self.bridge.emit(HostEvent::HistoryOpen { url });
-                    self.close(cx);
-                    return;
-                }
-            }
-            "backspace" => {
-                if let Some(p) = self.panel.as_mut() {
-                    p.input.pop();
-                    p.cursor = p.input.len();
-                    p.selection = 0;
-                    query_changed = true;
-                }
-            }
-            _ => {
-                if modifiers.platform || modifiers.control {
-                    return;
-                }
-                if let Some(key_char) = &keystroke.key_char
-                    && let Some(p) = self.panel.as_mut()
-                {
-                    p.input.push_str(key_char);
-                    p.cursor = p.input.len();
-                    p.selection = 0;
-                    query_changed = true;
-                }
-            }
-        }
-        if query_changed {
-            let text = self
-                .panel
-                .as_ref()
-                .map(|p| p.input.clone())
-                .unwrap_or_default();
-            self.bridge.emit(HostEvent::HistoryQuery { text });
+            _ => return,
         }
         cx.notify();
     }
@@ -199,14 +212,6 @@ impl HistoryPanelView {
         let e = eased_out_cubic(t);
         let selection = panel.selection;
 
-        // Search input row. The caret is solid: the pre-split blink loop was
-        // palette-scoped and stopped on its first tick with the palette
-        // closed, so the panel's caret never actually blinked.
-        let caret = div()
-            .w(px(2.0))
-            .h(px(16.0))
-            .rounded(px(1.0))
-            .bg(theme.text_primary);
         let input_row = div()
             .flex()
             .items_center()
@@ -218,23 +223,21 @@ impl HistoryPanelView {
                 px(16.0),
                 theme.accent,
             ))
-            .child(if panel.input.is_empty() {
+            .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .text_size(theme.text.palette_input)
-                    .text_color(theme.text_muted)
-                    .child(caret)
-                    .child("Search history…")
-            } else {
-                div()
-                    .flex()
-                    .items_center()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(theme.text.palette_input)
                     .text_color(theme.text_primary)
-                    .child(panel.input.clone())
-                    .child(caret.ml(px(1.0)))
-            });
+                    .child(crate::components::caret_follows_text())
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .w_full(),
+                    ),
+            );
 
         // Time-grouped result rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
