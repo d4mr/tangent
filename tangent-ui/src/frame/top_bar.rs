@@ -79,6 +79,12 @@ pub(super) struct TopBar {
     copied_at: Option<std::time::Instant>,
     /// Notify loop behind the copy feedback (morph + toast).
     copy_clock: AnimClock,
+    /// Host notice: the latest cancelled profile deletion. The window
+    /// bar shows each `BrowserState::profile_deletion_refused` generation
+    /// once, as a pill under the copy toast.
+    seen_refusal_generation: u64,
+    notice: Option<(String, std::time::Instant)>,
+    notice_clock: AnimClock,
     /// Last host load-start epoch consumed by the breathing pill.
     seen_loading_generation: u64,
     /// When the current load started. The reload glyph becomes a STOP X only
@@ -374,6 +380,16 @@ impl TopBar {
             site_menu_held: false,
             copied_at: None,
             copy_clock: AnimClock::new(),
+            // A window opened after a cancellation does not replay it.
+            seen_refusal_generation: crate::state::BROWSER.with(|browser| {
+                browser
+                    .borrow()
+                    .profile_deletion_refused
+                    .as_ref()
+                    .map_or(0, |refused| refused.generation)
+            }),
+            notice: None,
+            notice_clock: AnimClock::new(),
             seen_loading_generation: 0,
             load_started_at: None,
             seen_reload_generation: 0,
@@ -475,6 +491,56 @@ impl TopBar {
         // Entry slide: starts 6px high, settles onto its rest position.
         let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
         (glyph, Some((opacity, rise)))
+    }
+
+    /// Host-notice state machine: takes a new refusal generation, then
+    /// returns `(text, opacity, rise_px)` for the pill until it fades. Long
+    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out.
+    fn notice_frame(&mut self, cx: &mut Context<Self>) -> Option<(String, f32, f32)> {
+        const TOTAL_S: f32 = 6.0;
+        if self.source == TopBarSource::Window {
+            let fresh = crate::state::BROWSER.with(|browser| {
+                let browser = browser.borrow();
+                browser
+                    .profile_deletion_refused
+                    .as_ref()
+                    .filter(|refused| refused.generation != self.seen_refusal_generation)
+                    .map(|refused| {
+                        (
+                            refused.generation,
+                            crate::state::profile_deletion_refused_message(
+                                refused,
+                                &browser.profiles,
+                            ),
+                        )
+                    })
+            });
+            if let Some((generation, text)) = fresh {
+                self.seen_refusal_generation = generation;
+                self.notice = Some((text, std::time::Instant::now()));
+            }
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= TOTAL_S)
+        {
+            self.notice = None;
+        }
+        let Some((text, at)) = &self.notice else {
+            self.notice_clock.stop();
+            return None;
+        };
+        let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
+        self.notice_clock
+            .ensure_running(cx, |view| view.notice.is_some());
+        let opacity = if t < 5.75 {
+            eased_out_cubic(t / 0.15)
+        } else {
+            1.0 - eased_out_cubic((t - 5.75) / 0.25)
+        };
+        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
+        Some((text, opacity, rise))
     }
 
     fn held_angle(pressed: std::time::Instant) -> f32 {
@@ -613,6 +679,8 @@ impl Render for TopBar {
             let reload_angle = self.reload_frame(new_reload_epochs, cx);
             (pill, copy_glyph, copy_toast, reload_angle)
         };
+        // An app fact, not page feedback: it shows over a draft too.
+        let notice = self.notice_frame(cx);
 
         // Drag-zone probe hygiene: the copy-link button only exists when
         // there is a URL; clear its probe on the frames that don't build it
@@ -1201,6 +1269,41 @@ impl Render for TopBar {
                 )
         });
 
+        // Host notice: the same pill grammar, one row under the copy toast
+        // when both are up, with the info glyph instead of the check.
+        let notice_top = edge
+            + bar_height
+            + px(10.0)
+            + if toast.is_some() {
+                px(components::MENU_ROW_HEIGHT + 8.0)
+            } else {
+                px(0.0)
+            };
+        let notice = notice.map(|(text, opacity, rise)| {
+            div()
+                .absolute()
+                .top(notice_top - px(rise))
+                .right(px(12.0))
+                .opacity(opacity)
+                .child(
+                    components::menu_surface(&theme)
+                        .rounded(theme.radius.full)
+                        .h(px(components::MENU_ROW_HEIGHT))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .text_size(px(components::MENU_ROW_TEXT))
+                        .text_color(theme.text_primary)
+                        .child(crate::icons::icon(
+                            crate::icons::INFO,
+                            px(15.0),
+                            theme.text_secondary,
+                        ))
+                        .child(text),
+                )
+        });
+
         // The Peek bar has NO gutter: the Peek card's top edge IS its nav
         // bar. The window
         // bar keeps the frame gutter (loading pill) above its strip, and
@@ -1216,6 +1319,7 @@ impl Render for TopBar {
             .children(has_gutter.then_some(gutter))
             .child(strip)
             .children(toast)
+            .children(notice)
     }
 }
 

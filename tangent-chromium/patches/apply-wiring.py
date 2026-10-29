@@ -32,7 +32,27 @@ PATCHES = []
 #
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
-TRANSITIONS = []
+TRANSITIONS = [
+    # restored identities pass the admission rule, not a bare attach.
+    (
+        "chrome/browser/ui/browser_tabrestore.cc",
+        '#include "ui/gfx/range/range.h"\n'
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
+        '#include "ui/gfx/range/range.h"\n'
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+    ),
+    (
+        "chrome/browser/ui/browser_tabrestore.cc",
+        "  // TabStripModel; reconciliation is validation, never assignment.\n"
+        "  tangent::TangentTabId::RestoreFromExtraData(web_contents.get(),\n"
+        "                                              extra_data);\n",
+        "  // TabStripModel; reconciliation is validation, never assignment.\n"
+        "  // A favorite's identity is admitted only into the favorites host.\n"
+        "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
+        "                                    extra_data);\n",
+    ),
+]
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
@@ -1214,6 +1234,43 @@ EDITS = [
         "  }\n",
         "must never keep the process alive",
     ),
+    # Profile deletion. Chromium's deletion closes every window of the
+    # profile, Tangent's hidden space hosts included, before any observer
+    # hears of it, so a space bound to the profile would move to a surviving
+    # profile without its open tabs. MaybeScheduleProfileForDeletion is the
+    # one function every deletion of a live profile goes through (the profile
+    # picker and settings via webui::DeleteProfileAtPath, and
+    # AccountsPolicyManager directly), so the Tangent gateway is asked first
+    # here, before the directory is marked. It moves the spaces, open tabs
+    # and saved folder, and re-enters this function once every move
+    # committed. A hook here rather than at each caller: the accounts-policy
+    # route calls the helper directly from a policy flow Tangent has no UI to
+    # route, and one choke point cannot miss a future caller.
+    (
+        "chrome/browser/profiles/delete_profile_helper.cc",
+        '#include "chrome/browser/profiles/delete_profile_helper.h"\n',
+        '#include "chrome/browser/profiles/delete_profile_helper.h"\n'
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        "tangent/browser/ui/tangent_commands.h",
+    ),
+    (
+        "chrome/browser/profiles/delete_profile_helper.cc",
+        "void DeleteProfileHelper::MaybeScheduleProfileForDeletion(\n"
+        "    const base::FilePath& profile_dir,\n"
+        "    ProfileLoadedCallback callback,\n"
+        "    ProfileMetrics::ProfileDelete deletion_source) {\n",
+        "void DeleteProfileHelper::MaybeScheduleProfileForDeletion(\n"
+        "    const base::FilePath& profile_dir,\n"
+        "    ProfileLoadedCallback callback,\n"
+        "    ProfileMetrics::ProfileDelete deletion_source) {\n"
+        "  // Tangent: spaces bound to this profile move first, open tabs\n"
+        "  // included; the gateway re-enters here once they all moved.\n"
+        "  if (tangent::DivertProfileDeletion(profile_dir, callback,\n"
+        "                                     deletion_source)) {\n"
+        "    return;\n"
+        "  }\n",
+        "spaces bound to this profile move first",
+    ),
     # The per-tab twin of the hunk above: TabStripModel consults these two
     # delegate seams while a window (or CloseAllTabs during shutdown) closes
     # individual tabs. Without the gate a hidden host's tab would still
@@ -1404,8 +1461,9 @@ EDITS = [
         "chrome/browser/ui/browser_tabrestore.cc",
         '#include "ui/gfx/range/range.h"\n',
         '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        "tangent/browser/tabs/tangent_tab_id.h",
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
     (
         "chrome/browser/ui/browser_tabrestore.cc",
@@ -1418,10 +1476,11 @@ EDITS = [
         "\n"
         "  // Tangent identity must exist before this WebContents enters any\n"
         "  // TabStripModel; reconciliation is validation, never assignment.\n"
-        "  tangent::TangentTabId::RestoreFromExtraData(web_contents.get(),\n"
-        "                                              extra_data);\n"
+        "  // A favorite's identity is admitted only into the favorites host.\n"
+        "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
+        "                                    extra_data);\n"
         "  glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);\n",
-        "Tangent identity must exist before this WebContents",
+        "tangent::AdmitRestoredTabIdentity",
     ),
     # Tangent: profiles are backing stores for spaces, never a user-facing
     # launch choice. If every visible browser window somehow disappears while
@@ -3339,6 +3398,24 @@ EDITS = [
         "    }\n",
         "never participate in visible-window bookkeeping.",
     ),
+    # a2. A malformed Tangent record (a truncated session file, a role with no
+    #     SpaceId) is skipped before anything is created: it can be neither
+    #     adopted nor shown, and creating it would reach the identity CHECKs
+    #     in RegisterInternalBrowser on every launch (a crash loop).
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
+        "      ++(*window_count);\n",
+        "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
+        "      if (tangent::ParseRestoredWindowIdentity(window->extra_data).kind ==\n"
+        "          tangent::RestoredWindowIdentity::Kind::kMalformed) {\n"
+        "        LOG(WARNING) << \"Tangent: skipping a malformed internal session \"\n"
+        "                        \"window record\";\n"
+        "        continue;\n"
+        "      }\n"
+        "      ++(*window_count);\n",
+        "Tangent: skipping a malformed internal session",
+    ),
     # b. Never merge an internal host's tabs into the pre-existing visible
     #    browser.
     (
@@ -3372,12 +3449,15 @@ EDITS = [
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "    if (tangent::IsSpaceSessionWindow(extra_data)) {\n"
+        "    if (const tangent::RestoredWindowIdentity tangent_identity =\n"
+        "            tangent::ParseRestoredWindowIdentity(extra_data);\n"
+        "        tangent_identity.kind ==\n"
+        "        tangent::RestoredWindowIdentity::Kind::kSpaceHost) {\n"
         "      params.tangent_internal_browser_role =\n"
         "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
-        "      params.tangent_space_id =\n"
-        "          tangent::SpaceUuidForSessionWindow(extra_data);\n"
-        "    } else if (tangent::IsFavoritesSessionWindow(extra_data)) {\n"
+        "      params.tangent_space_id = tangent_identity.space_id;\n"
+        "    } else if (tangent_identity.kind ==\n"
+        "               tangent::RestoredWindowIdentity::Kind::kFavoritesHost) {\n"
         "      params.tangent_internal_browser_role = static_cast<int32_t>(\n"
         "          tangent::InternalBrowserRole::kFavoritesHost);\n"
         "    }\n"
@@ -3385,7 +3465,7 @@ EDITS = [
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "tangent::InternalBrowserRole::kFavoritesHost);",
+        "tangent::ParseRestoredWindowIdentity(extra_data);",
     ),
     # e. A hidden host is never the restore's \"normal browser\" result: it
     #    must not receive startup URLs, must not be the browser returned to
@@ -3468,10 +3548,25 @@ EDITS = [
         "        profile_, static_cast<int>(restored_tabs.size()));\n"
         "    // Tangent: every restored window has now passed the hidden-host adoption\n"
         "    // hand-over above. Only this completion opens the per-profile PrepareSpace\n"
-        "    // gate; a read failure leaves it retryable.\n"
+        "    // gate, and it is final: a read error is logged, never replayed.\n"
         "    tangent::CompleteTangentSessionRestore(profile_, !read_error_);\n"
         "    return result;\n",
         "CompleteTangentSessionRestore(profile_, !read_error_)",
+    ),
+    # i2. Every restorer exit answers the gate. An async restorer whose browser
+    #     closes mid-restore deletes itself in OnBrowserClosed without reaching
+    #     the completion seam above, which left PrepareSpace waiting forever
+    #. The destructor sees every exit; after the seam it is a no-op.
+    #     The restorer's ScopedProfileKeepAlive keeps profile_ valid here.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  ~SessionRestoreImpl() override { GetActiveSessionRestorers().erase(this); }\n",
+        "  ~SessionRestoreImpl() override {\n"
+        "    // Tangent: answers the per-profile PrepareSpace gate from every exit.\n"
+        "    tangent::AbandonTangentSessionRestore(profile_);\n"
+        "    GetActiveSessionRestorers().erase(this);\n"
+        "  }\n",
+        "tangent::AbandonTangentSessionRestore(profile_)",
     ),
     # Cmd+N (File > New Window) rides OpenEmptyWindow, which injects the same
     # NTP tab: gate it through the same predicate so a new window opens on
@@ -3508,6 +3603,7 @@ EDITS = [
         '    "//components/saved_tab_groups:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
+        '    "//tangent/browser/session:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
         '    "//tangent/browser/surfaces:unit_tests",\n'
         '    "//tangent/browser/ui/views:unit_tests",\n'
@@ -4028,23 +4124,17 @@ EDITS = [
         "chrome/browser/ui/browser_tab_strip_model_delegate.cc",
         '#include "chrome/browser/ui/browser_tab_strip_model_delegate.h"\n',
         '#include "chrome/browser/ui/browser_tab_strip_model_delegate.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent/browser/tangent_headless_registry.h",
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
     (
         "chrome/browser/ui/browser_tab_strip_model_delegate.cc",
         "  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord();\n",
-        "  // Tangent: permanent space hosts DO record closed tabs — stock\n"
-        "  // TabRestoreService is the closed-tab journal after the SessionService\n"
-        "  // cutover (docs/tab-model.md). Parking/legacy internal containers stay\n"
-        "  // excluded.\n"
-        "  const tangent::InternalBrowserRole tangent_role =\n"
-        "      tangent::GetInternalBrowserRole(browser_->GetSessionID().id());\n"
+        "  // Tangent: which Tangent containers record closed tabs, and when, is\n"
+        "  // one policy (tangent_tab_restore_scope.h).\n"
         "  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord() &&\n"
-        "         (tangent_role == tangent::InternalBrowserRole::kNone ||\n"
-        "          tangent_role == tangent::InternalBrowserRole::kSpace);\n",
-        "stock\n"
-        "  // TabRestoreService is the closed-tab journal",
+        "         tangent::BrowserRecordsClosedTabs(browser_);\n",
+        "tangent::BrowserRecordsClosedTabs(browser_);",
     ),
     (
         "chrome/browser/ui/unload_controller.cc",
@@ -4169,6 +4259,114 @@ EDITS = [
         "  return GoogleUpdateSettings::GetCollectStatsConsent();\n"
         "#endif\n",
         "std::string ChromeCrashReporterClient::GetUploadUrl()",
+    ),
+    # TM-4. Every closed-entry restore goes through the Tangent gateway
+    # (tangent_tab_restore_scope.h), which restores into the entry's own
+    # space host and presents the tab in a viewport.
+    #   - TabRestorer (History › Recently Closed, Cmd+Shift+T with no
+    #     window) used FindTabbedBrowser: a hidden space host or a viewport
+    #     shell.
+    #   - chrome::RestoreTab (IDC_RESTORE_TAB reaching a Browser, the
+    #     restore-tab action) restored into the Browser it was given.
+    #   - A space host's window is never shown by a restore.
+    #   - The History menu follows the displayed space's profile, so other
+    #     profiles' closed tabs are listed while their spaces are shown.
+    (
+        "chrome/browser/app_controller_mac.mm",
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        '#include "tangent/browser/ui/tangent_commands.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {\n"
+        "  DCHECK(profile);\n"
+        "  auto* service = TabRestoreServiceFactory::GetForProfile(profile);\n"
+        "  if (!service)\n"
+        "    return;\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();\n"
+        "  sessions::LiveTabContext* context =\n"
+        "      browser ? BrowserLiveTabContext::From(browser) : nullptr;\n"
+        "  if (session_id.is_valid()) {\n"
+        "    service->RestoreEntryById(context, session_id,\n"
+        "                              WindowOpenDisposition::UNKNOWN);\n"
+        "  } else {\n"
+        "    service->RestoreMostRecentEntry(context);\n"
+        "  }\n"
+        "}\n",
+        "void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {\n"
+        "  DCHECK(profile);\n"
+        "  // Tangent: the closed entry restores into its own space's host and is\n"
+        "  // shown in a viewport.\n"
+        "  tangent::RestoreClosedEntry(profile, session_id);\n"
+        "}\n",
+        "tangent::RestoreClosedEntry(profile, session_id);",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "  Profile* profile = browser->GetProfile();\n"
+        "\n"
+        "  _lastActiveBrowser = browser->GetWeakPtr();\n"
+        "  [self setLastProfile:profile];\n",
+        "  // Tangent: the app menus act for the displayed space's profile.\n"
+        "  Profile* profile = tangent::AppMenuProfileForWindow(browser);\n"
+        "\n"
+        "  _lastActiveBrowser = browser->GetWeakPtr();\n"
+        "  [self setLastProfile:profile];\n",
+        "tangent::AppMenuProfileForWindow(browser)",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "- (void)initMenuState {\n",
+        "- (void)initMenuState {\n"
+        "  // Tangent: a space switch in the main window rebinds the app menus.\n"
+        "  tangent::SetAppMenuProfileFollower(base::BindRepeating(\n"
+        "      [](Profile* profile) {\n"
+        "        [AppController.sharedController setLastProfile:profile];\n"
+        "      }));\n",
+        "tangent::SetAppMenuProfileFollower",
+    ),
+    (
+        "chrome/browser/ui/browser_tab_restorer.cc",
+        '#include "components/sessions/core/tab_restore_service_observer.h"\n',
+        '#include "components/sessions/core/tab_restore_service_observer.h"\n'
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        "tangent/browser/ui/tangent_commands.h",
+    ),
+    (
+        "chrome/browser/ui/browser_tab_restorer.cc",
+        "void RestoreTab(BrowserWindowInterface* browser) {\n"
+        '  base::RecordAction(base::UserMetricsAction("RestoreTab"));\n',
+        "void RestoreTab(BrowserWindowInterface* browser) {\n"
+        '  base::RecordAction(base::UserMetricsAction("RestoreTab"));\n'
+        "  if (tangent::RestoreClosedEntryForBrowser(browser)) {\n"
+        "    return;\n"
+        "  }\n",
+        "tangent::RestoreClosedEntryForBrowser(browser)",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/tangent_headless_registry.h",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        "void BrowserLiveTabContext::ShowBrowserWindow() {\n"
+        "  base_window_->Show();\n"
+        "}\n",
+        "void BrowserLiveTabContext::ShowBrowserWindow() {\n"
+        "  // Tangent: a restore into a hidden host never shows it; the restore\n"
+        "  // gateway presents the tab in a viewport.\n"
+        "  if (tangent::IsInternalBrowser(&*browser_)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  base_window_->Show();\n"
+        "}\n",
+        "tangent::IsInternalBrowser(&*browser_)",
     ),
 ]
 

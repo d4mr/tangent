@@ -66,8 +66,11 @@ void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser);
 void AdoptRestoredFavoritesHost(Browser *browser);
 
 // Chromium SessionRestore completion, after all restored windows reached the
-// adoption hand-over. Opens or resets the production per-profile prepare gate.
+// adoption hand-over. Final: opens the production per-profile prepare gate.
 void CompleteTangentSessionRestore(Profile *profile, bool success);
+// Every SessionRestoreImpl exit. A no-op after its completion; before it, the
+// in-flight attempt is abandoned so waiting prepares fail instead of hanging.
+void AbandonTangentSessionRestore(Profile *profile);
 
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
@@ -142,10 +145,14 @@ public:
            CatalogInitializationState::kAuthorityUnestablished;
   }
   void OnProfileRestoreComplete(const std::string &profile_key, bool success);
+  void OnProfileRestoreAbandoned(const std::string &profile_key);
   bool IsProfileRestoreCompleteForTesting(const std::string &profile_key) const;
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
   void FailNextHostTabMoveAfterInsertForTesting();
+  // The next rebind's tab carry leaves one tab behind, so the coordinator's
+  // read-back rejects it and the space keeps its old binding.
+  void FailNextRebindTabCarryForTesting();
   void AddSpaceForTesting(const std::string &space_id, const std::string &profile_key,
                 const std::string &name, const std::string &icon,
                 std::vector<std::string> theme_colors = {},
@@ -241,8 +248,7 @@ public:
                    bool favorite, FavoriteMutationCallback callback = {});
   void MoveFavoriteToFolder(workspace::SavedTarget target,
                             const std::string &tab_id,
-                            const std::string &folder_id,
-                            std::optional<size_t> index,
+                            workspace::SavedRowPlacement placement,
                             FavoriteMutationCallback callback = {});
   void RemoveSavedRow(workspace::SavedTarget target, const std::string &tab_id,
                       FavoriteMutationCallback callback = {});
@@ -266,13 +272,12 @@ public:
   std::optional<workspace::SpaceRecord>
   FindSpace(const std::string &space_id) const;
   workspace::WorkspaceSnapshot CatalogSnapshot() const;
-  // Initial selection for a newly registered viewport: the currently focused
-  // committed space when available, otherwise the process-start persisted
-  // default, then a same-profile/first-row fallback.
-  std::string InitialSpaceId(const std::string &profile_key) const;
+  // Initial selection for a newly registered viewport: the startup-space fact
+  // the catalog persists (the focused durable viewport's space, else the last
+  // one). Empty without a durable space.
+  std::string InitialSpaceId() const;
   std::string CommittedSpaceId(const std::string &viewport_id) const;
   std::string PendingTargetSpaceId(const std::string &viewport_id) const;
-  bool HasPendingSelection(const std::string &viewport_id) const;
   Browser *CommittedSpaceBrowser(const std::string &viewport_id) const;
   Browser *SpaceHostBrowser(const std::string &space_id) const;
   ResolvedTabTarget Resolve(const workspace::TabTarget &target) const;
@@ -304,7 +309,7 @@ public:
   OpenPeek(workspace::PeekOpenIntent intent,
            workspace::WorkspaceCoordinator::PeekOpenCallback callback = {});
   bool TryOpenPeekNow(workspace::PeekOpenIntent intent);
-  bool TryNavigatePeekNow(workspace::PeekNavigationRequest request);
+  void NavigatePeek(workspace::PeekNavigationRequest request);
   // Route a non-trigger new-window navigation from the favourites host into
   // the viewport's committed space as a real tab (enqueued, never dropped).
   void OpenFavoriteFallthroughTab(const workspace::ViewportId &viewport_id,
@@ -352,7 +357,6 @@ private:
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   CatalogInitializationState catalog_initialization_state_ =
       CatalogInitializationState::kNotStarted;
-  std::string startup_default_space_id_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

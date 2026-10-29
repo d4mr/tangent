@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xc1e6_0dcf_1aa8_9760;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4530_2f2b_f088_9a4d;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x69f6_387b_9f05_16e7;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xc7f9_169e_f58e_fb9a;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xe4a9_b23d_2f21_e176;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xb0ad_122d_0426_6c0a;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -266,7 +266,7 @@ fn browser_loader_requires_and_enforces_the_abi_handshake() {
     assert!(
         cpp_host.contains("TANGENT_GPUI_SYMBOL(version)")
             && cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint)")
-            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space)"),
+            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_seal_to_space)"),
         "the exact-version loader must resolve both handshake symbols and every state push"
     );
     assert!(

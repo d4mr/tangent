@@ -574,6 +574,54 @@ TEST(SpaceRegistryTest,
   EXPECT_EQ(calls[second], 1u);
 }
 
+// A space in retry backoff never holds the spaces queued after it.
+TEST(SpaceRegistryTest,
+     ProfileDeletionRebindRetryingSpaceDoesNotBlockTheNext) {
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  const std::string first = "11111111-1111-4111-8111-111111111111";
+  const std::string second = "22222222-2222-4222-8222-222222222222";
+  std::map<std::string, size_t> calls;
+  ProfileDeletionRebindQueue queue(base::BindRepeating(
+      [](std::map<std::string, size_t>* calls, const std::string& space_id,
+         const std::string&, ProfileDeletionRebindQueue::Completion completion) {
+        ++(*calls)[space_id];
+        std::move(completion).Run(
+            space_id == "11111111-1111-4111-8111-111111111111"
+                ? ProfileDeletionRebindQueue::Result::kRetryableFailure
+                : ProfileDeletionRebindQueue::Result::kCommitted);
+      },
+      &calls));
+
+  queue.Start({first, second}, "Profile 1");
+  // No time passes: the second space runs while the first backs off.
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(calls[first], 1u);
+  EXPECT_EQ(calls[second], 1u);
+}
+
+// A retryable failure does not retry forever.
+TEST(SpaceRegistryTest, ProfileDeletionRebindGivesUpAfterBoundedRetries) {
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  size_t calls = 0;
+  ProfileDeletionRebindQueue queue(base::BindRepeating(
+      [](size_t* calls, const std::string&, const std::string&,
+         ProfileDeletionRebindQueue::Completion completion) {
+        ++*calls;
+        std::move(completion).Run(
+            ProfileDeletionRebindQueue::Result::kRetryableFailure);
+      },
+      &calls));
+
+  queue.Start({"11111111-1111-4111-8111-111111111111"}, "Profile 1");
+  task_environment.FastForwardBy(base::Minutes(10));
+  // The first attempt plus one retry per backoff delay.
+  EXPECT_EQ(calls, 5u);
+  task_environment.FastForwardBy(base::Hours(1));
+  EXPECT_EQ(calls, 5u);
+}
+
 TEST(SpaceRegistryTest,
      DirtySnapshotRetriesWithBackoffAndSurfacesPermanentFailureReceipt) {
   base::test::TaskEnvironment task_environment(

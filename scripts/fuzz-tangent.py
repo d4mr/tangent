@@ -328,8 +328,9 @@ class Fuzzer:
             else:
                 tabs = [t for s in spaces for t in s["tabs"]]
                 if tabs:
-                    actions.append(ev({"type": "tab_pin_toggled",
-                                       "tab_id": rng.choice(tabs)}))
+                    actions.append(ev({"type": "tab_favorite_set",
+                                       "tab_id": rng.choice(tabs),
+                                       "favorite": rng.random() < 0.5}))
         return actions
 
     def check_invariants(self, state):

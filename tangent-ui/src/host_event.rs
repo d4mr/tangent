@@ -11,7 +11,37 @@
 
 use serde::Serialize;
 
-use crate::state::{SavedTarget, TabTarget};
+use crate::state::{SavedKey, SavedTarget, TabKey, TabTarget};
+
+/// Where a dropped item lands: in front of the sibling this names, or at the
+/// end when it is `None`. On the wire it is that sibling's UUID or `null`.
+///
+/// Never an index: the host executes the command later, against its own model,
+/// and by then another tab, a synced row or a rebind may have shifted it. The
+/// host resolves an anchor when the mutation runs and refuses one that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertBefore(Option<uuid::Uuid>);
+
+impl InsertBefore {
+    pub const APPEND: Self = Self(None);
+
+    pub fn tab(anchor: Option<&TabKey>) -> Self {
+        Self(anchor.map(TabKey::uuid))
+    }
+
+    pub fn saved(anchor: Option<&SavedKey>) -> Self {
+        Self(anchor.map(SavedKey::uuid))
+    }
+}
+
+impl Serialize for InsertBefore {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(uuid) => serializer.serialize_str(&uuid.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+}
 
 /// Exact GPUI→host JSON envelope bound enforced by
 /// `tangent_gpui_event_router.h::kMaxGpuiEventBytes`.
@@ -197,12 +227,12 @@ pub enum HostEvent {
 
     // --- Saved tabs ---
     /// Reorder within the profile's Favorites folder (BookmarkModel child
-    /// order is THE favorites order). `to_index` is the row's FINAL 0-based
-    /// position among the folder's children after the move — the host's
-    /// ReorderFavorite adjusts for the same-parent Move semantics.
+    /// order is THE favorites order): in front of the favourite
+    /// `before_saved_id` names, or last when it is `null`. Insertion points
+    /// on this wire are identities, never indices (see [`InsertBefore`]).
     FavoriteReordered {
         target: SavedTarget,
-        to_index: usize,
+        before_saved_id: InsertBefore,
     },
     /// Create a BookmarkModel folder in the space's saved folder. The host
     /// defaults the name ("New Folder") and immediately seeds the inline
@@ -250,14 +280,13 @@ pub enum HostEvent {
         favorite: bool,
     },
     /// Move a saved row within the space's tree: into folder `folder_id`
-    /// (`""` = the space folder root) at insert-before position `index`
-    /// among the target's current children (`u32::MAX` sentinel = append —
-    /// the host's FindInt fails on it, same convention as
-    /// [`Self::TabSaveRequested`]). Also the folder-aware sibling reorder.
+    /// (`""` = the space folder root), in front of its child
+    /// `before_saved_id` (`null` = append). Also the folder-aware sibling
+    /// reorder.
     SavedTabMovedToFolder {
         target: SavedTarget,
         folder_id: String,
-        index: usize,
+        before_saved_id: InsertBefore,
     },
     SavedTabRemoved {
         target: SavedTarget,
@@ -382,8 +411,11 @@ pub enum HostEvent {
     TabMuteToggled {
         target: TabTarget,
     },
-    TabPinToggled {
+    /// Explicit target state: a toggle read back at the host could promote a
+    /// tab the gesture meant to demote.
+    TabFavoriteSet {
         target: TabTarget,
+        favorite: bool,
     },
     TabRenameRequested {
         target: TabTarget,
@@ -392,15 +424,17 @@ pub enum HostEvent {
         target: TabTarget,
         name: String,
     },
-    /// `to_index` is a UNION-list index; the host maps it to the owning
-    /// window's model index (patches/design.md).
+    /// Move the tab in front of the Today row `before_tab_id` names (a tab
+    /// of the same host), or to the end of the host's model when `null`.
     TabReordered {
         target: TabTarget,
-        to_index: usize,
+        before_tab_id: InsertBefore,
     },
+    /// Save the tab as a row of its space's folder, in front of the
+    /// root-level row `before_saved_id` names (`null` = append).
     TabSaveRequested {
         target: TabTarget,
-        index: usize,
+        before_saved_id: InsertBefore,
     },
     TabSelected {
         target: TabTarget,
@@ -450,6 +484,26 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"tab_selected","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        // Insertion points are anchors: the sibling's UUID, or an explicit null
+        // for an append. The host refuses a missing field.
+        assert_eq!(
+            HostEvent::TabReordered {
+                target: tab_target(),
+                before_tab_id: InsertBefore::tab(Some(&tab_target())),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"tab_reordered","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_tab_id":"11111111-1111-4111-8111-111111111111"}"#
+        );
+        assert_eq!(
+            HostEvent::TabSaveRequested {
+                target: tab_target(),
+                before_saved_id: InsertBefore::APPEND,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"tab_save_requested","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_saved_id":null}"#
         );
         assert_eq!(
             HostEvent::Haptic {
@@ -512,11 +566,11 @@ mod tests {
         assert_eq!(
             HostEvent::FavoriteReordered {
                 target: saved_target(),
-                to_index: 2,
+                before_saved_id: InsertBefore::saved(Some(&saved_target().key())),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"to_index":2}"#
+            r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"before_saved_id":"33333333-3333-4333-8333-333333333333"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderCreate {
@@ -574,11 +628,11 @@ mod tests {
             HostEvent::SavedTabMovedToFolder {
                 target: saved_target(),
                 folder_id: "f1".into(),
-                index: 0,
+                before_saved_id: InsertBefore::APPEND,
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_moved_to_folder","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"folder_id":"f1","index":0}"#
+            r#"{"type":"saved_tab_moved_to_folder","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"folder_id":"f1","before_saved_id":null}"#
         );
         assert_eq!(
             HostEvent::WindowDragZones {

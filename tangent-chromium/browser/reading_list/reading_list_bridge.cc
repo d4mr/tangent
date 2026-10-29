@@ -41,4 +41,9 @@ void ReadingListBridge::ReadingListDidApplyChanges(ReadingListModel* model) {
   }
 }
 
+void ReadingListBridge::ReadingListModelBeingShutdown(
+    const ReadingListModel* model) {
+  observation_.Reset();
+}
+
 }  // namespace tangent

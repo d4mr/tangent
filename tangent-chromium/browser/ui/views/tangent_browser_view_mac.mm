@@ -27,6 +27,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent_gpui.h"
@@ -494,6 +495,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_handle_key);
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
+  TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -502,7 +504,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_attach_underlay);
   TANGENT_GPUI_API_MEMBER(window_set_reading_list);
   TANGENT_GPUI_API_MEMBER(window_set_active_space);
-  TANGENT_GPUI_API_MEMBER(window_set_sealed_space);
+  TANGENT_GPUI_API_MEMBER(window_seal_to_space);
   TANGENT_GPUI_API_MEMBER(window_set_space_selection_request_result);
   TANGENT_GPUI_API_MEMBER(window_set_space_draft_result);
   TANGENT_GPUI_API_MEMBER(window_open_profile_creation);
@@ -532,6 +534,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_open_palette);
   TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(window_select_visible_tab);
   TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
   TANGENT_GPUI_API_MEMBER(window_clear_ghost);
@@ -576,6 +579,11 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_spaces_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_profiles_push_callback_for_testing;
+base::NoDestructor<
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
+    g_profile_deletion_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
+    g_seal_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -736,6 +744,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_handle_key),
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
+      TANGENT_GPUI_SYMBOL(profile_deletion_refused),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -744,7 +753,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_attach_underlay),
       TANGENT_GPUI_SYMBOL(window_set_reading_list),
       TANGENT_GPUI_SYMBOL(window_set_active_space),
-      TANGENT_GPUI_SYMBOL(window_set_sealed_space),
+      TANGENT_GPUI_SYMBOL(window_seal_to_space),
       TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result),
       TANGENT_GPUI_SYMBOL(window_set_space_draft_result),
       TANGENT_GPUI_SYMBOL(window_open_profile_creation),
@@ -774,6 +783,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename),
       TANGENT_GPUI_SYMBOL(window_open_palette),
       TANGENT_GPUI_SYMBOL(window_close_palette),
+      TANGENT_GPUI_SYMBOL(window_select_visible_tab),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
       TANGENT_GPUI_SYMBOL(window_clear_ghost),
@@ -830,7 +840,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0x69f6387b9f0516e7ull, 0xc7f9169ef58efb9aull,
+        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2039,6 +2049,19 @@ void SetProfilesPushCallbackForTesting(
   *g_profiles_push_callback_for_testing = std::move(callback);
 }
 
+void SetProfileDeletionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
+}
+
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback) {
+  CHECK_IS_TEST();
+  *g_seal_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -2143,6 +2166,26 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
                      ffi_profiles.size(), default_profile_key.c_str());
   if (*g_profiles_push_callback_for_testing) {
     g_profiles_push_callback_for_testing->Run(profiles.size());
+  }
+}
+
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kNoProfileForSpaces) ==
+    TANGENT_PROFILE_DELETION_REFUSED_NO_PROFILE_FOR_SPACES);
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kSpaceCouldNotMove) ==
+    TANGENT_PROFILE_DELETION_REFUSED_SPACE_COULD_NOT_MOVE);
+
+void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
+                                   ProfileDeletionRefusal reason) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.profile_deletion_refused(profile_key.c_str(),
+                                 static_cast<uint8_t>(reason));
+  if (*g_profile_deletion_refused_push_callback_for_testing) {
+    g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
+                                                             reason);
   }
 }
 
@@ -2287,14 +2330,14 @@ void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
   }
 }
 
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed) {
-  if (!handle || (sealed && !space_id)) {
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
+  if (!handle || !space_id) {
     return;
   }
-  g_api.window_set_sealed_space(reinterpret_cast<void*>(handle), space_id,
-                                sealed);
+  g_api.window_seal_to_space(reinterpret_cast<void*>(handle), space_id);
+  if (*g_seal_push_callback_for_testing) {
+    g_seal_push_callback_for_testing->Run(handle);
+  }
 }
 
 void WindowSetSpaceSelectionRequestResultGpuiMac(
@@ -2481,6 +2524,13 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
 void WindowClosePaletteGpuiMac(uintptr_t handle) {
   if (handle) {
     g_api.window_close_palette(reinterpret_cast<void*>(handle));
+  }
+}
+
+void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index) {
+  if (handle) {
+    g_api.window_select_visible_tab(reinterpret_cast<void*>(handle),
+                                    static_cast<int32_t>(index));
   }
 }
 

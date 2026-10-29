@@ -939,6 +939,46 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
     }
 }
 
+/// A profile deletion the user asked for was cancelled: the profile
+/// and its spaces survive. `reason` is a `TANGENT_PROFILE_DELETION_REFUSED_*`
+/// code; an unknown code or a null key is dropped. Every window's top bar
+/// shows it once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_profile_deletion_refused(
+    profile_key: *const c_char,
+    reason: u8,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_profile_deletion_refused",
+            || (),
+            || {
+                let Some(reason) = crate::state::ProfileDeletionRefusal::from_wire(reason) else {
+                    return;
+                };
+                if profile_key.is_null() {
+                    return;
+                }
+                let profile_key = c_str_to_string(profile_key);
+                BROWSER.with(|browser| {
+                    let mut browser = browser.borrow_mut();
+                    let generation = browser
+                        .profile_deletion_refused
+                        .as_ref()
+                        .map_or(0, |refused| refused.generation)
+                        + 1;
+                    browser.profile_deletion_refused = Some(crate::state::ProfileDeletionRefused {
+                        profile_key,
+                        reason,
+                        generation,
+                    });
+                });
+                frame::notify_all_windows();
+            },
+        )
+    }
+}
+
 /// Replace one window's singular Peek projection. Null clears only projection;
 /// it destroys no logical Peek.
 #[unsafe(no_mangle)]
@@ -1359,37 +1399,33 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     )
 }
 
-/// Install or clear the one-space sealed incognito projection for one window.
-/// Enabling it also removes durable-only UI state; subsequent host pushes
-/// cannot make those surfaces reachable because render/event gates consult
-/// `sealed_space`.
+/// Commit one window created sealed (`sealed_ephemeral`) to its ephemeral
+/// space. One-way: there is no unseal, a window created open refuses it, and
+/// a sealed window keeps its first space (`WindowState::seal_to_space`).
+/// Render and event gates consult `sealed_space`, so later host pushes cannot
+/// reach durable-only surfaces.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_set_sealed_space(
+pub unsafe extern "C" fn tangent_gpui_window_seal_to_space(
     handle: *mut c_void,
     space_id: *const u8,
-    sealed: bool,
 ) {
     ffi_guard(
-        "tangent_gpui_window_set_sealed_space",
+        "tangent_gpui_window_seal_to_space",
         || (),
         || {
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            if sealed && space_id.is_null() {
+            if space_id.is_null() {
                 return;
             }
-            let mut state = handle.state.borrow_mut();
-            if sealed {
-                let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
-                let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-                let id = bytes_to_uuid(id);
-                state.install_incognito_seal(id);
-            } else {
-                state.sealed_space = None;
-                state.durable_surfaces_refused = false;
+            let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+            let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+            let sealed = handle.state.borrow_mut().seal_to_space(bytes_to_uuid(id));
+            if !sealed {
+                log::error!("tangent_gpui_window_seal_to_space: refused");
+                return;
             }
-            drop(state);
             frame::notify_window(&handle);
         },
     )
@@ -2104,6 +2140,31 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
+/// Cmd+1..9: select the window's `index`th visible tab (0-based; negative =
+/// the last). The host forwards the bare ordinal; Rust resolves it against the
+/// sidebar's own order and answers with the same event a click on that entry
+/// sends. Past the end is a no-op.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_select_visible_tab(handle: *mut c_void, index: i32) {
+    ffi_guard(
+        "tangent_gpui_window_select_visible_tab",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, _| frame.select_visible_tab(index))
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
 /// Close the command palette.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
@@ -2490,8 +2551,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xc1e6_0dcf_1aa8_9760,
     0x4530_2f2b_f088_9a4d,
-    0x69f6_387b_9f05_16e7,
-    0xc7f9_169e_f58e_fb9a,
+    0xe4a9_b23d_2f21_e176,
+    0xb0ad_122d_0426_6c0a,
 ];
 
 #[cfg(test)]

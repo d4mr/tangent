@@ -2187,11 +2187,10 @@ impl SidebarView {
             }
         };
 
-        let (pinned, regular): (Vec<_>, Vec<_>) = if sealed {
-            (Vec::new(), tabs.iter().collect())
-        } else {
-            tabs.iter().partition(|tab| tab.is_pinned)
-        };
+        // Favourites are durable rows only: a host-pinned tab is an
+        // ordinary row, so no Live tile is ever built and `pinned` stays empty.
+        let (pinned, regular): (Vec<&crate::state::Tab>, Vec<_>) =
+            (Vec::new(), tabs.iter().collect());
         // ONE merge. [`WindowState::favorite_tiles`] is the authority on grid
         // order. This was a second hand-maintained copy of that walk, carrying
         // a comment asking the two to stay in lockstep; a rule with two
@@ -2995,7 +2994,7 @@ impl Render for SidebarView {
                 .retain(|id, born| current.contains(id) && born.elapsed().as_millis() < 140);
             self.row_dying
                 .retain(|_, (died, _, _)| died.elapsed().as_millis() < 100);
-            self.last_regular = tabs.iter().filter(|t| !t.is_pinned).cloned().collect();
+            self.last_regular = tabs.to_vec();
             self.known_tab_ids = current;
         }
         if !self.row_born.is_empty() || !self.row_dying.is_empty() {

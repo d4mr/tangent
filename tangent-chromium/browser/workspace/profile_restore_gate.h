@@ -43,11 +43,20 @@ class ProfileRestoreGate {
   // trigger (or join) Chromium restore.
   RequestDisposition Request(const ProfileKey& profile_key, Callback callback);
 
-  // Completes the attempt. Success latches Completed; failure resets to
-  // NotStarted so the next request retries. Waiters are returned instead of
-  // invoked so production can post them individually, allowing the
-  // coordinator to bind a newly created host before the next waiter runs.
-  std::vector<Callback> Complete(const ProfileKey& profile_key, bool success);
+  // Completes the attempt; Completed is final whatever the outcome. A restore
+  // that hit a read error has already offered whatever windows it could read,
+  // so replaying it would only materialize those hosts again. Waiters are
+  // returned instead of invoked so production can post them individually,
+  // allowing the coordinator to bind a newly created host before the next
+  // waiter runs.
+  std::vector<Callback> Complete(const ProfileKey& profile_key);
+
+  // The restorer exited before processing any window (its browser closed
+  // mid-restore, or its profile went away). Nothing was materialized, so an
+  // in-flight attempt returns to NotStarted and the next request restores
+  // afresh; the waiters are returned to be failed. A no-op unless in flight,
+  // so a restorer's exit after its completion changes nothing.
+  std::vector<Callback> Abandon(const ProfileKey& profile_key);
 
   // Used only when the profile demonstrably completed restore before this
   // backend saw its first request (normal startup restore).
@@ -61,6 +70,8 @@ class ProfileRestoreGate {
     State state = State::kNotStarted;
     std::deque<Callback> waiters;
   };
+
+  static std::vector<Callback> TakeWaiters(Entry& entry);
 
   std::map<ProfileKey, Entry> entries_;
 };

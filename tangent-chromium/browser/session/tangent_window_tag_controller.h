@@ -40,23 +40,34 @@ namespace tangent {
 // BuildCommandsForBrowser (window extra data is an incremental command; a
 // command-log compaction would silently drop it otherwise, and an untagged
 // restored host comes back as a visible window — the worst failure mode).
-// Reader: SessionRestoreImpl (via the parse helpers below), which restores
-// tagged windows hidden and hands them to MaybeAdoptRestoredSpaceHost.
+// Reader: SessionRestoreImpl (via ParseRestoredWindowIdentity below), which
+// skips malformed records, restores tagged windows hidden and hands them to
+// MaybeAdoptRestoredSpaceHost.
 inline constexpr char kSessionWindowRoleKey[] = "tangent.role";
 inline constexpr char kSessionWindowRoleSpaceValue[] = "space";
 inline constexpr char kSessionWindowRoleFavoritesValue[] = "favorites";
 inline constexpr char kSessionWindowSpaceUuidKey[] = "tangent.space_uuid";
 
-// Parse helpers over SessionWindow::extra_data.
-bool IsSpaceSessionWindow(const std::map<std::string, std::string>& extra_data);
-bool IsFavoritesSessionWindow(
+// The session file is external data: it can be truncated or written by an
+// older build, so one parser decides what a restored window is. A record is
+// ordinary, a complete internal identity, or malformed -- never half of one.
+// A malformed record (a role with no or an invalid SpaceId, an unknown role,
+// a favorites role carrying a SpaceId) is not restored at all: it can neither
+// be adopted nor shown, and admitting it would reach the identity CHECKs in
+// RegisterInternalBrowser on every launch.
+struct RestoredWindowIdentity {
+  enum class Kind { kOrdinary, kSpaceHost, kFavoritesHost, kMalformed };
+  Kind kind = Kind::kOrdinary;
+  // A valid lowercase UUID iff `kind == kSpaceHost`; empty otherwise.
+  std::string space_id;
+};
+RestoredWindowIdentity ParseRestoredWindowIdentity(
     const std::map<std::string, std::string>& extra_data);
-// Any session-tagged internal host window (space or favorites). The
-// session_restore.cc hidden-window gates key off this: tagged hosts never
+
+// Any session-tagged window, including a malformed one. The
+// session_restore.cc hidden-window gates key off this: tagged records never
 // count as (or get promoted to) visible startup windows.
 bool IsTangentInternalSessionWindow(
-    const std::map<std::string, std::string>& extra_data);
-std::string SpaceUuidForSessionWindow(
     const std::map<std::string, std::string>& extra_data);
 
 // The restore hand-over seam: called by SessionRestoreImpl for each restored
@@ -64,14 +75,19 @@ std::string SpaceUuidForSessionWindow(
 // validated against the workspace-service catalog; favorites hosts against
 // their profile (existence + role). Valid hosts are adopted into
 // TangentPresenterManager by the workspace service; a deleted/rebound/
-// duplicate/malformed host is closed (deterministic discard, VLOG'd).
+// duplicate host is closed (deterministic discard, VLOG'd). While the catalog
+// authority is unestablished nothing can judge a space host, so it is kept
+// hidden and unadopted, and its session record survives for a later launch.
 void MaybeAdoptRestoredSpaceHost(
     const std::map<std::string, std::string>& extra_data,
     Browser* browser);
 
 // Completion half of the hand-over. Called after all restored windows were
-// offered above; `success=false` resets the per-profile prepare gate.
+// offered above; final whatever `success` says (a read error is logged).
 void CompleteTangentSessionRestore(Profile* profile, bool success);
+// Called from every SessionRestoreImpl exit. After the completion above it is
+// a no-op; a restorer deleted before it abandons the in-flight attempt.
+void AbandonTangentSessionRestore(Profile* profile);
 
 // Write side of the tagging contract, owned per-Browser by
 // BrowserWindowFeatures for session-persisted internal hosts only (kSpace

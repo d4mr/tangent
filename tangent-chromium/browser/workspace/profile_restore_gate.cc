@@ -26,14 +26,25 @@ ProfileRestoreGate::RequestDisposition ProfileRestoreGate::Request(
 }
 
 std::vector<ProfileRestoreGate::Callback> ProfileRestoreGate::Complete(
-    const ProfileKey& profile_key,
-    bool success) {
+    const ProfileKey& profile_key) {
   Entry& entry = entries_[profile_key];
-  if (entry.state != State::kInFlight) {
-    entry.state = success ? State::kCompleted : State::kNotStarted;
+  entry.state = State::kCompleted;
+  return TakeWaiters(entry);
+}
+
+std::vector<ProfileRestoreGate::Callback> ProfileRestoreGate::Abandon(
+    const ProfileKey& profile_key) {
+  auto it = entries_.find(profile_key);
+  if (it == entries_.end() || it->second.state != State::kInFlight) {
     return {};
   }
-  entry.state = success ? State::kCompleted : State::kNotStarted;
+  it->second.state = State::kNotStarted;
+  return TakeWaiters(it->second);
+}
+
+// static
+std::vector<ProfileRestoreGate::Callback> ProfileRestoreGate::TakeWaiters(
+    Entry& entry) {
   std::vector<Callback> waiters;
   waiters.reserve(entry.waiters.size());
   while (!entry.waiters.empty()) {

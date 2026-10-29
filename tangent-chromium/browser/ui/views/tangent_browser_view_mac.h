@@ -32,6 +32,7 @@ class Widget;
 namespace tangent {
 
 class TangentBrowserView;
+enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
 struct GpuiSavedTabInfo;
 
@@ -141,6 +142,13 @@ void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+// Runs with the key and reason after each cancelled deletion reaches GPUI.
+void SetProfileDeletionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
+        callback);
+// Runs with the window handle after each seal reaches GPUI.
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -277,6 +285,11 @@ struct GpuiProfileInfo {
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
                         const std::string& default_profile_key);
+
+// A profile deletion was cancelled with the profile intact. GPUI owns the
+// wording.
+void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
+                                   ProfileDeletionRefusal reason);
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
@@ -496,9 +509,9 @@ void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed);
+// One-way: commits a window created sealed (an off-the-record viewport) to
+// its ephemeral space. Nothing unseals a window.
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
 void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,
@@ -572,6 +585,8 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
+// Cmd+1..9: forwards the bare ordinal (negative = last); GPUI resolves it.
+void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,

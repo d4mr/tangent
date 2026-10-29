@@ -356,7 +356,9 @@ bool HandleNavigationFromPeek(content::WebContents *source,
   if (request.route_to_committed_space && space) {
     request.destination_space_id = space->id;
   }
-  service->TryNavigatePeekNow(std::move(request));
+  // Consumed here and enqueued; the coordinator guarantees the URL lands
+  // (in the Peek, in the space, or as a fallthrough tab), however busy it is.
+  service->NavigatePeek(std::move(request));
   return true;
 }
 

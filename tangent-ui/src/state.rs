@@ -394,14 +394,14 @@ pub struct VisibleSavedRow {
     pub child_count: usize,
 }
 
-/// Where a Saved-section drop lands: a BookmarkModel parent (None = the
-/// space folder itself) and the insert-before index among that parent's
-/// current children (`usize::MAX` = append). Produced by
-/// [`WindowState::saved_slot_target`].
+/// Where a Saved-section drop lands: a BookmarkModel parent (None = the space
+/// folder itself) and the child of that parent it lands in front of (None =
+/// append). Identities, not an index, because the host executes the drop
+/// against its own model later. Produced by [`WindowState::saved_slot_target`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedDropTarget {
     pub parent_folder: Option<SavedKey>,
-    pub index: usize,
+    pub before: Option<SavedKey>,
 }
 
 /// One favorites-grid tile identity, in render order — the merged view of
@@ -531,6 +531,58 @@ pub struct ProfileOption {
     pub name: String,
 }
 
+/// Why a profile deletion the user asked for was cancelled. The host
+/// carries the fact; this crate owns the wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileDeletionRefusal {
+    /// No surviving profile could be loaded or created to take the spaces.
+    NoProfileForSpaces,
+    /// A space bound to the profile could not move. Its move left it, its
+    /// tabs and its saved folder on the profile, so nothing was deleted.
+    SpaceCouldNotMove,
+}
+
+impl ProfileDeletionRefusal {
+    /// `TANGENT_PROFILE_DELETION_REFUSED_*` in tangent_gpui.h.
+    pub fn from_wire(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::NoProfileForSpaces),
+            2 => Some(Self::SpaceCouldNotMove),
+            _ => None,
+        }
+    }
+}
+
+/// The latest cancelled profile deletion. `generation` rises with every
+/// cancellation, so each one is shown once, even for the same profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileDeletionRefused {
+    pub profile_key: String,
+    pub reason: ProfileDeletionRefusal,
+    pub generation: u64,
+}
+
+/// The notice for a cancelled deletion. It names the profile by its display
+/// name while the profile list still has it, which it should: the profile
+/// was not deleted.
+pub fn profile_deletion_refused_message(
+    refused: &ProfileDeletionRefused,
+    profiles: &[ProfileOption],
+) -> String {
+    let name = profiles
+        .iter()
+        .find(|profile| profile.key == refused.profile_key)
+        .map_or_else(|| "the profile".to_string(), |profile| format!("“{}”", profile.name));
+    match refused.reason {
+        ProfileDeletionRefusal::NoProfileForSpaces => {
+            format!("Didn’t delete {name}: no other profile could take its spaces")
+        }
+        ProfileDeletionRefusal::SpaceCouldNotMove => {
+            format!("Didn’t delete {name}: one of its spaces couldn’t move")
+        }
+    }
+}
+
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -651,6 +703,9 @@ pub struct BrowserState {
     pub profiles: Vec<ProfileOption>,
     /// Chromium's validated initial/last-used regular profile key.
     pub default_profile_key: String,
+    /// The latest profile deletion the host cancelled, shown once per
+    /// generation by every window's top bar.
+    pub profile_deletion_refused: Option<ProfileDeletionRefused>,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,
@@ -1017,6 +1072,25 @@ impl WindowState {
         self.active_space_id = Some(id);
     }
 
+    /// The host's seal: commit a window created sealed to its ephemeral
+    /// space. The boundary is a creation-time fact (`prepare_incognito_boundary`
+    /// runs in `frame::create_window`), so a window created open refuses the
+    /// seal, a sealed window keeps its one space, and nothing unseals a
+    /// window. Re-sealing to the same space is a no-op, so the host may repeat
+    /// it on every space-state sync without clearing the window's own tabs.
+    pub(crate) fn seal_to_space(&mut self, id: Uuid) -> bool {
+        if !self.durable_surfaces_refused {
+            return false;
+        }
+        match &self.sealed_space {
+            Some(sealed) => sealed.id == id,
+            None => {
+                self.install_incognito_seal(id);
+                true
+            }
+        }
+    }
+
     /// The single ingress policy for host-pushed rows backed by Tangent's
     /// durable authorities. A sealed window cannot acquire such a projection
     /// after startup races or delayed observer callbacks.
@@ -1126,20 +1200,16 @@ impl WindowState {
         saved_slot_target(&self.saved_tabs, id, &self.collapsed_saved_folders, slot)
     }
 
-    /// The BookmarkModel position of a saved row within its parent:
-    /// (parent folder id or None = space root, sibling index among the
-    /// parent's children — folders and rows both count, matching
-    /// BookmarkModel child order). None when the row isn't in the space's
-    /// non-favorite tree.
-    pub fn saved_row_position(
+    /// Whether dropping `saved_id` at `target` leaves it where it is: the
+    /// same parent, anchored on the row itself or on its next sibling (or
+    /// appended when it is already last). Such a drop emits nothing.
+    pub fn saved_drop_is_noop(
         &self,
         id: Uuid,
         saved_id: &SavedKey,
-    ) -> Option<(Option<SavedKey>, usize)> {
-        saved_row_positions(&self.saved_tabs, id)
-            .into_iter()
-            .find(|(row_id, _, _)| row_id == saved_id)
-            .map(|(_, parent, sibling_ix)| (parent, sibling_ix))
+        target: &SavedDropTarget,
+    ) -> bool {
+        saved_drop_is_noop(&self.saved_tabs, id, saved_id, target)
     }
 
     /// The favorites grid's tile identities for space `id`, in render order:
@@ -1148,11 +1218,11 @@ impl WindowState {
     /// renders, shared so the drag machine's reorder slots index the same
     /// list.
     pub fn favorite_tiles(&self, id: Uuid) -> Vec<FavoriteTile> {
-        let mut tiles: Vec<FavoriteTile> = self
-            .today_tabs(id)
-            .filter(|tab| tab.is_pinned)
-            .map(|tab| FavoriteTile::Live(tab.key.clone()))
-            .collect();
+        // Favourites are durable rows only. A tab pinned in the host model (an
+        // extension's tabs.update) is an ordinary Today row: reading the pin
+        // here would make it a second favourite authority, and dragging that
+        // tile out of the grid would promote it to a durable favourite.
+        let mut tiles: Vec<FavoriteTile> = Vec::new();
         let mut favorites: Vec<&SavedTab> = self
             .saved_tabs
             .iter()
@@ -1170,12 +1240,10 @@ impl WindowState {
     /// lays it out: the favourites grid first ([`Self::favorite_tiles`]), then
     /// Today's non-pinned rows. Cmd+1..9 addresses THIS list.
     ///
-    /// The host cannot compute it. `SelectVisibleTabAtIndex` indexed the space
-    /// host's raw `TabStripModel` while its own comment promised "the Nth tab
-    /// as GPUI lays them out"; the two diverge the moment a favourite exists or
-    /// any tab is saved-bound — the ordinary case — so Cmd+N selected the wrong
-    /// tab. That is the same mistake [`Self::today_tabs`] documents, made a
-    /// third time: a rule that lives in this crate, recomputed in C++.
+    /// The host cannot compute it: its raw `TabStripModel` diverges the moment
+    /// a favourite exists or any tab is saved-bound, the ordinary case. It
+    /// forwards the bare ordinal and [`Self::visible_tab_selection`] answers
+    /// it.
     pub fn visible_tabs(&self, id: Uuid) -> Vec<VisibleTab> {
         let mut visible: Vec<VisibleTab> = self
             .favorite_tiles(id)
@@ -1184,7 +1252,6 @@ impl WindowState {
             .collect();
         visible.extend(
             self.today_tabs(id)
-                .filter(|tab| !tab.is_pinned)
                 .map(|tab| VisibleTab::Live(tab.key.clone())),
         );
         visible
@@ -1201,6 +1268,22 @@ impl WindowState {
             Ok(index) => visible.into_iter().nth(index),
             Err(_) => visible.into_iter().next_back(),
         }
+    }
+
+    /// The host event Cmd+N sends for the window's active space: the same
+    /// event a click on that sidebar entry sends (select a live tab, activate
+    /// a saved favourite). The host forwards the bare ordinal
+    /// (`tangent_gpui_window_select_visible_tab`) and never indexes a model.
+    pub fn visible_tab_selection(&self, index: i32) -> Option<crate::host_event::HostEvent> {
+        let space_id = self.active_space_id?;
+        Some(match self.visible_tab_at(space_id, index)? {
+            VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected { target },
+            // `visible_tabs` lists only rows whose space is `space_id`, so this
+            // is the row's own captured space, not the window's.
+            VisibleTab::Saved(key) => crate::host_event::HostEvent::SavedTabActivated {
+                target: key.target(space_id),
+            },
+        })
     }
 
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px
@@ -1679,26 +1762,44 @@ fn saved_slot_target(
     collapsed: &std::collections::HashSet<SavedKey>,
     slot: usize,
 ) -> SavedDropTarget {
+    let append = SavedDropTarget {
+        parent_folder: None,
+        before: None,
+    };
     let visible = visible_saved_rows(saved, id, collapsed);
     let Some(next) = visible.get(slot) else {
-        return SavedDropTarget {
-            parent_folder: None,
-            index: usize::MAX,
-        };
+        return append;
     };
     let next_id = saved[next.index].key.clone();
     let positions = saved_row_positions(saved, id);
-    let Some((_, parent, sibling_ix)) = positions.into_iter().find(|(row, _, _)| *row == next_id)
-    else {
-        return SavedDropTarget {
-            parent_folder: None,
-            index: usize::MAX,
-        };
+    let Some((_, parent, _)) = positions.into_iter().find(|(row, _, _)| *row == next_id) else {
+        return append;
     };
     SavedDropTarget {
         parent_folder: parent,
-        index: sibling_ix,
+        before: Some(next_id),
     }
+}
+
+/// Pure core of [`WindowState::saved_drop_is_noop`].
+fn saved_drop_is_noop(
+    saved: &[SavedTab],
+    id: Uuid,
+    row: &SavedKey,
+    target: &SavedDropTarget,
+) -> bool {
+    let positions = saved_row_positions(saved, id);
+    let Some((_, parent, ix)) = positions.iter().find(|(key, _, _)| key == row) else {
+        return false;
+    };
+    if *parent != target.parent_folder {
+        return false;
+    }
+    let next_sibling = positions
+        .iter()
+        .find(|(_, other_parent, other_ix)| other_parent == parent && *other_ix == ix + 1)
+        .map(|(key, _, _)| key);
+    target.before.as_ref() == Some(row) || target.before.as_ref() == next_sibling
 }
 
 #[cfg(test)]
@@ -1791,31 +1892,30 @@ mod saved_tree_tests {
         let space = Uuid::from_u128(99);
         let saved = fixture(space);
         let none = std::collections::HashSet::new();
-        // Slot 0: before url 1 — root index 0.
+        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
+        // Slot 0: in front of url 1, at the root.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 0),
             SavedDropTarget {
                 parent_folder: None,
-                index: 0
+                before: Some(key(1)),
             }
         );
-        // Slot 2: directly under folder 2's header — its first child.
+        // Slot 2: directly under folder 2's header — in front of its first
+        // child.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 2),
             SavedDropTarget {
-                parent_folder: Some(SavedKey::new(
-                    ProfileKey::new("tree-profile"),
-                    Uuid::from_u128(2),
-                )),
-                index: 0
+                parent_folder: Some(key(2)),
+                before: Some(key(3)),
             }
         );
-        // Slot 5: before url 6 — root, after folder 2.
+        // Slot 5: in front of url 6 — root, after folder 2.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 5),
             SavedDropTarget {
                 parent_folder: None,
-                index: 2
+                before: Some(key(6)),
             }
         );
         // Slot past the end: append at the space root.
@@ -1823,22 +1923,43 @@ mod saved_tree_tests {
             saved_slot_target(&saved, space, &none, 6),
             SavedDropTarget {
                 parent_folder: None,
-                index: usize::MAX
+                before: None,
             }
         );
-        // With folder 2 collapsed, slot 2 anchors on url 6 (root ix 2).
+        // With folder 2 collapsed, slot 2 anchors on url 6.
         let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(SavedKey::new(
-            ProfileKey::new("tree-profile"),
-            Uuid::from_u128(2),
-        ));
+        collapsed.insert(key(2));
         assert_eq!(
             saved_slot_target(&saved, space, &collapsed, 2),
             SavedDropTarget {
                 parent_folder: None,
-                index: 2
+                before: Some(key(6)),
             }
         );
+    }
+
+    #[test]
+    fn a_drop_beside_itself_is_a_noop() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
+        let noop = |row: u128, parent: Option<u128>, before: Option<u128>| {
+            let target = SavedDropTarget {
+                parent_folder: parent.map(key),
+                before: before.map(key),
+            };
+            saved_drop_is_noop(&saved, space, &key(row), &target)
+        };
+        // In front of itself, or of its next sibling.
+        assert!(noop(1, None, Some(1)));
+        assert!(noop(1, None, Some(2)));
+        assert!(noop(5, Some(4), None));
+        // The last root row appended at the root stays put; url 1 does not.
+        assert!(noop(6, None, None));
+        assert!(!noop(1, None, None));
+        // A different parent or a farther sibling is a real move.
+        assert!(!noop(3, None, Some(6)));
+        assert!(!noop(1, None, Some(6)));
     }
 }
 
@@ -2267,16 +2388,26 @@ mod today_section_tests {
     }
 
     #[test]
+    fn a_host_pinned_tab_is_a_today_row_never_a_favourite_tile() {
+        // a pin in the host model made a Live favourite tile, a second
+        // favourite authority beside the durable rows.
+        let mut pinned = tab(2, space());
+        pinned.is_pinned = true;
+        let state = window(vec![tab(1, space()), pinned], Vec::new());
+        assert!(state.favorite_tiles(space()).is_empty());
+        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
+        assert_eq!(state.visible_tabs(space()), vec![live(1), live(2)]);
+    }
+
+    #[test]
     fn visible_order_is_grid_then_today_never_the_hosts_raw_model_order() {
-        // Live bug until 2026-08-03: `SelectVisibleTabAtIndex` indexed the
-        // space host's raw TabStripModel while its own comment promised "the
-        // Nth tab as GPUI lays them out". Cmd+N therefore selected the wrong
-        // tab whenever a favourite existed or any tab was saved-bound.
+        // Cmd+N follows the displayed order, not the space host's raw
+        // TabStripModel.
         //
         // Host model order here is 1, 2, 3, 4. Tab 1 is saved-bound so Today
-        // drops it; tab 2 is pinned so the grid takes it; two unloaded
-        // favourites hold grid slots 0 and 1. Displayed order is therefore
-        // FIVE entries that share no ordinal with the model's four.
+        // drops it; tab 2 is host-pinned, which is only a Today row;
+        // two unloaded favourites hold grid slots 0 and 1. Displayed order is
+        // therefore FIVE entries that share no ordinal with the model's four.
         let mut pinned = tab(2, space());
         pinned.is_pinned = true;
         let bound_row = row(10, space(), Some(1), false);
@@ -2285,7 +2416,7 @@ mod today_section_tests {
         let mut second_favorite = row(12, space(), None, true);
         second_favorite.favorite_index = 1;
 
-        let state = window(
+        let mut state = window(
             vec![tab(1, space()), pinned, tab(3, space()), tab(4, space())],
             vec![bound_row, first_favorite, second_favorite],
         );
@@ -2296,7 +2427,7 @@ mod today_section_tests {
         assert_eq!(
             state.visible_tabs(space()),
             vec![saved(11), saved(12), live(2), live(3), live(4)],
-            "grid tiles first (favourite_index order), then Today's non-pinned rows"
+            "grid tiles first (favourite_index order), then Today's rows"
         );
 
         // NO ordinal agrees with the raw model, so an implementation that
@@ -2312,6 +2443,32 @@ mod today_section_tests {
         // Cmd+9 is the LAST visible tab, not the ninth; past the end is a no-op.
         assert_eq!(state.visible_tab_at(space(), -1), Some(live(4)));
         assert_eq!(state.visible_tab_at(space(), 5), None);
+
+        // The host forwards the ordinal and Rust answers with the event a click
+        // on that entry sends. Nothing else resolves Cmd+N.
+        state.active_space_id = Some(space());
+        let wire = |index: i32| {
+            state
+                .visible_tab_selection(index)
+                .and_then(|event| event.to_json())
+        };
+        assert_eq!(
+            wire(0),
+            crate::host_event::HostEvent::SavedTabActivated {
+                target: SavedKey::new(profile_a(), Uuid::from_u128(11)).target(space()),
+            }
+            .to_json()
+        );
+        assert_eq!(
+            wire(2),
+            crate::host_event::HostEvent::TabSelected {
+                target: TabKey::new(profile_a(), Uuid::from_u128(2)),
+            }
+            .to_json()
+        );
+        assert_eq!(wire(5), None);
+        state.active_space_id = None;
+        assert!(state.visible_tab_selection(0).is_none());
     }
 
     #[test]
@@ -2631,6 +2788,43 @@ mod incognito_seal_tests {
         state
     }
 
+    /// A window as `frame::create_window` builds it for an Incognito profile.
+    fn window_created_sealed() -> WindowState {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.prepare_incognito_boundary();
+        state
+    }
+
+    #[test]
+    fn a_window_created_open_refuses_a_seal() {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        assert!(!state.seal_to_space(Uuid::from_u128(0xACE)));
+        assert!(state.sealed_space.is_none());
+        assert!(!state.durable_surfaces_refused);
+    }
+
+    #[test]
+    fn a_seal_is_one_way_and_fixed_to_its_space() {
+        let mut state = window_created_sealed();
+        // Before its space commits, the window already refuses durable rows.
+        assert!(state.durable_surfaces_refused);
+        assert!(state.sealed_space.is_none());
+
+        assert!(state.seal_to_space(Uuid::from_u128(0xACE)));
+        state.tabs = vec![tab(1, Uuid::from_u128(0xACE))];
+        // The host repeats the seal on every sync; that must not clear the
+        // window's own tabs.
+        assert!(state.seal_to_space(Uuid::from_u128(0xACE)));
+        assert_eq!(state.tabs.len(), 1);
+        // The sealed space is fixed for the window's lifetime.
+        assert!(!state.seal_to_space(Uuid::from_u128(0xB0B)));
+        assert_eq!(
+            state.sealed_space.as_ref().map(|space| space.id),
+            Some(Uuid::from_u128(0xACE))
+        );
+        assert!(state.durable_surfaces_refused);
+    }
+
     #[test]
     fn sealing_discards_live_tabs_already_pushed() {
         let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
@@ -2829,5 +3023,61 @@ mod peek_geometry_tests {
         assert!(!state.point_is_inside_peek_overlay((left - 1) as f32, top as f32));
         assert!(!state.point_is_inside_peek_overlay(left as f32, (top - 1) as f32));
         assert!(!state.point_is_inside_peek_overlay(0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod profile_deletion_refused_tests {
+    use super::*;
+
+    fn refused(reason: ProfileDeletionRefusal) -> ProfileDeletionRefused {
+        ProfileDeletionRefused {
+            profile_key: "Profile 2".into(),
+            reason,
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn the_notice_names_the_profile_that_survived() {
+        let profiles = [ProfileOption {
+            key: "Profile 2".into(),
+            name: "Work".into(),
+        }];
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::SpaceCouldNotMove),
+                &profiles
+            ),
+            "Didn’t delete “Work”: one of its spaces couldn’t move"
+        );
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::NoProfileForSpaces),
+                &profiles
+            ),
+            "Didn’t delete “Work”: no other profile could take its spaces"
+        );
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::SpaceCouldNotMove),
+                &[]
+            ),
+            "Didn’t delete the profile: one of its spaces couldn’t move"
+        );
+    }
+
+    #[test]
+    fn an_unknown_reason_is_not_a_refusal() {
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(1),
+            Some(ProfileDeletionRefusal::NoProfileForSpaces)
+        );
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(2),
+            Some(ProfileDeletionRefusal::SpaceCouldNotMove)
+        );
+        assert_eq!(ProfileDeletionRefusal::from_wire(0), None);
+        assert_eq!(ProfileDeletionRefusal::from_wire(3), None);
     }
 }

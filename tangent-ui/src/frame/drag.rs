@@ -1,7 +1,7 @@
 //! Tab drag state machine, drop zones, and the drag ghost.
 
 use super::*;
-use crate::host_event::{HapticPattern, HostEvent};
+use crate::host_event::{HapticPattern, HostEvent, InsertBefore};
 
 /// The tab-drag machine's shared state (E5b): everything the gesture reads
 /// and writes per frame, split out of [`WindowState`] into its own cell so
@@ -130,7 +130,7 @@ impl BrowserFrame {
             (
                 state
                     .active_space_id
-                    .map(|id| state.today_tabs(id).filter(|tab| !tab.is_pinned).count())
+                    .map(|id| state.today_tabs(id).count())
                     .unwrap_or(0),
                 visible,
                 state
@@ -407,43 +407,23 @@ impl BrowserFrame {
                     over_today,
                 )
             };
-            // Row-position -> HOST MODEL INDEX map for reorders.
-            // `HostEvent::TabReordered::to_index` is consumed as a raw
-            // TabStripModel index (`HandleTabReordered` -> MoveWebContentsAt),
-            // so `regs` must be indexed against the space host's FULL live
-            // order — which is precisely what `tabs_for_space` now is, because
-            // the host pushes every live tab rather than a pre-sectioned list.
-            //
-            // It did not used to be. The pushed list arrived already filtered
-            // to Today, so `space_ix` was a position in the FILTERED list and
-            // silently disagreed with the model index by one for every loaded
-            // saved tab sitting in the same host: dragging a Today row in a
-            // space with a loaded saved tab moved a different tab. Deriving
-            // the section here instead of receiving it repairs that too.
-            let (regs, cur) = {
+            // The Today rows as the list lays them out, for reorders. A drop
+            // names the row it lands in front of; the host resolves that tab
+            // in its own model when the move runs. An index into the
+            // host model used to travel instead, and it went stale whenever
+            // the model changed between this projection and the command:
+            // the host pushes every live tab, so a loaded saved tab, a tab an
+            // extension opened or a close all shifted it onto another tab.
+            let (today_rows, cur) = {
                 let state = self.state.borrow();
-                let space_tabs: Vec<&crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.tabs_for_space(id).collect())
-                    .unwrap_or_default();
-                let today: std::collections::HashSet<crate::state::TabKey> = state
+                let today_rows: Vec<crate::state::TabKey> = state
                     .active_space_id
                     .map(|id| state.today_tabs(id).map(|tab| tab.key.clone()).collect())
                     .unwrap_or_default();
-                let is_row = |tab: &crate::state::Tab| !tab.is_pinned && today.contains(&tab.key);
-                let regs: Vec<usize> = space_tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tab)| is_row(tab))
-                    .map(|(model_ix, _)| model_ix)
-                    .collect();
-                let cur = space_tabs
-                    .iter()
-                    .filter(|tab| is_row(tab))
-                    .position(|tab| {
-                        matches!(&drag.identity, crate::state::DragIdentity::Live(key) if key == &tab.key)
-                    });
-                (regs, cur)
+                let cur = today_rows.iter().position(|key| {
+                    matches!(&drag.identity, crate::state::DragIdentity::Live(dragged) if dragged == key)
+                });
+                (today_rows, cur)
             };
 
             if !drag.active {
@@ -479,20 +459,13 @@ impl BrowserFrame {
                             return Some(HostEvent::SavedTabMovedToFolder {
                                 target: for_saved.clone(),
                                 folder_id: folder_id.uuid().to_string(),
-                                // Append sentinel (u32::MAX): host FindInt fails
-                                // on it → append, same convention as
-                                // TabSaveRequested.
-                                index: u32::MAX as usize,
+                                before_saved_id: InsertBefore::APPEND,
                             });
                         }
                         let slot = saved_slot?;
                         let target = state.saved_slot_target(space_id, slot);
                         // Dropping back onto its own position is a no-op.
-                        if let Some((cur_parent, cur_ix)) =
-                            state.saved_row_position(space_id, &for_saved.key())
-                            && cur_parent == target.parent_folder
-                            && (target.index == cur_ix || target.index == cur_ix + 1)
-                        {
+                        if state.saved_drop_is_noop(space_id, &for_saved.key(), &target) {
                             return None;
                         }
                         Some(HostEvent::SavedTabMovedToFolder {
@@ -501,7 +474,7 @@ impl BrowserFrame {
                                 .parent_folder
                                 .map(|id| id.uuid().to_string())
                                 .unwrap_or_default(),
-                            index: target.index.min(u32::MAX as usize),
+                            before_saved_id: InsertBefore::saved(target.before.as_ref()),
                         })
                     };
                 let durable_zone = durable_drop_zone(over_favorites, over_saved, over_today);
@@ -514,8 +487,9 @@ impl BrowserFrame {
                         let crate::state::DragIdentity::Live(key) = &drag.identity else {
                             return;
                         };
-                        Some(HostEvent::TabPinToggled {
+                        Some(HostEvent::TabFavoriteSet {
                             target: key.clone(),
+                            favorite: true,
                         })
                     }
                     DragSource::List if over_saved => {
@@ -524,44 +498,30 @@ impl BrowserFrame {
                         };
                         Some(HostEvent::TabSaveRequested {
                             target: key.clone(),
-                            // AddRow positions target the space folder ROOT: a
-                            // root-level slot passes its child index; a slot
-                            // inside an open folder degrades to append (the row
-                            // can then be dragged into the folder).
-                            index: {
+                            // AddRow inserts at the space folder ROOT: a
+                            // root-level slot names the row it lands in front
+                            // of; a slot inside an open folder degrades to
+                            // append (the row can then be dragged into the
+                            // folder).
+                            before_saved_id: {
                                 let state = self.state.borrow();
-                                state
+                                let anchor = state
                                     .active_space_id
                                     .zip(saved_slot)
-                                    .map(|(space_id, slot)| {
-                                        let target = state.saved_slot_target(space_id, slot);
-                                        if target.parent_folder.is_none() {
-                                            target.index
-                                        } else {
-                                            usize::MAX
-                                        }
-                                    })
-                                    .unwrap_or(usize::MAX)
-                                    .min(u32::MAX as usize)
+                                    .map(|(space_id, slot)| state.saved_slot_target(space_id, slot))
+                                    .filter(|target| target.parent_folder.is_none())
+                                    .and_then(|target| target.before);
+                                InsertBefore::saved(anchor.as_ref())
                             },
                         })
                     }
                     DragSource::List => slot.and_then(|slot| {
-                        // Reorder within the Today list: map the insertion
-                        // slot to the tab's FINAL index in the union list the
-                        // host enumerates (regs[] holds union indices).
-                        let cur = cur?;
-                        if slot == cur || slot == cur + 1 {
-                            return None; // dropped back where it was
-                        }
-                        let final_pos = if slot > cur { slot - 1 } else { slot };
-                        let to_index = *regs.get(final_pos)?;
                         Some(HostEvent::TabReordered {
                             target: match &drag.identity {
                                 crate::state::DragIdentity::Live(key) => key.clone(),
                                 crate::state::DragIdentity::Saved(_) => return None,
                             },
-                            to_index,
+                            before_tab_id: today_reorder_anchor(&today_rows, cur?, slot)?,
                         })
                     }),
                     DragSource::Favorites if !over_favorites => {
@@ -571,13 +531,14 @@ impl BrowserFrame {
                         // Unpin; when dropped at a specific list slot (not the
                         // end), follow with a positioned reorder so the tab
                         // lands exactly where the insertion line showed.
-                        events.push(HostEvent::TabPinToggled {
+                        events.push(HostEvent::TabFavoriteSet {
                             target: key.clone(),
+                            favorite: false,
                         });
-                        if let Some(&target_union) = slot.and_then(|s| regs.get(s)) {
+                        if let Some(anchor) = slot.and_then(|s| today_rows.get(s)) {
                             events.push(HostEvent::TabReordered {
                                 target: key.clone(),
-                                to_index: target_union,
+                                before_tab_id: InsertBefore::tab(Some(anchor)),
                             });
                         }
                         events.push(HostEvent::Haptic {
@@ -622,11 +583,10 @@ impl BrowserFrame {
                     // belongs on an explicit affordance.
                     DragSource::Saved => None,
                     DragSource::SavedFavorite if durable_action == DurableDropAction::Favorite => {
-                        // Reorder within the favorites grid: map the preview
-                        // slot (place-at index into the merged tile list) to
-                        // the row's final ordinal within the Favorites
-                        // FOLDER — count only persistent tiles, excluding
-                        // the dragged one, before the preview position.
+                        // Reorder within the favorites grid: the preview slot
+                        // is a place-at index into the tiles WITHOUT the
+                        // dragged one, so the row lands in front of the tile
+                        // at that slot, or last.
                         let state = self.state.borrow();
                         state
                             .active_space_id
@@ -636,27 +596,13 @@ impl BrowserFrame {
                                 let crate::state::DragIdentity::Saved(key) = &drag.identity else {
                                     return None;
                                 };
-                                let dragged = crate::state::FavoriteTile::Saved(key.key());
-                                let cur = tiles.iter().position(|tile| *tile == dragged)?;
-                                if slot == cur {
-                                    return None; // dropped where it was
-                                }
-                                let rest: Vec<&crate::state::FavoriteTile> = tiles
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(ix, _)| *ix != cur)
-                                    .map(|(_, tile)| tile)
-                                    .collect();
-                                let slot = slot.min(rest.len());
-                                let to_index = rest[..slot]
-                                    .iter()
-                                    .filter(|tile| {
-                                        matches!(tile, crate::state::FavoriteTile::Saved(_))
-                                    })
-                                    .count();
                                 Some(HostEvent::FavoriteReordered {
                                     target: key.clone(),
-                                    to_index,
+                                    before_saved_id: favorite_reorder_anchor(
+                                        &tiles,
+                                        &key.key(),
+                                        slot,
+                                    )?,
                                 })
                             })
                     }
@@ -795,6 +741,48 @@ pub(super) enum DurableDropAction {
     Cancel,
 }
 
+/// The Today reorder a drop at insertion `slot` asks for: in front of the row
+/// the slot precedes, or after the last row. `None` when the dragged row (at
+/// `cur`) lands back where it was. The anchor is the row's identity, never
+/// its position.
+pub(super) fn today_reorder_anchor(
+    rows: &[crate::state::TabKey],
+    cur: usize,
+    slot: usize,
+) -> Option<InsertBefore> {
+    if slot == cur || slot == cur + 1 {
+        return None;
+    }
+    Some(InsertBefore::tab(rows.get(slot)))
+}
+
+/// The favourites-grid reorder a drop asks for. `slot` is the preview's
+/// place-at index into the tiles WITHOUT the dragged one, so the row lands
+/// in front of the first durable tile at or after it (a live tile is not a
+/// Favorites-folder child), or last. `None` when it lands where it was.
+pub(super) fn favorite_reorder_anchor(
+    tiles: &[crate::state::FavoriteTile],
+    dragged: &crate::state::SavedKey,
+    slot: usize,
+) -> Option<InsertBefore> {
+    let cur = tiles.iter().position(
+        |tile| matches!(tile, crate::state::FavoriteTile::Saved(key) if key == dragged),
+    )?;
+    if slot == cur {
+        return None;
+    }
+    let anchor = tiles
+        .iter()
+        .enumerate()
+        .filter(|(ix, _)| *ix != cur)
+        .skip(slot)
+        .find_map(|(_, tile)| match tile {
+            crate::state::FavoriteTile::Saved(anchor) => Some(anchor),
+            crate::state::FavoriteTile::Live(_) => None,
+        });
+    Some(InsertBefore::saved(anchor))
+}
+
 /// The source of the drag is deliberately NOT a parameter.
 ///
 /// It used to be: a favourite tile dropped in Today mapped to its own
@@ -853,9 +841,70 @@ pub(super) fn durable_drop_action(zone: DurableDropZone) -> DurableDropAction {
 mod tests {
     use super::{
         DurableDropAction, DurableDropZone, durable_drop_action, durable_drop_zone,
-        materialize_then_unsave_events,
+        favorite_reorder_anchor, materialize_then_unsave_events, today_reorder_anchor,
     };
-    use crate::host_event::HostEvent;
+    use crate::host_event::{HostEvent, InsertBefore};
+    use crate::state::{FavoriteTile, ProfileKey, SavedKey, TabKey};
+
+    fn tab(id: u128) -> TabKey {
+        TabKey::new(ProfileKey::new("Profile 1"), uuid::Uuid::from_u128(id))
+    }
+
+    fn saved(id: u128) -> SavedKey {
+        SavedKey::new(ProfileKey::new("Profile 1"), uuid::Uuid::from_u128(id))
+    }
+
+    // A drop names the row it lands in front of, never the host model index of
+    // a row at a position: an index points at another tab as soon as the host
+    // model changes before the event runs.
+    #[test]
+    fn a_today_reorder_names_the_row_it_lands_in_front_of() {
+        let rows = [tab(1), tab(2), tab(3)];
+        // Forward: dragging 1 into the gap before 3 lands it in front of 3.
+        assert_eq!(
+            today_reorder_anchor(&rows, 0, 2),
+            Some(InsertBefore::tab(Some(&tab(3))))
+        );
+        // Backward: dragging 3 to the top lands it in front of 1.
+        assert_eq!(
+            today_reorder_anchor(&rows, 2, 0),
+            Some(InsertBefore::tab(Some(&tab(1))))
+        );
+        // Past the last row appends.
+        assert_eq!(
+            today_reorder_anchor(&rows, 0, 3),
+            Some(InsertBefore::APPEND)
+        );
+        // Either gap beside itself is no move at all.
+        assert_eq!(today_reorder_anchor(&rows, 1, 1), None);
+        assert_eq!(today_reorder_anchor(&rows, 1, 2), None);
+    }
+
+    #[test]
+    fn a_favorite_reorder_skips_the_dragged_tile_and_live_tiles() {
+        let tiles = [
+            FavoriteTile::Saved(saved(1)),
+            FavoriteTile::Saved(saved(2)),
+            FavoriteTile::Live(tab(9)),
+            FavoriteTile::Saved(saved(3)),
+        ];
+        // Slots index the grid without the dragged tile: 1 at slot 1 lands
+        // in front of the next durable tile after 2, which is 3.
+        assert_eq!(
+            favorite_reorder_anchor(&tiles, &saved(1), 1),
+            Some(InsertBefore::saved(Some(&saved(3))))
+        );
+        assert_eq!(
+            favorite_reorder_anchor(&tiles, &saved(3), 0),
+            Some(InsertBefore::saved(Some(&saved(1))))
+        );
+        assert_eq!(
+            favorite_reorder_anchor(&tiles, &saved(1), 3),
+            Some(InsertBefore::APPEND)
+        );
+        assert_eq!(favorite_reorder_anchor(&tiles, &saved(2), 1), None);
+        assert_eq!(favorite_reorder_anchor(&tiles, &saved(7), 0), None);
+    }
 
     #[test]
     fn today_is_a_real_destination_and_no_zone_cancels() {

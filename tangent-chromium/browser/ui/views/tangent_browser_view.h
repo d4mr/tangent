@@ -71,6 +71,7 @@ enum class SelectionOutcome;
 enum class TabSelectionOutcome;
 }  // namespace workspace
 
+enum class ProfileDeletionRefusal : uint8_t;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentSurfacesController;
@@ -278,8 +279,18 @@ class TangentBrowserView : public BrowserView,
   // has one process gateway; window methods project only per-window state.
   static void SyncGlobalSpacesToGpui();
   static void SyncProfilesToGpui();
+  // A profile deletion was cancelled with the profile and its spaces intact;
+  // every window shows the notice.
+  static void ReportProfileDeletionRefused(const std::string& profile_key,
+                                           ProfileDeletionRefusal reason);
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
+  // The profile this window's per-profile services are bound to (the reading
+  // list stands in for the set rebound together in
+  // RebindExtensionActionsToDisplayedProfile).
+  const std::string& BoundProfileKeyForTesting() const {
+    return reading_list_profile_key_;
+  }
   static uint64_t profile_projection_revision_for_testing();
   void InvokeDraftProfileCreationCallbackForTesting(uint64_t sheet_generation,
                                                     uint64_t draft_generation,
@@ -415,9 +426,7 @@ class TangentBrowserView : public BrowserView,
   // the current tab), routing through the transplanted foreign-profile
   // browser when a cross-profile space is shown. Shared by the navigate flow
   // and the palette controller's suggestion-chosen path.
-  void OpenGpuiUrl(const std::string& target,
-                   const GURL& url,
-                   const base::Uuid& saved_guid = base::Uuid());
+  void OpenGpuiUrl(const std::string& target, const GURL& url);
 
   // Internal (space-host) Browsers are non-presentable: they must NEVER reach
   // the window server — tiling WMs (AeroSpace) manage every listed window, so
@@ -592,14 +601,13 @@ class TangentBrowserView : public BrowserView,
 
   // GPUI event handlers.
   void HandleTabSelected(workspace::TabTarget target);
-  // Selects the tab at `visible_index` in GPUI's display order (pinned
-  // favorites grid first, then the regular list, from the committed space
-  // host); -1 selects the last. Backs Cmd+1..9.
-  void SelectVisibleTabAtIndex(int visible_index);
   void HandleTabClosed(workspace::TabTarget target);
-  void HandleTabPinToggled(workspace::TabTarget target);
+  void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
   void HandleTabMuteToggled(workspace::TabTarget target);
-  void HandleTabReordered(workspace::TabTarget target, int to_index);
+  // Moves the tab in front of `before` (a tab of the same host), or to the
+  // end of the host's model when `before` is nullopt.
+  void HandleTabReordered(workspace::TabTarget target,
+                          std::optional<workspace::TabId> before);
   // Split View (Approach A: native MultiContentsView). GPUI emits
   // `split_create`
   // (`other` = the tab uuid to split the ACTIVE tab with) and `split_close`.
@@ -659,33 +667,37 @@ class TangentBrowserView : public BrowserView,
                                  const std::string& space_id,
                                  const GURL& url,
                                  const base::Uuid& saved_guid = base::Uuid());
-  // `index` (optional) positions the new saved row within the space's
-  // BookmarkModel folder.
-  void HandleTabSaveRequested(workspace::TabTarget target,
-                              std::optional<int> index);
+  // `before` (optional) names the space-folder row the new saved row lands
+  // in front of; nullopt appends.
+  void HandleTabSaveRequested(
+      workspace::TabTarget target,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   void HandleSavedTabRemoved(workspace::SavedTarget target);
   void HandleSavedTabActivated(workspace::SavedTarget target);
   void HandleSavedTabUnloaded(workspace::SavedTarget target);
   void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
                                      bool favorite);
   // Favorites drag-reorder: one BookmarkModel::Move within the profile's
-  // Favorites folder (child order is THE favorites order); `to_index` is the
-  // row's final position among the favorites.
-  void HandleFavoriteReordered(workspace::SavedTarget target, size_t to_index);
+  // Favorites folder (child order is THE favorites order), in front of the
+  // favorite `before` names or last.
+  void HandleFavoriteReordered(
+      workspace::SavedTarget target,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // Saved-tab folders. Create mints a "New Folder" at the end of the space's
   // folder and immediately opens the GPUI inline rename for it (when the
   // space is this window's active space). Renamed commits the inline rename.
   // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
-  // at the optional insert-before index — folder drops and folder-aware
-  // sibling reorders both land here.
+  // in front of the optional `before` sibling — folder drops and
+  // folder-aware sibling reorders both land here.
   void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
                                const std::string& space_id);
   void HandleSavedRenamed(workspace::SavedTarget target,
                           const std::string& name,
                           bool expect_folder);
-  void HandleSavedTabMovedToFolder(workspace::SavedTarget target,
-                                   const std::string& folder_id,
-                                   std::optional<int> index);
+  void HandleSavedTabMovedToFolder(
+      workspace::SavedTarget target,
+      const std::string& folder_id,
+      std::optional<TangentSavedTabBridge::InsertBefore> before);
   void HandleReadingListAdd();
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);
@@ -784,7 +796,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventMediaControl(const base::DictValue& event);
   void OnEventMediaTabSelected(const base::DictValue& event);
   void OnEventTabReordered(const base::DictValue& event);
-  void OnEventTabPinToggled(const base::DictValue& event);
+  void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);

@@ -30,6 +30,32 @@ struct HostPreparationResult {
   std::optional<PreparedHost> host;
 };
 
+// A profile rebind moves the space (docs/tab-model.md, "Profile binding and
+// lifetime"): every tab of the old host is re-created from its navigation
+// history in the candidate host with the same TabId. Both orders are read
+// back from the two host models after the copy; the coordinator commits only
+// when they agree, tab for tab and split for split.
+struct RebindTabCarryReceipt {
+  HostHandle source_host;
+  HostHandle target_host;
+  std::vector<TabId> source_tabs;
+  std::vector<TabId> carried_tabs;
+  std::vector<std::vector<TabId>> source_splits;
+  std::vector<std::vector<TabId>> carried_splits;
+};
+
+// The space's saved folder copied into the rebound profile's BookmarkModel
+// with the same node UUIDs. Node counts are read back from both models. The
+// source folder is removed only after the catalog commit, by the preflighted
+// RemoveSpaceFolder; until then this copy is the only effect to undo.
+struct SpaceFolderCopyReceipt {
+  SpaceId space_id;
+  ProfileKey source_profile_key;
+  ProfileKey target_profile_key;
+  size_t source_nodes = 0;
+  size_t copied_nodes = 0;
+};
+
 // Browser-free result of resolving the BookmarkModel row and enforcing live
 // identity across its two permitted host classes. `live_is_favorite` is set
 // only when exactly one live instance exists; simultaneous matches fail the
@@ -173,8 +199,20 @@ public:
   virtual void PrepareSpaceForRebind(const SpaceId &space_id,
                                      const ProfileKey &profile_key,
                                      Callback callback);
+  // Re-creates every tab of `source_host` in the empty candidate
+  // `target_host` (same TabIds, order and splits; navigation history only,
+  // so cookies and logins stay with the old profile). Returns nullopt when
+  // either host is unresolvable or the target is not empty. A receipt whose
+  // orders disagree is a failed carry; retiring the candidate undoes it.
+  virtual std::optional<RebindTabCarryReceipt>
+  CarryTabsForRebind(HostHandle source_host, HostHandle target_host) = 0;
+  // Chromium SessionRestore processed the profile's windows. Final: a read
+  // error is logged, never replayed.
   virtual void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                         bool success) = 0;
+  // The restorer exited before processing any window. Waiting prepares fail
+  // and the next prepare restores afresh.
+  virtual void OnProfileRestoreAbandoned(const ProfileKey &profile_key) = 0;
   // Read-only browser-test receipt for the production restore gate. Fakes may
   // retain the default false result when they do not model profile restore.
   virtual bool
@@ -236,11 +274,10 @@ public:
       std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
 
   // Durable BookmarkModel commit points.
-  virtual bool
-  MoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
-                  const std::string &saved_id, bool favorite,
-                  std::optional<std::string> target_folder_id = std::nullopt,
-                  std::optional<size_t> target_index = std::nullopt) = 0;
+  virtual bool MoveBookmarkRow(
+      const SpaceId &space_id, const ProfileKey &profile_key,
+      const std::string &saved_id, bool favorite,
+      std::optional<SavedRowPlacement> placement = std::nullopt) = 0;
   virtual bool RemoveBookmarkRow(const SpaceId &space_id,
                                  const ProfileKey &profile_key,
                                  const std::string &saved_id) = 0;
@@ -283,6 +320,19 @@ public:
                                     const ProfileKey &profile_key) = 0;
   virtual bool RemoveSpaceFolder(const SpaceId &space_id,
                                  const ProfileKey &profile_key) = 0;
+  // Profile rebind moves the space's saved folder. The preflight answers in
+  // the same task as the copy and the later source removal: both bridges are
+  // Ready, the source folder is absent or unique, and the target profile has
+  // no folder for the space and no node with any of the source's UUIDs.
+  virtual bool CanMoveSpaceFolder(const SpaceId &space_id,
+                                  const ProfileKey &source_profile_key,
+                                  const ProfileKey &target_profile_key) = 0;
+  virtual std::optional<SpaceFolderCopyReceipt>
+  CopySpaceFolderToProfile(const SpaceId &space_id,
+                           const ProfileKey &source_profile_key,
+                           const ProfileKey &target_profile_key) = 0;
+  // Removes the copy from the target profile; the source is untouched.
+  virtual bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -557,6 +607,11 @@ public:
 // declined to overwrite it. The second is what happens after a durable schema
 // change, and reporting it as a disk problem sends people to the wrong
 // diagnosis -- it cost me a wrong first guess on a real alpha report.
+enum class CatalogOrigin {
+  kLoaded,
+  kMinted,
+};
+
 enum class CatalogPersistOutcome {
   kCommitted,
   // The write itself failed: no storage path, IO error, verification
@@ -689,7 +744,10 @@ public:
 
   // One-shot catalog bootstrap. All rows install in one reducer transition
   // and therefore produce one publication, never partial startup catalogs.
-  void InitializeCatalog(std::vector<SpaceSeed> seeds,
+  // A kMinted catalog (first run: nothing on disk) exists nowhere else, so it
+  // is durably written before it commits; a failed write commits nothing and
+  // answers kPersistenceFailed. A kLoaded catalog came from disk.
+  void InitializeCatalog(std::vector<SpaceSeed> seeds, CatalogOrigin origin,
                          StatusCallback callback = {});
   // Test fixtures only: production creates spaces through InitializeCatalog
   // (startup) and CreateSpaceForViewport. The fixtures that still call this add
@@ -709,7 +767,11 @@ public:
   // viewport's checked native receipt. Any unverified detach leaves explicit
   // fail-closed state and quarantines the host until checked recovery.
   void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
-  // Rebinding represents every affected viewport and commits the new binding
+  // Rebinding moves the space: its tabs are re-created in the new profile's
+  // host and its saved folder is copied there before the one catalog commit,
+  // which then removes the old folder and retires the old host. Any failure
+  // before the commit leaves the space on the old profile intact. Rebinding
+  // represents every affected viewport and commits the new binding
   // once. A native detach that cannot be verified produces
   // kCommittedWithDegradation and quarantines the old host; it never invites
   // the caller to create another profile and retry.
@@ -797,9 +859,9 @@ public:
                    FavoriteMutationCallback callback = {});
   // Favorite → saved folder is one serialized intent. It shares SetFavorite's
   // live-host receipt but commits the durable row directly at the requested
-  // parent/index rather than emitting a second command.
+  // placement rather than emitting a second command.
   void MoveFavoriteToFolder(SavedTarget target, TabId tab_id,
-                            std::string folder_id, std::optional<size_t> index,
+                            SavedRowPlacement placement,
                             FavoriteMutationCallback callback = {});
   // Saved-row deletion uses the same discipline. A favorite live instance is
   // demoted to `space_id` first, then the row is removed.
@@ -848,7 +910,13 @@ public:
   // original navigation proceeds. Refuses (without enqueueing) while another
   // reducer/barrier owns the FIFO; otherwise enters the same OpenPeek reducer.
   bool TryOpenPeekNow(PeekOpenIntent intent);
-  bool TryNavigatePeekNow(PeekNavigationRequest request);
+  // A navigation out of a live Peek. The gateway has already consumed
+  // Chromium's navigation (the Peek host may hold no second tab), so this needs
+  // no synchronous answer: it is enqueued, scoped to the source viewport, and
+  // never refused for a busy FIFO. The reducer lands the URL in the Peek, as a
+  // tab in the committed space, or, when the Peek is gone or refuses the load,
+  // as a fallthrough tab in the viewport's committed space.
+  void NavigatePeek(PeekNavigationRequest request);
   // A non-trigger new-window navigation out of the favourites host: route it
   // into the viewport's committed space as a real tab. Enqueued, never
   // dropped — the original navigation was already consumed by the gateway,
@@ -868,8 +936,10 @@ private:
                std::optional<SpaceId> space_id = std::nullopt,
                std::optional<ViewportId> viewport_id = std::nullopt,
                bool serialize_rebind = false,
-               std::optional<SpaceId> secondary_space_id = std::nullopt);
+               std::optional<SpaceId> secondary_space_id = std::nullopt,
+               std::optional<ProfileKey> profile_key = std::nullopt);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
+                               CatalogOrigin origin,
                                StatusCallback callback);
   void ReduceAddSpaceForTesting(SpaceSeed seed, StatusCallback callback);
   // The one catalog-metadata transaction: reduce on a candidate, persist the
@@ -887,6 +957,8 @@ private:
                                   bool profile_loaded);
   void ReduceRebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
                                 RebindCallback callback);
+  void OnRebindSourceProfileLoaded(uint64_t generation, bool success);
+  void LoadRebindTargetProfile(uint64_t generation);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
   void OnRebindHostPrepared(uint64_t generation, HostPreparationResult result);
   void FinishRebind(uint64_t generation, RebindSpaceProfileResult result);
@@ -937,11 +1009,18 @@ private:
                          TabSelectionCallback callback);
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
+  // The one split-dissolution effect: verifies the single-pane native
+  // presentation, removes the host-model split, commits and publishes. False
+  // leaves the viewport failed closed (a re-formed split would be a false
+  // receipt). Shared by CloseSplit and the favorite transition that has to
+  // move a split pane out of its host.
+  bool CloseDisplayedSplit(const ViewportId &viewport_id, HostHandle host,
+                           const ProfileKey &profile_key,
+                           DisplayedSplit closing);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
   void ReduceSetFavorite(SavedTarget target, TabId tab_id, bool favorite,
-                         std::optional<std::string> target_folder_id,
-                         std::optional<size_t> target_index,
+                         std::optional<SavedRowPlacement> placement,
                          FavoriteMutationCallback callback);
   void ReduceRemoveSavedRow(SavedTarget target, TabId tab_id,
                             FavoriteMutationCallback callback);
@@ -962,8 +1041,7 @@ private:
                                           std::vector<TabId> tab_ids,
                                           FavoriteMutationCallback callback);
   void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
-  void ReduceNavigatePeek(PeekNavigationRequest request,
-                          base::OnceCallback<void(bool)> callback);
+  void ReduceNavigatePeek(PeekNavigationRequest request);
   void ReduceOpenFavoriteFallthroughTab(ViewportId viewport_id,
                                         GURL destination, bool foreground);
   // Resolve the committed space's host, lazily preparing one for a hostless
@@ -1138,6 +1216,8 @@ private:
     ProfileKey old_profile_key;
     ProfileKey new_profile_key;
     std::optional<HostHandle> old_host;
+    // False only when the old profile can neither load nor exists on disk.
+    bool move_saved_folder = true;
     std::vector<ViewportId> affected_viewports;
     std::vector<SelectionToken> superseded_selections;
     RebindCallback callback;
