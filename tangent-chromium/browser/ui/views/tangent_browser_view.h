@@ -416,6 +416,8 @@ class TangentBrowserView : public BrowserView,
     raw_ptr<content::WebContents> contents = nullptr;
   };
   std::optional<AttachedPeek> AttachedPeekPage() const;
+  // The TangentBrowserView of `browser`'s window, or null.
+  static TangentBrowserView* ForBrowser(const BrowserWindowInterface* browser);
   // The viewport that shows the Peek `peek_host` holds, attached, or null.
   // The placement comes from WorkspaceState (the Peek's binding, its record
   // and the display map), and the viewport must agree that this Browser

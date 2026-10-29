@@ -1372,6 +1372,19 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
 }
 
+// One visibility law for the behind-window material: Landing always shows it;
+// a non-empty window keeps it only while the space theme has glass. Floating
+// overlays have their own within-window panel and never rely on this desktop
+// backdrop.
+void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
+  if (!host_view) {
+    return;
+  }
+  const bool wanted =
+      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
+  [host_view.backdropView setHidden:!wanted];
+}
+
 }  // namespace
 
 uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
@@ -1625,23 +1638,6 @@ void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
 void WindowClearGhostGpuiMac(uintptr_t handle) {
   CallWindow(handle, &TangentGpuiApi::window_clear_ghost);
 }
-
-namespace {
-
-// One visibility law for the behind-window material: Landing always shows it;
-// a non-empty window keeps it only while the space theme has glass. Floating
-// overlays have their own within-window panel and never rely on this desktop
-// backdrop.
-void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
-  if (!host_view) {
-    return;
-  }
-  const bool wanted =
-      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
-  [host_view.backdropView setHidden:!wanted];
-}
-
-}  // namespace
 
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   if (handle) {

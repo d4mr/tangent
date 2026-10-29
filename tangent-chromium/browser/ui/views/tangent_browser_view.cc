@@ -385,12 +385,7 @@ std::vector<TangentBrowserView*> RestoredViewportViews(Profile* profile) {
             InternalBrowserRole::kNone) {
       continue;
     }
-    Browser* browser = tangent::BrowserForInterface(window);
-    BrowserView* browser_view =
-        browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
-    auto* tangent_view =
-        browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
-                     : nullptr;
+    TangentBrowserView* tangent_view = TangentBrowserView::ForBrowser(window);
     if (tangent_view && tangent_view->has_gpui_bridge()) {
       viewport_views.push_back(tangent_view);
     }
@@ -517,9 +512,7 @@ void RunAllWindowProjectionFanout(bool sync_tabs,
         window->IsDeleteScheduled()) {
       continue;
     }
-    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-        tangent::BrowserForInterface(window));
-    auto* tangent_view = views::AsViewClass<TangentBrowserView>(view);
+    TangentBrowserView* tangent_view = TangentBrowserView::ForBrowser(window);
     if (!tangent_view) {
       continue;
     }
@@ -2247,13 +2240,7 @@ TangentBrowserView* TangentBrowserView::TangentCommandTarget() {
   if (headless_home_browser_) {
     DisplayContext context = DisplayContextRegistry::GetInstance()->ForOwner(
         BrowserForInterface(browser()));
-    BrowserView* viewport_view = context.viewport_browser
-                                     ? BrowserView::GetBrowserViewForBrowser(
-                                           context.viewport_browser.get())
-                                     : nullptr;
-    auto* candidate =
-        viewport_view ? views::AsViewClass<TangentBrowserView>(viewport_view)
-                      : nullptr;
+    TangentBrowserView* candidate = ForBrowser(context.viewport_browser.get());
     if (candidate && candidate != this && candidate->gpui_handle_) {
       return candidate;
     }
@@ -2613,6 +2600,14 @@ TangentBrowserView::AttachedPeekPage() const {
 }
 
 // static
+TangentBrowserView* TangentBrowserView::ForBrowser(
+    const BrowserWindowInterface* browser) {
+  return browser ? views::AsViewClass<TangentBrowserView>(
+                       BrowserView::GetBrowserViewForBrowser(browser))
+                 : nullptr;
+}
+
+// static
 TangentBrowserView* TangentBrowserView::ShowingPeekHost(Browser* peek_host) {
   const std::optional<TangentPresenterManager::PeekHostBinding> binding =
       TangentPresenterManager::GetInstance()->PeekHostFor(peek_host);
@@ -2630,10 +2625,7 @@ TangentBrowserView* TangentBrowserView::ShowingPeekHost(Browser* peek_host) {
       placement ? DisplayContextRegistry::GetInstance()->ViewportBrowserById(
                       placement->viewport_id.value())
                 : nullptr;
-  BrowserView* view =
-      viewport ? BrowserView::GetBrowserViewForBrowser(viewport) : nullptr;
-  TangentBrowserView* viewport_view =
-      view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+  TangentBrowserView* viewport_view = ForBrowser(viewport);
   const std::optional<AttachedPeek> attached =
       viewport_view ? viewport_view->AttachedPeekPage() : std::nullopt;
   return attached && attached->host == peek_host ? viewport_view : nullptr;
@@ -2744,15 +2736,8 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
             Browser* home = BrowserForInterface(home_view->browser());
             for (const DisplayContext& viewport :
                  DisplayContextRegistry::GetInstance()->All()) {
-              Browser* candidate_browser = viewport.viewport_browser;
-              BrowserView* candidate_browser_view =
-                  candidate_browser
-                      ? BrowserView::GetBrowserViewForBrowser(candidate_browser)
-                      : nullptr;
-              auto* candidate = candidate_browser_view
-                                    ? views::AsViewClass<TangentBrowserView>(
-                                          candidate_browser_view)
-                                    : nullptr;
+              TangentBrowserView* candidate =
+                  ForBrowser(viewport.viewport_browser);
               if (!candidate || candidate == home_view.get() ||
                   !candidate->gpui_handle_ ||
                   !candidate->transplant_controller_) {
@@ -5222,12 +5207,7 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureInEveryWindow() {
             InternalBrowserRole::kNone) {
       continue;
     }
-    Browser* browser = tangent::BrowserForInterface(window);
-    BrowserView* browser_view =
-        browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
-    auto* tangent_view =
-        browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
-                     : nullptr;
+    TangentBrowserView* tangent_view = TangentBrowserView::ForBrowser(window);
     if (tangent_view && tangent_view->has_gpui_bridge()) {
       tangent_view->SurfaceCatalogAuthorityFailureIfNeeded();
     }
