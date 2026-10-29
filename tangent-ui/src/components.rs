@@ -1130,14 +1130,6 @@ pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div
 // Tab drag-reorder
 // =============================================================================
 
-pub fn insert_line(theme: &Theme) -> Div {
-    div()
-        .h(px(2.0))
-        .mx(theme.space.sm)
-        .rounded_full()
-        .bg(theme.accent)
-}
-
 /// The ghost that trails the pointer during an active tab drag: a
 /// full-width clone of the sidebar row, pinned to the sidebar's x and
 /// riding the cursor's y — so a drag reads as carrying the row itself.
@@ -1318,6 +1310,16 @@ pub const FAVORITE_RING_GAP: f32 = 1.5;
 pub const FAVORITE_RING_WIDTH: f32 = 1.5;
 pub const FAVORITE_RING_RADIUS: f32 =
     FAVORITE_TILE_RADIUS + FAVORITE_RING_GAP + FAVORITE_RING_WIDTH;
+/// One Favorites cell: the tile face inside its ring chrome.
+pub const FAVORITE_CELL_HEIGHT: f32 =
+    FAVORITE_TILE_HEIGHT + 2.0 * (FAVORITE_RING_GAP + FAVORITE_RING_WIDTH);
+
+/// The Favorites grid's width in a `sidebar_width` sidebar: the column's md
+/// inset and the shared gutter off each side, so cell edges sit on the
+/// gutter line the row plates use.
+pub fn favorites_grid_width(theme: &Theme, sidebar_width: Pixels) -> f32 {
+    f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md + sidebar_gutter_inset(theme))
+}
 
 /// THE sidebar gutter: the one horizontal inset from the sidebar column's
 /// content edge to every painted plate edge — the favorites grid's cell

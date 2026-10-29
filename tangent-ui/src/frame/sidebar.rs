@@ -307,11 +307,12 @@ pub(super) struct SidebarView {
     /// The empty Favorites zone's height (px) while it springs open for a
     /// drag and shut after it; 0 at rest.
     favorites_reveal: Spring,
-    /// The room each Today insertion slot has opened (px), one spring per
-    /// slot (`len` = after the last row): the slot a drag hovers springs
-    /// open to a row's pitch and the others close, so neighbours make way
-    /// and follow the pointer mid-flight instead of a line jumping.
+    /// The room each insertion slot of Today and of Saved has opened (px),
+    /// one spring per slot (`len` = after the last row): the slot a drag
+    /// hovers springs open to a row's pitch and the others close, so
+    /// neighbours make way and follow the pointer mid-flight ([`aim_room`]).
     today_gaps: Vec<Spring>,
+    saved_gaps: Vec<Spring>,
     /// The Today row a drag lifted, and how far its seat has closed (px of
     /// pitch): the row folds into the ghost when it is picked up and opens
     /// again if the drag is cancelled.
@@ -544,6 +545,7 @@ impl SidebarView {
             draft_profile_info_hovered: false,
             favorites_reveal: Spring::at(0.0),
             today_gaps: Vec::new(),
+            saved_gaps: Vec::new(),
             today_lift: (None, Spring::at(0.0)),
             today_settle: None,
             folder_open: std::collections::HashMap::new(),
@@ -1073,9 +1075,7 @@ impl SidebarView {
     /// grid's padding), the reveal spring's target.
     fn favorite_slots_height(&self) -> f32 {
         let theme = self.theme_tokens();
-        components::FAVORITE_TILE_HEIGHT
-            + 2.0 * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH)
-            + 2.0 * f32::from(components::sidebar_gutter_inset(&theme))
+        components::FAVORITE_CELL_HEIGHT + 2.0 * f32::from(components::sidebar_gutter_inset(&theme))
     }
 
     /// Keep frames coming while any sidebar spring is moving; the springs
@@ -1092,7 +1092,7 @@ impl SidebarView {
             || !self.today_lift.1.is_at_rest()
             || self.today_settle.is_some()
             || self.folder_open.values().any(|open| !open.is_at_rest())
-            || self.today_gaps.iter().any(|gap| !gap.is_at_rest())
+            || self.today_gaps.iter().chain(&self.saved_gaps).any(|gap| !gap.is_at_rest())
     }
 
     /// The Favorites zone while it is empty: nothing at rest (an empty
@@ -1111,9 +1111,7 @@ impl SidebarView {
         let theme = self.theme_tokens();
         let gap = f32::from(theme.space.xs);
         let inset = components::sidebar_gutter_inset(&theme);
-        let available = f32::from(sidebar_width)
-            - 2.0 * f32::from(theme.space.md)
-            - 2.0 * f32::from(inset);
+        let available = components::favorites_grid_width(&theme, sidebar_width);
         let columns = components::favorites_grid_rows(EMPTY_FAVORITE_SLOTS, available, gap)
             .first()
             .copied()
@@ -1147,6 +1145,19 @@ impl SidebarView {
                     })),
             )
     }
+}
+
+/// Aim a list's insertion rooms (one spring per slot) at `slot`, or at
+/// nowhere, and step them: the aimed room opens to `pitch`, every other one
+/// closes. Returns each room's height this frame.
+fn aim_room(gaps: &mut Vec<Spring>, slots: usize, slot: Option<usize>, pitch: f32, reduce_motion: bool) -> Vec<f32> {
+    let now = std::time::Instant::now();
+    gaps.resize(slots, Spring::at(0.0));
+    for (ix, gap) in gaps.iter_mut().enumerate() {
+        gap.set_target(if slot == Some(ix) { pitch } else { 0.0 });
+        gap.step(now, LAYOUT_SPRING, reduce_motion);
+    }
+    gaps.iter().map(Spring::value).collect()
 }
 
 impl SidebarView {
@@ -1542,7 +1553,8 @@ impl SidebarView {
         // column never drags). Only once the pointer is up at the space
         // header or the zone itself: opening for every drag would push the
         // list down under a pointer that is reordering it.
-        let slots_reveal = if interactive {
+        // Saved opens a room where a drag over it would land.
+        let (slots_reveal, saved_gaps) = if interactive {
             let full = self.favorite_slots_height();
             let heading_for_favorites = drag_over_favorites || {
                 let ui = self.drag_ui.borrow();
@@ -1560,10 +1572,14 @@ impl SidebarView {
                 LAYOUT_SPRING,
                 cx.reduce_motion(),
             );
+            let pitch = f32::from(theme.metrics.sidebar_row_height);
+            let slots = visible_saved.len() + 1;
+            let saved_gaps =
+                aim_room(&mut self.saved_gaps, slots, saved_insert_slot, pitch, cx.reduce_motion());
             self.pump_springs(cx);
-            (self.favorites_reveal.value() / full).clamp(0.0, 1.0)
+            ((self.favorites_reveal.value() / full).clamp(0.0, 1.0), saved_gaps)
         } else {
-            0.0
+            (0.0, Vec::new())
         };
         let show_favorites = !favorites.is_empty() || slots_reveal > 0.0;
 
@@ -1605,9 +1621,7 @@ impl SidebarView {
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);
-                    let available = f32::from(sidebar_width)
-                        - 2.0 * f32::from(theme.space.md)
-                        - 2.0 * f32::from(inset);
+                    let available = components::favorites_grid_width(&theme, sidebar_width);
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
                     let mut tiles = favorites.iter().zip(tile_palettes.iter()).enumerate();
@@ -1744,16 +1758,23 @@ impl SidebarView {
                                     .children(run)
                                     .into_any_element()
                             };
+                            // As in Today: rows record their rest place,
+                            // less the room opened above them.
+                            let mut displaced = 0.0;
+                            let mut room = |slot: usize, rows: &mut Vec<gpui::AnyElement>| {
+                                let room = saved_gaps.get(slot).copied().unwrap_or(0.0);
+                                displaced += room;
+                                rows.extend((room > 0.0).then(|| div().flex_none().h(px(room)).into_any_element()));
+                                displaced
+                            };
                             let mut ix = 0;
                             while let Some((fact, saved_tab)) = visible_saved.get(ix) {
-                                if saved_insert_slot == Some(ix) {
-                                    rows.push(self.render_insert_line().into_any_element());
-                                }
+                                let displaced = room(ix, &mut rows);
                                 let row = entry(self, fact, saved_tab, cx);
                                 rows.push(self.probed_row(
                                     super::drag::RowList::Saved,
                                     ix..ix + 1,
-                                    0.0,
+                                    displaced,
                                     row,
                                 ));
                                 ix += 1;
@@ -1776,7 +1797,7 @@ impl SidebarView {
                                         run.push(self.probed_row(
                                             super::drag::RowList::Saved,
                                             jx..jx + 1,
-                                            0.0,
+                                            displaced,
                                             row,
                                         ));
                                     }
@@ -1795,9 +1816,7 @@ impl SidebarView {
                                     rows.push(unfolding(run, count, open));
                                 }
                             }
-                            if saved_insert_slot == Some(visible_saved.len()) {
-                                rows.push(self.render_insert_line().into_any_element());
-                            }
+                            room(visible_saved.len(), &mut rows);
                             // No trailing padding on the zone: the divider's own
                             // symmetric my(sm) is the ONLY spacing above the HR,
                             // so the last-row→HR distance equals the HR→New Tab
@@ -1996,11 +2015,7 @@ impl SidebarView {
             let lifted = lifted.or_else(|| held.as_ref().map(|(_, key)| key.clone()));
             let room_slot = drag_insert_slot.or(held.as_ref().map(|(slot, _)| *slot));
             let now = std::time::Instant::now();
-            self.today_gaps.resize(regular.len() + 1, Spring::at(0.0));
-            for (slot, gap) in self.today_gaps.iter_mut().enumerate() {
-                gap.set_target(if room_slot == Some(slot) { pitch } else { 0.0 });
-                gap.step(now, LAYOUT_SPRING, reduce_motion);
-            }
+            let gaps = aim_room(&mut self.today_gaps, regular.len() + 1, room_slot, pitch, reduce_motion);
             if let Some((_, settle)) = self.today_settle.as_mut()
                 && !settle.step(now, LAYOUT_SPRING, reduce_motion)
             {
@@ -2019,7 +2034,6 @@ impl SidebarView {
                 self.today_lift.0 = None;
             }
             self.pump_springs(cx);
-            let gaps: Vec<f32> = self.today_gaps.iter().map(Spring::value).collect();
             let (lifted, fold) = (self.today_lift.0.clone(), self.today_lift.1.value());
             let settle = self
                 .today_settle

@@ -22,11 +22,11 @@ pub(super) struct DragUi {
     pub(super) zones: PaintedZones,
     /// While a drag (any source) hovers the Today list: the insertion slot
     /// under the cursor (index into the regular-tab list; `len` = after the
-    /// last row). Drives the insertion-line indicator and positioned drops.
+    /// last row). Drives the room the list opens and positioned drops.
     pub(super) drag_insert_slot: Option<usize>,
     /// While a drag hovers the saved area: the insertion slot within the
     /// VISIBLE saved rows (`WindowState::visible_saved_rows`; `len` = end).
-    /// Drives the saved-side insertion line; the drop maps it through
+    /// Drives the room Saved opens; the drop maps it through
     /// `saved_slot_target`. Mutually exclusive with `saved_folder_target`.
     pub(super) saved_insert_slot: Option<usize>,
     /// While a Saved/SavedFavorite drag hovers the MIDDLE band of a folder
@@ -115,7 +115,7 @@ pub(super) enum RowList {
 /// painted them. The root clears it at the start of every render and the
 /// probes refill it at paint, so a zone or row that is no longer on screen
 /// cannot be hit. Slots come from the painted rows, never from an
-/// assumed row pitch, so padding, insert lines, animated rows and indents
+/// assumed row pitch, so padding, opened rooms, animated rows and indents
 /// cannot shift them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PaintedZones {
@@ -454,14 +454,9 @@ impl BrowserFrame {
                     ui.zones.favorites_bounds().map(|zone_bounds| {
                         let inset = f32::from(components::sidebar_gutter_inset(&self.theme));
                         let gap = f32::from(self.theme.space.xs);
-                        let available = f32::from(sidebar_width)
-                            - 2.0 * f32::from(self.theme.space.md)
-                            - 2.0 * inset;
+                        let available = components::favorites_grid_width(&self.theme, sidebar_width);
                         let rows = components::favorites_grid_rows(favorite_count, available, gap);
-                        let cell_h = components::FAVORITE_TILE_HEIGHT
-                            + 2.0
-                                * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH);
-                        let pitch = cell_h + gap;
+                        let pitch = components::FAVORITE_CELL_HEIGHT + gap;
                         let y: f32 = f32::from(position.y - zone_bounds.top()) - inset;
                         let row_ix = ((y / pitch).floor().max(0.0) as usize)
                             .min(rows.len().saturating_sub(1));
@@ -659,7 +654,7 @@ impl BrowserFrame {
                         };
                         // Unpin; when dropped at a specific list slot (not the
                         // end), follow with a positioned reorder so the tab
-                        // lands exactly where the insertion line showed.
+                        // lands exactly in the room the list opened.
                         events.push(HostEvent::TabFavoriteSet {
                             target: key.clone(),
                             favorite: false,
