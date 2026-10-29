@@ -137,7 +137,6 @@ private:
   class ContentsObserver;
 
   bool Matches(const PeekAttachmentTarget &target) const;
-  PeekAttachmentReceipt Receipt() const;
   void DetachWithoutReceipt();
   void OnContentsDestroyed(content::WebContents *contents);
   // The attached Peek page has something to show (first visually-non-empty
@@ -270,12 +269,8 @@ private:
   };
 
   // Saved previous presentation for the both-or-nothing restore.
-  struct SavedPane {
-    raw_ptr<content::WebContents> contents = nullptr;
-    raw_ptr<Browser> home = nullptr;
-  };
   struct SavedPresentation {
-    std::array<SavedPane, 2> panes;
+    std::array<TransplantPane, 2> panes;
     int active_pane = 0;
     bool split = false;
   };

@@ -207,7 +207,7 @@ int PeekOverlayPresenter::SuperviewHeight() const {
   return tangent_view_->GetWidget()->GetRootView()->height();
 }
 
-PeekAttachmentReceipt PeekOverlayPresenter::Receipt() const {
+PeekAttachmentReceipt PeekOverlayPresenter::VerifyAttached() const {
   PeekAttachmentReceipt receipt;
   receipt.target = target_;
   receipt.bounds = bounds_;
@@ -242,10 +242,6 @@ PeekAttachmentReceipt PeekOverlayPresenter::Receipt() const {
   return receipt;
 }
 
-PeekAttachmentReceipt PeekOverlayPresenter::VerifyAttached() const {
-  return Receipt();
-}
-
 PeekAttachmentReceipt
 PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
                              const gfx::Rect &bounds, int corner_radius) {
@@ -263,16 +259,16 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
       !peek_id || TangentTabId::ToBytes(*peek_id) != target.peek_tab_id ||
       target.home->tab_strip_model()->count() != 1 ||
       target.home->tab_strip_model()->GetWebContentsAt(0) != target.contents) {
-    return Receipt();
+    return VerifyAttached();
   }
 
   if (target_.contents) {
     if (!Matches(target)) {
-      return Receipt();
+      return VerifyAttached();
     }
   } else {
     if (!target.contents->GetNativeView()) {
-      return Receipt();
+      return VerifyAttached();
     }
     target_ = target;
     observer_->Observe(target.contents);
@@ -287,12 +283,12 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
     // layer view carries above the GPUI overlay. The layer is inserted first so
     // the page NSView moves into a window in one step.
     if (!layer_->Insert(tangent_view_->GetWidget()->GetNativeView())) {
-      return Receipt();
+      return VerifyAttached();
     }
     if (!AttachNativeContents(/*host=*/nullptr, target_.contents,
                               target_.home, tangent_view_->browser())) {
       layer_->Remove();
-      return Receipt();
+      return VerifyAttached();
     }
     layer_->SetPageView(target_.contents->GetNativeView());
     attached_ = true;
@@ -306,7 +302,7 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
   target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   tangent_view_->OnPeekAttachmentChanged();
   tangent_view_->InvalidateLayout();
-  return Receipt();
+  return VerifyAttached();
 }
 
 void PeekOverlayPresenter::DetachWithoutReceipt() {
@@ -346,7 +342,7 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
 PeekAttachmentReceipt
 PeekOverlayPresenter::Park(const PeekAttachmentTarget &target) {
   if (!Matches(target) || !attached_) {
-    return Receipt();
+    return VerifyAttached();
   }
   content::WebContents *contents = target_.contents;
   DetachWithoutReceipt();
@@ -371,12 +367,12 @@ PeekAttachmentReceipt
 PeekOverlayPresenter::SetBounds(const PeekAttachmentTarget &target,
                                 const gfx::Rect &bounds, int corner_radius) {
   if (!Matches(target) || bounds.IsEmpty()) {
-    return Receipt();
+    return VerifyAttached();
   }
   bounds_ = bounds;
   corner_radius_ = std::max(0, corner_radius);
   ApplyLayout();
-  return Receipt();
+  return VerifyAttached();
 }
 
 void PeekOverlayPresenter::OnContentsPainted(content::WebContents *contents) {
@@ -640,7 +636,7 @@ bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
   // Best effort, mirroring the historical failed-replace restore: each pane
   // is re-validated against its home model (the contents may have died in
   // between — then the viewport legitimately shows Landing/one pane).
-  const auto valid = [](const SavedPane &pane) {
+  const auto valid = [](const TransplantPane &pane) {
     return pane.contents && pane.home &&
            pane.home->tab_strip_model()->GetIndexOfWebContents(pane.contents) !=
                TabStripModel::kNoTab;
@@ -663,7 +659,7 @@ bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
     // The previous presentation was Landing: restored when nothing remains.
     return Detach();
   }
-  for (const SavedPane &pane : saved.panes) {
+  for (const TransplantPane &pane : saved.panes) {
     if (valid(pane)) {
       if (!AttachPane(0, pane.contents, pane.home)) {
         return false;
@@ -678,18 +674,16 @@ bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
 bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
                                            Browser *new_home,
                                            bool *previous_restored) {
-  if (previous_restored) {
-    *previous_restored = true;
-  }
+  bool unreported = true;
+  bool &restored_out = previous_restored ? *previous_restored : unreported;
+  restored_out = true;
   if (!new_contents || !new_home || !panes_[0].host) {
     return false;
   }
   if (!is_split() && panes_[0].contents == new_contents) {
     // Cheap no-op only after the retained native attachment is verified.
     if (!Shows(ReassertAttached(), new_contents)) {
-      if (previous_restored) {
-        *previous_restored = false;
-      }
+      restored_out = false;
       return false;
     }
     return true;
@@ -701,10 +695,7 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   const SavedPresentation previous = CapturePresentation();
   if (!Detach() || !new_contents->GetNativeView() ||
       !AttachPane(0, new_contents, new_home)) {
-    const bool restored = RestorePresentation(previous);
-    if (previous_restored) {
-      *previous_restored = restored;
-    }
+    restored_out = RestorePresentation(previous);
     return false;
   }
   active_pane_ = 0;
@@ -713,10 +704,7 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
     LOG(ERROR) << "tangent-diag: replace attached contents=" << new_contents
                << " but the island does not show it; restoring";
     Detach();
-    const bool restored = RestorePresentation(previous);
-    if (previous_restored) {
-      *previous_restored = restored;
-    }
+    restored_out = RestorePresentation(previous);
     return false;
   }
   host_view_->InvalidateLayout();
@@ -726,9 +714,9 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
 bool TransplantController::ReplaceAttachedSplit(
     const std::array<TransplantPane, 2> &request, int active_pane,
     double split_ratio, bool *previous_restored) {
-  if (previous_restored) {
-    *previous_restored = true;
-  }
+  bool unreported = true;
+  bool &restored_out = previous_restored ? *previous_restored : unreported;
+  restored_out = true;
   if (!panes_[0].host || (active_pane != 0 && active_pane != 1)) {
     return false;
   }
@@ -747,9 +735,7 @@ bool TransplantController::ReplaceAttachedSplit(
     active_pane_ = active_pane;
     split_ratio_ = split_ratio;
     if (!Shows(ReassertAttached(), first, second)) {
-      if (previous_restored) {
-        *previous_restored = false;
-      }
+      restored_out = false;
       return false;
     }
     host_view_->InvalidateLayout();
@@ -773,10 +759,7 @@ bool TransplantController::ReplaceAttachedSplit(
       !AttachPane(1, second, request[1].home) ||
       !Shows(ReadAttached(), first, second)) {
     Detach();
-    const bool restored = RestorePresentation(previous);
-    if (previous_restored) {
-      *previous_restored = restored;
-    }
+    restored_out = RestorePresentation(previous);
     return false;
   }
   active_pane_ = active_pane;
