@@ -147,6 +147,8 @@ void SetProfilesPushCallbackForTesting(
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback);
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -295,6 +297,10 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
 // wording.
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason);
+
+// The saved Spaces catalog could not be read this launch. Process-global and
+// idempotent; GPUI owns the wording and every window shows it.
+void CatalogUnreadableGpuiMac();
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
@@ -612,7 +618,7 @@ void WindowSetPageGpuiMac(uintptr_t handle,
                           const std::string& url,
                           uint8_t security_level);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI
-// replies with space_renamed / rename_ended events).
+// replies with space_renamed on commit).
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);
 void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
                                       uint64_t generation,
@@ -626,13 +632,13 @@ void WindowSetProfileCreationResultGpuiMac(
     const std::string* profile_name,
     const std::string* error);
 // Start the GPUI inline rename editor for the given tab (host-driven; GPUI
-// replies with tab_renamed / rename_ended events).
+// replies with tab_renamed on commit).
 void BeginTabRenameGpuiMac(uintptr_t handle,
                            const std::string& tab_id,
                            const std::string& profile_key);
 // Start the GPUI inline rename editor for the given saved FOLDER (host-driven,
-// right after a "New Folder" create; GPUI replies with saved_folder_renamed /
-// rename_ended events).
+// right after a "New Folder" create; GPUI replies with saved_folder_renamed
+// on commit).
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
                                    const std::string& profile_key,
@@ -666,18 +672,22 @@ void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& space_id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
+// `generation` echoes the palette_query the suggestions answer; GPUI drops a
+// push for any other generation.
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
-    const std::vector<GpuiPaletteSuggestion>& suggestions);
+    const std::vector<GpuiPaletteSuggestion>& suggestions,
+    uint64_t generation);
 // Push the History browse panel's result set (newest-first, already deduped
 // per (url, day) and capped) plus the local-time scalars GPUI needs for day
-// bucketing: `local_midnight_unix_sec` (start of today, local) and
-// `today_ymd` (today's civil date packed yyyymmdd). Mirrors
-// SetReadingListGpuiMac but carries two trailing scalars.
+// bucketing: `local_midnight_unix_sec` (start of today, local). Mirrors
+// SetReadingListGpuiMac but carries a trailing scalar.
+// `generation` echoes the history_query answered (see
+// SetPaletteSuggestionsGpuiMac).
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint32_t today_ymd);
+                       uint64_t generation);
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
 // trailing time scalars — the panel buckets relative to now from each row's

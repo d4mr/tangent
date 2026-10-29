@@ -106,8 +106,6 @@ pub(super) struct TopBar {
     /// cluster bounds; the strip's dead space between them becomes window
     /// drag handles.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-    /// Shared content-keyed decode cache for host-pushed extension icons.
-    favicon_cache: FaviconCache,
     /// Whose page this bar shows. Set once at construction; the root builds
     /// one bar per source.
     source: TopBarSource,
@@ -385,7 +383,6 @@ impl TopBar {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
-        favicon_cache: FaviconCache,
         source: TopBarSource,
     ) -> Self {
         TopBar {
@@ -395,7 +392,6 @@ impl TopBar {
             theme,
             bridge,
             drag_regions,
-            favicon_cache,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
@@ -521,7 +517,8 @@ impl TopBar {
 
     /// Host-notice state machine: takes a new refusal generation, then
     /// returns `(text, opacity, rise_px)` for the pill until it fades. Long
-    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out.
+    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out. With no
+    /// transient notice, an unreadable catalog holds its standing notice.
     fn notice_frame(&mut self, cx: &mut Context<Self>) -> Option<(String, f32, f32)> {
         const TOTAL_S: f32 = 6.0;
         if self.source == TopBarSource::Window {
@@ -555,7 +552,10 @@ impl TopBar {
         }
         let Some((text, at)) = &self.notice else {
             self.notice_clock.stop();
-            return None;
+            let unreadable =
+                crate::state::BROWSER.with(|browser| browser.borrow().catalog_unreadable);
+            return standing_notice(self.source, unreadable)
+                .map(|text| (text.to_string(), 1.0, 0.0));
         };
         let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
         self.notice_clock
@@ -1358,11 +1358,7 @@ impl Render for TopBar {
                                 }),
                             );
                         button = if let Some(png) = &action.icon_png {
-                            button.child(
-                                img(self.favicon_cache.get_or_insert(png))
-                                    .size(px(17.0))
-                                    .rounded(theme.radius.xs),
-                            )
+                            button.child(img(png.clone()).size(px(17.0)).rounded(theme.radius.xs))
                         } else {
                             button.child(crate::icons::icon(
                                 crate::icons::PUZZLE,
@@ -1511,12 +1507,36 @@ impl Render for TopBar {
     }
 }
 
+/// A standing fact, not an event: it holds at full opacity for the session in
+/// every window's top bar and yields only to a fresh transient notice.
+fn standing_notice(source: TopBarSource, catalog_unreadable: bool) -> Option<&'static str> {
+    (source == TopBarSource::Window && catalog_unreadable)
+        .then_some(crate::state::CATALOG_UNREADABLE_MESSAGE)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PageIdentity, TopBarSource, project_top_bar};
+    use super::{PageIdentity, TopBarSource, project_top_bar, standing_notice};
     use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
+
+    #[test]
+    fn an_unreadable_catalog_holds_a_standing_notice_in_window_top_bars() {
+        let unreadable = || crate::state::BROWSER.with(|b| b.borrow().catalog_unreadable);
+        assert!(!unreadable());
+        assert_eq!(standing_notice(TopBarSource::Window, unreadable()), None);
+        // One-way and idempotent: a repeat push changes nothing.
+        unsafe { crate::tangent_gpui_catalog_unreadable() };
+        unsafe { crate::tangent_gpui_catalog_unreadable() };
+        assert!(unreadable());
+        assert_eq!(
+            standing_notice(TopBarSource::Window, unreadable()),
+            Some(crate::state::CATALOG_UNREADABLE_MESSAGE)
+        );
+        assert_eq!(standing_notice(TopBarSource::Peek, unreadable()), None);
+        assert!(crate::state::CATALOG_UNREADABLE_MESSAGE.contains("TANGENT-CATALOG-UNREADABLE"));
+    }
 
     #[test]
     fn draft_projection_exposes_no_committed_page_state() {

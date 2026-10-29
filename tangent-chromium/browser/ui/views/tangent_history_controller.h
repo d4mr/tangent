@@ -27,7 +27,8 @@ class TangentHistoryController {
   TangentHistoryController& operator=(const TangentHistoryController&) = delete;
   ~TangentHistoryController();
 
-  void HandleHistoryQuery(const std::string& text);
+  // `generation` names the query; the push answering it echoes it.
+  void HandleHistoryQuery(const std::string& text, uint64_t generation);
   void HandleHistoryOpen(const std::string& url);
   void HandleHistoryDelete(const std::string& url);
   void RebindProfile(Profile* profile);
@@ -37,7 +38,8 @@ class TangentHistoryController {
   void CancelPendingQuery();
 
  private:
-  void OnHistoryQueryComplete(history::QueryResults results);
+  void OnHistoryQueryComplete(uint64_t generation,
+                              history::QueryResults results);
 
   raw_ptr<TangentBrowserView> view_;
 
@@ -49,6 +51,8 @@ class TangentHistoryController {
   std::u16string history_query_text_;
   std::string profile_key_;
   std::string query_profile_key_;
+  // The generation of the panel's current query.
+  uint64_t query_generation_ = 0;
 
   base::WeakPtrFactory<TangentHistoryController> weak_factory_{this};
 };

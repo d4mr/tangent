@@ -96,6 +96,9 @@ PermissionKind KindOf(permissions::RequestType type) {
       return PermissionKind::kCapturedSurfaceControl;
     case RequestType::kIdentityProvider:
       return PermissionKind::kIdentityProvider;
+    // FedCM's ambient sign-in: no kind of its own; the card shows
+    // Chromium's name for it.
+    case RequestType::kAmbientLogin:
     case RequestType::kDiskQuota:
       return PermissionKind::kOther;
   }

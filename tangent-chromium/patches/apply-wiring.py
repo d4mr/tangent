@@ -33,6 +33,27 @@ PATCHES = []
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
 TRANSITIONS = [
+    # the viewport key is read for every restored record, not only
+    # the tabless ones.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      // Tangent: a viewport shell record restores its window and the\n"
+        "      // space it showed; it never holds tabs, so the tab steps below do\n"
+        "      // not apply (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                      tangent::BrowserForInterface(browser));\n"
+        "        if (browser != browser_) {\n",
+        "      // Tangent: every record's viewport key is read, whether or not it\n"
+        "      // holds tabs, so a shell that held a tab keeps its space.\n"
+        "      tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                    tangent::BrowserForInterface(browser));\n"
+        "      // A viewport shell record restores its window and the space it\n"
+        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
+        "      // (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        if (browser != browser_) {\n",
+    ),
     # restored identities pass the admission rule, not a bare attach.
     (
         "chrome/browser/ui/browser_tabrestore.cc",
@@ -3493,22 +3514,25 @@ EDITS = [
         "bool ExtensionFunction::ShouldSkipQuotaLimiting() const {\n",
         "      &RunningFunctionForEmbedderRefusal(), this);\n",
     ),
+    # SendResponseImpl is the one sink: RespondNow() binds it directly and
+    # the asynchronous Respond() calls it, so the refusal is applied here and
+    # neither path can answer past it.
     (
         "extensions/browser/extension_function.cc",
-        "void ExtensionFunction::Respond(ResponseValue result) {\n"
-        "  SendResponseImpl(result.success());\n"
-        "}\n",
-        "void ExtensionFunction::Respond(ResponseValue result) {\n"
+        "void ExtensionFunction::SendResponseImpl(bool success) {\n"
+        "  DCHECK(!response_callback_.is_null());\n"
+        "  DCHECK(!did_respond()) << name_;\n",
+        "void ExtensionFunction::SendResponseImpl(bool success) {\n"
+        "  DCHECK(!response_callback_.is_null());\n"
+        "  DCHECK(!did_respond()) << name_;\n"
+        "\n"
         "  // Tangent: an embedder refusal replaces the function's own response.\n"
         "  if (embedder_refusal_) {\n"
         "    results_.reset();\n"
         "    error_ = std::move(*embedder_refusal_);\n"
         "    embedder_refusal_.reset();\n"
-        "    SendResponseImpl(false);\n"
-        "    return;\n"
-        "  }\n"
-        "  SendResponseImpl(result.success());\n"
-        "}\n",
+        "    success = false;\n"
+        "  }\n",
         "  // Tangent: an embedder refusal replaces the function's own response.\n",
     ),
     # tabs.create does not reach TabListInterface: OpenTabHelper calls
@@ -4982,19 +5006,117 @@ EDITS = [
         "        browser_to_activate = browser;\n"
         "      }\n"
         "\n"
-        "      // Tangent: a viewport shell record restores its window and the\n"
-        "      // space it showed; it never holds tabs, so the tab steps below do\n"
-        "      // not apply (the load kept it only for its viewport key).\n"
+        "      // Tangent: every record's viewport key is read, whether or not it\n"
+        "      // holds tabs, so a shell that held a tab keeps its space.\n"
+        "      tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                    tangent::BrowserForInterface(browser));\n"
+        "      // A viewport shell record restores its window and the space it\n"
+        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
+        "      // (the load kept it only for its viewport key).\n"
         "      if (window->tabs.empty()) {\n"
-        "        tangent::RestoreViewportShell(window->extra_data,\n"
-        "                                      tangent::BrowserForInterface(browser));\n"
         "        if (browser != browser_) {\n"
         "          browser->GetWindow()->Show();\n"
         "          BrowserInitState::From(browser)->set_is_session_restore(false);\n"
         "        }\n"
         "        continue;\n"
         "      }\n",
-        "tangent::RestoreViewportShell(window->extra_data,",
+        "a shell that held a tab keeps its space",
+    ),
+    # A restore ends if a session service it reads is destroyed under the
+    # read. The service drops the
+    # reply, so the restorer used to wait forever, holding its keep-alive,
+    # and quit hung.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "#include \"chrome/browser/sessions/session_service.h\"\n",
+        "#include \"chrome/browser/sessions/session_service.h\"\n"
+        "#include \"base/scoped_multi_source_observation.h\"\n"
+        "#include \"chrome/browser/sessions/session_service_base_observer.h\"\n",
+        "#include \"chrome/browser/sessions/session_service_base_observer.h\"",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "class SessionRestoreImpl : public BrowserCollectionObserver {\n",
+        "class SessionRestoreImpl : public BrowserCollectionObserver,\n"
+        "                           public SessionServiceBaseObserver {\n",
+        "public SessionServiceBaseObserver {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      CHECK(service);\n"
+        "      service->GetLastSession(",
+        "      CHECK(service);\n"
+        "      tangent_read_sources_.AddObservation(service);\n"
+        "      service->GetLastSession(",
+        "tangent_read_sources_.AddObservation(service);",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      CHECK(app_service);\n",
+        "      CHECK(app_service);\n"
+        "      tangent_read_sources_.AddObservation(app_service);\n",
+        "tangent_read_sources_.AddObservation(app_service);",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
+        "      }\n",
+        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
+        "      }\n"
+        "      // Tangent: a read whose service was destroyed under it restores\n"
+        "      // nothing.\n"
+        "      if (tangent_read_lost_) {\n"
+        "        delete this;\n"
+        "        return nullptr;\n"
+        "      }\n",
+        "if (tangent_read_lost_) {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    SortWindowsByWindowId();\n",
+        "    // Tangent: every read is in; no service destruction can lose one now.\n"
+        "    tangent_read_sources_.RemoveAllObservations();\n"
+        "    SortWindowsByWindowId();\n",
+        "every read is in; no service destruction can lose one now",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  Profile* profile() { return profile_; }\n",
+        "  // SessionServiceBaseObserver:\n"
+        "  // Tangent: a service destroyed under an outstanding read (quit during a\n"
+        "  // lazy restore) never answers it, so the restore ends here. The\n"
+        "  // destructor abandons the Tangent gate and drops the keep-alives.\n"
+        "  void OnDestroying(SessionServiceBase* service) override {\n"
+        "    tangent_read_sources_.RemoveAllObservations();\n"
+        "    tangent_read_lost_ = true;\n"
+        "    if (synchronous_) {\n"
+        "      if (quit_closure_for_sync_restore_) {\n"
+        "        std::move(quit_closure_for_sync_restore_).Run();\n"
+        "      }\n"
+        "      return;\n"
+        "    }\n"
+        "    // Posted: this runs inside the service's destructor. Nothing can\n"
+        "    // delete this restorer before the task runs.\n"
+        "    browser_collection_observation_.Reset();\n"
+        "    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,\n"
+        "                                                                  this);\n"
+        "  }\n"
+        "\n"
+        "  Profile* profile() { return profile_; }\n",
+        "void OnDestroying(SessionServiceBase* service) override {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  base::OnceClosure quit_closure_for_sync_restore_;\n",
+        "  base::OnceClosure quit_closure_for_sync_restore_;\n"
+        "\n"
+        "  // Tangent: the session services with a read outstanding, and whether one\n"
+        "  // was destroyed under its read.\n"
+        "  base::ScopedMultiSourceObservation<SessionServiceBase,\n"
+        "                                     SessionServiceBaseObserver>\n"
+        "      tangent_read_sources_{this};\n"
+        "  bool tangent_read_lost_ = false;\n",
+        "tangent_read_sources_{this};",
     ),
     # Quit runs beforeunload for every tab that has one, hidden spaces
     # included, through one gateway. The shutdown scan admits hidden
@@ -5046,6 +5168,23 @@ EDITS = [
         "      }\n"
         "      // If there's a devtools window attached to |web_contents|,\n",
         "tangent::PresentHiddenTabForBeforeUnload(",
+    ),
+    # A browser still asking beforeunload can cancel and keeps every tab, so
+    # Tangent may still present them. Only a committed close
+    # (unload running or done) makes a host unpresentable. Chromium's own
+    # fact, read where it lives (tangent::IsCloseCommitted).
+    (
+        "chrome/browser/ui/unload_controller.h",
+        "  bool is_attempting_to_close_browser() const { return state_ != State::kIdle; }\n",
+        "  bool is_attempting_to_close_browser() const { return state_ != State::kIdle; }\n"
+        "\n"
+        "  // Tangent: the close can no longer be cancelled (unload handlers are\n"
+        "  // running or done). Until then every tab survives a cancel.\n"
+        "  bool is_close_committed() const {\n"
+        "    return state_ == State::kRunningUnload ||\n"
+        "           state_ == State::kUnloadCompleted;\n"
+        "  }\n",
+        "bool is_close_committed() const {",
     ),
 ]
 

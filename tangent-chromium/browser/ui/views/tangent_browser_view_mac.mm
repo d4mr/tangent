@@ -513,6 +513,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
+  TANGENT_GPUI_API_MEMBER(catalog_unreadable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -610,6 +611,8 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
 base::NoDestructor<
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
     g_profile_deletion_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingClosure>
+    g_catalog_unreadable_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
 base::NoDestructor<
@@ -776,6 +779,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
+      TANGENT_GPUI_SYMBOL(catalog_unreadable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -882,7 +886,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0x7f23a5fcde2f9c1cull, 0x8805f69d1eee42fdull,
+        0x8d641f9185040bc5ull, 0xa65e4ef6d84a53f7ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2107,6 +2111,12 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
   *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
 }
 
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback) {
+  CHECK_IS_TEST();
+  *g_catalog_unreadable_push_callback_for_testing = std::move(callback);
+}
+
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
   CHECK_IS_TEST();
@@ -2244,6 +2254,16 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
   if (*g_profile_deletion_refused_push_callback_for_testing) {
     g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
                                                              reason);
+  }
+}
+
+void CatalogUnreadableGpuiMac() {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.catalog_unreadable();
+  if (*g_catalog_unreadable_push_callback_for_testing) {
+    g_catalog_unreadable_push_callback_for_testing->Run();
   }
 }
 
@@ -2659,7 +2679,8 @@ void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
 
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
-    const std::vector<GpuiPaletteSuggestion>& suggestions) {
+    const std::vector<GpuiPaletteSuggestion>& suggestions,
+    uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2688,13 +2709,14 @@ void SetPaletteSuggestionsGpuiMac(
 
   g_api.window_set_palette_suggestions(
       reinterpret_cast<void*>(handle),
-      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size());
+      ffi_items.empty() ? nullptr : ffi_items.data(), ffi_items.size(),
+      generation);
 }
 
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint32_t today_ymd) {
+                       uint64_t generation) {
   if (!handle) {
     return;
   }
@@ -2724,7 +2746,7 @@ void SetHistoryGpuiMac(uintptr_t handle,
   g_api.window_set_history(reinterpret_cast<void*>(handle),
                            ffi_entries.empty() ? nullptr : ffi_entries.data(),
                            ffi_entries.size(), local_midnight_unix_sec,
-                           today_ymd);
+                           generation);
 }
 
 void SetDownloadsListGpuiMac(uintptr_t handle,

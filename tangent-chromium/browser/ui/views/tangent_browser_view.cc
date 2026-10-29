@@ -1796,13 +1796,12 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
     return;
   }
   catalog_authority_failure_surfaced_ = true;
-  chrome::ShowWarningMessageBoxAsync(
-      GetWidget()->GetNativeWindow(), u"Saved Spaces are unavailable",
-      u"Tangent couldn’t establish the saved Spaces catalog. It has not "
-      u"changed TangentSpaces.json and will not create or save Spaces in "
-      u"this session.\n\nQuit Tangent. To preserve the catalog for diagnosis, "
-      u"report TANGENT-CATALOG-UNREADABLE. To start over, delete "
-      u"TangentSpaces.json before relaunching.");
+  // Tangent draws it: a standing notice in every window's top bar (owned
+  // surfaces; the stock message box was a Chromium surface Tangent did not
+  // draw).
+#if BUILDFLAG(IS_MAC)
+  CatalogUnreadableGpuiMac();
+#endif
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {
@@ -3045,15 +3044,26 @@ void TangentBrowserView::DispatchGpuiEvent(std::string_view type,
   (this->*it->second)(event);
 }
 
-void TangentBrowserView::OnEventPaletteOpened(const base::DictValue&) {
-  GrabKeyboardForGpui();
+// GPUI owns the keyboard claim: one per-window fact derived from every
+// surface that takes typing. Surface open/close events no longer grab or
+// release keys, so one closing cannot release keys another holds.
+void TangentBrowserView::OnEventKeyboardClaimChanged(
+    const base::DictValue& event) {
+  const std::optional<bool> claimed = event.FindBool("claimed");
+  if (!claimed) {
+    return;
+  }
+  if (*claimed) {
+    GrabKeyboardForGpui();
+  } else {
+    ReleaseKeyboardFromGpui();
+  }
 }
 
 void TangentBrowserView::OnEventPaletteClosed(const base::DictValue&) {
   if (palette_controller_) {
     palette_controller_->StopPaletteAutocomplete();
   }
-  ReleaseKeyboardFromGpui();
 }
 
 void TangentBrowserView::OnEventChromeFocusReleased(const base::DictValue&) {
@@ -3068,8 +3078,10 @@ void TangentBrowserView::OnEventPaletteQuery(const base::DictValue& event) {
   // GPUI pushes the current palette input on every keystroke; run the
   // omnibox autocomplete stack and stream suggestions back.
   const std::string* input = event.FindString("input");
-  if (input && palette_controller_) {
-    palette_controller_->HandlePaletteQuery(*input);
+  const std::optional<double> generation = event.FindDouble("generation");
+  if (input && generation && *generation >= 0 && palette_controller_) {
+    palette_controller_->HandlePaletteQuery(
+        *input, static_cast<uint64_t>(*generation));
   }
 }
 
@@ -3222,7 +3234,6 @@ void TangentBrowserView::OnEventSpaceDraftOpened(const base::DictValue& event) {
   // effect: keep the committed presentation and claims intact while removing
   // its WebContents from paint and exposing the Landing backdrop.
   UpdateSpaceEmptyState();
-  GrabKeyboardForGpui();
 }
 
 void TangentBrowserView::OnEventSpaceDraftClosed(const base::DictValue&) {
@@ -3230,13 +3241,11 @@ void TangentBrowserView::OnEventSpaceDraftClosed(const base::DictValue&) {
   // Re-project the unchanged committed surface and make its pane hosts
   // paintable again. This does not enter the workspace mutation gateway.
   UpdateSpaceEmptyState();
-  ReleaseKeyboardFromGpui();
 }
 
 void TangentBrowserView::OnEventProfileCreationSheetOpened(
     const base::DictValue&) {
   profile_creation_sheet_open_ = true;
-  GrabKeyboardForGpui();
 }
 
 void TangentBrowserView::OnEventProfileCreationSheetClosed(
@@ -3244,11 +3253,6 @@ void TangentBrowserView::OnEventProfileCreationSheetClosed(
   profile_creation_sheet_open_ = false;
   active_profile_creation_generation_.reset();
   profile_sheet_rebind_space_id_.reset();
-  if (space_draft_generation_) {
-    GrabKeyboardForGpui();
-  } else {
-    ReleaseKeyboardFromGpui();
-  }
 }
 
 void TangentBrowserView::OpenRebindProfileCreationForTesting(
@@ -3325,7 +3329,6 @@ void TangentBrowserView::OnEventSpaceRenameRequested(
     const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
     BeginSpaceRenameGpuiMac(gpui_handle_, *space_id);
-    GrabKeyboardForGpui();
   }
 }
 
@@ -3566,15 +3569,13 @@ void TangentBrowserView::OnEventTabRenameRequested(
     const base::DictValue& event) {
   // GPUI tab context-menu "Rename" click: open the inline editor seeded with
   // this tab's current effective title. Mirrors kSpaceMenuRename's focus
-  // handoff. GPUI replies with {"type":"tab_renamed", tab_id, name} on commit
-  // and {"type":"rename_ended"} on commit/cancel/blur (rename_ended is shared
-  // with space rename).
+  // handoff. GPUI replies with {"type":"tab_renamed", tab_id, name} on commit;
+  // key routing follows keyboard_claim_changed.
   if (std::optional<workspace::TabTarget> command = ParseTabTarget(event)) {
     const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
     if (target) {
       BeginTabRenameGpuiMac(
           gpui_handle_, command->tab_id.value(), command->profile_key.value());
-      GrabKeyboardForGpui();
     }
   }
 }
@@ -3598,12 +3599,6 @@ void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
       SyncTabsToAllWindows();
     }
   }
-}
-
-void TangentBrowserView::OnEventRenameEnded(const base::DictValue&) {
-  // The inline rename editor closed (commit/cancel/blur); there is no palette
-  // autocomplete to stop here.
-  ReleaseKeyboardFromGpui();
 }
 
 void TangentBrowserView::OnEventSpaceIconChanged(const base::DictValue& event) {
@@ -3936,33 +3931,20 @@ void TangentBrowserView::OnEventExtensionPinToggled(
 #endif
 }
 
-void TangentBrowserView::OnEventHistoryOpened(const base::DictValue&) {
-  // History browse panel opened: grab keys + island mouse, then run the
-  // initial empty-query fetch.
-#if BUILDFLAG(IS_MAC)
-  if (gpui_handle_) {
-    GrabKeyboardForGpui();
-  }
-#endif
-  if (history_controller_) {
-    history_controller_->HandleHistoryQuery(std::string());
-  }
-}
-
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
   // Panel closed: cancel any in-flight HistoryService query (the
-  // StopPaletteAutocomplete precedent) and release keys. Focus returns to the
-  // active web contents.
+  // StopPaletteAutocomplete precedent).
   if (history_controller_) {
     history_controller_->CancelPendingQuery();
   }
-  ReleaseKeyboardFromGpui();
 }
 
 void TangentBrowserView::OnEventHistoryQuery(const base::DictValue& event) {
   const std::string* text = event.FindString("text");
-  if (text && history_controller_) {
-    history_controller_->HandleHistoryQuery(*text);
+  const std::optional<double> generation = event.FindDouble("generation");
+  if (text && generation && *generation >= 0 && history_controller_) {
+    history_controller_->HandleHistoryQuery(
+        *text, static_cast<uint64_t>(*generation));
   }
 }
 
@@ -3981,22 +3963,14 @@ void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventDownloadsOpened(const base::DictValue&) {
-  // Downloads library panel opened: grab keys + island mouse (mirror
-  // history_opened), then push the full list.
-#if BUILDFLAG(IS_MAC)
-  if (gpui_handle_) {
-    GrabKeyboardForGpui();
-  }
-#endif
+  // Downloads library panel opened: push the full list.
   if (downloads_controller_) {
     downloads_controller_->HandleDownloadsQuery(std::string());
   }
 }
 
 void TangentBrowserView::OnEventDownloadsClosed(const base::DictValue&) {
-  // Panel closed: release keys (mirror history_closed). GetAllDownloads is
-  // synchronous, so there is no in-flight query to cancel.
-  ReleaseKeyboardFromGpui();
+  // GetAllDownloads is synchronous, so there is no in-flight query to cancel.
 }
 
 void TangentBrowserView::OnEventDownloadsQuery(const base::DictValue& event) {
@@ -5672,8 +5646,8 @@ void TangentBrowserView::SyncTabsToGpui() {
     // transplanted foreign tab when a cross-profile space is shown, else this
     // window's active tab. Using the controller (not
     // chrome::CanGoBack(browser()), which keys off THIS window's Browser) stays
-    // correct for a transplanted tab. The null guard preserves the original
-    // SEGV protection during InitGpuiBridge (no active tab yet -> skipped).
+    // correct for a transplanted tab. The null guard above keeps the original
+    // SEGV protection during InitGpuiBridge (no active tab yet -> reset).
     SetNavStateGpuiMac(gpui_handle_, active->GetController().CanGoBack(),
                        active->GetController().CanGoForward());
     WindowSetUrlBarColorGpuiMac(gpui_handle_,
@@ -6599,7 +6573,6 @@ void TangentBrowserView::HandleSavedFolderCreate(
   if (gpui_handle_ && space_id == ActiveSpaceIdString()) {
     BeginSavedFolderRenameGpuiMac(gpui_handle_, folder_id->AsLowercaseString(),
                                   ProfileRuntimeKey(profile), space_id);
-    GrabKeyboardForGpui();
   }
 }
 
@@ -7099,7 +7072,6 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       } else {
         return;
       }
-      GrabKeyboardForGpui();
       return;
     }
     case kSavedFolderMenuSetIcon:
@@ -7112,7 +7084,6 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
           gpui_handle_, menu_target_saved_->saved_id.value(),
           menu_target_saved_->profile_key.value(),
           menu_target_saved_->space_id.value());
-      GrabKeyboardForGpui();
       return;
     case kSavedFolderMenuDelete: {
       if (!menu_target_saved_) {
@@ -7180,7 +7151,6 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
         BeginTabRenameGpuiMac(
             gpui_handle_, menu_target_tab_->tab_id.value(),
             menu_target_tab_->profile_key.value());
-        GrabKeyboardForGpui();
       }
       return;
     }
@@ -7207,14 +7177,12 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     }
     case kSpaceMenuRename:
       // Start the GPUI inline rename editor for this space. GPUI replies with
-      // {"type":"space_renamed", space_id, name} on commit and
-      // {"type":"rename_ended"} on commit/cancel/blur.
+      // {"type":"space_renamed", space_id, name} on commit; key routing
+      // follows keyboard_claim_changed.
       BeginSpaceRenameGpuiMac(gpui_handle_, menu_target_space_id_);
-      GrabKeyboardForGpui();
       return;
     case kSpaceMenuChangeIcon:
       BeginSpaceIconPickerGpuiMac(gpui_handle_, menu_target_space_id_);
-      GrabKeyboardForGpui();
       return;
     case kSpaceMenuAppearance:
       OpenThemePickerGpuiMac(gpui_handle_, menu_target_space_id_);

@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
@@ -1252,8 +1253,12 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(coordinator.state().FindPeek(target), nullptr);
   ASSERT_FALSE(peek.retired.empty());
   EXPECT_EQ(peek.retired.back(), target);
-  // The clicked link is not lost with the cancelled Peek.
+  // The clicked link is not lost with the cancelled Peek: it opens in the
+  // space the anchor was shown in before the unfavorite committed.
   EXPECT_EQ(peek.opened_in_space_host, std::vector{HostHandle(1)});
+  // The live move put tab 7 in the space host; the fake favorite backend does
+  // not model the presentation host.
+  presentation.host_tabs[HostHandle(1)].push_back(Tab(7));
   ExpectValid();
 }
 
@@ -3312,8 +3317,7 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(dropped, FavoriteMutationOutcome::kInvalidRequest);
   EXPECT_TRUE(favorites.row_favorite);
   EXPECT_TRUE(favorites.live_favorite);
-  EXPECT_FALSE(favorites.last_target_folder);
-  EXPECT_FALSE(favorites.last_target_index);
+  EXPECT_FALSE(favorites.last_target_placement);
   EXPECT_EQ(favorites.calls,
             (std::vector<std::string>{"can_move_space_folder",
                                       "copy_space_folder",
@@ -3586,6 +3590,50 @@ TEST_F(WorkspaceCoordinatorRebindMoveTest,
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(6)});
   EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key, Profile(2));
   EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(7));
+  // The viewport keeps showing the split it showed, now from the carried
+  // host. Before, the rebind committed Landing over a host with tabs, so
+  // every carry reported itself degraded.
+  EXPECT_EQ(result.affected_viewports,
+            (std::vector<RebindViewportReceipt>{{Viewport(1), false, true}}));
+  EXPECT_EQ(presentation.attached[Viewport(1)], HostHandle(7));
+  const ViewportRecord *viewport = coordinator.state().FindViewport(Viewport(1));
+  ASSERT_TRUE(viewport->displayed);
+  ASSERT_TRUE(std::holds_alternative<DisplayedSplit>(*viewport->displayed));
+  EXPECT_EQ(std::get<DisplayedSplit>(*viewport->displayed).panes[0].tab_id,
+            Tab(1));
+  EXPECT_EQ(std::get<DisplayedSplit>(*viewport->displayed).panes[1].tab_id,
+            Tab(2));
+  ExpectValid();
+}
+
+// Two windows on one space each keep a tab of their own. A second window cannot
+// take the tab the first one already took in the same rebind.
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindPresentsEachWindowItsOwnCarriedTab) {
+  presentation.host_splits[HostHandle(6)].clear();
+  presentation.host_tabs[HostHandle(6)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(6)] = Tab(1);
+  coordinator.RefreshPresentation(Viewport(1), {});
+  AddViewport(Viewport(2));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(6));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))
+                ->active_displayed_tab()->tab_id,
+            Tab(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))
+                ->active_displayed_tab()->tab_id,
+            Tab(2));
+  presentation.host_active[HostHandle(7)] = Tab(1);
+
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))
+                ->active_displayed_tab()->tab_id,
+            Tab(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))
+                ->active_displayed_tab()->tab_id,
+            Tab(2));
   ExpectValid();
 }
 

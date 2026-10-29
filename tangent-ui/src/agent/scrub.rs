@@ -877,7 +877,7 @@ mod tests {
                 });
             }
             if ty.as_deref() == Some("CacheStorage.Header") {
-                let mut entry = |name: &str, value: String| json!({"name": name, "value": value});
+                let entry = |name: &str, value: String| json!({"name": name, "value": value});
                 let cookie = format!("sid={}", self.canary(path, true));
                 let set_cookie = format!("session={}; HttpOnly", self.canary(path, true));
                 let auth = format!("Bearer {}", self.canary(path, true));

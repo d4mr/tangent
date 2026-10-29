@@ -62,6 +62,15 @@ base::FilePath SocketPath() {
   return user_data.Append("Tangent").Append("agent").Append("endpoint.sock");
 }
 
+// The socket the published path links to: it lives in a short private
+// directory because sun_path cannot hold most user-data paths, this test
+// launcher's included.
+base::FilePath SocketTarget() {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::FilePath target;
+  return base::ReadSymbolicLink(SocketPath(), &target) ? target : SocketPath();
+}
+
 // A client on the endpoint's socket, in this process. Reads never block the
 // UI thread, which has to keep running the effects the endpoint asks for.
 class SocketClient {
@@ -70,7 +79,7 @@ class SocketClient {
     fd_.reset(socket(AF_UNIX, SOCK_STREAM, 0));
     sockaddr_un address = {};
     address.sun_family = AF_UNIX;
-    const std::string path = SocketPath().value();
+    const std::string path = SocketTarget().value();
     if (!fd_.is_valid() || path.size() >= sizeof(address.sun_path)) {
       return false;
     }
@@ -201,14 +210,30 @@ class TangentAgentEndpointTest : public TangentBrowserTestBase {
 // bridge loader fails this, not just a unit test.
 IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, EndpointStartsWithTheBridge) {
   base::ScopedAllowBlockingForTesting allow_blocking;
-  struct stat info = {};
-  ASSERT_EQ(stat(SocketPath().value().c_str(), &info), 0)
+  // The published path is a link in an owner-only directory, even though
+  // this launcher's user-data path is too long for sun_path.
+  struct stat link = {};
+  ASSERT_EQ(lstat(SocketPath().value().c_str(), &link), 0)
       << SocketPath() << " is missing";
+  EXPECT_TRUE(S_ISLNK(link.st_mode));
+  EXPECT_GE(SocketPath().value().size(), sizeof(sockaddr_un::sun_path))
+      << "this test no longer covers a user-data path sun_path cannot hold";
+  struct stat link_directory = {};
+  ASSERT_EQ(stat(SocketPath().DirName().value().c_str(), &link_directory), 0);
+  EXPECT_EQ(link_directory.st_mode & 0777, 0700u);
+  // It names a socket only this user can reach.
+  const base::FilePath target = SocketTarget();
+  EXPECT_LT(target.value().size(), sizeof(sockaddr_un::sun_path));
+  struct stat info = {};
+  ASSERT_EQ(lstat(target.value().c_str(), &info), 0) << target << " is missing";
   EXPECT_TRUE(S_ISSOCK(info.st_mode));
   EXPECT_EQ(info.st_mode & 0777, 0600u);
+  EXPECT_EQ(info.st_uid, getuid());
   struct stat directory = {};
-  ASSERT_EQ(stat(SocketPath().DirName().value().c_str(), &directory), 0);
+  ASSERT_EQ(lstat(target.DirName().value().c_str(), &directory), 0);
+  EXPECT_TRUE(S_ISDIR(directory.st_mode));
   EXPECT_EQ(directory.st_mode & 0777, 0700u);
+  EXPECT_EQ(directory.st_uid, getuid());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest,

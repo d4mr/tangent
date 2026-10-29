@@ -25,6 +25,7 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -84,7 +85,8 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
-#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/prefs/pref_service.h"
 #include "components/security_state/core/security_state.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -952,12 +954,12 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  // The rebind moves the space's folder into the secondary profile under the
+  // same node ids, so the captured folder id resolves there after the rebind.
+  // The captured target still names the primary profile.
   const std::optional<base::Uuid> folder_id = primary_bridge->CreateFolder(
       space_uuid, "Primary", u"Primary original folder");
   ASSERT_TRUE(folder_id);
-  ASSERT_NE(AddFolderWithId(secondary_bridge, secondary_profile, space_uuid,
-                            *folder_id, u"Secondary original folder"),
-            nullptr);
   const workspace::SavedTarget captured{
       workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
       workspace::SavedId(folder_id->AsLowercaseString())};
@@ -976,14 +978,13 @@ IN_PROC_BROWSER_TEST_F(
   renamed.Set("name", "Must mutate neither folder");
   view_->OnGpuiEvent(EventJson(std::move(renamed)));
 
-  const auto primary = primary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  const auto secondary =
-      secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  ASSERT_TRUE(primary);
-  ASSERT_TRUE(secondary);
-  EXPECT_EQ(primary->title, u"Primary original folder");
-  EXPECT_EQ(secondary->title, u"Secondary original folder")
-      << "a rejected stale command must not mutate the accidental target";
+  EXPECT_FALSE(primary_bridge->GetFolderInfo(space_uuid, *folder_id))
+      << "the folder moved with its space";
+  const auto moved = secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->title, u"Primary original folder")
+      << "a rename captured against the old profile must not follow the "
+         "folder into the new one";
   ExpectSystemInvariants();
 }
 
@@ -2886,13 +2887,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       content::NavigateToURL(old_contents, GURL("data:text/html,second")));
   SelectSpace(space_id);
 
-  base::test::TestFuture<Profile *> deleted;
+  // Wait on the deletion itself, not its callback: deleting a profile that
+  // is not the last used one never runs the ProfileLoadedCallback (Chromium
+  // 156 DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion).
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
       .MaybeScheduleProfileForDeletion(
-          doomed_path, deleted.GetCallback(),
+          doomed_path, base::DoNothing(),
           ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
-  ASSERT_TRUE(deleted.Wait());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed_path); }));
 
   const std::optional<workspace::SpaceRecord> space =
       service_->FindSpace(space_id);
@@ -2938,11 +2942,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       },
       &refusals));
   service_->FailNextRebindTabCarryForTesting();
-  base::test::TestFuture<Profile *> deleted;
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
       .MaybeScheduleProfileForDeletion(
-          doomed_path, deleted.GetCallback(),
+          doomed_path, base::DoNothing(),
           ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
   ASSERT_TRUE(base::test::RunUntil([&] { return !refusals.empty(); }));
   SetProfileDeletionRefusedPushCallbackForTesting({});
@@ -2950,8 +2953,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_EQ(refusals.size(), 1u);
   EXPECT_EQ(refusals[0].first, doomed_key);
   EXPECT_EQ(refusals[0].second, ProfileDeletionRefusal::kSpaceCouldNotMove);
-  EXPECT_FALSE(deleted.IsReady())
-      << "a cancelled deletion never reports a deleted profile";
   EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(doomed_path));
   EXPECT_EQ(g_browser_process->profile_manager()->GetProfileByPath(doomed_path),
             doomed);
@@ -3444,23 +3445,36 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   UnloadController *unload = UnloadController::From(hidden_host);
   EXPECT_FALSE(unload->TabsNeedBeforeUnloadFired());
 
-  auto *dialogs =
-      javascript_dialogs::TabModalDialogManager::FromWebContents(contents);
-  ASSERT_NE(dialogs, nullptr);
-  base::RunLoop dialog_shown;
-  dialogs->SetDialogShownCallbackForTesting(dialog_shown.QuitClosure());
   base::test::TestFuture<bool> confirmed;
   ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
       /*skip_beforeunload=*/false, confirmed.GetRepeatingCallback()));
-  dialog_shown.Run();
+  // beforeunload is always app-modal, the native alert on macOS
+  // (TabModalDialogManager::RunBeforeUnloadDialog); the tab-modal manager
+  // never shows it.
+  javascript_dialogs::AppModalDialogController *dialog =
+      ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
 
   // The handler ran with its tab shown in the window.
   EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), hidden_space);
   ExpectSingle(hidden_space, tab_id, hidden_host);
 
-  dialogs->ClickDialogButtonForTesting(/*accept=*/false, std::u16string());
+  dialog->view()->CancelAppModalDialog();
   EXPECT_FALSE(confirmed.Get());
   ExpectSystemInvariants();
+
+  // Quitting again asks again, and leaving confirms the close. The handler
+  // stays armed after a stay, so without this the harness's own quit would
+  // ask it with nobody to answer.
+  base::test::TestFuture<bool> left;
+  ASSERT_TRUE(unload->RunBeforeUnloadForShutdown(
+      /*skip_beforeunload=*/false, left.GetRepeatingCallback()));
+  dialog = ui_test_utils::WaitForAppModalDialog();
+  ASSERT_NE(dialog, nullptr);
+  EXPECT_TRUE(dialog->is_before_unload_dialog());
+  dialog->view()->AcceptAppModalDialog();
+  EXPECT_TRUE(left.Get());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -5590,22 +5604,35 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(selected->GetDict().FindInt("id"), favorite_id);
 
   // tabs.reload with no tabId reloads the favorite. Aimed at the host tab, the
-  // favorite never navigates and the wait times out.
+  // host gets the pending reload and the favorite's wait times out.
+  ASSERT_TRUE(content::WaitForLoadStop(host_contents));
   content::TestNavigationObserver favorite_reload(favorite_contents);
   ASSERT_TRUE(extensions::api_test_utils::RunFunction(
       base::MakeRefCounted<extensions::TabsReloadFunction>(), "[]",
       browser()->GetProfile()));
+  EXPECT_EQ(host_contents->GetController().GetPendingEntry(), nullptr);
   favorite_reload.Wait();
-  EXPECT_FALSE(host_contents->IsLoading());
 
+  // tabs.update navigates as its extension (initiator origin, URL checks).
+  // tabs.update(tabId?, updateProperties): the harness does not fill the
+  // optional leading tabId the way renderer bindings do.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL target = embedded_test_server()->GetURL("/title1.html");
+  content::TestNavigationObserver favorite_update(favorite_contents);
   scoped_refptr<extensions::TabsUpdateFunction> update =
       base::MakeRefCounted<extensions::TabsUpdateFunction>();
+  update->set_extension(
+      extensions::ExtensionBuilder("No-tabId updater").Build());
   std::optional<base::Value> updated =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
-          update.get(), "[{\"url\":\"about:blank#ex2\"}]",
+          update.get(),
+          base::StringPrintf("[null,{\"url\":\"%s\"}]",
+                             target.spec().c_str()),
           browser()->GetProfile());
   ASSERT_TRUE(updated && updated->is_dict());
   EXPECT_EQ(updated->GetDict().FindInt("id"), favorite_id);
+  favorite_update.Wait();
+  EXPECT_EQ(favorite_contents->GetLastCommittedURL(), target);
   EXPECT_EQ(host_contents->GetVisibleURL(), host_url);
   ExpectSystemInvariants();
 }

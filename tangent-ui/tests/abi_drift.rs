@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8368_f505_b3ad_ca55;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xcae3_bc0a_7da8_6836;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7f23_a5fc_de2f_9c1c;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x8805_f69d_1eee_42fd;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x8d64_1f91_8504_0bc5;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa65e_4ef6_d84a_53f7;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {

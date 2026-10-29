@@ -48,6 +48,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -734,6 +735,14 @@ std::vector<Browser*> LiveSpaceHosts(Profile* profile,
 class TangentUnreadableCatalogRestoreBrowserTest
     : public TangentRestoreBrowserTest {
  protected:
+  // An unreadable catalog makes startup warn in a stock message box
+  // (TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded), which
+  // Tangent does not draw yet. This test raises
+  // it on purpose; the audit still counts it, and any other unowned surface
+  // still fails the test.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting
+      expected_catalog_warning_{"MessageBoxView"};
+
   bool SetUpUserDataDirectory() override {
     base::FilePath user_data_dir;
     if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
@@ -1045,16 +1054,31 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
 // reduction keeps both.
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
                        EveryWindowRestoresOnItsOwnSpace) {
-  std::vector<std::pair<SessionID, TangentBrowserView*>> restored =
-      VisibleViewports();
-  ASSERT_EQ(restored.size(), 2u);
+  // Production replays the primary profile's session at startup; the harness
+  // does not (its browser() is a runtime window), so run the same restore.
+  Profile* profile = browser()->GetProfile();
+  ASSERT_FALSE(profile->restored_last_session());
+  SessionRestore::RestoreSession(
+      profile, /*browser=*/nullptr,
+      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER, {});
+
+  // The restored windows are the ones carrying a session SpaceId.
+  const auto restored_viewports = [&] {
+    std::vector<std::pair<SessionID, TangentBrowserView*>> restored;
+    for (const auto& viewport : VisibleViewports()) {
+      if (service_->RestoredViewportSpace(viewport.first)) {
+        restored.push_back(viewport);
+      }
+    }
+    return restored;
+  };
+  const std::vector<std::pair<SessionID, TangentBrowserView*>> restored =
+      restored_viewports();
+  ASSERT_EQ(restored.size(), 2u)
+      << "a window came back without its session SpaceId";
   std::set<std::string> restored_spaces;
   for (const auto& [session_id, view] : restored) {
-    const std::optional<std::string> space =
-        service_->RestoredViewportSpace(session_id);
-    ASSERT_TRUE(space) << "window " << session_id.id()
-                       << " came back without its session SpaceId";
-    restored_spaces.insert(*space);
+    restored_spaces.insert(*service_->RestoredViewportSpace(session_id));
     if (view->viewport_id().empty()) {
       view->InitializeWorkspaceViewportForTesting();
     }
@@ -1064,7 +1088,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
 
   // Each window's posted startup selection commits its own space.
   ASSERT_TRUE(base::test::RunUntil([&] {
-    const auto views = VisibleViewports();
+    const auto views = restored_viewports();
     return views.size() == 2u && std::ranges::all_of(views, [&](const auto& v) {
              return !v.second->viewport_id().empty() &&
                     service_->CommittedSpaceId(v.second->viewport_id()) ==
@@ -1072,7 +1096,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
            });
   })) << "a restored window was culled or did not select its own space";
   base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(VisibleViewports().size(), 2u);
+  EXPECT_EQ(restored_viewports().size(), 2u);
   ExpectCleanInvariants();
 }
 

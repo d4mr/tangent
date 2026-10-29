@@ -8,10 +8,16 @@
 # stock-file wiring, input mtimes), so switching checkouts recompiles only
 # what differs, and the next builder from anywhere gets their own code.
 #
-# Usage: ./scripts/build-chromium.sh [--dry-run] [target...]   (default: chrome)
-#   --dry-run  point the tree and regenerate GN, then report how many steps
-#              Siso WOULD run (siso -n) without compiling. Skips the Rust
-#              build, so a pending Cargo rebuild is not counted.
+# Usage: ./scripts/build-chromium.sh [--dry-run | --snapshot] [target...]
+#                                                         (default: chrome)
+#   --dry-run   point the tree and regenerate GN, then report how many steps
+#               Siso WOULD run (siso -n) without compiling. Skips the Rust
+#               build, so a pending Cargo rebuild is not counted.
+#   --snapshot  after a successful build, still under the lock, clone the
+#               build directory (scripts/lib/build_snapshot.py) and print its
+#               path; run tests from it with ./scripts/test-snapshot.sh once
+#               this script has exited and released the lock to the next
+#               checkout. TANGENT_SNAPSHOT_FILE, if set, receives the path.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -93,10 +99,11 @@ if [ ! -d "$CHROMIUM_SRC" ]; then
 fi
 
 dry_run=0
-if [ "${1:-}" = "--dry-run" ]; then
-    dry_run=1
-    shift
-fi
+snapshot=0
+case "${1:-}" in
+    --dry-run) dry_run=1; shift ;;
+    --snapshot) snapshot=1; shift ;;
+esac
 
 # Release packaging selects an isolated output directory through this variable.
 # The default is the developer build. Both use this one script, so the
@@ -106,6 +113,14 @@ if ! build_dir_error="$(validate_build_dir "$CHROMIUM_SRC" "$BUILD_DIR" 2>&1)"; 
     echo "ERROR: $build_dir_error" >&2
     exit 1
 fi
+case "${BUILD_DIR#out/}" in
+    Tangent-snap-* | .Tangent-snap-*)
+        # A snapshot is a frozen copy for tests; building into it would make it
+        # stop matching its manifest, and Siso would treat it as a second tree.
+        echo "ERROR: $BUILD_DIR is a build snapshot, not a build directory" >&2
+        exit 1
+        ;;
+esac
 BUILD_TARGETS=("$@")
 if [ "${#BUILD_TARGETS[@]}" -eq 0 ]; then
     BUILD_TARGETS=("chrome")
@@ -295,4 +310,17 @@ fi
 echo "=== Build complete: $(date) ==="
 python3 "$SCRIPT_DIR/point-chromium-tree.py" --status
 echo "Build log: $BUILD_LOG"
-echo "Run: ./scripts/run-tangent.sh"
+if [ "$snapshot" -eq 1 ]; then
+    SNAPSHOT_PY="$SCRIPT_DIR/lib/build_snapshot.py"
+    SNAPSHOT="$(python3 "$SNAPSHOT_PY" create --checkout "$PROJECT_ROOT" \
+        --build-dir "$BUILD_DIR" "${BUILD_TARGETS[@]}")"
+    echo "Snapshot: $SNAPSHOT"
+    if [ -n "${TANGENT_SNAPSHOT_FILE:-}" ]; then
+        printf '%s\n' "$SNAPSHOT" > "$TANGENT_SNAPSHOT_FILE"
+    fi
+    python3 "$SNAPSHOT_PY" gc --checkout "$PROJECT_ROOT" --protect "$SNAPSHOT" || true
+    echo "Test it (no lock needed): ./scripts/test-snapshot.sh $(basename "$SNAPSHOT") <binary> [args]"
+    echo "Run it: ./scripts/run-tangent.sh --snapshot $(basename "$SNAPSHOT")"
+else
+    echo "Run: ./scripts/run-tangent.sh"
+fi

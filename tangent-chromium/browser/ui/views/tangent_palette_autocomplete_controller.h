@@ -35,7 +35,8 @@ class TangentPaletteAutocompleteController
       const TangentPaletteAutocompleteController&) = delete;
   ~TangentPaletteAutocompleteController() override;
 
-  void HandlePaletteQuery(const std::string& input);
+  // `generation` names the query; every push answering it echoes it.
+  void HandlePaletteQuery(const std::string& input, uint64_t generation);
   void HandlePaletteSuggestionChosen(const std::string& target,
                                      const std::string& url);
   void StopPaletteAutocomplete();
@@ -57,6 +58,9 @@ class TangentPaletteAutocompleteController
   // profiles without being recreated; profile-scoped autocomplete state must be
   // rebuilt at that boundary.
   std::string profile_key_;
+
+  // The generation of the palette_query being answered.
+  uint64_t query_generation_ = 0;
 
   // Omnibox autocomplete stack backing the command palette (lazily created on
   // the first `palette_query`; observation teardown is scoped and precedes

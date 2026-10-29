@@ -5,7 +5,7 @@
 // BrowserView constructs its real member-function map from this list, while
 // the boundary test projects only the event names.
 
-TANGENT_GPUI_EVENT_HANDLER(kPaletteOpened, OnEventPaletteOpened)
+TANGENT_GPUI_EVENT_HANDLER(kKeyboardClaimChanged, OnEventKeyboardClaimChanged)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteClosed, OnEventPaletteClosed)
 TANGENT_GPUI_EVENT_HANDLER(kChromeFocusReleased, OnEventChromeFocusReleased)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteQuery, OnEventPaletteQuery)
@@ -51,7 +51,6 @@ TANGENT_GPUI_EVENT_HANDLER(kSpaceThemeChanged, HandleSpaceThemeChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceRenamed, OnEventSpaceRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kTabRenameRequested, OnEventTabRenameRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabRenamed, OnEventTabRenamed)
-TANGENT_GPUI_EVENT_HANDLER(kRenameEnded, OnEventRenameEnded)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceIconChanged, OnEventSpaceIconChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSidebarResizeStarted, OnEventSidebarResizeStarted)
 TANGENT_GPUI_EVENT_HANDLER(kSidebarResizeEnded, OnEventSidebarResizeEnded)
@@ -87,7 +86,6 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)
-TANGENT_GPUI_EVENT_HANDLER(kHistoryOpened, OnEventHistoryOpened)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryClosed, OnEventHistoryClosed)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryQuery, OnEventHistoryQuery)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryOpen, OnEventHistoryOpen)
