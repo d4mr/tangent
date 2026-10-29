@@ -607,49 +607,39 @@ TEST_F(TangentSavedTabBridgeTest,
   EXPECT_EQ(direct_children_before, space->children().size());
 }
 
+// The BookmarkModel is the authority and sync is one of its writers. A sync
+// deletion of a favorite stands even when no live instance can follow it:
+// replaying the deleted subtree would carry it back to every device.
 TEST_F(TangentSavedTabBridgeTest,
-       DeepExternalFavoritesDeletionRestoresCompleteAuthorityReceipt) {
+       ExternalFavoritesDeletionStandsWhenNoLiveInstanceCanFollow) {
   WaitForModelLoad();
-  const base::Uuid live_tab = NewUuid();
-  const std::optional<base::Uuid> live_saved =
-      AddRow(live_tab, "https://deep-removal-live.example/");
-  ASSERT_TRUE(live_saved);
-  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *live_saved, true));
+  const base::Uuid first_tab = NewUuid();
+  const base::Uuid second_tab = NewUuid();
+  const std::optional<base::Uuid> first =
+      AddRow(first_tab, "https://removal-stands-first.example/");
+  const std::optional<base::Uuid> second =
+      AddRow(second_tab, "https://removal-stands-second.example/");
+  ASSERT_TRUE(first && second);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *first, true));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *second, true));
   const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
   ASSERT_NE(favorites, nullptr);
-  const base::Uuid favorites_id = favorites->uuid();
+  const base::Uuid folder_id = favorites->uuid();
 
-  const bookmarks::BookmarkNode* parent = favorites;
-  for (int depth = 0; depth < 70; ++depth) {
-    parent =
-        model()->AddFolder(parent, parent->children().size(), u"deep receipt");
-    ASSERT_NE(parent, nullptr);
-  }
-
-  // This isolated fixture has no workspace catalog target, so the live
-  // demotion rejects. The bridge must still enter that transaction and replay
-  // the complete bookmark receipt; an unrelated deep branch cannot skip it.
+  // This isolated fixture has no workspace catalog entry, so no live
+  // instance has a space to demote into. That is the follower's problem,
+  // never a reason to undo the authority's write.
   model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
                   FROM_HERE);
   task_environment_.RunUntilIdle();
 
-  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
-  ASSERT_NE(restored, nullptr);
-  EXPECT_EQ(restored->uuid(), favorites_id);
-  ASSERT_EQ(restored->children().size(), 2u);
-  const bookmarks::BookmarkNode* restored_deep = restored->children()[1].get();
-  for (int depth = 0; depth < 70; ++depth) {
-    ASSERT_TRUE(restored_deep->is_folder());
-    if (depth != 69) {
-      ASSERT_EQ(restored_deep->children().size(), 1u);
-      restored_deep = restored_deep->children().front().get();
-    }
-  }
-  const std::optional<TangentSavedTabBridge::Row> restored_live =
-      bridge()->RowForSavedId(space_id_, *live_saved);
-  ASSERT_TRUE(restored_live);
-  EXPECT_TRUE(restored_live->is_favorite);
-  EXPECT_EQ(restored_live->tab_id, live_tab);
+  EXPECT_EQ(model()->GetNodeByUuid(
+                folder_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
+                               kLocalOrSyncableNodes),
+            nullptr);
+  EXPECT_TRUE(bridge()->FavoriteRows().empty());
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *first));
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *second));
 }
 
 TEST_F(TangentSavedTabBridgeTest,
@@ -741,15 +731,18 @@ TEST_F(TangentSavedTabBridgeTest,
                   FROM_HERE);
   task_environment_.RunUntilIdle();
 
+  // Both outside removals stand; the outer one's favorite identities were
+  // read before the nested removal ran, and nothing restores either.
   EXPECT_EQ(model()->GetNodeByUuid(
                 ordinary_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
                                  kLocalOrSyncableNodes),
             nullptr);
-  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
-  ASSERT_NE(restored, nullptr);
-  EXPECT_EQ(restored->uuid(), favorites_id);
-  ASSERT_EQ(bridge()->FavoriteRows().size(), 1u);
-  EXPECT_EQ(bridge()->FavoriteRows()[0].saved_id, *saved);
+  EXPECT_EQ(model()->GetNodeByUuid(
+                favorites_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
+                                  kLocalOrSyncableNodes),
+            nullptr);
+  EXPECT_TRUE(bridge()->FavoriteRows().empty());
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *saved));
 }
 
 TEST_F(TangentSavedTabBridgeTest, RowsForSpaceEmitsFoldersDepthFirst) {
@@ -1128,7 +1121,7 @@ TEST_F(TangentSavedTabBridgeTest, AnchoredSaveNeverMintsAFolder) {
 }
 
 TEST_F(TangentSavedTabBridgeTest,
-       FailedExternalFavoriteMoveRestoresExactBookmarkReceipt) {
+       ExternalMoveIntoTheFavoritesStandsWhenNoLiveInstanceCanFollow) {
   WaitForModelLoad();
   const base::Uuid tab_id = NewUuid();
   const std::optional<base::Uuid> saved =
@@ -1139,29 +1132,53 @@ TEST_F(TangentSavedTabBridgeTest,
   ASSERT_TRUE(favorite_seed);
   ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *favorite_seed, true));
 
-  const bookmarks::BookmarkNode* original_parent = FindSpaceFolder(space_id_);
   const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
-  ASSERT_NE(original_parent, nullptr);
   ASSERT_NE(favorites, nullptr);
   const bookmarks::BookmarkNode* row = model()->GetNodeByUuid(
       *saved,
       bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
   ASSERT_NE(row, nullptr);
-  const std::optional<size_t> original_index = original_parent->GetIndexOf(row);
-  ASSERT_TRUE(original_index);
 
-  // The workspace service has no catalog entry for this isolated test space,
-  // so the externally initiated favorite transaction deterministically fails.
+  // The workspace service has no catalog entry for this isolated test space.
+  // The move is still the authority's state.
   model()->Move(row, favorites, favorites->children().size());
   task_environment_.RunUntilIdle();
 
-  EXPECT_EQ(row->parent(), original_parent);
-  EXPECT_EQ(original_parent->GetIndexOf(row), original_index);
+  EXPECT_EQ(row->parent(), favorites);
   const std::optional<TangentSavedTabBridge::Row> resolved =
       bridge()->RowForSavedId(space_id_, *saved);
   ASSERT_TRUE(resolved);
-  EXPECT_FALSE(resolved->is_favorite);
+  EXPECT_TRUE(resolved->is_favorite);
   EXPECT_EQ(resolved->tab_id, tab_id);
+}
+
+// An outside writer rebinding a favorite to another tab is the authority's
+// write too. The old live instance follows (it is demoted); the new binding is
+// never rewritten back.
+TEST_F(TangentSavedTabBridgeTest, ExternalRebindingOfAFavoriteStands) {
+  WaitForModelLoad();
+  const base::Uuid old_tab = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(old_tab, "https://external-rebind.example/");
+  ASSERT_TRUE(saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  const bookmarks::BookmarkNode* row = model()->GetNodeByUuid(
+      *saved,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(row, nullptr);
+
+  const base::Uuid new_tab = NewUuid();
+  model()->SetNodeMetaInfo(row, kTabUuidKey, new_tab.AsLowercaseString());
+  task_environment_.RunUntilIdle();
+
+  std::string bound;
+  ASSERT_TRUE(row->GetMetaInfo(kTabUuidKey, &bound));
+  EXPECT_EQ(bound, new_tab.AsLowercaseString());
+  const std::optional<TangentSavedTabBridge::Row> resolved =
+      bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(resolved);
+  EXPECT_TRUE(resolved->is_favorite);
+  EXPECT_EQ(resolved->tab_id, new_tab);
 }
 
 // A space folder is Tangent structure, valid only under the Tangent root. An
@@ -1249,83 +1266,6 @@ TEST_F(TangentSavedTabBridgeTest,
   EXPECT_EQ(source->GetIndexOf(folder), source_index);
   ASSERT_EQ(bridge()->RowsForSpace(space_id_).size(), 2u);
   EXPECT_TRUE(bridge()->RowsForSpace(other_space_id_).size() == 1u);
-}
-
-TEST_F(TangentSavedTabBridgeTest,
-       ExternalFavoritesFolderDeletionRestoresExactSubtreeWhenDemotionFails) {
-  WaitForModelLoad();
-  const base::Uuid first_tab = NewUuid();
-  const base::Uuid second_tab = NewUuid();
-  const std::optional<base::Uuid> first =
-      AddRow(first_tab, "https://restore-subtree-first.example/");
-  const std::optional<base::Uuid> second =
-      AddRow(second_tab, "https://restore-subtree-second.example/");
-  ASSERT_TRUE(first && second);
-  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *first, true));
-  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *second, true));
-  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
-  ASSERT_NE(favorites, nullptr);
-  const base::Uuid folder_id = favorites->uuid();
-
-  // This isolated bridge fixture has no workspace catalog entry, so the
-  // batch live-demotion transaction cannot choose a target space. The exact
-  // folder receipt must therefore restore both durable rows, their UUIDs,
-  // metadata, and order before the projection barrier drains.
-  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
-                  FROM_HERE);
-  task_environment_.RunUntilIdle();
-
-  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
-  ASSERT_NE(restored, nullptr);
-  EXPECT_EQ(restored->uuid(), folder_id);
-  const std::vector<TangentSavedTabBridge::Row> rows = bridge()->FavoriteRows();
-  ASSERT_EQ(rows.size(), 2u);
-  EXPECT_EQ(rows[0].saved_id, *first);
-  EXPECT_EQ(rows[0].tab_id, first_tab);
-  EXPECT_EQ(rows[1].saved_id, *second);
-  EXPECT_EQ(rows[1].tab_id, second_tab);
-}
-
-TEST_F(TangentSavedTabBridgeTest,
-       LargeExternalFavoritesDeletionRestoresOneExactSubtreeReceipt) {
-  WaitForModelLoad();
-  const base::Uuid live_tab = NewUuid();
-  const std::optional<base::Uuid> live_saved =
-      AddRow(live_tab, "https://large-removal-live.example/");
-  ASSERT_TRUE(live_saved);
-  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *live_saved, true));
-  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
-  ASSERT_NE(favorites, nullptr);
-  const bookmarks::BookmarkNode* wide =
-      model()->AddFolder(favorites, favorites->children().size(), u"wide");
-  ASSERT_NE(wide, nullptr);
-  for (int i = 0; i < 4200; ++i) {
-    ASSERT_NE(model()->AddURL(
-                  wide, wide->children().size(), u"wide row",
-                  GURL("https://large-removal.example/" + std::to_string(i))),
-              nullptr);
-  }
-  const base::Uuid favorites_id = favorites->uuid();
-
-  // The isolated fixture has no workspace catalog target, so reconciliation
-  // rejects the hostile deletion. A 4,200-node child folder is deliberately
-  // beyond the UI projection budget: rollback capture and identity collection
-  // must nevertheless share the larger transaction bound and restore the
-  // complete Favorites authority before publishing.
-  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
-                  FROM_HERE);
-  task_environment_.RunUntilIdle();
-
-  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
-  ASSERT_NE(restored, nullptr);
-  EXPECT_EQ(restored->uuid(), favorites_id);
-  ASSERT_EQ(restored->children().size(), 2u);
-  EXPECT_EQ(restored->children()[1]->children().size(), 4200u);
-  const std::optional<TangentSavedTabBridge::Row> restored_live =
-      bridge()->RowForSavedId(space_id_, *live_saved);
-  ASSERT_TRUE(restored_live);
-  EXPECT_TRUE(restored_live->is_favorite);
-  EXPECT_EQ(restored_live->tab_id, live_tab);
 }
 
 TEST_F(TangentSavedTabBridgeTest,

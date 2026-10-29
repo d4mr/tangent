@@ -25,6 +25,10 @@ class Profile;
 
 namespace tangent {
 
+namespace workspace {
+struct OutsideFavoriteWrite;
+}  // namespace workspace
+
 // The one profile-scoped seam between Tangent's workspace and Chromium's
 // BookmarkModel (docs/tab-model.md). The saved layer is a hidden per-profile
 // subtree:
@@ -393,42 +397,23 @@ class TangentSavedTabBridge final
                                    const base::Uuid& old_parent_id,
                                    size_t old_index,
                                    const base::Uuid& expected_parent_id);
-  struct RemovedSubtreeNodeReceipt {
-    bool is_url = false;
-    base::Uuid node_id;
-    std::u16string title;
-    GURL url;
-    bookmarks::BookmarkNode::MetaInfoMap meta_info;
-    base::Time date_added;
-    base::Time date_folder_modified;
-    std::vector<RemovedSubtreeNodeReceipt> children;
-  };
-  struct RemovedFavoriteSubtreeReceipt {
-    base::Uuid parent_id;
-    bool parent_is_other_node = false;
-    size_t old_index = 0;
-    RemovedSubtreeNodeReceipt root;
-  };
   struct PendingExternalRemovalPreflight {
     base::Uuid removed_node_id;
     std::vector<std::string> favorite_tab_ids;
-    RemovedFavoriteSubtreeReceipt receipt;
+    // What BookmarkNodeRemoved matches the removal by.
+    base::Uuid parent_id;
+    size_t old_index = 0;
   };
-  bool CaptureRemovedSubtree(const bookmarks::BookmarkNode* node,
-                             size_t* visited,
-                             RemovedSubtreeNodeReceipt* receipt) const;
   bool CollectRemovedFavoriteTabIds(const bookmarks::BookmarkNode* node,
       bool inside_favorites,
       size_t* visited,
       std::vector<std::string>* tab_ids) const;
-  void CompleteExternalFavoriteRemoval(RemovedFavoriteSubtreeReceipt receipt,
-      bool committed);
-  bool RestoreExternalFavoriteRemoval(
-      const RemovedFavoriteSubtreeReceipt& receipt);
-  const bookmarks::BookmarkNode* RestoreRemovedSubtreeNode(
-      const bookmarks::BookmarkNode* parent,
-      size_t index,
-      const RemovedSubtreeNodeReceipt& receipt);
+  // An outside writer changed favorite rows; the live instances follow and
+  // the bookmark is never restored. The caller has opened the external
+  // barrier, and the completion closes it.
+  void FollowOutsideFavoriteWrites(
+      std::vector<workspace::OutsideFavoriteWrite> writes);
+  void CompleteOutsideFavoriteWrite();
   struct PendingMetaInfoReceipt {
     std::optional<std::string> old_tab_uuid;
     bool was_favorite = false;

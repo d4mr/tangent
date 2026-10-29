@@ -3691,6 +3691,15 @@ void TangentWorkspaceService::DemoteFavoriteInstances(
       ProfileKey(profile_key), std::move(typed_tab_ids), std::move(callback));
 }
 
+void TangentWorkspaceService::FollowOutsideFavoriteWrites(
+    const std::string &profile_key,
+    std::vector<workspace::OutsideFavoriteWrite> writes,
+    OutsideFavoriteWriteCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->FollowOutsideFavoriteWrites(
+      ProfileKey(profile_key), std::move(writes), std::move(callback));
+}
+
 std::string TangentWorkspaceService::CommittedSpaceId(
     const std::string &viewport_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
