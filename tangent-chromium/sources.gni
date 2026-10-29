@@ -127,6 +127,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_surfaces_controller.h",
   "//tangent/browser/workspace/tangent_workspace_service.cc",
   "//tangent/browser/workspace/tangent_workspace_service.h",
+  "//tangent/browser/workspace/windowless_open.cc",
+  "//tangent/browser/workspace/windowless_open.h",
 ]
 
 tangent_ui_deps = [

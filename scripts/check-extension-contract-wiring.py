@@ -134,6 +134,53 @@ CONTRACTS = {
         {API + "ShouldRejectWindowCreate(": 1,
          "*this, tangent_popup, tangent_moves_tab, tangent_incognito,": 1},
     ),
+    # Opens that name no window (docs/tab-model.md): a profile's window is
+    # the window that shows it, and every tab open whose window stock would
+    # choose by profile goes through tangent::RouteWindowlessOpen. With no
+    # window showing the profile the open is refused; none creates a window.
+    "windowless open gateway": (
+        "chrome/browser/ui/navigator/browser_navigator.cc",
+        {"tangent::RouteWindowlessOpen(params);": 1},
+    ),
+    "profile's window shows it (FindTabbedBrowser)": (
+        "chrome/browser/ui/browser_window/internal/profile_browser_collection.cc",
+        {"tangent::WindowShowingProfile(": 1,
+         "tangent::IsNeverATabTarget(browser)": 1},
+    ),
+    "profile's window shows it (GetLastActiveNormalBrowserWithProfile)": (
+        "chrome/browser/extensions/browser_window_util.cc",
+        {"tangent::WindowShowingProfile(": 1,
+         "tangent::IsNeverATabTarget(&browser)": 1},
+    ),
+    "windowless open gateway (window.open)": (
+        "chrome/browser/extensions/chrome_extension_host_delegate.cc",
+        {"NavigateParams params(static_cast<BrowserWindowInterface*>(nullptr),": 1},
+    ),
+    "windowless open gateway (openOptionsPage)": (
+        "chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
+        {"tangent_params.disposition = WindowOpenDisposition::SINGLETON_TAB;": 1},
+    ),
+    "windowless open gateway (options page from Incognito)": (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        {"NavigateParams params(regular, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);": 1},
+    ),
+    "logical active tab (search.query)": (
+        "chrome/browser/extensions/api/search/search_api.cc",
+        {API + "LogicalActiveContents(": 1},
+    ),
+    "windowless open gateway (app launch)": (
+        "chrome/browser/ui/extensions/application_launch.cc",
+        {"NavigateParams params(profile, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);": 1},
+    ),
+    "windowless open gateway (install UI)": (
+        "chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
+        {"params.disposition = WindowOpenDisposition::SINGLETON_TAB;": 1,
+         "tangent::DisplayedContentsForProfile": 2},
+    ),
+    "windowless open gateway (link from another app)": (
+        "chrome/browser/app_controller_mac.mm",
+        {"NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);": 1},
+    ),
     "windows.update rejection": (TABS_API, {API + "ShouldRejectWindowUpdate(": 1}),
     "windows.remove rejection": (TABS_API, {API + "ShouldRejectWindowRemove(": 1}),
     "tabs.move destination routing": (TABS_API, {API + "MoveWithinLogicalWindow(": 1}),
@@ -242,10 +289,9 @@ DISPOSITIONS = (READ, NEW_WINDOW, NOT_MAC, IN_PLACE, HOST_ROUTE, OPEN)
 
 # (stock path, primitive) -> (sites, contract label | READ | NEW_WINDOW |
 #                             NOT_MAC | OPEN, why).
-# OPEN marks a site whose target Browser is chosen by profile (browser_finder
-# or browser_navigator), not by the extension: it lands in the last-active
-# tabbed Browser, a viewport shell while one exists. That it can never be a
-# hidden host is not proven; the checker prints every OPEN site on success.
+# OPEN marks a site whose target Browser is chosen by profile and is not
+# yet routed through the windowless-open gateway (docs/tab-model.md "Opens
+# that name no window"); the checker prints every OPEN site on success.
 INVENTORY = {
     ("chrome/browser/extensions/open_tab_helper.cc", "Navigate"): (
         1, "tabs.create background insert and presentation",
@@ -274,7 +320,9 @@ INVENTORY = {
     ("chrome/browser/ui/extensions/hosted_app_browser_controller.cc",
      "GetTabStripModel"): (1, READ, "app window's active contents"),
     ("chrome/browser/extensions/api/search/search_api.cc",
-     "GetTabStripModel"): (1, READ, "active contents for search.query"),
+     "GetTabStripModel"): (
+        1, "logical active tab (search.query)",
+        "replaced by the current logical window's active tab"),
     ("chrome/browser/extensions/chrome_extensions_browser_client.cc",
      "GetTabStripModel"): (1, READ, "marks tabs reload-required"),
     ("chrome/browser/extensions/extension_tab_util.cc", "GetTabStripModel"): (
@@ -291,24 +339,35 @@ INVENTORY = {
         2, "stock bridge downcast guard",
         "a Tangent destination is refused before the cast"),
     ("chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
-     "Navigate"): (1, OPEN, "runtime.setUninstallURL page, by profile"),
+     "Navigate"): (
+        1, "windowless open gateway",
+        "runtime.setUninstallURL page: a Navigate() naming no window"),
     ("chrome/browser/extensions/extension_uninstall_dialog.cc", "Navigate"): (
-        1, OPEN, "report-abuse page, by profile"),
+        1, "windowless open gateway",
+        "report-abuse page: a Navigate() naming no window"),
     ("chrome/browser/ui/extensions/application_launch.cc",
      "GetTabStripModel"): (
-        3, OPEN, "CURRENT_TAB app launch pins/activates in the launch Browser"),
+        3, "windowless open gateway (app launch)",
+        "the in-place launch into a found Browser is replaced by the gateway"),
     ("chrome/browser/ui/extensions/application_launch.cc", "Navigate"): (
-        2, OPEN, "app launch into the launcher-chosen Browser"),
+        2, "windowless open gateway (app launch)",
+        "the tab launch goes through the gateway; the other navigates the app "
+        "window the launch created"),
     ("chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
-     "GetTabStripModel"): (2, OPEN, "install UI reads/fills the shown Browser"),
+     "GetTabStripModel"): (
+        2, "windowless open gateway (install UI)",
+        "replaced by the tab a window displays for the profile"),
     ("chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
-     "chrome tab command"): (1, OPEN, "AddTabAt into an empty shown Browser"),
+     "chrome tab command"): (
+        1, "windowless open gateway (install UI)",
+        "the blank tab put in an empty found Browser is gone"),
     ("chrome/browser/ui/extensions/extension_install_ui_desktop.cc",
-     "Navigate"): (1, OPEN, "apps page singleton tab, by profile"),
-    # A Browser chosen by profile is the last-active normal Browser: the
-    # viewport shell while one serves that profile, otherwise possibly a
-    # hidden host (hosts are TYPE_NORMAL and never activated, so they sort
-    # last). Not proven safe for a profile with no shell; OPEN until it is.
+     "Navigate"): (
+        1, "windowless open gateway (install UI)",
+        "apps page: a windowless open, no window found or created"),
+    # A Browser chosen by profile is the window that SHOWS that profile
+    # (tangent::WindowShowingProfile), never a hidden host; null when no
+    # window shows it. Tab work sent to it goes through the gateway.
     (TABS_API, "Browser chosen by profile"): (
         1, "tabs.create background insert and presentation",
         "tabs.create with no window falls back to it; a host is presented"),
@@ -322,23 +381,28 @@ INVENTORY = {
      "Browser chosen by profile"): (1, READ, "declaration"),
     ("chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
      "Browser chosen by profile"): (
-        1, OPEN, "runtime.openOptionsPage, by profile"),
+        1, "windowless open gateway (openOptionsPage)",
+        "no window shows the profile: refused, never a created window"),
     ("chrome/browser/extensions/api/search/search_api.cc",
      "Browser chosen by profile"): (
-        1, OPEN, "search.query from a background context, by profile"),
+        1, "logical active tab (search.query)",
+        "the background-context fallback reads the logical active tab"),
     ("chrome/browser/extensions/chrome_extension_host_delegate.cc",
      "Browser chosen by profile"): (
-        1, OPEN, "window.open from an extension page, by profile"),
+        1, "windowless open gateway (window.open)",
+        "the shown window, or Navigate() with no window (never a created one)"),
     ("chrome/browser/extensions/chrome_extension_host_delegate.cc",
      "Navigate"): (
-        2, OPEN, "window.open from an extension page (one is Android-only)"),
+        2, "windowless open gateway (window.open)",
+        "Navigate() into the shown window or with none (one is Android-only)"),
     ("chrome/browser/extensions/external_install_error_desktop.cc",
      "Browser chosen by profile"): (1, READ, "anchors the install prompt"),
     ("chrome/browser/extensions/theme_installed_infobar_delegate.cc",
      "Browser chosen by profile"): (1, READ, "anchors the undo infobar"),
     ("chrome/browser/ui/extensions/application_launch.cc",
      "Browser chosen by profile"): (
-        2, OPEN, "app launch helper definition and its use"),
+        2, "windowless open gateway (app launch)",
+        "the tabbed-Browser search is gone"),
     ("chrome/browser/extensions/extension_tab_util.cc", "Navigate"): (
         1, HOST_ROUTE,
         "NavigateToURL: search.query/developerPrivate open from the sender "
@@ -349,7 +413,9 @@ INVENTORY = {
      "OpenURL"): (1, NOT_MAC, "Android OpenOptionsPage branch"),
     ("chrome/browser/extensions/browser_extension_window_controller.cc",
      "ShowSingletonTab"): (
-        1, OPEN, "OpenOptionsPage into the caller's window controller"),
+        1, "windowless open gateway (options page from Incognito)",
+        "into the controller's Browser (a shell is routed by Navigate()); "
+        "from Incognito, a windowless open of the regular profile"),
     ("chrome/browser/extensions/extension_context_menu_model.cc", "OpenURL"): (
         1, HOST_ROUTE, "toolbar menu links from the active tab"),
     ("chrome/browser/extensions/extension_view_host.cc", "OpenURL"): (
@@ -357,7 +423,8 @@ INVENTORY = {
     ("chrome/browser/extensions/extension_view_host_factory.cc", "OpenURL"): (
         2, HOST_ROUTE, "the popup's anchor Browser, or the tab's Browser"),
     ("chrome/browser/ui/extensions/application_launch.cc", "OpenURL"): (
-        1, OPEN, "app launch reusing an existing tab"),
+        1, "windowless open gateway (app launch)",
+        "the in-place launch into an existing tab is gone"),
     ("chrome/browser/ui/extensions/controlled_home_dialog_controller.cc",
      "OpenURL"): (1, HOST_ROUTE, "learn-more link from the dialog's tab"),
     ("chrome/browser/ui/extensions/extension_install_friction_dialog.cc",
@@ -365,7 +432,8 @@ INVENTORY = {
     ("chrome/browser/ui/extensions/extension_post_install_dialog.cc",
      "OpenURL"): (1, HOST_ROUTE, "shortcuts page from the dialog's tab"),
     ("extensions/browser/api/runtime/runtime_api.cc", "OpenURL"): (
-        2, OPEN, "update/uninstall URL through the runtime delegate"),
+        2, "windowless open gateway",
+        "update/uninstall URL: the delegate's Navigate() naming no window"),
 }
 
 

@@ -126,6 +126,7 @@
 #include "services/media_session/public/mojom/media_session.mojom.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/extension_refusal.h"
+#include "tangent/browser/workspace/windowless_open.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
@@ -5327,6 +5328,12 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureInEveryWindow() {
 void TangentBrowserView::ReportExtensionRefusal(ExtensionRefusalFact fact) {
 #if BUILDFLAG(IS_MAC)
   ExtensionRefusedGpuiMac(fact);
+#endif
+}
+
+void TangentBrowserView::ReportOpenRefusal(OpenRefusalFact fact) {
+#if BUILDFLAG(IS_MAC)
+  OpenRefusedGpuiMac(fact);
 #endif
 }
 

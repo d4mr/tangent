@@ -69,6 +69,8 @@ class DisplayContextRegistry {
   // null. Pure lookup; used by the workspace service's production adapters
   // to reach a viewport's view/controllers from workspace identity.
   Browser* ViewportBrowserById(const std::string& viewport_id);
+  // Whether `browser` is a registered viewport window. Pure lookup.
+  bool IsViewport(const BrowserWindowInterface* browser) const;
 
   DisplayContext ForViewport(Browser* viewport_browser);
   // Returns the viewport context only when logical space, presenter metadata,

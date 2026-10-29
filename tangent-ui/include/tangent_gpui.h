@@ -779,6 +779,17 @@ void tangent_gpui_extension_refused(uint8_t kind,
                                     const char* arguments_json,
                                     const char* tangent_version,
                                     const char* user_data_dir);
+/* Tangent refused an open that named no window (TM, 2026-10-29): stock code
+ * asked to open `url` in a tab for the profile `profile_key`, and no window
+ * shows that profile. Whether such an open switches the focused window or
+ * opens a new one is not decided yet, so nothing was opened. GPUI tells the
+ * user (on macOS a native alert on the window they are in) and shows only
+ * the URL's site. An unknown reason or a NULL/empty profile key is
+ * dropped. */
+#define TANGENT_OPEN_REFUSED_NO_WINDOW_SHOWS_PROFILE 1u
+void tangent_gpui_open_refused(uint8_t reason,
+                               const char* profile_key,
+                               const char* url);
 /* The saved Spaces catalog could not be established this run: the host left
  * TangentSpaces.json untouched and creates or saves no Spaces until
  * relaunch. The chrome presents its own alert on the window, a native sheet
