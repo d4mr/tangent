@@ -25,6 +25,10 @@ tangent_ui_sources = [
   "//tangent/browser/extensions/extension_api_adapter.h",
   "//tangent/browser/extensions/extension_topology.cc",
   "//tangent/browser/extensions/extension_topology.h",
+  "//tangent/browser/extensions/tab_list_mutation.cc",
+  "//tangent/browser/extensions/tab_list_mutation.h",
+  "//tangent/browser/extensions/tangent_tab_list_gateway.cc",
+  "//tangent/browser/extensions/tangent_tab_list_gateway.h",
   "//tangent/browser/reading_list/reading_list_bridge.cc",
   "//tangent/browser/reading_list/reading_list_bridge.h",
   "//tangent/browser/saved_tabs/tangent_saved_tab_bridge.cc",
@@ -37,8 +41,18 @@ tangent_ui_sources = [
   "//tangent/browser/spaces/space_registry.h",
   "//tangent/browser/surfaces/tangent_device_chooser.cc",
   "//tangent/browser/surfaces/tangent_device_chooser.h",
+  "//tangent/browser/surfaces/tangent_download_warning.cc",
+  "//tangent/browser/surfaces/tangent_download_warning.h",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.h",
+  "//tangent/browser/surfaces/tangent_find_bar.cc",
+  "//tangent/browser/surfaces/tangent_find_bar.h",
+  "//tangent/browser/surfaces/tangent_infobars.cc",
+  "//tangent/browser/surfaces/tangent_infobars.h",
+  "//tangent/browser/surfaces/tangent_login_handler.cc",
+  "//tangent/browser/surfaces/tangent_login_handler.h",
+  "//tangent/browser/surfaces/tangent_password_save.cc",
+  "//tangent/browser/surfaces/tangent_password_save.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",
   "//tangent/browser/surfaces/tangent_permission_prompt.h",
   "//tangent/browser/surfaces/tangent_surface.cc",
@@ -106,6 +120,9 @@ tangent_ui_sources = [
 ]
 
 tangent_ui_deps = [
+  # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
+  # lives in :impl, which //chrome/browser/ui already links.
+  "//chrome/browser/ui/login",
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/workspace:workspace_core",
 ]

@@ -1326,6 +1326,33 @@ TEST_F(PeekNavigationLandsTest, ALinkFromADismissedPeekOpensAsASpaceTab) {
   ExpectValid();
 }
 
+// A binding gone stale before the gateway ran names no viewport. The link still
+// lands, in the window showing its anchor.
+TEST_F(PeekNavigationLandsTest, ALinkWithNoViewportLandsWhereItsAnchorIsShown) {
+  PeekNavigationRequest stale;
+  stale.target.profile_key = Profile(1);
+  stale.target.anchor_tab_id = Tab(7);
+  stale.destination = GURL("https://next.example.net/");
+
+  coordinator.NavigatePeek(stale);
+
+  EXPECT_EQ(peek.opened_in_space_host, std::vector{HostHandle(1)});
+  ExpectValid();
+}
+
+// The profile must match: a stale Peek's link never opens in a window on
+// another profile (an Incognito Peek's link never reaches a durable window).
+TEST_F(PeekNavigationLandsTest, ALinkWithNoViewportNeverCrossesProfiles) {
+  PeekNavigationRequest stale;
+  stale.target.profile_key = Profile(2);
+  stale.destination = GURL("https://next.example.net/");
+
+  coordinator.NavigatePeek(stale);
+
+  EXPECT_TRUE(peek.opened_in_space_host.empty());
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        SelectingSpaceHostSplitParksFavoritePeekWithoutRetiringIt) {
   Add(Space(1), Profile(1));
@@ -3355,17 +3382,17 @@ TEST_F(WorkspaceCoordinatorTest,
           &rebound));
   ASSERT_EQ(profile_loader.requests.size(), 1u);
 
-  std::optional<FavoriteMutationOutcome> removed;
-  coordinator.DemoteFavoriteInstances(
-      Profile(1), {Tab(1)},
-      base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
-                        FavoriteMutationOutcome value) { *out = value; },
+  std::optional<OutsideFavoriteWriteOutcome> removed;
+  coordinator.FollowOutsideFavoriteWrites(
+      Profile(1), {OutsideFavoriteWrite{Tab(1), false, std::nullopt}},
+      base::BindOnce([](std::optional<OutsideFavoriteWriteOutcome> *out,
+                        OutsideFavoriteWriteOutcome value) { *out = value; },
                      &removed));
 
   // The only profile-1 target is the rebind's old host, which will be retired
-  // if the profile-2 binding commits. The hostile bookmark deletion must stay
-  // behind that transaction instead of demoting the only live instance into
-  // the doomed host.
+  // if the profile-2 binding commits. The outside deletion must stay behind
+  // that transaction instead of demoting the only live instance into the
+  // doomed host.
   EXPECT_FALSE(removed.has_value());
   EXPECT_TRUE(favorites.live_favorite);
   EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 0);
@@ -3373,12 +3400,63 @@ TEST_F(WorkspaceCoordinatorTest,
   CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(2)));
 
+  // Profile 1 now has no space to demote into. The row is still deleted, so the
+  // instance is recovered forward to it (unloaded), never kept as a favorite
+  // for a bookmark the bridge would have to resurrect.
   ASSERT_TRUE(rebound);
   EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
-  EXPECT_EQ(removed, FavoriteMutationOutcome::kTargetPreparationFailed);
-  EXPECT_TRUE(favorites.live_favorite);
+  EXPECT_EQ(removed, OutsideFavoriteWriteOutcome::kRecoveredForward);
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "recover_live_to_durable"), 1);
   EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 0);
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(1)});
+  ExpectValid();
+}
+
+// The bookmark row is the authority. When an outside writer removed it and the
+// checked live move then fails, the instance converges on the row (recovered
+// into the space), never back onto the deleted favorite by undo.
+TEST_F(WorkspaceCoordinatorTest,
+       AnOutsideRemovalWhoseLiveMoveFailsRecoversForwardNotByUndo) {
+  Add(Space(1), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  favorites.row_favorite = false;
+  favorites.live_favorite = true;
+  favorites.live_move_success = false;
+
+  std::optional<OutsideFavoriteWriteOutcome> removed;
+  coordinator.FollowOutsideFavoriteWrites(
+      Profile(1), {OutsideFavoriteWrite{Tab(1), false, std::nullopt}},
+      base::BindOnce([](std::optional<OutsideFavoriteWriteOutcome> *out,
+                        OutsideFavoriteWriteOutcome value) { *out = value; },
+                     &removed));
+
+  EXPECT_EQ(removed, OutsideFavoriteWriteOutcome::kRecoveredForward);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 1);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_live_move"), 0);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "recover_live_to_durable"), 1);
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_FALSE(favorites.suppressed);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, AnOutsideRemovalDemotesTheLiveInstance) {
+  Add(Space(1), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  favorites.row_favorite = false;
+  favorites.live_favorite = true;
+
+  std::optional<OutsideFavoriteWriteOutcome> removed;
+  coordinator.FollowOutsideFavoriteWrites(
+      Profile(1), {OutsideFavoriteWrite{Tab(1), false, std::nullopt}},
+      base::BindOnce([](std::optional<OutsideFavoriteWriteOutcome> *out,
+                        OutsideFavoriteWriteOutcome value) { *out = value; },
+                     &removed));
+
+  EXPECT_EQ(removed, OutsideFavoriteWriteOutcome::kFollowed);
+  EXPECT_EQ(favorites.last_live_move_space, Space(1));
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "recover_live_to_durable"), 0);
   ExpectValid();
 }
 

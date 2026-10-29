@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_SURFACES_TANGENT_SURFACE_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -24,28 +25,58 @@ enum class SurfaceAction {
   kAllowOnce,
   kDeny,
   kDismiss,
-  // Picks items by the keys the surface's facts published (device chooser).
+  // Picks items by the keys the surface's facts published (device chooser,
+  // a saved credential, a download warning's or password prompt's button).
   kChoose,
   // Asks the surface's controller to enumerate again (device chooser).
   kRescan,
   // Opens what fixes the state the facts describe (a radio that is off, an OS
   // permission not granted).
   kOpenSettings,
+  // Answers with credentials the user typed (HTTP auth). The only action that
+  // carries them.
+  kSignIn,
+  // Follows the link the surface's facts name (an infobar's "Learn more").
+  kFollowLink,
+  // The user changed the find text (find in page). The only action that
+  // carries text.
+  kFind,
+  // Moves to the next / previous match of the current find text.
+  kFindNext,
+  kFindPrevious,
 };
 
-// One answer from GPUI. `choices` is non-empty exactly for kChoose: the wire
-// parser drops anything else, and an adapter that accepts kChoose rejects an
-// empty or unknown choice itself (hostile input, never a crash).
+// What the user typed into an auth card. Never logged, never published.
+struct Credentials {
+  std::u16string username;
+  std::u16string password;
+};
+
+// What the user typed into a find card. Its own type, not a bare string, so
+// it can never be mistaken for a choice list.
+struct FindQuery {
+  std::u16string text;
+};
+
+// One answer from GPUI. `choices` is non-empty exactly for kChoose,
+// `credentials` is set exactly for kSignIn and `query` exactly for kFind: the
+// wire parser drops anything else, and an adapter that accepts kChoose rejects
+// an empty or unknown choice itself (hostile input, never a crash).
 struct SurfaceAnswer {
-  // Implicit: every action but kChoose is a complete answer on its own.
+  // Implicit: every action but kChoose, kSignIn and kFind is a complete answer
+  // on its own.
   SurfaceAnswer(SurfaceAction action);  // NOLINT(google-explicit-constructor)
   SurfaceAnswer(SurfaceAction action, std::vector<uint64_t> choices);
+  explicit SurfaceAnswer(Credentials credentials);
+  explicit SurfaceAnswer(FindQuery query);
   SurfaceAnswer(const SurfaceAnswer&);
   SurfaceAnswer& operator=(const SurfaceAnswer&);
   ~SurfaceAnswer();
 
   SurfaceAction action;
   std::vector<uint64_t> choices;
+  std::optional<Credentials> credentials;
+  std::optional<FindQuery> query;
 };
 
 // The permission a prompt asks for, as a fact. Rust derives copy and icons
@@ -175,9 +206,158 @@ struct DeviceChooserFacts {
   std::string adapter_link_label;
 };
 
+// Facts of one HTTP auth challenge (server or proxy). Rust writes the copy;
+// these are only what Chromium alone can know.
+struct HttpAuthFacts {
+  HttpAuthFacts();
+  HttpAuthFacts(const HttpAuthFacts&);
+  HttpAuthFacts& operator=(const HttpAuthFacts&);
+  HttpAuthFacts(HttpAuthFacts&&);
+  HttpAuthFacts& operator=(HttpAuthFacts&&);
+  ~HttpAuthFacts();
+
+  // The challenger, security-formatted by Chromium (url_formatter): the
+  // server's origin, or the proxy with its scheme shown. Shown verbatim.
+  std::string origin;
+  bool proxy = false;
+  // Chromium judged the challenger not potentially trustworthy (credentials
+  // would travel in the clear): the stock dialog's "not private" line.
+  bool not_private = false;
+  // The password manager's saved credential for this realm, by username
+  // only: the password stays in the adapter. Choosing `saved_key`
+  // (SurfaceAction::kChoose) signs in with it. 0 / empty when none.
+  uint64_t saved_key = 0;
+  std::string saved_username;
+};
+
+// Facts of one download held for the user's decision: dangerous, suspicious
+// or insecure. The strings are Chromium's own (DownloadBubbleSecurityViewInfo,
+// the stock bubble's warning page): it alone knows the verdict and words it.
+struct DownloadWarningFacts {
+  DownloadWarningFacts();
+  DownloadWarningFacts(const DownloadWarningFacts&);
+  DownloadWarningFacts& operator=(const DownloadWarningFacts&);
+  DownloadWarningFacts(DownloadWarningFacts&&);
+  DownloadWarningFacts& operator=(DownloadWarningFacts&&);
+  ~DownloadWarningFacts();
+
+  struct Action {
+    // Names one Chromium download command; stable for the warning's life, so
+    // a choice made against buttons that changed since is rejected.
+    uint64_t key = 0;
+    std::string label;
+    bool prominent = false;
+  };
+
+  std::string file_name;
+  // The verdict sentence, and Chromium's optional second line.
+  std::string summary;
+  std::string detail;
+  // Chromium's buttons in its order (primary first). Choosing one's key
+  // (SurfaceAction::kChoose) runs that command.
+  std::vector<Action> actions;
+  // A deep scan is running. Display only.
+  bool scanning = false;
+};
+
+// Facts of one confirm infobar (ConfirmInfoBarDelegate): Chromium's message,
+// its optional link, and the buttons it offers, by Chromium's labels. An empty
+// label means that button is not offered.
+struct InfoBarFacts {
+  InfoBarFacts();
+  InfoBarFacts(const InfoBarFacts&);
+  InfoBarFacts& operator=(const InfoBarFacts&);
+  InfoBarFacts(InfoBarFacts&&);
+  InfoBarFacts& operator=(InfoBarFacts&&);
+  ~InfoBarFacts();
+
+  std::string title;
+  std::string message;
+  // SurfaceAction::kFollowLink.
+  std::string link_text;
+  // SurfaceAction::kAllow.
+  std::string ok_label;
+  // SurfaceAction::kDeny.
+  std::string cancel_label;
+  // SurfaceAction::kDismiss.
+  bool closeable = true;
+};
+
+// Facts of a tab's find-in-page session, as Chromium's FindBarController
+// drives its FindBar. The controller and FindTabHelper keep every decision
+// (prepopulation, the global find pasteboard, when the session ends); these
+// are what the stock find bar would show.
+struct FindFacts {
+  FindFacts();
+  FindFacts(const FindFacts&);
+  FindFacts& operator=(const FindFacts&);
+  FindFacts(FindFacts&&);
+  FindFacts& operator=(FindFacts&&);
+  ~FindFacts();
+
+  // The find text as Chromium last set it. While the card is open the field
+  // is the user's own: Rust adopts `text` when the surface appears and then
+  // only when `text_serial` changes,
+  // which happens only when Chromium replaces the text (the selection, the
+  // global find pasteboard, a result for other text), never by echoing what
+  // the user typed (kFind).
+  std::string text;
+  uint64_t text_serial = 0;
+  // How many times Chromium has asked the find field to take focus and
+  // select its text since this surface appeared: only on a user's command
+  // (Cmd+F, Cmd+G, Cmd+E); a page cannot open the find bar. Rust focuses the
+  // field when it rises, including from 0 on a new surface.
+  uint64_t focus_serial = 0;
+  // Chromium's result for the find text, when it has one to show (the stock
+  // bar's "3/12"); -1 otherwise. The active ordinal is 1-based, 0 when no
+  // match is active.
+  int match_count = -1;
+  int active_ordinal = -1;
+  // The result is final (the scoping finished), so 0 matches means none.
+  bool final_update = false;
+};
+
+// Facts of one pending password save or update (the password manager's
+// SaveUpdateBubbleController, as the stock bubble shows it). The password
+// never crosses: GPUI shows that there is one, not what it is.
+struct PasswordSaveFacts {
+  PasswordSaveFacts();
+  PasswordSaveFacts(const PasswordSaveFacts&);
+  PasswordSaveFacts& operator=(const PasswordSaveFacts&);
+  PasswordSaveFacts(PasswordSaveFacts&&);
+  PasswordSaveFacts& operator=(PasswordSaveFacts&&);
+  ~PasswordSaveFacts();
+
+  struct Action {
+    // Names one of the stock bubble's answers (save, never, not now, ...);
+    // stable for the card's life.
+    uint64_t key = 0;
+    std::string label;
+    bool prominent = false;
+  };
+
+  // Chromium's title ("Save password?" / "Update password?").
+  std::string title;
+  // The site the password is for, security-formatted by Chromium.
+  std::string origin;
+  // The username that would be saved; empty when the form had none.
+  std::string username;
+  // For a federated credential, the identity provider, security-formatted;
+  // empty otherwise (there is then a password, never published).
+  std::string federation;
+  // Chromium's buttons in its order (primary first). Choosing one's key
+  // (SurfaceAction::kChoose) runs what the stock button runs.
+  std::vector<Action> actions;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
-                                  DeviceChooserFacts>;
+                                  DeviceChooserFacts,
+                                  HttpAuthFacts,
+                                  DownloadWarningFacts,
+                                  InfoBarFacts,
+                                  FindFacts,
+                                  PasswordSaveFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

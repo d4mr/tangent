@@ -229,10 +229,11 @@ class ExtensionTopology : public ProfileObserver {
       content::WebContents* contents);
   std::vector<LogicalTabSnapshot> TabsForWindow(LogicalWindowId window_id);
 
-  void ResetForTesting();
-
  private:
   friend class base::NoDestructor<ExtensionTopology>;
+  // Unit tests own a fresh topology per test instead of resetting the
+  // process singleton; production has no reset path.
+  friend class ExtensionTopologyTestAccess;
 
   // Runtime extension identity. The durable UUID remains profile-scoped, so
   // no process-global projection/index may use it without this namespace.

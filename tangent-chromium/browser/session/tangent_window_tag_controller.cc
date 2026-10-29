@@ -4,8 +4,11 @@
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/uuid.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -18,6 +21,20 @@ RestoredWindowIdentity ParseRestoredWindowIdentity(
   using Kind = RestoredWindowIdentity::Kind;
   const auto role = extra_data.find(kSessionWindowRoleKey);
   const auto space = extra_data.find(kSessionWindowSpaceUuidKey);
+  const auto viewport = extra_data.find(kSessionWindowViewportSpaceKey);
+  if (viewport != extra_data.end()) {
+    // A viewport shell carries no role and no host SpaceId.
+    if (role != extra_data.end() || space != extra_data.end()) {
+      return {Kind::kMalformed};
+    }
+    if (viewport->second.empty()) {
+      return {Kind::kViewport};
+    }
+    if (base::Uuid::ParseLowercase(viewport->second).is_valid()) {
+      return {Kind::kViewport, viewport->second};
+    }
+    return {Kind::kMalformed};
+  }
   if (role == extra_data.end()) {
     return {space == extra_data.end() ? Kind::kOrdinary : Kind::kMalformed};
   }
@@ -35,8 +52,73 @@ RestoredWindowIdentity ParseRestoredWindowIdentity(
 
 bool IsTangentInternalSessionWindow(
     const std::map<std::string, std::string>& extra_data) {
-  return ParseRestoredWindowIdentity(extra_data).kind !=
-         RestoredWindowIdentity::Kind::kOrdinary;
+  const RestoredWindowIdentity::Kind kind =
+      ParseRestoredWindowIdentity(extra_data).kind;
+  return kind != RestoredWindowIdentity::Kind::kOrdinary &&
+         kind != RestoredWindowIdentity::Kind::kViewport;
+}
+
+namespace {
+
+// The last SpaceId each viewport shell wrote to its session, keyed by the
+// shell's SessionID. Only the rebuild re-emit reads it.
+std::map<SessionID::id_type, std::string>& ViewportSessionSpaces() {
+  static base::NoDestructor<std::map<SessionID::id_type, std::string>> spaces;
+  return *spaces;
+}
+
+}  // namespace
+
+void RecordViewportSessionSpace(Browser* shell, const std::string& space_id) {
+  if (!shell || IsInternalBrowser(shell) ||
+      shell->GetProfile()->IsOffTheRecord()) {
+    return;
+  }
+  const SessionID shell_id = shell->GetSessionID();
+  auto& spaces = ViewportSessionSpaces();
+  const auto written = spaces.find(shell_id.id());
+  if (written != spaces.end() && written->second == space_id) {
+    return;
+  }
+  SessionService* service =
+      SessionServiceFactory::GetForProfileIfExisting(shell->GetProfile());
+  if (!service) {
+    return;
+  }
+  service->AddWindowExtraData(shell_id, kSessionWindowViewportSpaceKey,
+                              space_id);
+  spaces.insert_or_assign(shell_id.id(), space_id);
+}
+
+std::optional<std::string> ViewportSessionSpace(
+    const BrowserWindowInterface* shell) {
+  if (!shell) {
+    return std::nullopt;
+  }
+  const auto& spaces = ViewportSessionSpaces();
+  const auto written = spaces.find(shell->GetSessionID().id());
+  return written == spaces.end() ? std::nullopt
+                                 : std::make_optional(written->second);
+}
+
+void ForgetViewportSessionSpace(SessionID shell_id) {
+  ViewportSessionSpaces().erase(shell_id.id());
+}
+
+void RestoreViewportShell(
+    const std::map<std::string, std::string>& extra_data,
+    Browser* browser) {
+  if (!browser) {
+    return;
+  }
+  const RestoredWindowIdentity identity =
+      ParseRestoredWindowIdentity(extra_data);
+  if (identity.kind != RestoredWindowIdentity::Kind::kViewport) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->RecordRestoredViewportSpace(
+      browser->GetSessionID(), identity.space_id);
+  RecordViewportSessionSpace(browser, identity.space_id);
 }
 
 void MaybeAdoptRestoredSpaceHost(

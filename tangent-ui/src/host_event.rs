@@ -89,6 +89,14 @@ pub enum HostEvent {
         /// [`crate::surfaces::SurfaceAction::Choose`].
         #[serde(skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// What the user typed; set exactly for
+        /// [`crate::surfaces::SurfaceAction::SignIn`]. Never logged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        credentials: Option<crate::surfaces::Credentials>,
+        /// What the user typed into the find field; set exactly for
+        /// [`crate::surfaces::SurfaceAction::Find`]. Never logged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
     },
     /// Rects over web content that the chrome paints interactive controls in
     /// and must receive presses for (a surface card). Same coordinate space as
@@ -522,6 +530,8 @@ mod tests {
                 id: "18446744073709551615".into(),
                 action: crate::surfaces::SurfaceAction::AllowOnce,
                 choices: vec![],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
@@ -532,6 +542,8 @@ mod tests {
                 id: "9".into(),
                 action: crate::surfaces::SurfaceAction::Choose,
                 choices: vec!["18446744073709551615".into(), "2".into()],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
@@ -542,10 +554,51 @@ mod tests {
                 id: "9".into(),
                 action: crate::surfaces::SurfaceAction::OpenSettings,
                 choices: vec![],
+                credentials: None,
+                query: None,
             }
             .to_json()
             .unwrap(),
             r#"{"type":"surface_action","id":"9","action":"open_settings"}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::SignIn,
+                choices: vec![],
+                credentials: Some(crate::surfaces::Credentials {
+                    username: "ada".into(),
+                    password: "p\"w".into(),
+                }),
+                query: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"sign_in","credentials":{"username":"ada","password":"p\"w"}}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::Find,
+                choices: vec![],
+                credentials: None,
+                query: Some("app\"le".into()),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"find","query":"app\"le"}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::FindPrevious,
+                choices: vec![],
+                credentials: None,
+                query: None,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"find_previous"}"#
         );
         assert_eq!(
             HostEvent::InputClaims {

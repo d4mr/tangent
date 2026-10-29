@@ -514,10 +514,10 @@ class TangentBrowserView : public BrowserView,
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost()
       override;
 
-  // Tangent zeroes the native toolbar/location bar, so BrowserView's default
-  // (which anchors the find bar to the location bar) has nothing to anchor to.
-  // Anchor the find pill to the GPUI content island's top-right corner instead.
-  gfx::Rect GetFindBarBoundingBox() const override;
+  // Find in page is an owned surface (docs/surfaces.md): the Browser's
+  // FindBarController drives Tangent's FindBar, which publishes the find as a
+  // card on the searched tab. No stock FindBarHost widget is ever created.
+  std::unique_ptr<FindBar> CreateFindBar() override;
 
   // Keep sidebar titles live (BrowserView only syncs on strip mutations).
   void OnTabChangedAt(tabs::TabInterface* tab,
@@ -582,9 +582,9 @@ class TangentBrowserView : public BrowserView,
   // selection is in flight (identity-only "loading" rendering), else the
   // committed space. Never used for command routing.
   std::string DisplayedSpaceIdString();
-  // The startup selection candidate, read ONCE from the persisted catalog
-  // persisted startup default by FinishStartupInitialization. Not
-  // a runtime authority.
+  // The startup selection candidate, read ONCE by FinishStartupInitialization:
+  // the window's restored session SpaceId when it still names a durable space,
+  // else the persisted catalog startup default. Not a runtime authority.
   std::string StartupDefaultSpaceId();
 
   // Selection completion from the workspace service; logs the outcome and

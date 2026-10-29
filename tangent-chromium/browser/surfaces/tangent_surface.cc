@@ -11,6 +11,10 @@ SurfaceAnswer::SurfaceAnswer(SurfaceAction action) : action(action) {}
 SurfaceAnswer::SurfaceAnswer(SurfaceAction action,
                              std::vector<uint64_t> choices)
     : action(action), choices(std::move(choices)) {}
+SurfaceAnswer::SurfaceAnswer(Credentials credentials)
+    : action(SurfaceAction::kSignIn), credentials(std::move(credentials)) {}
+SurfaceAnswer::SurfaceAnswer(FindQuery query)
+    : action(SurfaceAction::kFind), query(std::move(query)) {}
 SurfaceAnswer::SurfaceAnswer(const SurfaceAnswer&) = default;
 SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
 SurfaceAnswer::~SurfaceAnswer() = default;
@@ -33,5 +37,44 @@ DeviceChooserFacts::DeviceChooserFacts(DeviceChooserFacts&&) = default;
 DeviceChooserFacts& DeviceChooserFacts::operator=(DeviceChooserFacts&&) =
     default;
 DeviceChooserFacts::~DeviceChooserFacts() = default;
+
+HttpAuthFacts::HttpAuthFacts() = default;
+HttpAuthFacts::HttpAuthFacts(const HttpAuthFacts&) = default;
+HttpAuthFacts& HttpAuthFacts::operator=(const HttpAuthFacts&) = default;
+HttpAuthFacts::HttpAuthFacts(HttpAuthFacts&&) = default;
+HttpAuthFacts& HttpAuthFacts::operator=(HttpAuthFacts&&) = default;
+HttpAuthFacts::~HttpAuthFacts() = default;
+
+DownloadWarningFacts::DownloadWarningFacts() = default;
+DownloadWarningFacts::DownloadWarningFacts(const DownloadWarningFacts&) =
+    default;
+DownloadWarningFacts& DownloadWarningFacts::operator=(
+    const DownloadWarningFacts&) = default;
+DownloadWarningFacts::DownloadWarningFacts(DownloadWarningFacts&&) = default;
+DownloadWarningFacts& DownloadWarningFacts::operator=(DownloadWarningFacts&&) =
+    default;
+DownloadWarningFacts::~DownloadWarningFacts() = default;
+
+InfoBarFacts::InfoBarFacts() = default;
+InfoBarFacts::InfoBarFacts(const InfoBarFacts&) = default;
+InfoBarFacts& InfoBarFacts::operator=(const InfoBarFacts&) = default;
+InfoBarFacts::InfoBarFacts(InfoBarFacts&&) = default;
+InfoBarFacts& InfoBarFacts::operator=(InfoBarFacts&&) = default;
+InfoBarFacts::~InfoBarFacts() = default;
+
+FindFacts::FindFacts() = default;
+FindFacts::FindFacts(const FindFacts&) = default;
+FindFacts& FindFacts::operator=(const FindFacts&) = default;
+FindFacts::FindFacts(FindFacts&&) = default;
+FindFacts& FindFacts::operator=(FindFacts&&) = default;
+FindFacts::~FindFacts() = default;
+
+PasswordSaveFacts::PasswordSaveFacts() = default;
+PasswordSaveFacts::PasswordSaveFacts(const PasswordSaveFacts&) = default;
+PasswordSaveFacts& PasswordSaveFacts::operator=(const PasswordSaveFacts&) =
+    default;
+PasswordSaveFacts::PasswordSaveFacts(PasswordSaveFacts&&) = default;
+PasswordSaveFacts& PasswordSaveFacts::operator=(PasswordSaveFacts&&) = default;
+PasswordSaveFacts::~PasswordSaveFacts() = default;
 
 }  // namespace tangent::surfaces

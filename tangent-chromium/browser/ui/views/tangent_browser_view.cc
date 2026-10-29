@@ -127,6 +127,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
+#include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -145,6 +146,7 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
 #include "tangent/browser/ui/views/tangent_surfaces_controller.h"
+#include "tangent/browser/surfaces/tangent_find_bar.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
@@ -403,6 +405,15 @@ std::vector<TangentBrowserView*> RestoredViewportViews(Profile* profile) {
     }
   }
   return viewport_views;
+}
+
+// A shell restored from a session record that carried its own SpaceId
+//. Restored shells survive startup together; only untagged shells are
+// reduced around them.
+bool IsSessionRestoredViewport(const TangentBrowserView* view) {
+  return TangentWorkspaceService::GetInstance()
+      ->RestoredViewportSpace(view->browser()->GetSessionID())
+      .has_value();
 }
 
 TangentBrowserView* PreferredRestoredViewport(
@@ -1323,6 +1334,9 @@ TangentBrowserView::~TangentBrowserView() {
     DisplayContextRegistry::GetInstance()->UnregisterViewport(
         BrowserForInterface(browser()));
   }
+  TangentWorkspaceService::GetInstance()->ForgetRestoredViewportSpace(
+      browser()->GetSessionID());
+  ForgetViewportSessionSpace(browser()->GetSessionID());
   if (transplant_controller_) {
     transplant_controller_->Detach();
   }
@@ -1613,11 +1627,22 @@ void TangentBrowserView::FinishStartupInitialization() {
           << " creation_source=" << static_cast<int>(creation_source)
           << " startup_created=" << startup_created_window;
 
+  // Relaunch restores every window, each on its own space (docs/tab-model.md,
+  // "Persistence and restore"). A shell restored from a tagged session record
+  // always survives, and an untagged shell survives only when no tagged shell
+  // was restored and it wins the one-visible-viewport rule.
   std::vector<TangentBrowserView*> restored_views =
       RestoredViewportViews(browser()->GetProfile());
-  TangentBrowserView* preferred =
-      startup_created_window ? PreferredRestoredViewport(restored_views)
-                             : nullptr;
+  const bool this_restored_with_space = IsSessionRestoredViewport(this);
+  const bool any_restored_with_space =
+      std::ranges::any_of(restored_views, &IsSessionRestoredViewport);
+  TangentBrowserView* preferred = nullptr;
+  if (startup_created_window && !this_restored_with_space) {
+    preferred = any_restored_with_space
+                    ? *std::ranges::find_if(restored_views,
+                                            &IsSessionRestoredViewport)
+                    : PreferredRestoredViewport(restored_views);
+  }
   if (preferred && preferred != this) {
     VLOG(1) << "Tangent: startup reduction culls viewport=" << viewport_id_
             << " (preferred viewport survives)";
@@ -1649,14 +1674,15 @@ void TangentBrowserView::FinishStartupInitialization() {
   // space hosts (tagged windows, adopted through AdoptRestoredSpaceHost)
   // before this posted task runs; nothing to restore here.
 
-  // Reduce every other restored shell: exactly one visible viewport survives
-  // startup. Shell-owned tabs are legacy state and are not preserved. Runtime
-  // windows (kUnknown) reduce nothing — a user's Cmd+N must never close the
-  // window it was invoked from.
+  // Reduce every other untagged restored shell around the survivors.
+  // Shell-owned tabs are legacy state and are not preserved. Runtime windows
+  // (kUnknown) reduce nothing — a user's Cmd+N must never close the window it
+  // was invoked from.
   if (startup_created_window) {
     for (TangentBrowserView* restored_view : restored_views) {
       BrowserWindowInterface* restored_browser = restored_view->browser();
       if (restored_view != this && restored_browser &&
+          !IsSessionRestoredViewport(restored_view) &&
           !restored_browser->IsDeleteScheduled()) {
         restored_browser->GetWindow()->Close();
       }
@@ -1680,10 +1706,11 @@ void TangentBrowserView::FinishStartupInitialization() {
   SurfaceCatalogAuthorityFailureIfNeeded();
 
   // Startup rides the same selection pipeline as a user click, but through
-  // the YIELDING entry: the persisted catalog default is read ONCE here and
-  // fills an untouched viewport only — it never stomps a selection the user
-  // already made. From the first commit on, the workspace service's
-  // presentation map is the only runtime authority.
+  // the YIELDING entry: the window's own restored session SpaceId when it
+  // still names a durable space, else the persisted catalog default, read
+  // ONCE here; it fills an untouched viewport only and never stomps a
+  // selection the user already made. From the first commit on, the workspace
+  // service's presentation map is the only runtime authority.
   const std::string startup_default_space_id = StartupDefaultSpaceId();
   if (!startup_default_space_id.empty()) {
     HandleSpaceSelected(startup_default_space_id, /*startup_default=*/true);
@@ -1708,7 +1735,17 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {
-  return TangentWorkspaceService::GetInstance()->InitialSpaceId();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::optional<std::string> restored =
+      service->RestoredViewportSpace(browser()->GetSessionID());
+  if (restored && !restored->empty()) {
+    const std::optional<workspace::SpaceRecord> space =
+        service->FindSpace(*restored);
+    if (space && !space->ephemeral_owner) {
+      return *restored;
+    }
+  }
+  return service->InitialSpaceId();
 }
 
 void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
@@ -3899,8 +3936,11 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
   // {"type":"surface_action","id":"<u64 decimal>","action":"allow"|...,
-  //  "choices":["<u64 decimal>",...]?}. Ids and keys travel as strings so
-  // they round-trip exactly; anything malformed is hostile input and dropped.
+  //  "choices":["<u64 decimal>",...]?,
+  //  "credentials":{"username":"...","password":"..."}?, "query":"..."?}.
+  // Ids and keys travel as strings so they round-trip exactly; anything
+  // malformed is hostile input and dropped. Credentials and find queries are
+  // never logged.
   const std::string* id_text = event.FindString("id");
   const std::string* action = event.FindString("action");
   uint64_t id = 0;
@@ -3925,7 +3965,29 @@ void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
       choices.push_back(key);
     }
   }
-  surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices));
+  std::optional<surfaces::Credentials> credentials;
+  if (const base::Value* raw = event.Find("credentials")) {
+    const base::DictValue* dict = raw->GetIfDict();
+    const std::string* username = dict ? dict->FindString("username") : nullptr;
+    const std::string* password = dict ? dict->FindString("password") : nullptr;
+    if (!username || !password) {
+      VLOG(1) << "surface_action: malformed credentials dropped";
+      return;
+    }
+    credentials = surfaces::Credentials{base::UTF8ToUTF16(*username),
+                                        base::UTF8ToUTF16(*password)};
+  }
+  std::optional<surfaces::FindQuery> query;
+  if (const base::Value* raw = event.Find("query")) {
+    if (!raw->is_string()) {
+      VLOG(1) << "surface_action: malformed query dropped";
+      return;
+    }
+    query = surfaces::FindQuery{base::UTF8ToUTF16(raw->GetString())};
+  }
+  surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices),
+                                            std::move(credentials),
+                                            std::move(query));
 }
 
 void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {
@@ -4418,21 +4480,8 @@ TangentBrowserView::GetWebContentsModalDialogHost() {
   return modal_dialog_host_.get();
 }
 
-gfx::Rect TangentBrowserView::GetFindBarBoundingBox() const {
-  // gpui_content_bounds_ is in this view's local coordinates (it is used
-  // verbatim as the contents_container bounds); FindBarOwner expects the box in
-  // the owner widget's coordinates, so convert. If GPUI has not reported bounds
-  // yet, fall back to the base implementation.
-  if (gpui_content_bounds_.IsEmpty()) {
-    return BrowserView::GetFindBarBoundingBox();
-  }
-  gfx::Rect box = gpui_content_bounds_;
-  // Float the pill slightly inside the island's rounded top-right corner rather
-  // than flush against the edge.
-  constexpr int kFindBarTopInset = 8;
-  constexpr int kFindBarRightInset = 12;
-  box.Inset(gfx::Insets::TLBR(kFindBarTopInset, 0, 0, kFindBarRightInset));
-  return ConvertRectToWidget(box);
+std::unique_ptr<FindBar> TangentBrowserView::CreateFindBar() {
+  return std::make_unique<surfaces::TangentFindBar>();
 }
 
 void TangentBrowserView::OnTabChangedAt(tabs::TabInterface* tab,

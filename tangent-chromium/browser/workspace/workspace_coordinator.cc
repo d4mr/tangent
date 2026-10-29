@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -542,6 +543,17 @@ void WorkspaceCoordinator::DemoteFavoriteInstances(
       profile_scope);
 }
 
+void WorkspaceCoordinator::FollowOutsideFavoriteWrites(
+    ProfileKey profile_key, std::vector<OutsideFavoriteWrite> writes,
+    OutsideFavoriteWriteCallback callback) {
+  const ProfileKey profile_scope = profile_key;
+  EnqueueProfileScoped(
+      base::BindOnce(&WorkspaceCoordinator::ReduceFollowOutsideFavoriteWrites,
+                     weak_factory_.GetWeakPtr(), std::move(profile_key),
+                     std::move(writes), std::move(callback)),
+      profile_scope);
+}
+
 void WorkspaceCoordinator::OpenPeek(PeekOpenIntent intent,
                                     PeekOpenCallback callback) {
   const ViewportId viewport_scope = intent.source_viewport_id;
@@ -566,6 +578,15 @@ bool WorkspaceCoordinator::TryOpenPeekNow(PeekOpenIntent intent) {
 
 void WorkspaceCoordinator::NavigatePeek(PeekNavigationRequest request) {
   const ViewportId viewport_scope = request.target.source_viewport_id;
+  if (viewport_scope.value().empty()) {
+    // A stale Peek has no viewport left; its link is scoped by its profile.
+    const ProfileKey profile_scope = request.target.profile_key;
+    EnqueueProfileScoped(base::BindOnce(&WorkspaceCoordinator::ReduceNavigatePeek,
+                                        weak_factory_.GetWeakPtr(),
+                                        std::move(request)),
+                         profile_scope);
+    return;
+  }
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceNavigatePeek,
                          weak_factory_.GetWeakPtr(), std::move(request)),
           std::nullopt, viewport_scope);
@@ -2892,9 +2913,50 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
     PublishIfChanged();
     return false;
   };
+  // An outside writer's rows stay as written, so replaying the exact receipts
+  // would put instances back where no row wants them. Every planned instance
+  // converges on its destination instead; one already moved there is left
+  // alone.
+  const auto recover_planned_forward = [&] {
+    for (const FavoriteLiveMovePlan &plan : transaction.moves) {
+      if (const ViewportRecord *claimant =
+              state_.DisplayingViewport(profile_key, plan.tab_id)) {
+        DegradeViewportToLanding(claimant->id,
+                                 "outside favorite write could not be followed");
+      }
+    }
+    for (FavoriteLiveMovePlan &plan : transaction.moves) {
+      const std::optional<HostHandle> prepared =
+          plan.bind_destination_host
+              ? std::make_optional(plan.destination_host->handle)
+              : std::nullopt;
+      if (!favorite_backend_->RecoverLiveInstanceToDurableState(
+              plan.target_space_id, profile_key, plan.tab_id,
+              plan.to_favorites, prepared)) {
+        LOG(ERROR) << "tangent-diag: an instance could not follow its "
+                      "outside-written row tab="
+                   << plan.tab_id.value();
+        continue;
+      }
+      if (prepared && !plan.to_favorites &&
+          state_.BindHost(plan.target_space_id, profile_key, *prepared) ==
+              Status::kOk) {
+        plan.bind_destination_host = false;
+      }
+    }
+    PublishIfChanged();
+  };
   // Set only once every Peek retirement placement verified.
   std::optional<std::vector<PeekPlacementEffectReceipt>> peek_receipts;
   const auto fail = [&](FavoriteMutationOutcome outcome) {
+    if (transaction.follows_outside_writer) {
+      recover_planned_forward();
+      if (peek_receipts) {
+        RestoreParkedPeeksOrDegrade(*peek_receipts);
+      }
+      favorite_backend_->EndProjectionSuppression(profile_key);
+      return reject(outcome);
+    }
     const bool exact = undo_live_moves();
     if (peek_receipts) {
       RestoreParkedPeeksOrDegrade(*peek_receipts);
@@ -3127,9 +3189,9 @@ void WorkspaceCoordinator::ReduceDemoteFavoriteInstances(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-  // The bookmark row is already gone (an outside writer), and the bridge
-  // replays it if this transaction is rejected, so recovery targets
-  // favorite membership.
+  // Tangent rebound the row before calling (the deliberate demotion), and the
+  // bridge undoes that write if this transaction is rejected, so recovery
+  // targets favorite membership.
   FavoriteTransaction transaction;
   transaction.profile_key = profile_key;
   transaction.recover_to_favorite = true;
@@ -3171,6 +3233,79 @@ void WorkspaceCoordinator::ReduceDemoteFavoriteInstances(
     return;
   }
   finish(RunFavoriteTransaction(std::move(transaction)));
+}
+
+void WorkspaceCoordinator::ReduceFollowOutsideFavoriteWrites(
+    ProfileKey profile_key, std::vector<OutsideFavoriteWrite> writes,
+    OutsideFavoriteWriteCallback callback) {
+  // The rows already changed and stay changed: the BookmarkModel is the
+  // authority and an outside writer's change is a fact, not a request. Each
+  // live instance follows its row. One that cannot is recovered forward to the
+  // row, and no outcome here asks the bridge to restore a bookmark.
+  FavoriteTransaction transaction;
+  transaction.profile_key = profile_key;
+  transaction.follows_outside_writer = true;
+  std::vector<OutsideFavoriteWrite> unfollowable;
+  std::set<std::string> seen;
+  for (const OutsideFavoriteWrite &write : writes) {
+    if (profile_key.value().empty() || write.tab_id.value().empty() ||
+        !seen.insert(write.tab_id.value()).second) {
+      continue;
+    }
+    if (!write.favorite) {
+      if (const PeekRecord *peek = state_.FindPeek(
+              ProfileScopedAnchor{profile_key, write.tab_id})) {
+        transaction.peeks_to_retire.push_back(*peek);
+      }
+    }
+    const FavoriteLiveResolution resolved =
+        favorite_backend_->ResolveFavoriteLiveInstance(profile_key,
+                                                       write.tab_id);
+    if (resolved.success &&
+        (!resolved.has_live_instance ||
+         resolved.live_is_favorite == write.favorite)) {
+      continue;
+    }
+    const SpaceId target =
+        DemotionTargetSpace(profile_key, write.tab_id, write.space_id);
+    if (!resolved.success ||
+        PlanFavoriteLiveMove(profile_key, write.tab_id, write.favorite, target,
+                             &transaction.moves) !=
+            FavoriteMutationOutcome::kCommitted) {
+      unfollowable.push_back(
+          OutsideFavoriteWrite{write.tab_id, write.favorite, target});
+    }
+  }
+  for (const OutsideFavoriteWrite &write : unfollowable) {
+    if (const ViewportRecord *claimant =
+            state_.DisplayingViewport(profile_key, write.tab_id)) {
+      DegradeViewportToLanding(claimant->id,
+                               "outside favorite write could not be planned");
+    }
+  }
+  FavoriteMutationOutcome outcome = FavoriteMutationOutcome::kCommitted;
+  if (!transaction.moves.empty() || !transaction.peeks_to_retire.empty()) {
+    outcome = RunFavoriteTransaction(std::move(transaction));
+  }
+  for (const OutsideFavoriteWrite &write : unfollowable) {
+    // With no host for the row's space this unloads the instance: the row
+    // is the complete durable state, and nothing else may hold the tab.
+    if (!favorite_backend_->RecoverLiveInstanceToDurableState(
+            *write.space_id, profile_key, write.tab_id, write.favorite)) {
+      LOG(ERROR) << "tangent-diag: an instance could not follow its "
+                    "outside-written row tab="
+                 << write.tab_id.value();
+    }
+  }
+  PublishIfChanged();
+  favorite_backend_->SyncSavedTabs(profile_key);
+  if (callback) {
+    std::move(callback).Run(unfollowable.empty() &&
+                                    outcome ==
+                                        FavoriteMutationOutcome::kCommitted
+                                ? OutsideFavoriteWriteOutcome::kFollowed
+                                : OutsideFavoriteWriteOutcome::kRecoveredForward);
+  }
 }
 
 void WorkspaceCoordinator::ReduceRemoveSavedRow(
@@ -3315,11 +3450,55 @@ void WorkspaceCoordinator::ReduceNavigatePeek(PeekNavigationRequest request) {
     VLOG(1) << "tangent-diag: peek navigation without a valid destination";
     return;
   }
+  const std::optional<ViewportId> landing = PeekLinkLandingViewport(request.target);
+  if (!landing) {
+    LOG(ERROR) << "tangent-diag: peek navigation has no window on its profile";
+    return;
+  }
   VLOG(1) << "tangent-diag: peek navigation falls through to a space tab "
              "valid="
           << valid;
-  OpenFavoriteFallthroughTab(request.target.source_viewport_id,
-                             request.destination, request.foreground);
+  OpenFavoriteFallthroughTab(*landing, request.destination, request.foreground);
+}
+
+std::optional<ViewportId> WorkspaceCoordinator::PeekLinkLandingViewport(
+    const PeekCommandTarget &target) const {
+  const auto lands = [&](const ViewportRecord *viewport) {
+    const SpaceRecord *space =
+        viewport ? state_.CommittedSpace(viewport->id) : nullptr;
+    return space && space->profile_key == target.profile_key;
+  };
+  // The Peek's own viewport, while it still has a committed space.
+  if (const ViewportRecord *source =
+          state_.FindViewport(target.source_viewport_id);
+      source && state_.CommittedSpace(source->id)) {
+    return source->id;
+  }
+  // A stale Peek has no viewport. Its link lands where its anchor is shown,
+  // else in the focused window on its profile, else in any window on it. The
+  // profile must match, so an Incognito Peek's link never reaches a durable
+  // window.
+  if (!target.anchor_tab_id.value().empty()) {
+    const ViewportRecord *anchor_viewport =
+        state_.DisplayingViewport(target.profile_key, target.anchor_tab_id);
+    if (lands(anchor_viewport)) {
+      return anchor_viewport->id;
+    }
+  }
+  const WorkspaceSnapshot snapshot = state_.Snapshot();
+  std::optional<ViewportId> any;
+  for (const ViewportRecord &viewport : snapshot.viewports) {
+    if (!lands(state_.FindViewport(viewport.id))) {
+      continue;
+    }
+    if (viewport.focused) {
+      return viewport.id;
+    }
+    if (!any) {
+      any = viewport.id;
+    }
+  }
+  return any;
 }
 
 void WorkspaceCoordinator::OpenFavoriteFallthroughTab(ViewportId viewport_id,

@@ -701,6 +701,26 @@ enum class FavoriteMutationOutcome {
   kRollbackFailed,
 };
 
+// An outside writer (sync, an extension, the bookmark manager) already changed
+// a favorite row in the BookmarkModel. The BookmarkModel is the authority, so
+// that write is never undone; live state follows it.
+struct OutsideFavoriteWrite {
+  TabId tab_id;
+  // The row's membership after the write. A removed row is not a favorite.
+  bool favorite = false;
+  // The row's space when it left the favorites, if it landed in one.
+  std::optional<SpaceId> space_id;
+};
+
+enum class OutsideFavoriteWriteOutcome {
+  // Every live instance followed its row through the checked transaction.
+  kFollowed,
+  // At least one instance could not follow. It was recovered forward to its
+  // row (moved, or unloaded when no host can take it), and any viewport
+  // showing it fell to Landing.
+  kRecoveredForward,
+};
+
 enum class ExternalSavedRowMoveOutcome {
   kCommitted,
   kInvalidRequest,
@@ -727,6 +747,8 @@ public:
       base::OnceCallback<void(FavoriteMutationOutcome)>;
   using ExternalSavedRowMoveCallback =
       base::OnceCallback<void(ExternalSavedRowMoveOutcome)>;
+  using OutsideFavoriteWriteCallback =
+      base::OnceCallback<void(OutsideFavoriteWriteOutcome)>;
   using RebindCallback = base::OnceCallback<void(RebindSpaceProfileResult)>;
   using PeekOpenCallback = base::OnceCallback<void(PeekOpenOutcome)>;
   using PeekCommandCallback = base::OnceCallback<void(PeekCommandOutcome)>;
@@ -893,12 +915,10 @@ public:
   // longer bound to the tab that just left and clicking it opens a fresh
   // instance.
   //
-  // Two callers, one transaction. A hostile writer removing a favorite row
-  // reaches it so the live instance survives the deletion; the deliberate
-  // gesture (cmd-click a favorite tile, or a Peek's open-in-split demoting its
-  // anchor) reaches it because it is the same transition. It was named for the
-  // first caller alone until 2026-08-04, which is why the deliberate gesture
-  // had nowhere to go.
+  // The deliberate gesture (cmd-click a favorite tile, or a Peek's
+  // open-in-split demoting its anchor). Tangent wrote the row's new binding,
+  // so a rejection asks the bridge to undo that write. An outside writer's
+  // change goes through FollowOutsideFavoriteWrites instead.
   void DemoteFavoriteInstance(ProfileKey profile_key, TabId tab_id,
                               FavoriteMutationCallback callback = {});
   // One transaction for many instances: all demote, or every checked move
@@ -907,6 +927,14 @@ public:
   DemoteFavoriteInstances(ProfileKey profile_key,
                                     std::vector<TabId> tab_ids,
                                     FavoriteMutationCallback callback = {});
+  // The one gateway for an outside writer's favorite change: removal, a move
+  // into or out of the favorites, or a rewritten tab binding. Each live
+  // instance follows its row in one checked transaction. Nothing here asks the
+  // bridge to roll the bookmark back: an instance that cannot follow is
+  // recovered forward to the row instead.
+  void FollowOutsideFavoriteWrites(ProfileKey profile_key,
+                                   std::vector<OutsideFavoriteWrite> writes,
+                                   OutsideFavoriteWriteCallback callback = {});
 
   void OpenPeek(PeekOpenIntent intent, PeekOpenCallback callback = {});
   // Renderer navigation gateways must decide synchronously whether Chromium's
@@ -924,6 +952,9 @@ public:
   // into the viewport's committed space as a real tab. Enqueued, never
   // dropped — the original navigation was already consumed by the gateway,
   // so a busy coordinator must not lose the click.
+  // Where a consumed Peek link opens when the Peek cannot take it.
+  std::optional<ViewportId>
+  PeekLinkLandingViewport(const PeekCommandTarget &target) const;
   void OpenFavoriteFallthroughTab(ViewportId viewport_id, GURL destination,
                                   bool foreground);
   void CompletePeekOpening(PeekTarget target, PeekResponseDecision decision);
@@ -1044,6 +1075,9 @@ private:
   ReduceDemoteFavoriteInstances(ProfileKey profile_key,
                                           std::vector<TabId> tab_ids,
                                           FavoriteMutationCallback callback);
+  void ReduceFollowOutsideFavoriteWrites(
+      ProfileKey profile_key, std::vector<OutsideFavoriteWrite> writes,
+      OutsideFavoriteWriteCallback callback);
   void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
   void ReduceNavigatePeek(PeekNavigationRequest request);
   void ReduceOpenFavoriteFallthroughTab(ViewportId viewport_id,
@@ -1078,6 +1112,10 @@ private:
     // Durable favorite membership after a rejection, for forward recovery
     // when an exact live receipt can no longer be undone.
     bool recover_to_favorite = false;
+    // An outside writer already committed the rows and nobody rolls them
+    // back, so a failure recovers every planned instance forward to its
+    // destination instead of replaying the exact receipts.
+    bool follows_outside_writer = false;
   };
   // The ONE demotion target: the claimant viewport's committed space, else
   // `command_space_id`, else the focused same-profile space, else catalog

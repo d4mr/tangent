@@ -7,46 +7,106 @@
 //     bubble, and answering the surface reaches Chromium's decision path;
 //   - a device chooser opened through chrome::ShowDeviceChooserDialog (the
 //     wired seam) becomes a surface, not the stock bubble;
+//   - an HTTP auth challenge (LoginHandler::Create, the wired seam) becomes a
+//     surface; typed credentials, a saved credential chosen by key, and a
+//     cancel each reach LoginHandler's own decision path;
+//   - a dangerous download (the profile's watcher, wired where Chromium
+//     creates the DownloadManager) becomes a surface on the tab that started
+//     it; discard removes the download and keep completes it;
+//   - an infobar raised through Chromium's own factory (the tab's watcher,
+//     wired where TabHelpers creates the ContentInfoBarManager) becomes a
+//     surface, and its close button removes it;
+//   - every Tangent browser test runs with --tangent-strict-surfaces;
 //   - the surface audit reports a widget nobody owns (a check proven by
-//     failing on purpose) and stays quiet for a tolerated one.
+//     failing on purpose) and stays quiet for a tolerated one, but not on a
+//     hidden host's window, where nobody sees it;
+//   - a surface on contents no window can ever show is reported and
+//     dismissed; one on a hidden space host's tab waits for a window.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/run_loop.h"
+#include "base/test/run_until.h"
+#include "base/uuid.h"
+#include "chrome/browser/infobars/simple_alert_infobar_creator.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/find_bar/find_bar.h"
+#include "chrome/browser/ui/find_bar/find_bar_controller.h"
+#include "chrome/browser/ui/login/login_handler.h"
+#include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/download/public/common/download_danger_type.h"
+#include "components/download/public/common/download_item.h"
+#include "components/find_in_page/find_tab_helper.h"
+#include "components/infobars/content/content_infobar_manager.h"
+#include "components/infobars/core/infobar_delegate.h"
 #include "components/permissions/fake_usb_chooser_controller.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
+#include "components/keyed_service/core/service_access_type.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/common/password_manager_ui.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/referrer.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/test_navigation_observer.h"
+#include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace tangent {
 namespace {
 
 using permissions::MockPermissionRequest;
 using permissions::RequestType;
+using surfaces::Credentials;
 using surfaces::DeviceChooserFacts;
+using surfaces::DownloadWarningFacts;
+using surfaces::FindFacts;
+using surfaces::HttpAuthFacts;
+using surfaces::InfoBarFacts;
+using surfaces::PasswordSaveFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
 using surfaces::Surface;
+using surfaces::SurfaceId;
 using surfaces::SurfaceAction;
+using surfaces::SurfaceAnswer;
 using surfaces::TangentTabSurfaces;
 
 // Runs until `contents` has at least one surface (or the test times out).
@@ -80,6 +140,9 @@ class TangentOwnedSurfacesTest : public TangentBrowserTestBase {
  protected:
   void SetUpOnMainThread() override {
     TangentBrowserTestBase::SetUpOnMainThread();
+    // Named hosts resolve to the test server, so a challenge can come from a
+    // host that is not potentially trustworthy (127.0.0.1 is).
+    host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
     ASSERT_TRUE(ui_test_utils::NavigateToURL(
         browser(), embedded_test_server()->GetURL("/empty.html")));
@@ -87,6 +150,17 @@ class TangentOwnedSurfacesTest : public TangentBrowserTestBase {
 
   content::WebContents* contents() {
     return browser()->tab_strip_model()->GetActiveWebContents();
+  }
+
+  // A new hidden kSpace host, as a space no window shows yet has.
+  Browser* HiddenSpaceHost() {
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
+        TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+            base::Uuid::GenerateRandomV4().AsLowercaseString(),
+            browser()->GetProfile());
+    Browser* host = registered ? registered->browser.get() : nullptr;
+    EXPECT_TRUE(host && IsInternalBrowser(host));
+    return host;
   }
 
   // Adds a request through the production manager; returns its state probe.
@@ -190,6 +264,318 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
+// Starts a navigation to `url` without waiting for it (an auth challenge holds
+// it open) and returns the auth surface once it is published.
+Surface AwaitAuthSurface(content::WebContents* contents, const GURL& url) {
+  contents->GetController().LoadURL(url, content::Referrer(),
+                                    ui::PAGE_TRANSITION_TYPED, std::string());
+  const std::vector<Surface> live = SurfaceWaiter(contents).Wait();
+  CHECK_EQ(live.size(), 1u);
+  CHECK(std::holds_alternative<HttpAuthFacts>(live[0].facts));
+  return live[0];
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       HttpAuthIsASurfaceAndTypedCredentialsSignIn) {
+  const GURL url =
+      embedded_test_server()->GetURL("auth.example.test", "/auth-basic");
+  const Surface surface = AwaitAuthSurface(contents(), url);
+  const auto& facts = std::get<HttpAuthFacts>(surface.facts);
+  EXPECT_NE(facts.origin.find("auth.example.test"), std::string::npos)
+      << facts.origin;
+  EXPECT_FALSE(facts.proxy);
+  EXPECT_TRUE(facts.not_private);  // http to a named host.
+  EXPECT_EQ(facts.saved_key, 0u);
+  EXPECT_EQ(LoginHandler::GetAllLoginHandlersForTest().size(), 1u);
+
+  // Answers the kind does not take change nothing.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                            SurfaceAction::kAllow));
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(
+      contents(), surface.id, SurfaceAnswer(SurfaceAction::kChoose, {1})));
+  EXPECT_EQ(LoginHandler::GetAllLoginHandlersForTest().size(), 1u);
+
+  content::TitleWatcher title(contents(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), surface.id,
+      SurfaceAnswer(Credentials{u"basicuser", u"secret"})));
+  EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_TRUE(LoginHandler::GetAllLoginHandlersForTest().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest, HttpAuthCancelEndsTheRequest) {
+  const Surface surface = AwaitAuthSurface(
+      contents(), embedded_test_server()->GetURL("/auth-basic"));
+  EXPECT_FALSE(std::get<HttpAuthFacts>(surface.facts).not_private)
+      << "127.0.0.1 is potentially trustworthy";
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                           SurfaceAction::kDeny));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  ASSERT_TRUE(base::test::RunUntil(
+      [] { return LoginHandler::GetAllLoginHandlersForTest().empty(); }));
+  // The answered id is stale now.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), surface.id,
+                                            SurfaceAction::kDeny));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       HttpAuthSavedCredentialSignsInByKey) {
+  const GURL url = embedded_test_server()->GetURL("/auth-basic");
+  password_manager::PasswordForm saved;
+  saved.scheme = password_manager::PasswordForm::Scheme::kBasic;
+  saved.url = url;
+  saved.signon_realm = embedded_test_server()->base_url().spec() + "testrealm";
+  saved.username_value = u"basicuser";
+  saved.password_value = password_manager::PasswordString(u"secret");
+  base::RunLoop stored;
+  ProfilePasswordStoreFactory::GetForProfile(browser()->GetProfile(),
+                                             ServiceAccessType::EXPLICIT_ACCESS)
+      ->AddLogin(password_manager::FromPasswordForm(saved),
+                 stored.QuitClosure());
+  stored.Run();
+
+  const SurfaceId id = AwaitAuthSurface(contents(), url).id;
+  // The password manager's lookup is asynchronous: the card first appears
+  // without the credential, then is updated with it.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1 &&
+           std::get<HttpAuthFacts>(live[0].facts).saved_key != 0;
+  }));
+  const HttpAuthFacts facts = std::get<HttpAuthFacts>(
+      TangentTabSurfaces::SurfacesOf(contents())[0].facts);
+  EXPECT_EQ(facts.saved_username, "basicuser");
+
+  // A key the card does not list is rejected.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.saved_key + 1})));
+
+  content::TitleWatcher title(contents(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.saved_key})));
+  EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// Starts a download of a file type Chromium holds as dangerous without a user
+// gesture, from the active tab, and returns its warning card's facts.
+DownloadWarningFacts AwaitDangerousDownload(content::WebContents* contents,
+                                            const GURL& url) {
+  SurfaceWaiter waiter(contents);
+  contents->GetController().LoadURL(url, content::Referrer(),
+                                    ui::PAGE_TRANSITION_LINK, std::string());
+  const std::vector<Surface> live = waiter.Wait();
+  CHECK_EQ(live.size(), 1u);
+  CHECK(std::holds_alternative<DownloadWarningFacts>(live[0].facts));
+  return std::get<DownloadWarningFacts>(live[0].facts);
+}
+
+std::vector<download::DownloadItem*> Downloads(Profile* profile) {
+  std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> items;
+  profile->GetDownloadManager()->GetAllDownloads(&items);
+  return {items.begin(), items.end()};
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DangerousDownloadIsASurfaceAndDiscardRemovesIt) {
+  const DownloadWarningFacts facts = AwaitDangerousDownload(
+      contents(),
+      embedded_test_server()->GetURL("/downloads/dangerous/dangerous.sh"));
+  EXPECT_EQ(facts.file_name, "dangerous.sh");
+  EXPECT_FALSE(facts.summary.empty());
+  // A dangerous file type offers discard (primary) and keep.
+  ASSERT_EQ(facts.actions.size(), 2u);
+  ASSERT_EQ(Downloads(browser()->GetProfile()).size(), 1u);
+  EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
+            download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE);
+
+  const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), id,
+                                            SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.actions[0].key})));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Downloads(browser()->GetProfile()).empty(); }));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DangerousDownloadKeptCompletesAndEndsItsCard) {
+  const DownloadWarningFacts facts = AwaitDangerousDownload(
+      contents(),
+      embedded_test_server()->GetURL("/downloads/dangerous/dangerous.sh"));
+  ASSERT_EQ(facts.actions.size(), 2u);
+  const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.actions[1].key})));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::vector<download::DownloadItem*> items =
+        Downloads(browser()->GetProfile());
+    return items.size() == 1u &&
+           items[0]->GetState() == download::DownloadItem::COMPLETE;
+  }));
+  EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
+            download::DOWNLOAD_DANGER_TYPE_USER_VALIDATED);
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       InfoBarIsASurfaceAndCloseRemovesIt) {
+  infobars::ContentInfoBarManager* manager =
+      infobars::ContentInfoBarManager::FromWebContents(contents());
+  SurfaceWaiter waiter(contents());
+  CreateSimpleAlertInfoBar(manager, infobars::InfoBarDelegate::TEST_INFOBAR,
+                           nullptr, u"Tangent test infobar",
+                           /*auto_expire=*/false, /*should_animate=*/false);
+  const std::vector<Surface> live = waiter.Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* facts = std::get_if<InfoBarFacts>(&live[0].facts);
+  ASSERT_NE(facts, nullptr);
+  EXPECT_EQ(facts->message, "Tangent test infobar");
+  // A simple alert offers no buttons and no link, only close.
+  EXPECT_TRUE(facts->ok_label.empty());
+  EXPECT_TRUE(facts->cancel_label.empty());
+  EXPECT_TRUE(facts->link_text.empty());
+  EXPECT_TRUE(facts->closeable);
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                            SurfaceAction::kAllow));
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kDismiss));
+  EXPECT_TRUE(manager->infobars().empty());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       FindInPageIsASurfaceDrivenByChromiumsController) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(),
+      GURL("data:text/html,<p>apple banana apple cherry apple</p>")));
+  auto find_facts = [this]() -> std::optional<FindFacts> {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    if (live.size() != 1u) {
+      return std::nullopt;
+    }
+    const auto* facts = std::get_if<FindFacts>(&live[0].facts);
+    return facts ? std::optional<FindFacts>(*facts) : std::nullopt;
+  };
+  auto answer = [this](SurfaceAnswer answer) {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1u &&
+           TangentTabSurfaces::Dispatch(contents(), live[0].id, answer);
+  };
+
+  // Cmd+F: Chromium's own command, through the Browser's FindBarController.
+  SurfaceWaiter waiter(contents());
+  chrome::ExecuteCommand(browser(), IDC_FIND);
+  waiter.Wait();
+  ASSERT_TRUE(find_facts());
+  EXPECT_GT(find_facts()->focus_serial, 0u);
+  find_in_page::FindTabHelper* helper =
+      find_in_page::FindTabHelper::FromWebContents(contents());
+  EXPECT_TRUE(helper->find_ui_active());
+
+  // Typing searches the page; Chromium's final count comes back as facts.
+  ASSERT_TRUE(answer(SurfaceAnswer(surfaces::FindQuery{u"apple"})));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<FindFacts> facts = find_facts();
+    return facts && facts->final_update && facts->match_count == 3;
+  }));
+  EXPECT_EQ(find_facts()->text, "apple");
+  const int first = find_facts()->active_ordinal;
+  EXPECT_GE(first, 1);
+
+  ASSERT_TRUE(answer(SurfaceAction::kFindNext));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<FindFacts> facts = find_facts();
+    return facts && facts->active_ordinal == first % 3 + 1;
+  }));
+
+  // The bar Chromium drives is Tangent's: the stock FindBarHost lives in a
+  // widget of its own, Tangent's has none.
+  EXPECT_EQ(FindBarController::From(browser())->find_bar()->GetHostWidget(),
+            nullptr);
+
+  // Close (and Escape) end Chromium's session; the card goes with it.
+  ASSERT_TRUE(answer(SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_FALSE(helper->find_ui_active());
+}
+
+class TangentPasswordSaveTest : public TangentOwnedSurfacesTest {
+ protected:
+  // Submits Chromium's test login form, then waits for the save prompt the
+  // password manager raises for it, through the production seam.
+  PasswordSaveFacts SubmitALogin() {
+    EXPECT_TRUE(ui_test_utils::NavigateToURL(
+        browser(),
+        embedded_test_server()->GetURL("/password/password_form.html")));
+    SurfaceWaiter waiter(contents());
+    content::TestNavigationObserver submitted(contents());
+    EXPECT_TRUE(content::ExecJs(
+        contents(),
+        "document.getElementById('username_field').value = 'ada';"
+        "document.getElementById('password_field').value = 'hunter22';"
+        "document.getElementById('input_submit_button').click();"));
+    submitted.Wait();
+    const std::vector<Surface> live = waiter.Wait();
+    EXPECT_EQ(live.size(), 1u);
+    const auto* facts = live.empty()
+                            ? nullptr
+                            : std::get_if<PasswordSaveFacts>(&live[0].facts);
+    EXPECT_NE(facts, nullptr);
+    return facts ? *facts : PasswordSaveFacts();
+  }
+
+  password_manager::ui::State PasswordState() {
+    return ManagePasswordsUIController::FromWebContents(contents())->GetState();
+  }
+
+  bool Answer(SurfaceAnswer answer) {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1u &&
+           TangentTabSurfaces::Dispatch(contents(), live[0].id, answer);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPasswordSaveTest,
+                       SavingALoginIsASurfaceAndSavesIt) {
+  const PasswordSaveFacts facts = SubmitALogin();
+  // Shown as a card, and no stock bubble exists beside it.
+  EXPECT_EQ(PasswordBubbleViewBase::manage_password_bubble(), nullptr);
+  EXPECT_EQ(PasswordState(), password_manager::ui::PENDING_PASSWORD_STATE);
+  EXPECT_FALSE(facts.title.empty());
+  EXPECT_EQ(facts.username, "ada");
+  ASSERT_FALSE(facts.actions.empty());
+  EXPECT_TRUE(facts.actions[0].prominent);
+
+  // The primary button is Chromium's save.
+  ASSERT_TRUE(Answer({SurfaceAction::kChoose, {facts.actions[0].key}}));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return PasswordState() == password_manager::ui::MANAGE_STATE;
+  }));
+
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPasswordSaveTest,
+                       DismissingKeepsThePasswordPending) {
+  SubmitALogin();
+  EXPECT_EQ(PasswordBubbleViewBase::manage_password_bubble(), nullptr);
+  ASSERT_TRUE(Answer(SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  base::RunLoop().RunUntilIdle();
+  // As closing the stock bubble does: nothing is saved or blocked.
+  EXPECT_EQ(PasswordState(), password_manager::ui::PENDING_PASSWORD_STATE);
+}
+
 // A views class nobody in Tangent owns or tolerates.
 class UnownedTestSurfaceView : public views::View {
   METADATA_HEADER(UnownedTestSurfaceView, views::View)
@@ -197,10 +583,20 @@ class UnownedTestSurfaceView : public views::View {
 BEGIN_METADATA(UnownedTestSurfaceView)
 END_METADATA
 
+// The audit is a gate only if browser tests run strict; the base turns it on
+// for every Tangent browser test, and this fails if that ever stops.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       EveryBrowserTestRunsWithStrictSurfaces) {
+  EXPECT_TRUE(base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kTangentStrictSurfaces));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                        AuditReportsAWidgetNobodyOwns) {
   surfaces::SurfaceAudit::EnsureStarted();
   const std::string name = "UnownedTestSurfaceView";
+  // Raised on purpose: without this, the strict audit fails the test.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
   const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
   const int before = counts.contains(name) ? counts.at(name) : 0;
 
@@ -219,9 +615,95 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
             before + 1);
   EXPECT_EQ(surfaces::SurfaceAudit::Classify(widget.get(), name),
             surfaces::SurfaceDisposition::kUnowned);
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PageInfoBubbleView"),
+      surfaces::SurfaceDisposition::kTolerated);
+  // Find in page is owned (TangentFindBar): a stock find bar is a bug.
   EXPECT_EQ(surfaces::SurfaceAudit::Classify(widget.get(), "FindBarView"),
-            surfaces::SurfaceDisposition::kTolerated);
+            surfaces::SurfaceDisposition::kUnowned);
+  // So is the password save / update prompt (tangent_password_save.cc).
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PasswordSaveUpdateView"),
+      surfaces::SurfaceDisposition::kUnowned);
   widget->CloseNow();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       AuditCountsAStockWidgetOnAHiddenHostAsUnowned) {
+  Browser* host = HiddenSpaceHost();
+  ASSERT_TRUE(host);
+  views::Widget* host_frame =
+      BrowserView::GetBrowserViewForBrowser(host)->GetWidget();
+  // The hidden host's own frame is still a frame.
+  EXPECT_EQ(surfaces::SurfaceAudit::Classify(host_frame, "BrowserView"),
+            surfaces::SurfaceDisposition::kFrame);
+
+  auto delegate = std::make_unique<views::WidgetDelegate>();
+  delegate->SetContentsView(std::make_unique<UnownedTestSurfaceView>());
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  params.delegate = delegate.get();
+  params.parent = host_frame->GetNativeView();
+  params.bounds = gfx::Rect(0, 0, 40, 40);
+  auto widget = std::make_unique<views::Widget>();
+  widget->Init(std::move(params));
+
+  // A stock surface is tolerated because it shows; anchored in a window
+  // nobody sees, it is unowned like any other.
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PageInfoBubbleView"),
+      surfaces::SurfaceDisposition::kUnowned);
+  widget->CloseNow();
+}
+
+// Records the answers a surface was given.
+class RecordingClient : public surfaces::SurfaceClient {
+ public:
+  bool OnSurfaceAction(const SurfaceAnswer& answer) override {
+    actions.push_back(answer.action);
+    return true;
+  }
+
+  std::vector<SurfaceAction> actions;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ASurfaceNoWindowCanShowIsReportedAndDismissed) {
+  using surfaces::SurfaceAudit;
+  using surfaces::SurfaceReach;
+  SurfaceAudit::EnsureStarted();
+
+  // A tab of a hidden space host renders once a window shows its space, as
+  // a stock prompt waits for its background tab: it is left pending.
+  Browser* host = HiddenSpaceHost();
+  ASSERT_TRUE(host);
+  chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1, /*foreground=*/true);
+  content::WebContents* waiting = host->tab_strip_model()->GetActiveWebContents();
+  EXPECT_EQ(SurfaceAudit::ReachOf(waiting), SurfaceReach::kWaiting);
+  RecordingClient waiting_client;
+  surfaces::ScopedSurface waiting_surface = TangentTabSurfaces::Register(
+      waiting, &waiting_client, PermissionPromptFacts());
+
+  // Contents in no tab strip: no window ever projects it.
+  std::unique_ptr<content::WebContents> loose = content::WebContents::Create(
+      content::WebContents::CreateParams(browser()->GetProfile()));
+  EXPECT_EQ(SurfaceAudit::ReachOf(loose.get()), SurfaceReach::kNever);
+  const std::string name = "undisplayable:permission";
+  SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
+  const auto& counts = SurfaceAudit::UnownedCountsForTesting();
+  const int before = counts.contains(name) ? counts.at(name) : 0;
+  RecordingClient client;
+  surfaces::ScopedSurface surface = TangentTabSurfaces::Register(
+      loose.get(), &client, PermissionPromptFacts());
+  EXPECT_EQ(SurfaceAudit::UnownedCountsForTesting().at(name), before + 1);
+  // Its request ends instead of hanging.
+  ASSERT_TRUE(base::test::RunUntil([&] { return !client.actions.empty(); }));
+  EXPECT_EQ(client.actions,
+            std::vector<SurfaceAction>{SurfaceAction::kDismiss});
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(waiting_client.actions.empty());
 }
 
 }  // namespace
