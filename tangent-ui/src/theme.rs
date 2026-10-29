@@ -1254,6 +1254,16 @@ impl Theme {
         }]
     }
 
+    pub fn peek_card_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: black().alpha(0.32),
+            offset: point(Pixels::default(), Pixels::default()),
+            blur_radius: px(10.0),
+            spread_radius: Pixels::default(),
+            inset: false,
+        }]
+    }
+
     /// The visible boundary between the sidebar and the page card: the frame's
     /// colour with 10% white in display sRGB, so its perceptual step shrinks as
     /// the theme gets lighter.
@@ -1303,7 +1313,14 @@ impl Theme {
 
     pub fn peek_control(&self) -> (Hsla, Hsla, Hsla) {
         let hue = Oklch::from_hsla(self.frame_base).h_deg;
-        let disc = |l: f32| Oklch { l, c: 0.012, h_deg: hue }.to_hsla();
+        let disc = |l: f32| {
+            Oklch {
+                l,
+                c: 0.012,
+                h_deg: hue,
+            }
+            .to_hsla()
+        };
         (disc(0.17), disc(0.26), hsla(0.0, 0.0, 0.96, 1.0))
     }
 }

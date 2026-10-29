@@ -15,18 +15,22 @@ pub(crate) fn eased_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Cubic ease-in: the mirror of [`eased_out_cubic`], for motion that should
-/// ACCELERATE into its end (the Peek's close melt into its link). Input is
-/// clamped to `0..=1`.
-pub(crate) fn eased_in_cubic(t: f32) -> f32 {
-    t.clamp(0.0, 1.0).powi(3)
+/// Quadratic ease-out: a gentler deceleration than [`eased_out_cubic`]. The
+/// Peek's close melt and its un-recede run on it. Input is clamped to `0..=1`.
+pub(crate) fn eased_out_quad(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2)
 }
 
-/// Spring ease-out with a small overshoot — the Peek's open growth. A damped cosine normalised so the
-/// curve starts at exactly 0 and ends at exactly 1: it reaches the settled
-/// value about two fifths of the way in, overshoots by roughly 2.5% near the
-/// midpoint and eases back. Input is clamped to `0..=1`; output may exceed 1
-/// in between, never at the ends.
+/// How long [`eased_spring_out`] runs: its spring is within 0.1% of rest
+/// by ~300ms.
+pub(crate) const SPRING_OUT_MS: f32 = 320.0;
+
+/// The Peek's open growth: the step response of an underdamped spring, damping
+/// ratio 0.872, natural frequency 26.07 rad/s (SwiftUI's response 0.24s,
+/// dampingFraction 0.87). Half the travel in 60ms, 99% by ~180ms, then a 0.4%
+/// overshoot that settles back. `t` is progress over [`SPRING_OUT_MS`], clamped
+/// to `0..=1`; the response is normalised so both ends are exact, and in
+/// between it may exceed 1.
 pub(crate) fn eased_spring_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
@@ -35,10 +39,17 @@ pub(crate) fn eased_spring_out(t: f32) -> f32 {
     if t >= 1.0 {
         return 1.0;
     }
-    const DAMPING: f32 = 5.5;
-    const FREQUENCY: f32 = 4.0;
-    let damped = |t: f32| 1.0 - (-DAMPING * t).exp() * (FREQUENCY * t).cos();
-    damped(t) / damped(1.0)
+    const DAMPING_RATIO: f32 = 0.872;
+    const NATURAL_FREQUENCY: f32 = 26.07;
+    let decay = DAMPING_RATIO * NATURAL_FREQUENCY;
+    let damped_frequency = NATURAL_FREQUENCY * (1.0 - DAMPING_RATIO * DAMPING_RATIO).sqrt();
+    let response = |t: f32| {
+        let seconds = t * SPRING_OUT_MS / 1000.0;
+        1.0 - (-decay * seconds).exp()
+            * ((damped_frequency * seconds).cos()
+                + decay / damped_frequency * (damped_frequency * seconds).sin())
+    };
+    response(t) / response(1.0)
 }
 
 /// Linear progress `0..=1` of a hand-timed motion that began at `started`

@@ -75,7 +75,7 @@ mod top_bar;
 mod underlay;
 
 pub(crate) use anim::{
-    AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out, motion_progress,
+    AnimClock, SPRING_OUT_MS, eased_out_cubic, eased_out_quad, eased_spring_out, motion_progress,
 };
 pub(crate) use space_ftux::ProfileCreationTarget;
 pub(crate) use underlay::UnderlayFacts;
@@ -1520,7 +1520,7 @@ impl BrowserFrame {
             peek_recede_from: 0.0,
             peek_recede_to: 0.0,
             peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
-            peek_recede_ease_in: false,
+            peek_recede_closing: false,
             peek_close: None,
             peek_open_clock: AnimClock::new(),
             peek_open_generation: 0,
@@ -2163,10 +2163,11 @@ pub struct BrowserFrame {
     peek_recede_from: f32,
     peek_recede_to: f32,
     /// The duration and curve of the CURRENT recede transition: the open's
-    /// 190ms ease-out, or — while a close melt runs — the melt's own 220ms
-    /// ease-in, so the island comes back in sync with the card.
+    /// 190ms cubic ease-out, or, while a close melt runs, the melt's own
+    /// duration on its quadratic ease-out, so the island comes back in sync
+    /// with the card (one clock shape).
     peek_recede_ms: f32,
-    peek_recede_ease_in: bool,
+    peek_recede_closing: bool,
     /// A GPUI-initiated Peek close in flight: the card melts back into its link over [`Self::PEEK_CLOSE_MS`]
     /// WITH its page (the host keeps the page attached because the dismiss
     /// event is held here until the melt ends), then the stored event is
@@ -2302,21 +2303,19 @@ impl BrowserFrame {
     /// back, on [`eased_out_cubic`].
     const PEEK_RECEDE_MS: f32 = 190.0;
 
-    /// How long the Peek takes to grow out of the link that opened it — the
-    /// same duration as the recede (they are one motion) on a SPRING curve
+    /// How long the Peek's growth out of the link that opened it runs: the
+    /// spring ([`eased_spring_out`]) covers 99% of the travel in ~180ms,
+    /// alongside the recede, and then settles its 0.4% overshoot.
+    const PEEK_OPEN_MS: f32 = SPRING_OUT_MS;
 
-    const PEEK_OPEN_MS: f32 = 190.0;
+    /// The recede LEADS the card by about one frame. The card is not painted
+    /// during the lead; its growth clock starts after it.
+    const PEEK_CARD_LEAD_MS: f32 = 16.0;
 
-    /// The recede LEADS the card: the
-    /// island has already started receding for a couple of frames before the
-    /// card's first frame. The card is not painted during the lead; its
-    /// growth clock starts after it.
-    const PEEK_CARD_LEAD_MS: f32 = 33.0;
-
-    /// How long the Peek takes to melt back into the link that opened it
-    ///: ease-IN, so the card
-    /// accelerates into the link, carrying its page the whole way.
-    const PEEK_CLOSE_MS: f32 = 150.0;
+    /// How long the Peek takes to melt back into the link that opened it,
+    /// carrying its page the whole way. It decelerates from its first frame, so
+    /// it runs on [`eased_out_quad`], not an ease-in.
+    const PEEK_CLOSE_MS: f32 = 180.0;
 
     /// Advance the Peek recede one tick. The value is a PRESENTATION fact,
     /// never geometry: the reported content rect stays the flush island
@@ -2335,8 +2334,8 @@ impl BrowserFrame {
         let value = if progress >= 1.0 {
             self.peek_recede_to
         } else {
-            let eased = if self.peek_recede_ease_in {
-                eased_in_cubic(progress)
+            let eased = if self.peek_recede_closing {
+                eased_out_quad(progress)
             } else {
                 eased_out_cubic(progress)
             };
@@ -2515,7 +2514,7 @@ impl BrowserFrame {
             .id(ElementId::Name(
                 format!("peek-{name}-{}", peek.generation).into(),
             ))
-            .size(px(28.0))
+            .size(px(32.0))
             .flex()
             .items_center()
             .justify_center()
@@ -2559,12 +2558,11 @@ impl BrowserFrame {
         peek: PeekSnapshot,
         settled: (i32, i32, i32, i32, i32),
         motion: PeekMotion,
-        viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let progress = motion.progress;
         let theme = self.theme.clone();
-        let (settled_x, _settled_y, settled_w, settled_h, _settled_radius) = settled;
+        let (_, _, settled_w, settled_h, _) = settled;
         // No reported origin (a Peek opened by something other than a click)
         // grows from its own settled rect, which is a no-op rather than a
         // guess about where the user was looking.
@@ -2638,11 +2636,6 @@ impl BrowserFrame {
         let motion_url = page_identity::project_page_identity(&peek.url, peek.security_level).label;
         let motion_ink = theme.strip_ink(strip_surface);
         let motion_text = px((f32::from(theme.text.url_text) * motion_scale).max(1.0));
-        // Controls sit centred on the margin between the card's right edge and
-        // the window's right frame gutter.
-        let margin_left = px(settled_x as f32 + settled_w as f32);
-        let margin_width =
-            px((f32::from(viewport.width) - settled_x as f32 - settled_w as f32).max(0.0));
         div()
             .child(
                 div()
@@ -2662,7 +2655,7 @@ impl BrowserFrame {
                     // cover the rest. No `.border_1()`: a border's
                     // translucent ink composited the window background as a
                     // bright line along the card's top.
-                    .shadow(theme.island_shadow())
+                    .shadow(theme.peek_card_shadow())
                     .overflow_hidden()
                     .child(
                         div()
@@ -2756,25 +2749,31 @@ impl BrowserFrame {
                         )
                     }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(margin_left)
-                    .w(margin_width)
-                    .top(px(y as f32))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(theme.space.lg)
-                    .child(self.peek_margin_control(&peek, "dismiss", crate::icons::X, false, cx))
-                    .child(self.peek_margin_control(
-                        &peek,
-                        "promote",
-                        crate::icons::EXTERNAL,
-                        true,
-                        cx,
-                    )),
-            )
+            .when(self.peek_close.is_none(), |overlay| {
+                overlay.child(
+                    div()
+                        .absolute()
+                        .left(px(x as f32 + width.max(0) as f32 + 13.0))
+                        .top(px(y as f32 + 7.5))
+                        .flex()
+                        .flex_col()
+                        .gap(px(9.0))
+                        .child(self.peek_margin_control(
+                            &peek,
+                            "dismiss",
+                            crate::icons::X,
+                            false,
+                            cx,
+                        ))
+                        .child(self.peek_margin_control(
+                            &peek,
+                            "promote",
+                            crate::icons::EXTERNAL,
+                            true,
+                            cx,
+                        )),
+                )
+            })
     }
 
     /// Route a key to the surface that owns it ([`KeySurfaces::owner`]).
@@ -2892,17 +2891,20 @@ pub(crate) fn peek_growth_rect(
     };
     let start = peek_start_rect(origin, settled);
     let t = progress.clamp(0.0, PEEK_GROWTH_OVERSHOOT_CAP);
-    let lerp = |from: i32, to: i32| (from as f32 + (to as f32 - from as f32) * t).round() as i32;
-    // The corner radius travels WITH the card:
-    // the whole card is one uniformly scaled thing, radius included, so the
-    // native page's layer corners (r in layer space, r·s on screen under the
-    // host's scale) and this card agree at every frame.
+    let lerp = |from: f32, to: f32| from + (to - from) * t;
+    let aspect = |rect: crate::state::ViewportRect| rect.3 as f32 / rect.2.max(1) as f32;
+    let width = lerp(start.2 as f32, settled.2 as f32);
+    let height = width * lerp(aspect(start), aspect(settled));
+    let centre_y = lerp(
+        start.1 as f32 + start.3 as f32 / 2.0,
+        settled.1 as f32 + settled.3 as f32 / 2.0,
+    );
     (
-        lerp(start.0, settled.0),
-        lerp(start.1, settled.1),
-        lerp(start.2, settled.2),
-        lerp(start.3, settled.3),
-        lerp(start.4, settled.4),
+        lerp(start.0 as f32, settled.0 as f32).round() as i32,
+        (centre_y - height / 2.0).round() as i32,
+        width.round() as i32,
+        height.round() as i32,
+        lerp(start.4 as f32, settled.4 as f32).round() as i32,
     )
 }
 
@@ -2962,9 +2964,9 @@ pub(crate) const PEEK_START_FRACTION: f32 = 1.0 / 3.0;
 pub(crate) const PEEK_START_PAGE_FACTOR: f32 = 2.25;
 
 /// How far past settled the spring may carry the growth rect (the
-/// [`eased_spring_out`] overshoot is ~2.5%; this is the safety cap on the
+/// [`eased_spring_out`] overshoot is ~0.4%; this is the safety cap on the
 /// lerp, not a target).
-pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.08;
+pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.02;
 
 /// The Peek PAGE's currently PRESENTED rect `(x, y, width, height)`: the page
 /// part — below the card's scaled bar ([`peek_bar_height`]) — of the growing
@@ -3029,20 +3031,6 @@ struct PeekOriginImage {
     background: gpui::Hsla,
 }
 
-/// The link snapshot's opacity over the Peek page at raw open-growth time
-/// `opening`: 1 at the card's first frame and held
-/// there while the card covers the first [`PEEK_SNAPSHOT_HOLD_PROGRESS`] of
-/// its GROWTH (the spring's eased value, the same quantity the card's size
-/// follows) so the scaling is seen, then fading linearly with the progress
-/// and gone at [`PEEK_SNAPSHOT_FADE_PROGRESS`] of the way — the spring
-/// covers that in its first ~50ms, and the snapshot only has to sell the
-/// initial scaling, not ride the card up to full size as a giant blurred
-/// link. Keyed to progress, not time, so it cannot outlive the
-/// motion it explains. 0 once settled, while closing, or with no growth at
-/// all. ONE function for both consumers — this overlay's own paint while the
-/// Peek is Opening and the presentation report the host's Peek page layer
-/// applies from the attach on — so the hand-over between
-/// the two painters is seamless by construction.
 pub(crate) fn peek_snapshot_alpha(opening: Option<f32>) -> f32 {
     match opening {
         Some(t) => {
@@ -3324,7 +3312,7 @@ impl BrowserFrame {
             } else {
                 Self::PEEK_RECEDE_MS
             };
-            self.peek_recede_ease_in = closing;
+            self.peek_recede_closing = closing;
             self.peek_clock
                 .start(cx, |frame| frame.advance_peek_recede());
         }
@@ -3333,18 +3321,18 @@ impl BrowserFrame {
         // decay) ends this generation's growth outright: `stop` clears the
         // stamp, and an unstamped clock reads progress 1.0, so a later
         // reattach under the SAME generation renders settled BY RULE — not
-        // because the old stamp happens to be more than 190ms in the past.
+        // because the old stamp happens to be older than the open.
         match peeks {
             // A close melt runs the growth backwards on its own clock: the
             // card (and the presented page with it) travels from settled back
-            // to its start rect at the link, accelerating in.
+            // to its start rect at the link, decelerating onto it.
             Some(peek) if closing => {
                 let close_strip_color = peek.strip_color;
                 let close = self
                     .peek_close
                     .as_ref()
                     .expect("closing implies peek_close");
-                let progress = 1.0 - eased_in_cubic(close.clock.progress(Self::PEEK_CLOSE_MS));
+                let progress = 1.0 - eased_out_quad(close.clock.progress(Self::PEEK_CLOSE_MS));
                 PeekMotion {
                     progress,
                     card_visible: true,
@@ -4493,8 +4481,7 @@ impl Render for BrowserFrame {
             // presented rect are the same frame's value. During the recede's
             // lead the card is not painted at all.
             let settled = self.state.borrow().peek_card_rect();
-            root =
-                root.child(self.render_peek_overlay(peek, settled, peek_motion, viewport_size, cx));
+            root = root.child(self.render_peek_overlay(peek, settled, peek_motion, cx));
         }
         if let Some(landing) = self.landing_layer(
             empty_state,
@@ -4783,7 +4770,7 @@ mod peek_growth_tests {
             .map(|i| super::eased_spring_out(i as f32 / 100.0))
             .fold(0.0_f32, f32::max);
         assert!(
-            peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP,
+            peak > 1.001 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP,
             "peak {peak}"
         );
     }
@@ -4861,24 +4848,20 @@ mod peek_growth_tests {
         assert!((first.r - dimmed).abs() < 0.01 && (first.g - dimmed).abs() < 0.01);
         let on_black = gpui::Rgba::from(peek_plate_color(Some(black), None, Some(0.0)));
         assert!(on_black.r < 0.01 && on_black.g < 0.01 && on_black.b < 0.01);
-        // The fade is keyed to GROWTH PROGRESS: over once the card is 60% of
-        // the way to settled, which the spring reaches within its first
-        // fifth — the snapshot sells the initial scaling and is gone.
+        // The fade is keyed to GROWTH PROGRESS: over once the card is 90% of
+        // the way to settled, which the spring reaches by ~130ms — the
+        // snapshot sells the initial scaling and is gone.
         assert_eq!(peek_snapshot_alpha(Some(0.0)), 1.0);
         assert_eq!(
             peek_snapshot_alpha(Some(0.04)),
             1.0,
             "held while the scaling is seen"
         );
-        assert!(super::eased_spring_out(0.3) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
-        assert_eq!(
-            peek_snapshot_alpha(Some(0.3)),
-            0.0,
-            "gone by 30% of the time"
-        );
-        let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.3)));
+        assert!(super::eased_spring_out(0.45) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
+        assert_eq!(peek_snapshot_alpha(Some(0.45)), 0.0, "gone by ~145ms");
+        let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.45)));
         assert!(done.r < 0.01 && done.g < 0.01, "faded: black");
-        let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.12)));
+        let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.2)));
         assert!(
             mid.r < dimmed && mid.r > 0.0,
             "mid-fade is between: {}",
