@@ -1440,22 +1440,49 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   result.status = Status::kOk;
   result.outcome = RebindOutcome::kCommitted;
   result.affected_viewports.reserve(request.affected_viewports.size());
+  // The candidate host holds the carried tabs under their own TabIds, so each
+  // viewport is re-presented by the ordinary resolution chain: the tab it
+  // showed, else host-active, else nearest, else Landing. Tabs a viewport
+  // earlier in this loop took are claimed, exactly as another viewport's
+  // displayed tabs are.
+  std::map<ViewportId, std::optional<DisplayedPresentation>> presentations;
+  std::vector<TabId> claimed_in_rebind;
   bool every_presented = true;
   for (const ViewportId &viewport_id : request.affected_viewports) {
     const std::optional<HostHandle> old_host =
         HostForCommittedViewport(viewport_id);
+    const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+    const DisplayedTab *shown =
+        viewport ? viewport->active_displayed_tab() : nullptr;
+    std::vector<TabId> excluded =
+        TabsDisplayedByOtherViewports(viewport_id, request.new_profile_key);
+    excluded.insert(excluded.end(), claimed_in_rebind.begin(),
+                    claimed_in_rebind.end());
     const PresentationReplaceResult replaced = presentation_backend_->Replace(
         viewport_id, old_host, prepared.host->handle, request.new_profile_key,
-        std::nullopt,
-        /*require_target=*/false,
-        /*excluded_tabs=*/{});
-    const bool landing = replaced.success && !replaced.displayed_tab &&
-                         !replaced.displayed_split;
-    result.affected_viewports.push_back({viewport_id, landing, landing});
-    if (!landing) {
+        shown && !shown->is_favorite ? std::make_optional(shown->tab_id)
+                                     : std::nullopt,
+        /*require_target=*/false, excluded);
+    if (!replaced.success ||
+        (replaced.displayed_tab && replaced.displayed_split)) {
+      result.affected_viewports.push_back({viewport_id, false, false});
       every_presented = false;
       break;
     }
+    std::optional<DisplayedPresentation> presentation;
+    if (replaced.displayed_split) {
+      presentation = *replaced.displayed_split;
+      for (const DisplayedTab &pane : replaced.displayed_split->panes) {
+        claimed_in_rebind.push_back(pane.tab_id);
+      }
+    } else if (replaced.displayed_tab) {
+      presentation = *replaced.displayed_tab;
+      claimed_in_rebind.push_back(replaced.displayed_tab->tab_id);
+    }
+    result.affected_viewports.push_back(
+        {viewport_id, /*landing_presented=*/!presentation.has_value(),
+         /*native_verified=*/true});
+    presentations.emplace(viewport_id, std::move(presentation));
   }
 
   if (!every_presented) {
@@ -1465,6 +1492,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     // an "opposite" selection command.
     result.outcome = RebindOutcome::kCommittedWithDegradation;
     result.affected_viewports.clear();
+    presentations.clear();
     for (const ViewportId &viewport_id : request.affected_viewports) {
       const bool detached = presentation_backend_->Detach(viewport_id);
       result.affected_viewports.push_back({viewport_id,
@@ -1507,9 +1535,22 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     return;
   }
   result.profile_binding_committed = true;
-  for (const RebindViewportReceipt &receipt : result.affected_viewports) {
+  for (RebindViewportReceipt &receipt : result.affected_viewports) {
+    const auto presented = presentations.find(receipt.viewport_id);
+    if (presented != presentations.end() && presented->second &&
+        state_.SetDisplayedPresentation(receipt.viewport_id,
+                                        presented->second) != Status::kOk) {
+      // The binding is committed; a presentation the state refuses fails
+      // closed to Landing, forward, like any other rejected effect result.
+      const bool detached = presentation_backend_->Detach(receipt.viewport_id);
+      state_.DegradePresentationToLanding(receipt.viewport_id, detached);
+      receipt.landing_presented = true;
+      receipt.native_verified = detached;
+      result.outcome = RebindOutcome::kCommittedWithDegradation;
+    }
     if (receipt.native_verified) {
       MarkViewportNativeVerified(receipt.viewport_id);
+      ActivateDisplayedTabIfFocused(receipt.viewport_id);
     }
   }
   if (request.old_host) {
@@ -3008,17 +3049,25 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
     return fail(FavoriteMutationOutcome::kDurableMutationFailed);
   }
 
+  // Where each Opening Peek's anchor is shown, read before the commit: an
+  // unfavorited anchor stops being a Peek placement in the committed state.
+  std::vector<std::optional<PeekPlacement>> retired_placements;
+  for (const PeekRecord &peek : transaction.peeks_to_retire) {
+    retired_placements.push_back(state_.PlacementForPeek(peek.anchor));
+  }
+
   // Commit and publish exactly once. SyncSavedTabsToGpui is suppressed until
   // EndProjectionSuppression, so both projections see the completed state.
   state_ = std::move(candidate);
   PublishIfChanged();
   favorite_backend_->EndProjectionSuppression(profile_key);
-  for (const PeekRecord &peek : transaction.peeks_to_retire) {
+  for (size_t i = 0; i < transaction.peeks_to_retire.size(); ++i) {
+    const PeekRecord &peek = transaction.peeks_to_retire[i];
     // The user clicked a link to open this Peek; the transaction, not the
     // user, cancelled it, so the consumed navigation opens as a space tab.
     // Its URL is read before retirement destroys the Peek's contents.
     if (peek.phase == PeekPhase::kOpening) {
-      RecoverConsumedPeekNavigation(peek);
+      RecoverConsumedPeekNavigation(peek, retired_placements[i]);
     }
     if (!peek_backend_->Retire(peek)) {
       LOG(ERROR) << "tangent-diag: committed Peek retirement failed";
@@ -3389,10 +3438,8 @@ WorkspaceCoordinator::ResolveOrPrepareSpaceHost(const SpaceRecord &space) {
 }
 
 void WorkspaceCoordinator::RecoverConsumedPeekNavigation(
-    const PeekRecord &record) {
+    const PeekRecord &record, std::optional<PeekPlacement> placement) {
   const GURL url = peek_backend_->PeekRecoveryURL(record);
-  const std::optional<PeekPlacement> placement =
-      state_.PlacementForPeek(record.anchor);
   if (!url.is_valid() || !placement) {
     VLOG(1) << "tangent-diag: consumed peek navigation lost, no recovery "
                "route (url valid=" << url.is_valid() << ")";
@@ -3631,7 +3678,7 @@ void WorkspaceCoordinator::ReduceCompletePeekOpening(
   if (!receipts || receipts->size() != 1 || !receipts->front().new_verified) {
     // The original navigation is already consumed; reroute it before the retire
     // destroys the only copy of the destination.
-    RecoverConsumedPeekNavigation(record);
+    RecoverConsumedPeekNavigation(record, placement);
     CHECK_EQ(state_.ErasePeek(target), Status::kOk);
     PublishIfChanged();
     peek_backend_->Retire(record);
@@ -3644,7 +3691,7 @@ void WorkspaceCoordinator::ReduceCompletePeekOpening(
       DegradeViewportToLanding(placement->viewport_id,
                                "peek open commit rollback failed");
     }
-    RecoverConsumedPeekNavigation(record);
+    RecoverConsumedPeekNavigation(record, placement);
     CHECK_EQ(state_.ErasePeek(target), Status::kOk);
     PublishIfChanged();
     peek_backend_->Retire(record);

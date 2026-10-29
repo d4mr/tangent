@@ -952,12 +952,12 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  // The rebind moves the space's folder into the secondary profile under the
+  // same node ids, so the captured folder id resolves there after the rebind.
+  // The captured target still names the primary profile.
   const std::optional<base::Uuid> folder_id = primary_bridge->CreateFolder(
       space_uuid, "Primary", u"Primary original folder");
   ASSERT_TRUE(folder_id);
-  ASSERT_NE(AddFolderWithId(secondary_bridge, secondary_profile, space_uuid,
-                            *folder_id, u"Secondary original folder"),
-            nullptr);
   const workspace::SavedTarget captured{
       workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
       workspace::SavedId(folder_id->AsLowercaseString())};
@@ -976,14 +976,13 @@ IN_PROC_BROWSER_TEST_F(
   renamed.Set("name", "Must mutate neither folder");
   view_->OnGpuiEvent(EventJson(std::move(renamed)));
 
-  const auto primary = primary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  const auto secondary =
-      secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
-  ASSERT_TRUE(primary);
-  ASSERT_TRUE(secondary);
-  EXPECT_EQ(primary->title, u"Primary original folder");
-  EXPECT_EQ(secondary->title, u"Secondary original folder")
-      << "a rejected stale command must not mutate the accidental target";
+  EXPECT_FALSE(primary_bridge->GetFolderInfo(space_uuid, *folder_id))
+      << "the folder moved with its space";
+  const auto moved = secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->title, u"Primary original folder")
+      << "a rename captured against the old profile must not follow the "
+         "folder into the new one";
   ExpectSystemInvariants();
 }
 
