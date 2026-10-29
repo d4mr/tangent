@@ -58,12 +58,16 @@ mod menus;
 mod overlay_glass;
 mod page_identity;
 mod palette;
+#[cfg(test)]
+mod render_cost_tests;
 mod sections;
 mod sidebar;
 mod space_ftux;
 mod spaces;
 mod surfaces;
 mod swipe;
+#[cfg(test)]
+mod test_window;
 mod theme_picker;
 mod top_bar;
 mod underlay;
