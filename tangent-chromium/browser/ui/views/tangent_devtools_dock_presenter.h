@@ -40,8 +40,6 @@ struct DevToolsDockAttachmentReceipt {
   }
 
   raw_ptr<content::WebContents> frontend = nullptr;
-  raw_ptr<views::WebView> web_view = nullptr;
-  int pane = -1;
   bool frontend_identity = false;
   bool web_view_binding = false;
   bool native_parent_matches = false;
@@ -77,7 +75,6 @@ class TangentDevToolsDockPresenter {
   void AppendAccessiblePanes(std::vector<views::View*>* panes) const;
 
   views::WebView* web_view_for_testing(int pane) const;
-  bool scrim_visible_for_testing(int pane) const;
 
  private:
   friend class TangentDevToolsDockCoordinator;
@@ -99,7 +96,6 @@ class TangentDevToolsDockPresenter {
       content::WebContents* inspected,
       content::WebContents* frontend,
       const DevToolsContentsResizingStrategy& strategy);
-  void DetachAll();
   bool SetScrimVisibilityForFrontend(content::WebContents* frontend,
                                      bool visible);
 

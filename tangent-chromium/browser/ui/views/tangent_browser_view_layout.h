@@ -54,7 +54,6 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // to every island content view immediately (no relayout); Layout re-applies
   // it whenever bounds settle. Identity is set explicitly at 0.
   void SetContentRecede(float recede);
-  float content_recede() const { return content_recede_; }
 
   // Read back the compositor superview's actual Core Animation transform
   // against the one `expected_recede` implies for the island rect this
@@ -62,10 +61,6 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // (SetContentRecede at exactly 0/1) and the invariant checker; never at
   // interaction rate.
   bool VerifyContentRecede(float expected_recede, std::string* mismatch) const;
-
-  // The island rect the last Layout actually laid (the GPUI report, or the
-  // pre-GPUI fallback).
-  const gfx::Rect& laid_island_rect() const { return island_rect_; }
 
   // views::LayoutManager:
   void Layout(views::View* host) override;

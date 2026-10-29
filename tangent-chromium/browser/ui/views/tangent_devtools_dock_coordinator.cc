@@ -1,7 +1,6 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
-#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
 
 #include <algorithm>
@@ -22,7 +21,6 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -30,16 +28,9 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
-#include "ui/views/view_utils.h"
 
 namespace tangent {
 namespace {
-
-TangentBrowserView* TangentViewFor(Browser* browser) {
-  BrowserView* view =
-      browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
-  return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
-}
 
 struct DesiredPane {
   raw_ptr<TangentBrowserView> view = nullptr;
@@ -63,19 +54,11 @@ TangentDevToolsDockCoordinator::GetInstance() {
 
 bool TangentDevToolsDockCoordinator::CanDock(
     content::WebContents* inspected_contents) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (!inspected_contents) {
-    return false;
-  }
-  const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForContents(inspected_contents);
-  if (context.contents == inspected_contents && context.viewport_browser) {
-    return true;
-  }
-  BrowserWindowInterface* owner =
-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-          inspected_contents);
-  return !owner || !IsInternalBrowser(owner);
+  // Dockable where it is presented, or when no Browser owns it at all.
+  return inspected_contents &&
+         (PresentationBrowserForContents(inspected_contents) ||
+          !GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+              inspected_contents));
 }
 
 BrowserWindowInterface*
@@ -106,7 +89,7 @@ void TangentDevToolsDockCoordinator::RequestGeometryUpdate(
       DisplayContextRegistry::GetInstance()->ForContents(inspected_contents);
   TangentBrowserView* view =
       context.contents == inspected_contents
-          ? TangentViewFor(context.viewport_browser)
+          ? TangentBrowserView::ForBrowser(context.viewport_browser)
           : nullptr;
   TangentDevToolsDockPresenter* presenter =
       view ? view->devtools_dock_presenter() : nullptr;
@@ -177,7 +160,8 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
 
   for (const DisplayContext& viewport :
        DisplayContextRegistry::GetInstance()->All()) {
-    TangentBrowserView* view = TangentViewFor(viewport.viewport_browser);
+    TangentBrowserView* view =
+        TangentBrowserView::ForBrowser(viewport.viewport_browser);
     TangentDevToolsDockPresenter* presenter =
         view ? view->devtools_dock_presenter() : nullptr;
     TransplantController* transplant =
@@ -273,23 +257,14 @@ void TangentDevToolsDockCoordinator::RefreshStockEndpoints(
     }
     BrowserWindowInterface* owner =
         GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(inspected);
-    Browser* owner_browser =
-        owner ? tangent::BrowserForInterface(owner) : nullptr;
-    if (!owner || IsInternalBrowser(owner) || TangentViewFor(owner_browser)) {
+    if (!owner || IsInternalBrowser(owner) ||
+        TangentBrowserView::ForBrowser(owner)) {
       continue;
     }
     if (DevtoolsUIController* controller =
             DevtoolsUIController::From(owner)) {
       controller->UpdateDevtools(inspected);
     }
-  }
-}
-
-void TangentDevToolsDockCoordinator::DetachViewport(
-    TangentBrowserView* viewport) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (viewport && viewport->devtools_dock_presenter()) {
-    viewport->devtools_dock_presenter()->DetachAll();
   }
 }
 
@@ -314,7 +289,8 @@ bool TangentDevToolsDockCoordinator::SetScrimVisibility(
   }
   for (const DisplayContext& context :
        DisplayContextRegistry::GetInstance()->All()) {
-    TangentBrowserView* view = TangentViewFor(context.viewport_browser);
+    TangentBrowserView* view =
+        TangentBrowserView::ForBrowser(context.viewport_browser);
     if (view && view->devtools_dock_presenter() &&
         view->devtools_dock_presenter()->SetScrimVisibilityForFrontend(
             frontend, visible)) {

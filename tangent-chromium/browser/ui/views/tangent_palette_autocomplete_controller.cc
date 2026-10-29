@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "base/strings/utf_string_conversions.h"
-#include "build/build_config.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/profiles/profile.h"
@@ -24,9 +23,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "url/gurl.h"
 
-#if BUILDFLAG(IS_MAC)
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
-#endif
 
 namespace tangent {
 
@@ -46,11 +43,9 @@ void TangentPaletteAutocompleteController::RebindProfile(Profile* profile) {
   controller_observation_.Reset();
   controller_.reset();
   profile_key_ = profile_key;
-#if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
     SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {}, query_generation_);
   }
-#endif
 }
 
 void TangentPaletteAutocompleteController::HandlePaletteQuery(
@@ -106,15 +101,8 @@ void TangentPaletteAutocompleteController::OnResultChanged(
     AutocompleteController* controller,
     bool default_match_changed) {
   Profile* profile = view_->DisplayedProfile();
-  if (!profile || profile->GetBaseName().AsUTF8Unsafe() != profile_key_) {
-    return;
-  }
-  PushPaletteSuggestions();
-}
-
-void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
-#if BUILDFLAG(IS_MAC)
-  if (!view_->gpui_handle() || !controller_) {
+  if (!profile || profile->GetBaseName().AsUTF8Unsafe() != profile_key_ ||
+      !view_->gpui_handle() || !controller_) {
     return;
   }
   std::vector<GpuiPaletteSuggestion> suggestions;
@@ -152,7 +140,6 @@ void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
   }
   SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), suggestions,
                                query_generation_);
-#endif
 }
 
 void TangentPaletteAutocompleteController::HandlePaletteSuggestionChosen(
@@ -176,11 +163,9 @@ void TangentPaletteAutocompleteController::StopPaletteAutocomplete() {
     // kClobbered: stop all providers AND clear results (the palette is gone).
     controller_->Stop(AutocompleteStopReason::kClobbered);
   }
-#if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
     SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {}, query_generation_);
   }
-#endif
 }
 
 }  // namespace tangent

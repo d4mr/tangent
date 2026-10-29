@@ -44,14 +44,12 @@ class TangentPaletteAutocompleteController
 
   // AutocompleteController::Observer: fires synchronously during Start()
   // (history/URL/what-you-typed matches) and again as async search
-  // suggestions arrive; each fire re-pushes the current top matches to GPUI.
+  // suggestions arrive; each fire re-pushes the current top matches (<=6) to
+  // GPUI.
   void OnResultChanged(AutocompleteController* controller,
                        bool default_match_changed) override;
 
  private:
-  // Marshal the controller's current top matches (<=6) to GPUI.
-  void PushPaletteSuggestions();
-
   raw_ptr<TangentBrowserView> view_;
 
   // The displayed profile that constructed `controller_`. A viewport may switch

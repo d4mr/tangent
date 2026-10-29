@@ -105,9 +105,6 @@ public:
 
   PeekAttachmentReceipt Attach(const PeekAttachmentTarget &target,
                                const gfx::Rect &bounds, int corner_radius);
-  bool Prepare(const PeekAttachmentTarget &target);
-  PeekAttachmentReceipt AttachPrepared();
-  void CancelPrepared(const PeekAttachmentTarget &target);
   PeekAttachmentReceipt Park(const PeekAttachmentTarget &target);
   PeekAttachmentReceipt SetBounds(const PeekAttachmentTarget &target,
                                   const gfx::Rect &bounds, int corner_radius);
@@ -130,9 +127,7 @@ public:
   // Re-pin the layer's frame and every layer fact after bounds settle
   // (TangentBrowserViewLayout::Layout).
   void ApplyLayout();
-  const gfx::Rect &presented_rect() const { return presented_; }
 
-  content::WebContents *attached_contents() const { return target_.contents; }
   bool is_attached() const { return attached_; }
   const PeekAttachmentTarget &target() const { return target_; }
   const gfx::Rect &bounds() const { return bounds_; }
@@ -142,7 +137,6 @@ private:
   class ContentsObserver;
 
   bool Matches(const PeekAttachmentTarget &target) const;
-  PeekAttachmentReceipt Receipt() const;
   void DetachWithoutReceipt();
   void OnContentsDestroyed(content::WebContents *contents);
   // The attached Peek page has something to show (first visually-non-empty
@@ -197,15 +191,6 @@ public:
   TransplantController(const TransplantController &) = delete;
   TransplantController &operator=(const TransplantController &) = delete;
   ~TransplantController();
-
-  // Transplant `contents` (a tab of hidden `home_browser`) into the host
-  // window's island as a SINGLE presentation. Detaches any current transplant
-  // (all panes) first. `focus` makes the contents first responder after the
-  // reparent; the workspace presentation backend attaches WITHOUT focus
-  // and focuses separately after commit (step
-  // 8).
-  void Attach(content::WebContents *contents, Browser *home_browser,
-              bool focus);
 
   // Checked presentation replace to a SINGLE pane (docs/tab-model.md,
   // "Operations"): detach the current transplant (all panes — a displayed split
@@ -284,12 +269,8 @@ private:
   };
 
   // Saved previous presentation for the both-or-nothing restore.
-  struct SavedPane {
-    raw_ptr<content::WebContents> contents = nullptr;
-    raw_ptr<Browser> home = nullptr;
-  };
   struct SavedPresentation {
-    std::array<SavedPane, 2> panes;
+    std::array<TransplantPane, 2> panes;
     int active_pane = 0;
     bool split = false;
   };

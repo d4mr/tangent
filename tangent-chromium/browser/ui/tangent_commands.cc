@@ -265,13 +265,10 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
   if (!tangent_view) {
     return false;
   }
-  // A synchronous tab handoff and ghost mode (a donated last tab) always keep
-  // the donor window. The explicit handoff guard is structural: it covers the
-  // detach/insert observer fan-out even if the visible ghost state changes.
-  // Under the no-NTP flag, ANY zero-tab window stays open in the empty state
+  // Ghost mode (a donated last tab) always keeps the donor window. Under the no-NTP flag, ANY zero-tab window stays open in the empty state
   // instead of closing — but only with a live GPUI bridge (otherwise there is
   // no empty surface and the window would be an invisible zombie; mirrors the
-  // !gpui_handle_ bail in EnterGhostMode).
+  // !gpui_handle_ bail in SyncRemoteActiveOverlay).
   // Headless per-profile home browsers (cross-profile view transplant) carry
   // NO GPUI bridge by design (never created: AddedToWidget early-returns for
   // internal roles — the old MarkHeadlessHomeBrowser teardown is gone), but
@@ -280,8 +277,7 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
   // Landing), and the next tab open / transplant reuses the home instead of
   // recreating it. It is deliberately invisible, so the zombie concern above
   // does not apply.
-  return tangent_view->tab_handoff_in_progress() ||
-         tangent_view->ghost_active() ||
+  return tangent_view->ghost_active() ||
          tangent_view->is_headless_home_browser() ||
          tangent_view->has_gpui_bridge();
 }

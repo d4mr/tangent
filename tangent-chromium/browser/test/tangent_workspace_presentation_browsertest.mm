@@ -828,7 +828,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectSpace(space_id);
   const workspace::SavedTarget target =
       SavedTarget(space_id, renamed_id->AsLowercaseString());
-  view_->BeginSavedTabRenameForTesting(target);
+  view_->BeginSavedRenameForTesting(target);
   bool saw_renamed_projection = false;
   SetSavedTabsPushCallbackForTesting(base::BindRepeating(
       [](const std::string &expected_profile, bool *saw,
@@ -899,7 +899,7 @@ IN_PROC_BROWSER_TEST_F(
   SelectSpace(primary_space_id);
   const workspace::SavedTarget captured =
       SavedTarget(primary_space_id, shared_saved_id.AsLowercaseString());
-  view_->BeginSavedTabRenameForTesting(captured);
+  view_->BeginSavedRenameForTesting(captured);
   SelectSpace(secondary_space_id);
 
   base::DictValue renamed;
@@ -942,7 +942,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(survivor_id);
 
   SelectSpace(space_id);
-  view_->BeginSavedTabRenameForTesting(
+  view_->BeginSavedRenameForTesting(
       SavedTarget(space_id, deleted_id->AsLowercaseString()));
   ASSERT_TRUE(bridge->RemoveRow(space_uuid, *deleted_id));
   base::DictValue renamed;
@@ -990,7 +990,7 @@ IN_PROC_BROWSER_TEST_F(
       workspace::SavedId(folder_id->AsLowercaseString())};
 
   SelectSpace(space_id);
-  view_->BeginSavedFolderRenameForTesting(captured);
+  view_->BeginSavedRenameForTesting(captured);
   base::test::TestFuture<RebindSpaceProfileResult> rebound;
   service_->RebindSpaceProfile(space_id, secondary_profile_key,
                                rebound.GetCallback());

@@ -21,6 +21,7 @@
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
+#include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -163,8 +164,8 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     return {};
   }
 
-  const std::string cache_key = FaviconCacheKey(
-      profile->GetBaseName().AsUTF8Unsafe(), host);
+  const std::string cache_key =
+      ProfileScopedProjectionKey(profile->GetBaseName().AsUTF8Unsafe(), host);
   auto [it, inserted] = cache_.try_emplace(cache_key);
   HostIcon& entry = it->second;
   const GURL signal = FaviconSignalUrl(contents);

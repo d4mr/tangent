@@ -40,7 +40,8 @@ TangentDevToolsDockPresenter::TangentDevToolsDockPresenter(
 }
 
 TangentDevToolsDockPresenter::~TangentDevToolsDockPresenter() {
-  DetachAll();
+  DetachPane(0);
+  DetachPane(1);
   for (PaneEndpoint& pane : panes_) {
     pane.web_view = nullptr;
     pane.scrim = nullptr;
@@ -69,21 +70,17 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::AttachPane(
     content::WebContents* inspected,
     content::WebContents* frontend,
     const DevToolsContentsResizingStrategy& strategy) {
-  DevToolsDockAttachmentReceipt failed;
-  failed.frontend = frontend;
-  failed.pane = pane;
   if (!IsValidPane(pane) || !browser_view_ || !inspected || !frontend) {
-    return failed;
+    return {};
   }
 
   PaneEndpoint& endpoint = panes_[pane];
-  failed.web_view = endpoint.web_view;
   if (!endpoint.web_view || !endpoint.scrim ||
       !browser_view_->transplant_controller() ||
       browser_view_->transplant_controller()->pane_contents(pane) !=
           inspected ||
       !browser_view_->transplant_controller()->pane_is_attached(pane)) {
-    return failed;
+    return {};
   }
 
   const bool replacing_frontend =
@@ -171,11 +168,6 @@ void TangentDevToolsDockPresenter::DetachPane(int pane) {
   }
 }
 
-void TangentDevToolsDockPresenter::DetachAll() {
-  DetachPane(0);
-  DetachPane(1);
-}
-
 void TangentDevToolsDockPresenter::ApplyRequiredZOrder(int pane) {
   if (!IsValidPane(pane) || !browser_view_ || !panes_[pane].web_view) {
     return;
@@ -210,7 +202,6 @@ void TangentDevToolsDockPresenter::ApplyRequiredZOrder(int pane) {
 DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
     int pane) const {
   DevToolsDockAttachmentReceipt receipt;
-  receipt.pane = pane;
   if (!IsValidPane(pane) || !browser_view_) {
     return receipt;
   }
@@ -221,7 +212,6 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
   content::WebContents* frontend =
       endpoint.web_view ? endpoint.web_view->web_contents() : nullptr;
   receipt.frontend = frontend;
-  receipt.web_view = endpoint.web_view;
   receipt.frontend_identity =
       expected_frontend && frontend == expected_frontend;
   receipt.web_view_binding =
@@ -236,13 +226,14 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
           inspected &&
       browser_view_->transplant_controller()->pane_is_attached(pane);
 
+  NSView* frontend_view =
+      frontend ? frontend->GetNativeView().GetNativeNSView() : nil;
+  NSView* expected_parent =
+      browser_view_->GetWidget()
+          ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
+          : nil;
   if (frontend) {
-    NSView* frontend_view = frontend->GetNativeView().GetNativeNSView();
     NSView* actual_parent = frontend_view ? [frontend_view superview] : nil;
-    NSView* expected_parent =
-        browser_view_->GetWidget()
-            ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
-            : nil;
     NSWindow* expected_window =
         browser_view_->GetWidget()
             ? browser_view_->GetWidget()
@@ -271,12 +262,6 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
     const bool views_z_order_matches =
         endpoint.strategy.hide_inspected_contents() ==
         (devtools_index > inspected_index);
-    NSView* expected_parent =
-        browser_view_->GetWidget()
-            ? browser_view_->GetWidget()->GetNativeView().GetNativeNSView()
-            : nil;
-    NSView* frontend_view =
-        frontend ? frontend->GetNativeView().GetNativeNSView() : nil;
     NSView* inspected_view =
         inspected ? inspected->GetNativeView().GetNativeNSView() : nil;
     const NSUInteger native_devtools_index =
@@ -406,11 +391,6 @@ bool TangentDevToolsDockPresenter::SetScrimVisibilityForFrontend(
 views::WebView* TangentDevToolsDockPresenter::web_view_for_testing(
     int pane) const {
   return IsValidPane(pane) ? panes_[pane].web_view.get() : nullptr;
-}
-
-bool TangentDevToolsDockPresenter::scrim_visible_for_testing(int pane) const {
-  return IsValidPane(pane) && panes_[pane].scrim &&
-         panes_[pane].scrim->GetVisible();
 }
 
 }  // namespace tangent

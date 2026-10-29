@@ -40,9 +40,7 @@ void TangentBrowserViewLayout::SetContentBounds(const gfx::Rect& bounds) {
 }
 
 void TangentBrowserViewLayout::SetContentCornerRadius(int radius) {
-  if (content_corner_radius_ != radius) {
-    content_corner_radius_ = radius;
-  }
+  content_corner_radius_ = radius;
 }
 
 // static The recede is ONE Core Animation transform on Chromium's views

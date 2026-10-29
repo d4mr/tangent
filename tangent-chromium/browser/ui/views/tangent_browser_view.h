@@ -22,10 +22,7 @@
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
-#include "build/build_config.h"
-#if BUILDFLAG(IS_MAC)
 #include "ui/display/mac/display_link_mac.h"
-#endif
 #include "ui/display/display.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -41,14 +38,13 @@
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/view_tracker.h"
 
-#if BUILDFLAG(IS_MAC)
 #include <IOSurface/IOSurfaceRef.h>
-#endif
 
 class Browser;
 class BrowserWindowInterface;
 class GURL;
 class Profile;
+class ReadingListModel;
 
 namespace content {
 class WebContents;
@@ -84,12 +80,11 @@ class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
 class TangentPaletteAutocompleteController;
+class PeekOverlayPresenter;
 class TangentPeekScrimView;
 class TransplantController;
 class ReadingListBridge;
-#if BUILDFLAG(IS_MAC)
 class TangentContentFrameCapturer;
-#endif
 
 // Extends BrowserView with GPUI browser chrome.
 //
@@ -202,8 +197,7 @@ class TangentBrowserView : public BrowserView,
   void CopyTabContextLinkForTesting(workspace::TabTarget target);
   void CloseTabContextTargetForTesting(workspace::TabTarget target);
   std::u16string CustomTabTitleForTesting(workspace::TabTarget target);
-  void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
-  void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
+  void BeginSavedRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
   // The saved-folder menu's "Delete folder and N items…".
   void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
@@ -398,12 +392,6 @@ class TangentBrowserView : public BrowserView,
   // RemoteActive overlay: GPUI owns the empty island after another viewport
   // takes this presentation's claim.
   bool ghost_active() const { return ghost_active_; }
-  // True only across the synchronous detach/insert that transfers a tab to
-  // another Tangent viewport. Browser::TabStripEmpty consults this so the
-  // donor cannot enter Chromium's irreversible pending-delete lifecycle in
-  // the middle of a handoff, even if its GPUI/ghost state changes during the
-  // tab-strip observer fan-out.
-  bool tab_handoff_in_progress() const { return tab_handoff_in_progress_; }
   // True once the GPUI bridge for this window is live (a handle exists).
   // Gates the no-NTP empty-state keep-open so a bridgeless window still closes.
   bool has_gpui_bridge() const { return gpui_handle_ != 0; }
@@ -411,10 +399,6 @@ class TangentBrowserView : public BrowserView,
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
-  void EnterGhostMode(const std::string& profile_key,
-                      const std::string& tab_uuid,
-                      const std::string& title,
-                      const std::vector<uint8_t>& favicon_png);
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -432,6 +416,8 @@ class TangentBrowserView : public BrowserView,
     raw_ptr<content::WebContents> contents = nullptr;
   };
   std::optional<AttachedPeek> AttachedPeekPage() const;
+  // The TangentBrowserView of `browser`'s window, or null.
+  static TangentBrowserView* ForBrowser(const BrowserWindowInterface* browser);
   // The viewport that shows the Peek `peek_host` holds, attached, or null.
   // The placement comes from WorkspaceState (the Peek's binding, its record
   // and the display map), and the viewport must agree that this Browser
@@ -591,7 +577,6 @@ class TangentBrowserView : public BrowserView,
   // once (GPUI's own, a native sheet; GPUI keeps the once); there is
   // deliberately no continue-with-empty path.
   void SurfaceCatalogAuthorityFailureIfNeeded();
-  void InstallCustomLayoutManager();
 
   // Single recompute point for AppKit-level mouse interception by the GPUI
   // host NSView. Every reason to intercept ORs in here so one feature's
@@ -603,15 +588,8 @@ class TangentBrowserView : public BrowserView,
   // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
   // controls); page-rect presses stay with the Peek's native web view.
   bool PeekChromeClaimsPoint(const gfx::Point& point) const;
-
-  // Routes keyboard input to GPUI while one of its text/panel surfaces is
-  // open (palette, inline rename, history / downloads
-  // library): key events only reach the views tree (and OnKeyEvent's GPUI
-  // forwarding) while a views view is focused, and the island mouse intercept
-  // keeps the surface's controls clickable. ReleaseKeyboardFromGpui is the
-  // inverse: key routing + focus return to the active web contents.
-  void GrabKeyboardForGpui();
-  void ReleaseKeyboardFromGpui();
+  // The transplant's Peek presenter while it holds an attached page, or null.
+  PeekOverlayPresenter* AttachedPeekPresenter() const;
 
   // TangentChromePane's keyboard edges, pushed to GPUI.
   void OnChromeKeyboard(bool held);
@@ -630,14 +608,8 @@ class TangentBrowserView : public BrowserView,
 
   // The COMMITTED space this viewport presents — a pure read of the
   // workspace service's presentation map (empty until the first selection
-  // commits; callers fail closed) — and that space's profile (may differ
-  // from browser()->profile(); the viewport Browser is only a shell).
+  // commits; callers fail closed).
   std::string ActiveSpaceIdString();
-  Profile* ActiveSpaceProfile();
-  // The identity GPUI should paint: the pending selection target while a
-  // selection is in flight (identity-only "loading" rendering), else the
-  // committed space. Never used for command routing.
-  std::string DisplayedSpaceIdString();
   // The startup selection candidate, read ONCE by FinishStartupInitialization:
   // the window's restored session SpaceId when it still names a durable space,
   // else the persisted catalog startup default. Not a runtime authority.
@@ -659,7 +631,6 @@ class TangentBrowserView : public BrowserView,
   void HandleTabSelected(workspace::TabTarget target);
   void HandleTabClosed(workspace::TabTarget target);
   void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
-  void HandleTabMuteToggled(workspace::TabTarget target);
   // Moves the tab in front of `before` (a tab of the same host), or to the
   // end of the host's model when `before` is nullopt.
   void HandleTabReordered(workspace::TabTarget target,
@@ -670,11 +641,6 @@ class TangentBrowserView : public BrowserView,
   void HandleSplitClose(workspace::TabTarget target);
   void ScheduleTabStripProjectionSync();
   void RunTabStripProjectionSync();
-  // Hide Chrome's per-pane mini-toolbars while a split is active so GPUI owns
-  // the split chrome; re-applied on each OnSplitTabChanged (a one-shot won't
-  // stick — UpdateContentsBorderAndOverlay re-shows them on theme/active
-  // change).
-  void SuppressNativeSplitChrome();
   // `startup_default` routes through the workspace service's YIELDING
   // startup entry: fills an untouched viewport, never stomps a committed or
   // in-flight selection.
@@ -713,6 +679,8 @@ class TangentBrowserView : public BrowserView,
                             ProfileCreationContext context);
   static void OnProfileCreated(ProfileCreationContext context,
                                Profile* profile);
+  // Ends the in-flight creation and shows `error` on sheet `generation`.
+  void FailProfileCreation(uint64_t generation, const std::string& error);
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred
@@ -726,17 +694,10 @@ class TangentBrowserView : public BrowserView,
   void HandleTabSaveRequested(
       workspace::TabTarget target,
       std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleSavedTabRemoved(workspace::SavedTarget target);
   void HandleSavedTabActivated(workspace::SavedTarget target);
   void HandleSavedTabUnloaded(workspace::SavedTarget target);
   void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
                                      bool favorite);
-  // Favorites drag-reorder: one BookmarkModel::Move within the profile's
-  // Favorites folder (child order is THE favorites order), in front of the
-  // favorite `before` names or last.
-  void HandleFavoriteReordered(
-      workspace::SavedTarget target,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // Saved-tab folders. Create mints a "New Folder" at the end of the space's
   // folder and immediately opens the GPUI inline rename for it (when the
   // space is this window's active space). Renamed commits the inline rename.
@@ -752,16 +713,11 @@ class TangentBrowserView : public BrowserView,
       workspace::SavedTarget target,
       const std::string& folder_id,
       std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleReadingListAdd();
-  void HandleReadingListOpen(const std::string& url);
-  void HandleReadingListRemove(const std::string& url);
-  void HandleReadingListMarkRead(const std::string& url, bool read);
-  // Backs saved_tab_activated: focus the live materialization of `saved_guid`
-  // if present, else open the saved row's own URL (the row is the sole URL
-  // authority; the wire event carries only the durable id) and claim the new
-  // contents as the materialization so it leaves Today. FAVORITE rows branch
-  // into MaterializeOrActivateFavorite.
-  void MaterializeOrActivateSavedTab(workspace::SavedTarget target);
+  // The displayed profile's loaded ReadingListModel (regular profiles only),
+  // else null. Reading-list mutations go through it; the ReadingListBridge
+  // observer re-pushes on the resulting change (writes may be async, so no
+  // manual re-push).
+  ReadingListModel* DisplayedReadingListModel();
   // Favorite activation resolves/materializes only in the profile's
   // FAVORITES host, then presents via the workspace SelectTab op.
   void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
@@ -778,9 +734,6 @@ class TangentBrowserView : public BrowserView,
   // Persists a space theme edit ({space_id, colors[], grain, appearance})
   // into the registry and fans the rail refresh out to every window.
   void HandleSpaceThemeChanged(const base::DictValue& event);
-  // Reader mode: distill the EFFECTIVE active tab into the
-  // chrome-distiller:// reading view, or exit back to the article.
-  void HandleReaderToggle();
   // OnGpuiEvent dispatch-table targets, one per GPUI event type (uniform
   // `const base::DictValue&` signature). Thin: extract fields, then
   // delegate to the Handle* methods above (one-liners stay inline).
@@ -855,7 +808,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
-  void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
@@ -891,10 +843,10 @@ class TangentBrowserView : public BrowserView,
   // Closes the currently-open extension action popup, if any (toggle / Escape).
   void CloseExtensionPopup();
 
-  // Toggle native video Picture-in-Picture for the active tab.
-  void HandlePipToggle();
-
   // Space context menu (Task 3).
+  // Runs `model` as a context menu at the cursor; this view's
+  // ExecuteCommand answers it.
+  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(workspace::SavedTarget target);
   void ShowSavedTabContextMenu(workspace::SavedTarget target);
@@ -929,15 +881,7 @@ class TangentBrowserView : public BrowserView,
   // Request a re-projection of every window. Coalesced: many requests inside
   // one task run as a single pass (see the definition).
   static void SyncTabsToAllWindows();
-  // The pass itself. Tests that must observe the result without draining the
-  // task queue can call this directly.
-  static void SyncTabsToAllWindowsNow();
   static void SyncSavedTabsToAllWindows();
-
-  // Re-pushes geometry + state to a window fronted by a cross-profile space
-  // switch (it may have been hidden with stale geometry, or be brand new
-  // with the default sidebar width).
-  void ResyncAfterSpaceSwitch(int sidebar_width);
 
   // Layout placeholder marking where the GPUI NSView (managed in the mac
   // bridge) lives; paints nothing itself.
@@ -986,7 +930,6 @@ class TangentBrowserView : public BrowserView,
   // over the web-content island too so the first outside click can dismiss it.
   bool gpui_transient_ui_open_ = false;
 
-#if BUILDFLAG(IS_MAC)
   // Streams the active tab's composited frames (IOSurfaces) into GPUI while
   // the site menu's glass surface is visible, so its backdrop blur samples
   // live page pixels. Created lazily on first open; Stop()ed on close.
@@ -995,7 +938,6 @@ class TangentBrowserView : public BrowserView,
   void StartContentFrameCapture();
   void StopContentFrameCapture();
   void OnContentFrameCaptured(IOSurfaceRef io_surface);
-#endif
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's
@@ -1005,10 +947,6 @@ class TangentBrowserView : public BrowserView,
   // observation is the one owner that drives the coalesced all-window tab
   // projection. Visible viewports never subscribe to other hosts' models.
   bool tab_strip_projection_sync_pending_ = false;
-
-  // Structural keep-alive for the synchronous model detach/insert performed
-  // by the shared-tab-pool handoff. See tab_handoff_in_progress().
-  bool tab_handoff_in_progress_ = false;
 
   // True for internal (space-host) Browsers: this window must never be
   // ordered into the window server or become key. Creation-time role
@@ -1052,7 +990,6 @@ class TangentBrowserView : public BrowserView,
   // none to the next. The timer remains only as the fallback when no display
   // link can be had for the window's display.
   base::RepeatingTimer frame_timer_;
-#if BUILDFLAG(IS_MAC)
   scoped_refptr<ui::DisplayLinkMac> display_link_;
   std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
   int64_t display_link_display_id_ = display::kInvalidDisplayId;
@@ -1064,7 +1001,6 @@ class TangentBrowserView : public BrowserView,
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();
-#endif
   // Last CONFIDENT URL-strip color pushed (packed RGBA) and the tab it was
   // sampled from. Mid-load — between navigation start and the new document's
   // first paint — neither the document background nor a theme-color is
@@ -1081,7 +1017,7 @@ class TangentBrowserView : public BrowserView,
   // Returns 0xRRGGBBAA (alpha forced 0xFF) or 0 = unknown; `hold` is the
   // per-surface "last confident colour" memory described above.
   static uint32_t ResolveStripColor(content::WebContents* contents,
-                                    StripColorHold* hold);
+                                    StripColorHold& hold);
   StripColorHold url_strip_color_hold_;
   StripColorHold peek_strip_color_hold_;
 

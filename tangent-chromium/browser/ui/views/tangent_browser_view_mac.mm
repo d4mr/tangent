@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 #include "base/apple/bundle_locations.h"
@@ -446,37 +445,6 @@ static void LogContentViewOrder(NSView* content_view, const char* tag) {
 
 namespace tangent {
 
-GpuiTabInfo::GpuiTabInfo() = default;
-GpuiTabInfo::~GpuiTabInfo() = default;
-GpuiTabInfo::GpuiTabInfo(const GpuiTabInfo&) = default;
-GpuiTabInfo& GpuiTabInfo::operator=(const GpuiTabInfo&) = default;
-GpuiTabInfo::GpuiTabInfo(GpuiTabInfo&&) = default;
-GpuiTabInfo& GpuiTabInfo::operator=(GpuiTabInfo&&) = default;
-
-GpuiSpaceInfo::GpuiSpaceInfo() = default;
-GpuiSpaceInfo::~GpuiSpaceInfo() = default;
-GpuiSpaceInfo::GpuiSpaceInfo(const GpuiSpaceInfo&) = default;
-GpuiSpaceInfo& GpuiSpaceInfo::operator=(const GpuiSpaceInfo&) = default;
-
-GpuiSavedTabInfo::GpuiSavedTabInfo() = default;
-GpuiSavedTabInfo::~GpuiSavedTabInfo() = default;
-GpuiSavedTabInfo::GpuiSavedTabInfo(const GpuiSavedTabInfo&) = default;
-GpuiSavedTabInfo& GpuiSavedTabInfo::operator=(const GpuiSavedTabInfo&) =
-    default;
-GpuiSavedTabInfo::GpuiSavedTabInfo(GpuiSavedTabInfo&&) = default;
-GpuiSavedTabInfo& GpuiSavedTabInfo::operator=(GpuiSavedTabInfo&&) = default;
-
-GpuiExtensionActionInfo::GpuiExtensionActionInfo() = default;
-GpuiExtensionActionInfo::~GpuiExtensionActionInfo() = default;
-GpuiExtensionActionInfo::GpuiExtensionActionInfo(
-    const GpuiExtensionActionInfo&) = default;
-GpuiExtensionActionInfo& GpuiExtensionActionInfo::operator=(
-    const GpuiExtensionActionInfo&) = default;
-GpuiExtensionActionInfo::GpuiExtensionActionInfo(GpuiExtensionActionInfo&&) =
-    default;
-GpuiExtensionActionInfo& GpuiExtensionActionInfo::operator=(
-    GpuiExtensionActionInfo&&) = default;
-
 namespace {
 
 template <typename T>
@@ -607,37 +575,56 @@ TangentGpuiApi g_api;
 bool GpuiBridgeReady() {
   return g_dylib_handle != nullptr;
 }
-base::NoDestructor<base::RepeatingCallback<void(double)>>
-    g_backing_scale_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_tabs_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>>
+
+// One per-window FFI call; a zero handle (no bridge) makes it a no-op.
+template <typename Fn, typename... Args>
+void CallWindow(uintptr_t handle, Fn TangentGpuiApi::* fn, Args&&... args) {
+  if (handle) {
+    (g_api.*fn)(reinterpret_cast<void*>(handle), std::forward<Args>(args)...);
+  }
+}
+
+// Observers tests install on the bridge's pushes; empty outside tests.
+template <typename Sig>
+using TestHook = base::NoDestructor<base::RepeatingCallback<Sig>>;
+template <typename Sig, typename... Args>
+void RunTestHook(const TestHook<Sig>& hook, Args&&... args) {
+  if (*hook) {
+    hook->Run(std::forward<Args>(args)...);
+  }
+}
+template <typename Sig>
+void InstallTestHook(TestHook<Sig>& hook,
+                     base::RepeatingCallback<Sig> callback) {
+  CHECK_IS_TEST();
+  *hook = std::move(callback);
+}
+
+TestHook<void(double)> g_backing_scale_callback_for_testing;
+TestHook<void(size_t)> g_tabs_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_spaces_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(size_t)>>
-    g_profiles_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
+TestHook<void(size_t)> g_spaces_push_callback_for_testing;
+TestHook<void(size_t)> g_profiles_push_callback_for_testing;
+TestHook<void(const std::string&, ProfileDeletionRefusal)>
     g_profile_deletion_refused_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
+TestHook<void(const ExtensionRefusalFact&)>
     g_extension_refused_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
-    g_seal_push_callback_for_testing;
-base::NoDestructor<
-    base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>>
+TestHook<void(uintptr_t)> g_seal_push_callback_for_testing;
+TestHook<void(uintptr_t, const std::string&, uint8_t)>
     g_page_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
-    g_run_command_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
-    g_zoom_push_callback_for_testing;
-base::NoDestructor<base::RepeatingCallback<
-    void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>>
+TestHook<void(uintptr_t, int, bool)> g_run_command_callback_for_testing;
+TestHook<void(uintptr_t, int, bool)> g_zoom_push_callback_for_testing;
+TestHook<void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>
     g_surfaces_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
+
+TangentGpuiHostView* HostViewFor(uintptr_t handle) {
+  return g_host_views[
+      [NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+}
 
 uint32_t GpuiModifiersFromNSFlags(NSEventModifierFlags flags) {
   uint32_t modifiers = 0;
@@ -866,6 +853,13 @@ bool LoadGpuiBridgeDylib() {
   };
 #undef TANGENT_GPUI_SYMBOL
 
+  // Every failed check below leaves the browser as if no dylib existed.
+  const auto fail = [] {
+    g_api = TangentGpuiApi();
+    dlclose(g_dylib_handle);
+    g_dylib_handle = nullptr;
+    return false;
+  };
   bool all_symbols_resolved = true;
   for (const ApiSymbol& symbol : kApiSymbols) {
     void* fn = dlsym(g_dylib_handle, symbol.name);
@@ -878,10 +872,7 @@ bool LoadGpuiBridgeDylib() {
   }
 
   if (!all_symbols_resolved) {
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
 
   // The version is part of the fail-closed handshake, not diagnostics: a
@@ -894,10 +885,7 @@ bool LoadGpuiBridgeDylib() {
                << (dylib_version ? dylib_version : "(null)")
                << ", browser expects " << kExpectedVersion
                << " (stale libtangent_ui.dylib?); refusing to bridge.";
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
   VLOG(1) << "GPUI bridge version " << dylib_version;
 
@@ -1052,20 +1040,14 @@ bool LoadGpuiBridgeDylib() {
                  << std::hex << actual << ", browser expects 0x" << expected
                  << " — struct layouts disagree (stale libtangent_ui.dylib or "
                     "stale browser build); refusing to bridge.";
-      g_api = TangentGpuiApi();
-      dlclose(g_dylib_handle);
-      g_dylib_handle = nullptr;
-      return false;
+      return fail();
     }
     VLOG(1) << "GPUI bridge ABI fingerprint OK";
   }
 
   if (int32_t result = g_api.init(); result != 0) {
     LOG(ERROR) << "GPUI init failed: " << result;
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
-    return false;
+    return fail();
   }
   // The agent endpoint lives in the dylib, so it starts with the bridge;
   // posted, so a window's creation never runs it re-entrantly.
@@ -1347,9 +1329,7 @@ void PushBackingScale(void* handle, NSWindow* window) {
   }
   const double scale = [window backingScaleFactor];
   g_api.window_set_scale(handle, scale);
-  if (*g_backing_scale_callback_for_testing) {
-    g_backing_scale_callback_for_testing->Run(scale);
-  }
+  RunTestHook(g_backing_scale_callback_for_testing, scale);
 }
 
 void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
@@ -1387,12 +1367,17 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
 }
 
-void RemoveTrafficLightPositioner(void* handle) {
-  NSValue* key = [NSValue valueWithPointer:handle];
-  for (id token in g_traffic_light_observers[key]) {
-    [NSNotificationCenter.defaultCenter removeObserver:token];
+// One visibility law for the behind-window material: Landing always shows it;
+// a non-empty window keeps it only while the space theme has glass. Floating
+// overlays have their own within-window panel and never rely on this desktop
+// backdrop.
+void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
+  if (!host_view) {
+    return;
   }
-  [g_traffic_light_observers removeObjectForKey:key];
+  const bool wanted =
+      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
+  [host_view.backdropView setHidden:!wanted];
 }
 
 }  // namespace
@@ -1609,7 +1594,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     return;
   }
   NSValue* key = [NSValue valueWithPointer:reinterpret_cast<void*>(handle)];
-  RemoveTrafficLightPositioner(reinterpret_cast<void*>(handle));
+  for (id token in g_traffic_light_observers[key]) {
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+  }
+  [g_traffic_light_observers removeObjectForKey:key];
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
     [host_view.overlayGlassPanel removeFromSuperview];
@@ -1636,44 +1624,21 @@ void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
                                   const std::string& tab_uuid,
                                   const std::string& title,
                                   const std::vector<uint8_t>& favicon_png) {
-  if (!handle) {
-    return;
-  }
-  g_api.window_set_remote_active(
-      reinterpret_cast<void*>(handle), profile_key.c_str(), tab_uuid.c_str(),
-      title.c_str(), favicon_png.empty() ? nullptr : favicon_png.data(),
-      favicon_png.size());
+  CallWindow(handle, &TangentGpuiApi::window_set_remote_active,
+             profile_key.c_str(), tab_uuid.c_str(), title.c_str(),
+             favicon_png.empty() ? nullptr : favicon_png.data(),
+             favicon_png.size());
 }
 
 void WindowClearGhostGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_clear_ghost(reinterpret_cast<void*>(handle));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_clear_ghost);
 }
-
-namespace {
-
-// One visibility law for the behind-window material: Landing always shows it;
-// a non-empty window keeps it only while the space theme has glass. Floating
-// overlays have their own within-window panel and never rely on this desktop
-// backdrop.
-void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
-  if (!host_view) {
-    return;
-  }
-  const bool wanted =
-      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
-  [host_view.backdropView setHidden:!wanted];
-}
-
-}  // namespace
 
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   if (handle) {
     g_api.window_set_empty(reinterpret_cast<void*>(handle), empty);
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.tangentEmpty = empty;
   UpdateBackdropVisibility(host_view);
 }
@@ -1682,8 +1647,7 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
   if (!handle) {
     return;
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1699,8 +1663,7 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1747,15 +1710,11 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 }
 
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
-  if (handle) {
-    g_api.window_set_active(reinterpret_cast<void*>(handle), active);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_active, active);
 }
 
 void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {
-  if (handle) {
-    g_api.window_set_appearance(reinterpret_cast<void*>(handle), dark);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_appearance, dark);
 }
 
 void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface) {
@@ -1769,8 +1728,7 @@ void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface) {
 }
 
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSWindow* window = host_view.window;
   if (!window) {
     return;
@@ -1787,8 +1745,7 @@ void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
 
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                                  const gfx::Rect& zone_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1801,8 +1758,7 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
 
 void SetInputClaimsGpuiMac(uintptr_t handle,
                           const std::vector<gfx::RectF>& claims_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1818,8 +1774,7 @@ void SetInputClaimsGpuiMac(uintptr_t handle,
 
 void SetPeekInputClaimGpuiMac(uintptr_t handle,
                               const gfx::Rect& outer_top_down) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   if (!host_view) {
     return;
   }
@@ -1913,8 +1868,7 @@ CATransform3D LayerTransformFor(CALayer* layer, const RecedeAffine& affine) {
 void SetIslandRecedeGpuiMac(uintptr_t handle,
                             const gfx::Rect& island_top_down,
                             float inset) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
   CALayer* layer = [superview layer];
   if (!layer) {
@@ -1935,8 +1889,7 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
                                const gfx::Rect& island_top_down,
                                float inset,
                                std::string* mismatch) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
   CALayer* layer = [superview layer];
   if (!layer) {
@@ -1966,8 +1919,7 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
 }
 
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.interceptEvents = intercept;
 }
 
@@ -2091,124 +2043,97 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
 
 void SetBackingScaleCallbackForTesting(
     base::RepeatingCallback<void(double)> callback) {
-  CHECK_IS_TEST();
-  *g_backing_scale_callback_for_testing = std::move(callback);
+  InstallTestHook(g_backing_scale_callback_for_testing, std::move(callback));
 }
 
 void SetTabsPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_tabs_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_tabs_push_callback_for_testing, std::move(callback));
 }
 
 void SetSavedTabsPushCallbackForTesting(
     base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
         callback) {
-  CHECK_IS_TEST();
-  *g_saved_tabs_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_saved_tabs_push_callback_for_testing, std::move(callback));
 }
 
 void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_spaces_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_spaces_push_callback_for_testing, std::move(callback));
 }
 
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
-  CHECK_IS_TEST();
-  *g_profiles_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_profiles_push_callback_for_testing, std::move(callback));
 }
 
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback) {
-  CHECK_IS_TEST();
-  *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_profile_deletion_refused_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetExtensionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback) {
-  CHECK_IS_TEST();
-  *g_extension_refused_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_extension_refused_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
-  CHECK_IS_TEST();
-  *g_seal_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_seal_push_callback_for_testing, std::move(callback));
 }
 
 void SetPagePushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
         callback) {
-  CHECK_IS_TEST();
-  *g_page_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_page_push_callback_for_testing, std::move(callback));
 }
 
 void SetZoomPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
-  CHECK_IS_TEST();
-  *g_zoom_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_zoom_push_callback_for_testing, std::move(callback));
 }
 
 void SetSurfacesPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t,
                                  const std::vector<GpuiSurfaceInfo>&)>
         callback) {
-  CHECK_IS_TEST();
-  *g_surfaces_push_callback_for_testing = std::move(callback);
+  InstallTestHook(g_surfaces_push_callback_for_testing, std::move(callback));
 }
 
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
-  CHECK_IS_TEST();
-  *g_run_command_callback_for_testing = std::move(callback);
+  InstallTestHook(g_run_command_callback_for_testing, std::move(callback));
 }
 
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
   }
-  if (*g_tabs_push_callback_for_testing) {
-    g_tabs_push_callback_for_testing->Run(tabs.size());
-  }
+  RunTestHook(g_tabs_push_callback_for_testing, tabs.size());
 
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  std::vector<std::string> profile_keys;
-  titles.reserve(tabs.size());
-  urls.reserve(tabs.size());
-  profile_keys.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    CHECK(!tab.profile_key.empty());
-    titles.push_back(tab.title);
-    urls.push_back(tab.url);
-    profile_keys.push_back(tab.profile_key);
-  }
-
+  // Every pointer below points into `tabs`, which outlives the synchronous
+  // g_api.window_set_tabs call; Rust copies the bytes during the call.
   std::vector<TangentTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
-  for (size_t i = 0; i < tabs.size(); i++) {
+  for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     TangentTabInfo ffi_tab;
-    std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
-    ffi_tab.title = titles[i].c_str();
-    ffi_tab.url = urls[i].c_str();
-    // Point directly at the caller's GpuiTabInfo buffer: `tabs` outlives the
-    // g_api.window_set_tabs call, and Rust copies the bytes during the call.
+    std::copy(tab.id.begin(), tab.id.end(), ffi_tab.id);
+    ffi_tab.title = tab.title.c_str();
+    ffi_tab.url = tab.url.c_str();
     ffi_tab.favicon_png =
-        tabs[i].favicon_png.empty() ? nullptr : tabs[i].favicon_png.data();
-    ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
-    ffi_tab.is_loading = tabs[i].is_loading;
-    ffi_tab.is_audible = tabs[i].is_audible;
-    ffi_tab.is_muted = tabs[i].is_muted;
-    ffi_tab.split_group = tabs[i].split_group;
-    ffi_tab.is_reader = tabs[i].is_reader;
-    std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
-              ffi_tab.space_id);
-    // `profile_keys` owns this storage until the synchronous FFI call returns.
-    // Never point at a temporary `c_str()` here.
-    ffi_tab.profile_key = profile_keys[i].c_str();
+        tab.favicon_png.empty() ? nullptr : tab.favicon_png.data();
+    ffi_tab.favicon_png_len = tab.favicon_png.size();
+    ffi_tab.is_loading = tab.is_loading;
+    ffi_tab.is_audible = tab.is_audible;
+    ffi_tab.is_muted = tab.is_muted;
+    ffi_tab.split_group = tab.split_group;
+    ffi_tab.is_reader = tab.is_reader;
+    std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
+    ffi_tab.profile_key = tab.profile_key.c_str();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2242,9 +2167,7 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
 
   g_api.set_spaces(ffi_spaces.empty() ? nullptr : ffi_spaces.data(),
                    ffi_spaces.size());
-  if (*g_spaces_push_callback_for_testing) {
-    g_spaces_push_callback_for_testing->Run(spaces.size());
-  }
+  RunTestHook(g_spaces_push_callback_for_testing, spaces.size());
 }
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
@@ -2264,9 +2187,7 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
   }
   g_api.set_profiles(ffi_profiles.empty() ? nullptr : ffi_profiles.data(),
                      ffi_profiles.size(), default_profile_key.c_str());
-  if (*g_profiles_push_callback_for_testing) {
-    g_profiles_push_callback_for_testing->Run(profiles.size());
-  }
+  RunTestHook(g_profiles_push_callback_for_testing, profiles.size());
 }
 
 static_assert(
@@ -2283,10 +2204,8 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
   }
   g_api.profile_deletion_refused(profile_key.c_str(),
                                  static_cast<uint8_t>(reason));
-  if (*g_profile_deletion_refused_push_callback_for_testing) {
-    g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
-                                                             reason);
-  }
+  RunTestHook(g_profile_deletion_refused_push_callback_for_testing, profile_key,
+              reason);
 }
 
 static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kNewWindow) ==
@@ -2328,10 +2247,7 @@ void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
 }
 
 void CatalogUnavailableGpuiMac(uintptr_t handle) {
-  if (!handle) {
-    return;
-  }
-  g_api.window_catalog_unavailable(reinterpret_cast<void*>(handle));
+  CallWindow(handle, &TangentGpuiApi::window_catalog_unavailable);
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,
@@ -2339,54 +2255,34 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  if (*g_saved_tabs_push_callback_for_testing) {
-    g_saved_tabs_push_callback_for_testing->Run(tabs);
-  }
+  RunTestHook(g_saved_tabs_push_callback_for_testing, tabs);
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it.
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  std::vector<std::string> icons;
-  std::vector<std::string> profile_keys;
-  titles.reserve(tabs.size());
-  urls.reserve(tabs.size());
-  icons.reserve(tabs.size());
-  profile_keys.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    CHECK(!tab.profile_key.empty());
-    titles.push_back(tab.title);
-    urls.push_back(tab.url);
-    icons.push_back(tab.icon);
-    profile_keys.push_back(tab.profile_key);
-  }
-
+  // Point the FFI structs into `tabs`, which outlives the synchronous call
+  // (Rust copies during it).
   std::vector<TangentSavedTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
-  for (size_t i = 0; i < tabs.size(); i++) {
+  for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     TangentSavedTabInfo ffi_tab;
-    std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
-    ffi_tab.title = titles[i].c_str();
-    ffi_tab.url = urls[i].c_str();
+    std::copy(tab.id.begin(), tab.id.end(), ffi_tab.id);
+    ffi_tab.title = tab.title.c_str();
+    ffi_tab.url = tab.url.c_str();
     ffi_tab.favicon_png =
-        tabs[i].favicon_png.empty() ? nullptr : tabs[i].favicon_png.data();
-    ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
-    std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
-              ffi_tab.space_id);
-    std::copy(tabs[i].tab_id.begin(), tabs[i].tab_id.end(), ffi_tab.tab_id);
-    ffi_tab.is_favorite = tabs[i].is_favorite;
-    ffi_tab.favorite_index = tabs[i].favorite_index;
-    ffi_tab.is_folder = tabs[i].is_folder;
-    ffi_tab.depth = tabs[i].depth;
-    ffi_tab.icon = icons[i].c_str();
-    // `profile_keys` owns this storage through the synchronous Rust call.
-    ffi_tab.profile_key = profile_keys[i].c_str();
-    ffi_tab.has_peek = tabs[i].has_peek;
-    ffi_tab.peek_is_loading = tabs[i].peek_is_loading;
-    ffi_tab.peek_favicon_png = tabs[i].peek_favicon_png.empty()
-                                    ? nullptr
-                                    : tabs[i].peek_favicon_png.data();
-    ffi_tab.peek_favicon_png_len = tabs[i].peek_favicon_png.size();
+        tab.favicon_png.empty() ? nullptr : tab.favicon_png.data();
+    ffi_tab.favicon_png_len = tab.favicon_png.size();
+    std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
+    std::copy(tab.tab_id.begin(), tab.tab_id.end(), ffi_tab.tab_id);
+    ffi_tab.is_favorite = tab.is_favorite;
+    ffi_tab.favorite_index = tab.favorite_index;
+    ffi_tab.is_folder = tab.is_folder;
+    ffi_tab.depth = tab.depth;
+    ffi_tab.icon = tab.icon.c_str();
+    ffi_tab.profile_key = tab.profile_key.c_str();
+    ffi_tab.has_peek = tab.has_peek;
+    ffi_tab.peek_is_loading = tab.peek_is_loading;
+    ffi_tab.peek_favicon_png =
+        tab.peek_favicon_png.empty() ? nullptr : tab.peek_favicon_png.data();
+    ffi_tab.peek_favicon_png_len = tab.peek_favicon_png.size();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2446,22 +2342,14 @@ void SetReadingListGpuiMac(
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it).
-  std::vector<std::string> urls;
-  std::vector<std::string> titles;
-  urls.reserve(entries.size());
-  titles.reserve(entries.size());
-  for (const auto& entry : entries) {
-    urls.push_back(entry.url);
-    titles.push_back(entry.title);
-  }
+  // Points into `entries`, which outlives the call (Rust copies during it).
   std::vector<TangentReadingListEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
-  for (size_t i = 0; i < entries.size(); i++) {
+  for (const auto& entry : entries) {
     TangentReadingListEntryInfo ffi_entry;
-    ffi_entry.url = urls[i].c_str();
-    ffi_entry.title = titles[i].c_str();
-    ffi_entry.is_read = entries[i].is_read;
+    ffi_entry.url = entry.url.c_str();
+    ffi_entry.title = entry.title.c_str();
+    ffi_entry.is_read = entry.is_read;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_reading_list(
@@ -2470,9 +2358,7 @@ void SetReadingListGpuiMac(
 }
 
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
-  if (handle) {
-    g_api.window_set_active_space(reinterpret_cast<void*>(handle), space_id);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_active_space, space_id);
 }
 
 void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
@@ -2480,83 +2366,58 @@ void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
     return;
   }
   g_api.window_seal_to_space(reinterpret_cast<void*>(handle), space_id);
-  if (*g_seal_push_callback_for_testing) {
-    g_seal_push_callback_for_testing->Run(handle);
-  }
+  RunTestHook(g_seal_push_callback_for_testing, handle);
 }
 
 void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,
     SpaceSelectionRequestOutcome outcome) {
-  if (handle) {
-    g_api.window_set_space_selection_request_result(
-        reinterpret_cast<void*>(handle), space_id.c_str(),
-        static_cast<uint8_t>(outcome));
-  }
-}
-
-void SetSidebarWidthGpuiMac(uintptr_t handle, double width) {
-  if (handle) {
-    g_api.window_set_sidebar_width(reinterpret_cast<void*>(handle), width);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_space_selection_request_result,
+             space_id.c_str(), static_cast<uint8_t>(outcome));
 }
 
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,
                         bool can_go_forward) {
-  if (handle) {
-    g_api.window_set_nav_state(reinterpret_cast<void*>(handle), can_go_back,
-                               can_go_forward);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_nav_state, can_go_back,
+             can_go_forward);
 }
 
 void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
                                       bool loading,
                                       bool is_reload) {
-  if (handle) {
-    g_api.window_set_displayed_loading(reinterpret_cast<void*>(handle), loading,
-                                       is_reload);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_displayed_loading, loading,
+             is_reload);
 }
 
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
   if (!handle) {
     return;
   }
-  if (*g_zoom_push_callback_for_testing) {
-    g_zoom_push_callback_for_testing->Run(handle, percent, on_peek);
-  }
+  RunTestHook(g_zoom_push_callback_for_testing, handle, percent, on_peek);
   g_api.window_set_zoom(reinterpret_cast<void*>(handle),
                         static_cast<int32_t>(percent), on_peek);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
-  if (handle) {
-    g_api.window_set_local_hour(reinterpret_cast<void*>(handle), hour);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_local_hour, hour);
 }
 
 void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba) {
-  if (handle) {
-    g_api.window_set_url_bar_color(reinterpret_cast<void*>(handle), rgba);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_url_bar_color, rgba);
 }
 
 void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen) {
-  if (handle) {
-    g_api.window_set_fullscreen(reinterpret_cast<void*>(handle), fullscreen);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_fullscreen, fullscreen);
 }
 
 void WindowSetDownloadGpuiMac(uintptr_t handle,
                               const std::string& filename,
                               float progress,
                               uint8_t state) {
-  if (handle) {
-    g_api.window_set_download(reinterpret_cast<void*>(handle), filename.c_str(),
-                              progress, state);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_download, filename.c_str(),
+             progress, state);
 }
 
 void WindowSetMediaGpuiMac(uintptr_t handle,
@@ -2593,36 +2454,27 @@ void WindowSetPageGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  if (*g_page_push_callback_for_testing) {
-    g_page_push_callback_for_testing->Run(handle, url, security_level);
-  }
+  RunTestHook(g_page_push_callback_for_testing, handle, url, security_level);
   g_api.window_set_page(reinterpret_cast<void*>(handle), url.c_str(),
                         security_level);
 }
 
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_space_rename(reinterpret_cast<void*>(handle),
-                                    space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_space_rename,
+             space_id.c_str());
 }
 
 void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
                                       uint64_t generation,
                                       const std::string* error) {
-  if (handle) {
-    g_api.window_set_space_draft_result(reinterpret_cast<void*>(handle),
-                                        generation,
-                                        error ? error->c_str() : nullptr);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_space_draft_result, generation,
+             error ? error->c_str() : nullptr);
 }
 
 void WindowOpenProfileCreationGpuiMac(uintptr_t handle,
                                       const std::string& space_id) {
-  if (handle) {
-    g_api.window_open_profile_creation(reinterpret_cast<void*>(handle),
-                                       space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_profile_creation,
+             space_id.c_str());
 }
 
 void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
@@ -2630,51 +2482,38 @@ void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
                                            const std::string* profile_key,
                                            const std::string* profile_name,
                                            const std::string* error) {
-  if (handle) {
-    g_api.window_set_profile_creation_result(
-        reinterpret_cast<void*>(handle), generation,
-        profile_key ? profile_key->c_str() : nullptr,
-        profile_name ? profile_name->c_str() : nullptr,
-        error ? error->c_str() : nullptr);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_profile_creation_result,
+             generation, profile_key ? profile_key->c_str() : nullptr,
+             profile_name ? profile_name->c_str() : nullptr,
+             error ? error->c_str() : nullptr);
 }
 
 void BeginTabRenameGpuiMac(uintptr_t handle,
                            const std::string& tab_id,
                            const std::string& profile_key) {
-  if (handle) {
-    g_api.window_begin_tab_rename(reinterpret_cast<void*>(handle),
-                                  tab_id.c_str(), profile_key.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_tab_rename, tab_id.c_str(),
+             profile_key.c_str());
 }
 
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
                                    const std::string& profile_key,
                                    const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_folder_rename(
-        reinterpret_cast<void*>(handle), folder_id.c_str(),
-        profile_key.c_str(), space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_folder_rename,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& saved_id,
                                 const std::string& profile_key,
                                 const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_tab_rename(
-        reinterpret_cast<void*>(handle), saved_id.c_str(),
-        profile_key.c_str(), space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_tab_rename,
+             saved_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
-  if (handle) {
-    g_api.window_open_palette(reinterpret_cast<void*>(handle),
-                              static_cast<uint8_t>(mode));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_palette,
+             static_cast<uint8_t>(mode));
 }
 
 namespace {
@@ -2863,16 +2702,12 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id) {
   }
   const bool claimed = g_api.window_run_command(
       reinterpret_cast<void*>(handle), static_cast<int32_t>(command_id));
-  if (*g_run_command_callback_for_testing) {
-    g_run_command_callback_for_testing->Run(handle, command_id, claimed);
-  }
+  RunTestHook(g_run_command_callback_for_testing, handle, command_id, claimed);
   return claimed;
 }
 
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held) {
-  if (handle) {
-    g_api.window_set_chrome_keyboard(reinterpret_cast<void*>(handle), held);
-  }
+  CallWindow(handle, &TangentGpuiApi::window_set_chrome_keyboard, held);
 }
 
 gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
@@ -2881,61 +2716,40 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
   if (!handle) {
     return gfx::NativeViewAccessible();
   }
-  TangentGpuiHostView* host_view =
-      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.tangentAccessibilityParent = parent.Get();
   return gfx::NativeViewAccessible(host_view);
 }
 
-void WindowClosePaletteGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_close_palette(reinterpret_cast<void*>(handle));
-  }
-}
-
 void WindowCloseTransientUiGpuiMac(uintptr_t handle) {
-  if (handle) {
-    g_api.window_close_transient_ui(reinterpret_cast<void*>(handle));
-  }
+  CallWindow(handle, &TangentGpuiApi::window_close_transient_ui);
 }
 
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
                                  const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_space_icon_picker(reinterpret_cast<void*>(handle),
-                                         space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_space_icon_picker,
+             space_id.c_str());
 }
 
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
                                        const std::string& profile_key,
                                        const std::string& space_id) {
-  if (handle) {
-    g_api.window_begin_saved_folder_icon_picker(reinterpret_cast<void*>(handle),
-                                                folder_id.c_str(),
-                                                profile_key.c_str(),
-                                                space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_begin_saved_folder_icon_picker,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& folder_id,
                                      const std::string& profile_key,
                                      const std::string& space_id) {
-  if (handle) {
-    g_api.window_confirm_saved_folder_delete(reinterpret_cast<void*>(handle),
-                                             folder_id.c_str(),
-                                             profile_key.c_str(),
-                                             space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_confirm_saved_folder_delete,
+             folder_id.c_str(), profile_key.c_str(), space_id.c_str());
 }
 
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
-  if (handle) {
-    g_api.window_open_theme_picker(reinterpret_cast<void*>(handle),
-                                   space_id.c_str());
-  }
+  CallWindow(handle, &TangentGpuiApi::window_open_theme_picker,
+             space_id.c_str());
 }
 
 void SetPaletteSuggestionsGpuiMac(
@@ -2946,25 +2760,14 @@ void SetPaletteSuggestionsGpuiMac(
     return;
   }
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it. Mirrors
-  // SetSavedTabsGpuiMac.
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  titles.reserve(suggestions.size());
-  urls.reserve(suggestions.size());
-  for (const auto& suggestion : suggestions) {
-    titles.push_back(suggestion.title);
-    urls.push_back(suggestion.url);
-  }
-
+  // Points into `suggestions`, which outlives the call (Rust copies during it).
   std::vector<TangentPaletteSuggestion> ffi_items;
   ffi_items.reserve(suggestions.size());
-  for (size_t i = 0; i < suggestions.size(); i++) {
+  for (const auto& suggestion : suggestions) {
     TangentPaletteSuggestion item;
-    item.title = titles[i].c_str();
-    item.url = urls[i].c_str();
-    item.kind = suggestions[i].kind;
+    item.title = suggestion.title.c_str();
+    item.url = suggestion.url.c_str();
+    item.kind = suggestion.kind;
     ffi_items.push_back(item);
   }
 
@@ -2981,27 +2784,15 @@ void SetHistoryGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it);
-  // point the FFI structs at it. Mirrors SetReadingListGpuiMac.
-  std::vector<std::string> urls;
-  std::vector<std::string> titles;
-  std::vector<std::string> hosts;
-  urls.reserve(entries.size());
-  titles.reserve(entries.size());
-  hosts.reserve(entries.size());
-  for (const auto& entry : entries) {
-    urls.push_back(entry.url);
-    titles.push_back(entry.title);
-    hosts.push_back(entry.host);
-  }
+  // Points into `entries`, which outlives the call (Rust copies during it).
   std::vector<TangentHistoryEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
-  for (size_t i = 0; i < entries.size(); i++) {
+  for (const auto& entry : entries) {
     TangentHistoryEntryInfo ffi_entry;
-    ffi_entry.url = urls[i].c_str();
-    ffi_entry.title = titles[i].c_str();
-    ffi_entry.host = hosts[i].c_str();
-    ffi_entry.visit_time_unix_sec = entries[i].visit_time_unix_sec;
+    ffi_entry.url = entry.url.c_str();
+    ffi_entry.title = entry.title.c_str();
+    ffi_entry.host = entry.host.c_str();
+    ffi_entry.visit_time_unix_sec = entry.visit_time_unix_sec;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_history(reinterpret_cast<void*>(handle),
@@ -3015,40 +2806,27 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it);
-  // point the FFI structs at it. Mirrors SetHistoryGpuiMac.
-  std::vector<std::string> filenames;
-  std::vector<std::string> kinds;
-  std::vector<std::string> hosts;
-  filenames.reserve(rows.size());
-  kinds.reserve(rows.size());
-  hosts.reserve(rows.size());
-  for (const auto& row : rows) {
-    filenames.push_back(row.filename);
-    kinds.push_back(row.kind);
-    hosts.push_back(row.host);
-  }
-  // Resolve each row's file-type icon to 32x32 PNG bytes host-side (NSWorkspace
-  // is AppKit-only). Kept in a parallel backing vector so the FFI structs point
+  // Strings point into `rows`, which outlives the call (Rust copies during
+  // it). Each row's file-type icon resolves to 32x32 PNG bytes host-side
+  // (NSWorkspace is AppKit-only), kept in `icon_pngs` so the FFI structs point
   // into stable storage across the call. DownloadRowIconPng caches per
   // extension, so a 200-row push renders only a handful of distinct icons.
   std::vector<std::vector<uint8_t>> icon_pngs;
   icon_pngs.reserve(rows.size());
+  std::vector<TangentDownloadRowInfo> ffi_rows;
+  ffi_rows.reserve(rows.size());
   for (const auto& row : rows) {
     icon_pngs.push_back(row.icon_png.empty() ? DownloadRowIconPng(row.path)
                                              : row.icon_png);
-  }
-  std::vector<TangentDownloadRowInfo> ffi_rows;
-  ffi_rows.reserve(rows.size());
-  for (size_t i = 0; i < rows.size(); i++) {
     TangentDownloadRowInfo ffi_row;
-    ffi_row.filename = filenames[i].c_str();
-    ffi_row.kind = kinds[i].c_str();
-    ffi_row.host = hosts[i].c_str();
-    ffi_row.time_unix_sec = rows[i].time_unix_sec;
-    ffi_row.id = rows[i].id;
-    ffi_row.icon_png = icon_pngs[i].empty() ? nullptr : icon_pngs[i].data();
-    ffi_row.icon_png_len = icon_pngs[i].size();
+    ffi_row.filename = row.filename.c_str();
+    ffi_row.kind = row.kind.c_str();
+    ffi_row.host = row.host.c_str();
+    ffi_row.time_unix_sec = row.time_unix_sec;
+    ffi_row.id = row.id;
+    ffi_row.icon_png =
+        icon_pngs.back().empty() ? nullptr : icon_pngs.back().data();
+    ffi_row.icon_png_len = icon_pngs.back().size();
     ffi_rows.push_back(ffi_row);
   }
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
@@ -3195,9 +2973,7 @@ void SetSurfacesGpuiMac(uintptr_t handle,
     row.icon_png_len = surface.icon_png.size();
     rows.push_back(row);
   }
-  if (*g_surfaces_push_callback_for_testing) {
-    g_surfaces_push_callback_for_testing->Run(handle, surfaces);
-  }
+  RunTestHook(g_surfaces_push_callback_for_testing, handle, surfaces);
   g_api.window_set_surfaces(reinterpret_cast<void*>(handle),
                             rows.empty() ? nullptr : rows.data(), rows.size());
 }
@@ -3209,33 +2985,18 @@ void SetExtensionActionsGpuiMac(
     return;
   }
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it. Icon bytes point
-  // directly at the caller's GpuiExtensionActionInfo buffer, which outlives
-  // this call. Mirrors SetSavedTabsGpuiMac.
-  std::vector<std::string> ids;
-  std::vector<std::string> titles;
-  std::vector<std::string> badges;
-  ids.reserve(actions.size());
-  titles.reserve(actions.size());
-  badges.reserve(actions.size());
-  for (const auto& action : actions) {
-    ids.push_back(action.id);
-    titles.push_back(action.title);
-    badges.push_back(action.badge);
-  }
-
+  // Points into `actions`, which outlives the call (Rust copies during it).
   std::vector<TangentExtensionActionInfo> ffi_actions;
   ffi_actions.reserve(actions.size());
-  for (size_t i = 0; i < actions.size(); i++) {
+  for (const auto& action : actions) {
     TangentExtensionActionInfo ffi_action;
-    ffi_action.id = ids[i].c_str();
-    ffi_action.title = titles[i].c_str();
+    ffi_action.id = action.id.c_str();
+    ffi_action.title = action.title.c_str();
     ffi_action.icon_png =
-        actions[i].icon_png.empty() ? nullptr : actions[i].icon_png.data();
-    ffi_action.icon_png_len = actions[i].icon_png.size();
-    ffi_action.badge = badges[i].c_str();
-    ffi_action.pinned = actions[i].pinned;
+        action.icon_png.empty() ? nullptr : action.icon_png.data();
+    ffi_action.icon_png_len = action.icon_png.size();
+    ffi_action.badge = action.badge.c_str();
+    ffi_action.pinned = action.pinned;
     ffi_actions.push_back(ffi_action);
   }
 

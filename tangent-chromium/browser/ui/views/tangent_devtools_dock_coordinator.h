@@ -48,10 +48,6 @@ class TangentDevToolsDockCoordinator {
   // not what the geometry update expects.
   void RequestGeometryUpdate(content::WebContents* inspected_contents);
 
-  // Synchronous teardown gateway. Called before the viewport transplant and
-  // child tree are retired.
-  void DetachViewport(TangentBrowserView* viewport);
-
   // Focus only the physical viewport (or a non-Tangent stock owner). Chromium
   // model activation remains on the inspected tab's owner and is performed by
   // the stock caller.

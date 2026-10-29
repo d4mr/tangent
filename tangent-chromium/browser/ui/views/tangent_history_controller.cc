@@ -9,7 +9,6 @@
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
-#include "build/build_config.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -20,9 +19,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "url/gurl.h"
 
-#if BUILDFLAG(IS_MAC)
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
-#endif
 
 namespace tangent {
 
@@ -41,13 +38,11 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
   profile_key_ = profile_key;
   query_profile_key_.clear();
   history_query_text_.clear();
-#if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
     SetHistoryGpuiMac(view_->gpui_handle(), {},
                       base::Time::Now().LocalMidnight().ToTimeT(),
                       query_generation_);
   }
-#endif
 }
 
 void TangentHistoryController::HandleHistoryQuery(const std::string& text,
@@ -89,7 +84,6 @@ void TangentHistoryController::HandleHistoryQuery(const std::string& text,
 void TangentHistoryController::OnHistoryQueryComplete(
     uint64_t generation,
     history::QueryResults results) {
-#if BUILDFLAG(IS_MAC)
   Profile* profile = view_->DisplayedProfile();
   if (!view_->gpui_handle() || !profile ||
       profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
@@ -113,7 +107,6 @@ void TangentHistoryController::OnHistoryQueryComplete(
       base::Time::Now().LocalMidnight().ToTimeT();
   SetHistoryGpuiMac(view_->gpui_handle(), entries, local_midnight_unix_sec,
                     generation);
-#endif
 }
 
 void TangentHistoryController::HandleHistoryOpen(
@@ -122,6 +115,8 @@ void TangentHistoryController::HandleHistoryOpen(
   if (!url.is_valid()) {
     return;
   }
+  // Retrieval means "bring it back" in a new tab of the active space; never
+  // lose the current tab. Mirrors OnEventReadingListOpen.
   if (Browser* owner = view_->EffectiveCommandBrowser()) {
     chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
   }
