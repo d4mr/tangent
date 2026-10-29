@@ -3,13 +3,16 @@
 //! The panel is its own child entity ([`HistoryPanelView`], E2 of the entity
 //! split): it owns the open/search/selection state that used to live in
 //! [`WindowState`] and drives its own open-bloom clock (it previously borrowed
-//! the palette bloom clock's task slot). History DATA (the entry list and the
+//! the palette bloom clock's task slot). Its entry and exit are an
+//! [`anim::Presence`] (docs/motion.md): it rises in, and on close falls
+//! back out, faster, while input has already gone back to the page. History DATA (the entry list and the
 //! host-pushed midnight boundary) stays in the shared [`WindowState`] — the
 //! host pushes query results there via `tangent_gpui_window_set_history`. The
 //! parent frame holds `Entity<HistoryPanelView>`, delegates open/key handling,
 //! and re-renders on [`HistoryPanelEvent::Closed`].
 
 use super::*;
+use super::anim;
 use crate::host_event::HostEvent;
 use crate::state::HistoryPanel;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -34,11 +37,11 @@ pub(super) struct HistoryPanelView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
-    /// The open panel's live state; `None` renders as `gpui::Empty`.
+    /// The panel's live state, kept through the exit so the leaving panel
+    /// still shows its rows; reset on every open. `None` = never opened.
     panel: Option<HistoryPanel>,
-    /// Short notify loop for the 120ms open bloom — this view's OWN clock
-    /// (the panel used to ride the palette bloom clock's task slot).
-    bloom_clock: AnimClock,
+    /// Open or closed (the input fact), and the entry/exit it is in.
+    presence: anim::Presence,
     /// The search field: gpui-component's editor, so paste, cursor movement,
     /// selection and IME work. Its `Change` is the one query source.
     search: Entity<InputState>,
@@ -88,36 +91,27 @@ impl HistoryPanelView {
             theme,
             bridge,
             panel: None,
-            bloom_clock: AnimClock::new(),
+            presence: anim::Presence::default(),
             search,
             _search_subscription: search_subscription,
         }
     }
 
     pub(super) fn is_open(&self) -> bool {
-        self.panel.is_some()
+        self.presence.is_open()
     }
 
     /// Open the panel: seed empty search state, grab keys (the host runs the
-    /// initial query on history_opened), start the open-bloom notify loop.
+    /// initial query on history_opened), and rise in.
     pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = HistoryPanel {
+        self.panel = Some(HistoryPanel {
             input: String::new(),
             selection: 0,
-            opened_at: std::time::Instant::now(),
-        };
-        self.panel = Some(panel);
+        });
+        self.presence.set(true, cx, |view| &view.presence);
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.focus(window, cx);
-        });
-        // 16ms notify loop for the 120ms bloom (dies shortly after; the bloom
-        // eases off this panel's own `opened_at`).
-        self.bloom_clock.start(cx, |view| {
-            view.panel
-                .as_ref()
-                .map(|p| p.opened_at.elapsed().as_millis() < 160)
-                .unwrap_or(false)
         });
         self.query(String::new());
         cx.notify();
@@ -125,10 +119,10 @@ impl HistoryPanelView {
 
     /// Close the panel; release keys back to the page and tell the parent.
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.panel.take().is_none() {
+        if !self.presence.is_open() {
             return;
         }
-        self.bloom_clock.stop();
+        self.presence.set(false, cx, |view| &view.presence);
         self.bridge.emit(HostEvent::HistoryClosed);
         cx.emit(HistoryPanelEvent::Closed);
         cx.notify();
@@ -139,10 +133,10 @@ impl HistoryPanelView {
     /// the downloads panel takes over the host's key grab). Called by the
     /// root's `open_library` delegate.
     pub(super) fn force_close(&mut self, cx: &mut Context<Self>) {
-        if self.panel.take().is_none() {
+        if !self.presence.is_open() {
             return;
         }
-        self.bloom_clock.stop();
+        self.presence.set(false, cx, |view| &view.presence);
         cx.notify();
     }
 
@@ -206,9 +200,8 @@ impl HistoryPanelView {
             let s = self.state.borrow();
             (s.history.clone(), s.history_midnight_unix_sec)
         };
-        // Bloom: opacity 0→1 + rise 6px over 120ms.
-        let t = super::motion_progress(panel.opened_at, 120.0, cx.reduce_motion());
-        let e = eased_out_cubic(t);
+        let visibility = self.presence.visibility();
+        let open = self.presence.is_open();
         let selection = panel.selection;
 
         let input_row = div()
@@ -371,21 +364,21 @@ impl HistoryPanelView {
 
         let empty = history.is_empty();
         components::dismiss_backdrop("history-overlay")
-            .bg(theme.overlay.alpha(theme.overlay.a * e))
+            .bg(theme.overlay.alpha(theme.overlay.a * visibility))
             .flex()
             .flex_col()
             .items_center()
             .pt(px(96.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            )
-            .child(
+            // A leaving panel takes no clicks: they belong to what is under it.
+            .when(open, |backdrop| {
+                backdrop.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close(cx)),
+                )
+            })
+            .child(components::presented(
                 components::menu_surface(theme)
                     .id("history-panel")
-                    .relative()
-                    .top(px(-6.0 * (1.0 - e)))
-                    .opacity(e)
                     .w(px(560.0))
                     .h(px(480.0))
                     .flex()
@@ -433,13 +426,15 @@ impl HistoryPanelView {
                             .child("History")
                             .child("↑↓ Select  ↵ Open  ⎋ Close"),
                     ),
-            )
+                &self.presence,
+                components::PanelAnchor::Below,
+            ))
     }
 }
 
 impl Render for HistoryPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(panel) = self.panel.clone() else {
+        let Some(panel) = self.panel.clone().filter(|_| self.presence.is_mounted()) else {
             return gpui::Empty.into_any_element();
         };
         // Scoped borrow, cloned out: no RefCell borrow may live across the

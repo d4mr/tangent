@@ -50,7 +50,7 @@ use gpui_component::input::{InputEvent, InputState};
 mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
-mod anim;
+pub(crate) mod anim;
 mod drag;
 mod drag_regions;
 mod history;

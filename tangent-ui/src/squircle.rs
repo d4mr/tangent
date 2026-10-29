@@ -16,15 +16,20 @@
 //!
 //! Everything paints through ONE shared smoothing constant
 //! ([`CORNER_SMOOTHING`]) so every affordance carries the identical corner
-//! family. Hover treatments use the established `group_hover` +
-//! visibility-flip pattern (see the sidebar's row controls): the hidden plate
-//! skips paint entirely, so the squircle tessellation cost only exists for
-//! plates that are actually visible.
+//! family. Pointer-answering plates are [`StatePlate`]s; a look at zero
+//! weight skips paint entirely, so tessellation cost only exists for plates
+//! that are actually visible.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    Bounds, ContentMask, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Path,
-    PathBuilder, Pixels, Point, SharedString, Styled, canvas, div, linear_color_stop,
-    linear_gradient, point, px,
+    App, Bounds, ContentMask, DispatchPhase, Div, Edges, Element, ElementId, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Path, PathBuilder, Pixels, Point, Position,
+    SharedString, Style, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    px,
 };
 
 /// One corner-smoothing constant for the whole chrome. 0 is a plain rounded
@@ -172,9 +177,39 @@ fn build_path(
     builder.build().ok()
 }
 
-/// The paint surface: a canvas that fills its container and paints the
-/// squircle fill and/or centered-inset stroke. Layout cost is one leaf node;
-/// paint cost is one small lyon tessellation per visible plate.
+/// Paint the squircle fill and/or centered-inset stroke into `bounds`. Paint
+/// cost is one small lyon tessellation per visible layer.
+fn paint_plate(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    fill: Option<Hsla>,
+    stroke: Option<(Pixels, Hsla)>,
+    window: &mut Window,
+) {
+    if let Some(color) = fill.filter(|color| color.a > 0.0)
+        && let Some(path) = build_path(bounds, radius, PathBuilder::fill())
+    {
+        window.paint_path(path, color);
+    }
+    if let Some((width, color)) = stroke {
+        let w = f32::from(width);
+        if w > 0.0 && color.a > 0.0 {
+            // Stroke centered on a half-width-inset outline == CSS's inside
+            // border, matching the quad borders these plates replace.
+            let inner = Bounds {
+                origin: point(bounds.origin.x + px(w / 2.0), bounds.origin.y + px(w / 2.0)),
+                size: gpui::size(bounds.size.width - width, bounds.size.height - width),
+            };
+            let inner_radius = px((f32::from(radius) - w / 2.0).max(0.0));
+            if let Some(path) = build_path(inner, inner_radius, PathBuilder::stroke(width)) {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
+
+/// The paint surface: a canvas that fills its container. Layout cost is one
+/// leaf node.
 fn plate_canvas(
     radius: Pixels,
     fill: Option<Hsla>,
@@ -182,30 +217,7 @@ fn plate_canvas(
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            if let Some(color) = fill.filter(|color| color.a > 0.0)
-                && let Some(path) = build_path(bounds, radius, PathBuilder::fill())
-            {
-                window.paint_path(path, color);
-            }
-            if let Some((width, color)) = stroke {
-                let w = f32::from(width);
-                if w > 0.0 && color.a > 0.0 {
-                    // Stroke centered on a half-width-inset outline ==
-                    // CSS's inside border, matching the quad borders these
-                    // plates replace.
-                    let inner = Bounds {
-                        origin: point(bounds.origin.x + px(w / 2.0), bounds.origin.y + px(w / 2.0)),
-                        size: gpui::size(bounds.size.width - width, bounds.size.height - width),
-                    };
-                    let inner_radius = px((f32::from(radius) - w / 2.0).max(0.0));
-                    if let Some(path) = build_path(inner, inner_radius, PathBuilder::stroke(width))
-                    {
-                        window.paint_path(path, color);
-                    }
-                }
-            }
-        },
+        move |bounds, _, window, _| paint_plate(bounds, radius, fill, stroke, window),
     )
     .size_full()
 }
@@ -281,31 +293,253 @@ pub fn palette_stroke(radius: Pixels, width: Pixels, colors: Vec<Hsla>) -> Div {
     )
 }
 
-/// [`plate`] that is only painted while `group` is hovered — the squircle
-/// replacement for `.hover(|s| s.bg(..))`. The group must be set on the
-/// hoverable ancestor (the row/tile itself); the shared-name paint-stack
-/// scoping rule applies (see `components::icon_button_ink`).
+/// One look of a [`StatePlate`]: its fill and/or stroke.
+#[derive(Clone, Copy, Default)]
+struct Layer {
+    fill: Option<Hsla>,
+    stroke: Option<(Pixels, Hsla)>,
+}
+
+impl Layer {
+    fn paint(self, bounds: Bounds<Pixels>, radius: Pixels, weight: f32, window: &mut Window) {
+        if weight <= 0.004 {
+            return;
+        }
+        let scaled = |color: Hsla| color.alpha((color.a * weight).min(1.0));
+        let stroke = self.stroke.map(|(width, color)| (width, scaled(color)));
+        paint_plate(bounds, radius, self.fill.map(scaled), stroke, window);
+    }
+}
+
+/// The squircle plate that answers the pointer: its rest look gives way to
+/// its hover look the instant the pointer arrives and trails back over
+/// [`anim::HOVER_OUT_MS`] when it leaves, and a press shrinks the plate to
+/// [`anim::PRESS_SCALE`] and deepens its fill within [`anim::PRESS_IN_MS`],
+/// then springs back on its own. The press is an impulse, not a held state:
+/// host forwarding does not guarantee mouse-up, and a pressed look that
+/// waits for one sticks (the reason the old `.active()` fills were removed).
+///
+/// Hover is the plate's own hitbox, which fills its position-relative
+/// parent, so it reads exactly as `group_hover` on that parent did: children
+/// that occlude (a close control) take it, others share it. The motion is
+/// element state keyed by `key` under the parent's id, so a parent that
+/// swaps one plate for another under the same key (a row becoming selected
+/// on press) carries the press through the swap.
+///
+/// [`anim::HOVER_OUT_MS`]: crate::frame::anim::HOVER_OUT_MS
+/// [`anim::PRESS_SCALE`]: crate::frame::anim::PRESS_SCALE
+/// [`anim::PRESS_IN_MS`]: crate::frame::anim::PRESS_IN_MS
+pub struct StatePlate {
+    key: ElementId,
+    radius: Pixels,
+    rest: Layer,
+    hover: Layer,
+}
+
+/// Per-plate motion, carried frame to frame in GPUI element state.
+struct PlateMotion {
+    hovered: bool,
+    /// When the pointer last left, while the hover look is trailing off.
+    left: Option<Instant>,
+    /// When the last press landed; written by the mouse-down listener.
+    pressed: Rc<Cell<Option<Instant>>>,
+}
+
+impl IntoElement for StatePlate {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for StatePlate {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.key.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        // Absolutely fills its position-relative parent.
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.0).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        use crate::frame::anim;
+        let Some(id) = id else { return };
+        let reduce_motion = cx.reduce_motion();
+        let hovered = hitbox.is_hovered(window);
+        let now = Instant::now();
+        let (rest, hover, radius) = (self.rest, self.hover, self.radius);
+        let hitbox_id = hitbox.id;
+        window.with_element_state(id, |state: Option<PlateMotion>, window| {
+            let mut state = state.unwrap_or_else(|| PlateMotion {
+                hovered,
+                left: None,
+                pressed: Rc::default(),
+            });
+            if state.hovered && !hovered && !reduce_motion {
+                state.left = Some(now);
+            }
+            if hovered {
+                state.left = None;
+            }
+            state.hovered = hovered;
+
+            let since_ms = |at: Instant| now.saturating_duration_since(at).as_secs_f32() * 1000.0;
+            let hover_weight = if hovered {
+                1.0
+            } else {
+                state.left.map_or(0.0, |left| {
+                    1.0 - anim::eased_out_cubic(since_ms(left) / anim::HOVER_OUT_MS)
+                })
+            };
+            if hover_weight <= 0.0 {
+                state.left = None;
+            }
+            let pressed_ms = state.pressed.get().map(since_ms);
+            let depth = pressed_ms.map_or(0.0, anim::press_depth);
+            // Over only once the whole press has played: its first frame can
+            // land at the press instant itself, where the depth is still 0.
+            if pressed_ms.is_some_and(|ms| ms >= anim::PRESS_IN_MS + anim::PRESS_OUT_MS) {
+                state.pressed.set(None);
+            }
+
+            // The press gives about the plate's centre; Reduce Motion keeps
+            // the deepening (feedback) and drops the travel.
+            let scale = if reduce_motion {
+                1.0
+            } else {
+                1.0 - (1.0 - anim::PRESS_SCALE) * depth
+            };
+            let inset = gpui::size(
+                bounds.size.width * (1.0 - scale) / 2.0,
+                bounds.size.height * (1.0 - scale) / 2.0,
+            );
+            let pressed_bounds = Bounds {
+                origin: point(bounds.origin.x + inset.width, bounds.origin.y + inset.height),
+                size: gpui::size(
+                    bounds.size.width - inset.width * 2.0,
+                    bounds.size.height - inset.height * 2.0,
+                ),
+            };
+            let deepen = 1.0 + anim::PRESS_DEEPEN * depth;
+            rest.paint(pressed_bounds, radius, (1.0 - hover_weight) * deepen, window);
+            hover.paint(pressed_bounds, radius, hover_weight * deepen, window);
+
+            let current_view = window.current_view();
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox_id.is_hovered(window) != hovered {
+                    cx.notify(current_view);
+                }
+            });
+            let pressed = state.pressed.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Left
+                    && hitbox_id.is_hovered(window)
+                {
+                    pressed.set(Some(Instant::now()));
+                    cx.notify(current_view);
+                }
+            });
+            if state.left.is_some() || state.pressed.get().is_some() {
+                window.request_animation_frame();
+            }
+            ((), state)
+        });
+    }
+}
+
+/// A plate keyed for one group that wears `rest` until hovered and `hover`
+/// while hovered, with the trail and press of [`StatePlate`]. Either look
+/// may be absent (transparent). Keyed by `group`, so a parent rebuilding
+/// its plate with different looks (selected or not) keeps its motion.
+pub fn state_plate(
+    group: impl Into<SharedString>,
+    radius: Pixels,
+    rest: Option<Hsla>,
+    hover: Option<Hsla>,
+) -> StatePlate {
+    StatePlate {
+        key: ElementId::Name(group.into()),
+        radius,
+        rest: Layer { fill: rest, stroke: None },
+        hover: Layer { fill: hover, stroke: None },
+    }
+}
+
+/// A plate painted only while `group` is hovered (the squircle replacement
+/// for `.hover(|s| s.bg(..))`): a [`StatePlate`] with no rest look. The
+/// group must be the plate's position-relative parent.
 pub fn hover_plate(
     group: impl Into<SharedString>,
     radius: Pixels,
     fill: Option<Hsla>,
     stroke: Option<(Pixels, Hsla)>,
-) -> Div {
-    plate(radius, fill, stroke)
-        .invisible()
-        .group_hover(group, |style| style.visible())
+) -> StatePlate {
+    StatePlate {
+        key: ElementId::Name(group.into()),
+        radius,
+        rest: Layer::default(),
+        hover: Layer { fill, stroke },
+    }
 }
 
-/// [`plate`] that hides while `group` is hovered — the rest-state partner of
-/// [`hover_plate`] when hover REPLACES the rest fill rather than adding to it
-/// (stacking two translucent plates would double-darken).
+/// The rest-state partner of [`hover_plate`] when hover REPLACES the rest
+/// fill rather than adding to it (stacking two translucent plates would
+/// double-darken): a [`StatePlate`] with no hover look. Prefer one
+/// [`state_plate`] carrying both looks.
 pub fn rest_plate(
     group: impl Into<SharedString>,
     radius: Pixels,
     fill: Option<Hsla>,
     stroke: Option<(Pixels, Hsla)>,
-) -> Div {
-    plate(radius, fill, stroke).group_hover(group, |style| style.invisible())
+) -> StatePlate {
+    StatePlate {
+        key: ElementId::NamedInteger(group.into(), 0),
+        radius,
+        rest: Layer { fill, stroke },
+        hover: Layer::default(),
+    }
 }
 
 #[cfg(test)]
