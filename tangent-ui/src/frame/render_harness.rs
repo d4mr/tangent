@@ -18,7 +18,9 @@
 //! injects. Without it frames fall back to real sleeps and say so.
 
 use super::*;
-use crate::state::{BROWSER, LibrarySection, PeekPresentationReport, Png, ProfileKey, Space, Tab, TabKey};
+use crate::state::{
+    BROWSER, DownloadRow, LibrarySection, PeekPresentationReport, Png, ProfileKey, Space, Tab, TabKey,
+};
 use crate::theme::{PRESETS, SpaceTheme};
 use gpui::{VisualTestAppContext, WindowBackgroundAppearance};
 use image::{Rgba, RgbaImage};
@@ -75,6 +77,17 @@ pub struct Fixture {
     pub page_color: String,
     /// The desktop seen through translucent glass, `#rrggbb`.
     pub backdrop_color: String,
+    /// The Library's downloads, newest first.
+    pub downloads: Vec<FixtureDownload>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct FixtureDownload {
+    pub filename: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub hours_ago: f64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -94,6 +107,9 @@ pub struct FixtureTab {
     pub loading: bool,
     #[serde(default)]
     pub audible: bool,
+    /// Index into `spaces`; the first space is the active one.
+    #[serde(default)]
+    pub space: usize,
 }
 
 fn default_theme() -> String {
@@ -107,6 +123,12 @@ impl Default for Fixture {
             url: url.into(),
             loading: false,
             audible: false,
+            space: 0,
+        };
+        let download = |filename: &str, host: &str, hours_ago: f64| FixtureDownload {
+            filename: filename.into(),
+            host: host.into(),
+            hours_ago,
         };
         Self {
             width: 1440.0,
@@ -128,12 +150,33 @@ impl Default for Fixture {
                 tab("Weekend in Lisbon — Maps", "https://maps.example.com/lisbon"),
                 tab("A very long article title that will certainly need to elide in the sidebar", "https://longform.example.org/article"),
                 FixtureTab { audible: true, ..tab("Lo-fi beats to build to", "https://music.example.com/live") },
+                // Only the Library's Spaces overview shows the other spaces.
+                FixtureTab { space: 1, ..tab("Groceries — Notes", "https://notes.example.com/groceries") },
+                FixtureTab { space: 1, ..tab("Flights to Lisbon", "https://flights.example.com/lis") },
+                FixtureTab { space: 1, ..tab("Apartment listings", "https://homes.example.com/search") },
+                FixtureTab { space: 2, ..tab("The Shape of Design", "https://books.example.com/shape") },
+                FixtureTab { space: 2, ..tab("On the Design of Tools — Essay", "https://essays.example.org/tools") },
             ],
             active_tab: 1,
             sidebar_width: None,
             empty: false,
             page_color: "#fbfbfa".into(),
             backdrop_color: "#7d8590".into(),
+            downloads: vec![
+                download("tangent-roadmap-q4.pdf", "docs.example.com", 0.4),
+                download("hero-render@2x.png", "cdn.example.com", 2.0),
+                download("Screen Recording 2026-10-29.mov", "", 5.0),
+                download("invoice-2026-0412.pdf", "billing.example.com", 26.0),
+                download("lisbon-tram.jpg", "photos.example.com", 30.0),
+                download("Figma-125.3.dmg", "desktop.figma.com", 50.0),
+                download("brand-assets.zip", "drive.example.com", 75.0),
+                download("interview-notes.docx", "docs.example.com", 120.0),
+                download("ambient-loop.mp3", "sounds.example.org", 200.0),
+                download("alfama-sunset.heic", "photos.example.com", 230.0),
+                download("form.pdf", "irs.gov", 400.0),
+                download("q3-metrics.csv", "analytics.example.com", 700.0),
+                download("contract-signed.pdf", "sign.example.com", 1100.0),
+            ],
         }
     }
 }
@@ -265,6 +308,35 @@ fn favicon(index: usize) -> Png {
     Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
 }
 
+/// A 96px stand-in photo (the host's image thumbnail size): a two-hue sky
+/// over a darker ground, varied by index.
+fn photo(index: usize) -> Png {
+    const SIZE: u32 = 96;
+    let hue = (index as f32 * 0.29 + 0.55).fract();
+    let sky = gpui::Rgba::from(gpui::hsla(hue, 0.55, 0.62, 1.0));
+    let glow = gpui::Rgba::from(gpui::hsla((hue + 0.08).fract(), 0.70, 0.78, 1.0));
+    let ground = gpui::Rgba::from(gpui::hsla((hue + 0.45).fract(), 0.35, 0.26, 1.0));
+    let mut image = RgbaImage::new(SIZE, SIZE * 3 / 4);
+    let height = image.height() as f32;
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let t = y as f32 / height;
+        let horizon = 0.62 + 0.06 * ((x as f32 / SIZE as f32) * 6.0 + index as f32).sin();
+        let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+        let (r, g, b) = if t > horizon {
+            (ground.r, ground.g, ground.b)
+        } else {
+            let k = (t / horizon).powf(1.4);
+            (mix(glow.r, sky.r, k), mix(glow.g, sky.g, k), mix(glow.b, sky.b, k))
+        };
+        *pixel = Rgba([(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255]);
+    }
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("encoding an in-memory PNG cannot fail");
+    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+}
+
 fn seed_state(fixture: &Fixture, state: &mut WindowState) {
     let profile = ProfileKey::parse("Default").expect("a non-empty profile key");
     state.tabs = if fixture.empty {
@@ -285,10 +357,29 @@ fn seed_state(fixture: &Fixture, state: &mut WindowState) {
                 is_muted: false,
                 split_group: 0,
                 is_reader: false,
-                space_id: space_id(0),
+                space_id: space_id(tab.space.min(fixture.spaces.len().saturating_sub(1))),
             })
             .collect()
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    state.downloads_list = fixture
+        .downloads
+        .iter()
+        .enumerate()
+        .map(|(n, download)| DownloadRow {
+            filename: download.filename.clone(),
+            kind: String::new(),
+            host: download.host.clone(),
+            time_unix_sec: now - (download.hours_ago * 3600.0) as i64,
+            id: n as u32 + 1,
+            // The host sends a real thumbnail only for images.
+            icon_png: (crate::state::DownloadKind::of_name(&download.filename)
+                == crate::state::DownloadKind::Image)
+                .then(|| photo(n)),
+        })
+        .collect();
     state.empty_state = state.tabs.is_empty();
     if let Some(active) = state.tabs.get(fixture.active_tab.min(state.tabs.len().saturating_sub(1))) {
         state.active_tab_id = Some(active.key.clone());
