@@ -289,7 +289,7 @@ pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
     // endpoint derived from the one Glass knob. That endpoint incorporates
     // the contrast minimum at this shader's luma-clamped pole; there is no
     // live per-theme alpha clamp.
-    let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
+    let light = light_glass(theme);
     let dense = weight == GlassWeight::Dense;
     let tint_alpha = if dense {
         (theme.palette_tint_alpha + 0.14).min(0.9)
@@ -407,30 +407,47 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .text_size(px(LIST_ROW_TEXT))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
-            list_armed_ink()
+            list_armed_ink(theme)
         } else {
             theme.text_secondary
         })
         .when(armed, |row| row.bg(list_armed_fill(theme)))
 }
 
-/// The armed row's fill: the space's `shaded` identity tone. Every theme
-/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so
-/// [`list_armed_ink`] reads on it in all of them; `accent` is tuned to be ink
-/// on the chrome and is too pale under white text in the dark themes.
+/// The armed row's fill: an identity tone on the panel's own side of mid
+/// grey. Dark glass takes `shaded` under near-white ink; milk glass takes
+/// `tinted_light` under the theme's primary ink, where `shaded` was a heavy
+/// umber slab (#574c33 on Linen). Every theme resolves the ramp at one
+/// lightness per tone (`oklch::IDENTITY_RAMP_L`), so [`list_armed_ink`]
+/// reads on it in all of them; `accent` is tuned to be ink on the chrome and
+/// is too pale under white text in the dark themes.
 pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
-    theme.identity.shaded
+    if light_glass(theme) {
+        theme.identity.tinted_light
+    } else {
+        theme.identity.shaded
+    }
 }
 
-pub(crate) fn list_armed_ink() -> Hsla {
-    gpui::hsla(0.0, 0.0, 0.98, 1.0)
+pub(crate) fn list_armed_ink(theme: &Theme) -> Hsla {
+    if light_glass(theme) {
+        theme.text_primary
+    } else {
+        gpui::hsla(0.0, 0.0, 0.98, 1.0)
+    }
+}
+
+/// Whether the glass panels are milk (light) rather than dark: the key
+/// [`menu_glass`] resolves its recipe by.
+fn light_glass(theme: &Theme) -> bool {
+    crate::theme::relative_luminance(theme.palette_bg) >= 0.5
 }
 
 /// Secondary ink on a row: muted, or the armed ink softened when the row is
 /// armed (muted grey on a saturated fill reads as dirt).
 pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
     if armed {
-        list_armed_ink().opacity(0.72)
+        list_armed_ink(theme).opacity(0.72)
     } else {
         theme.text_muted
     }
@@ -2076,10 +2093,11 @@ mod list_row_tests {
     /// on it in every space: WCAG AA for body text, in all twelve presets.
     #[test]
     fn the_armed_row_reads_in_every_preset() {
-        let ink = relative_luminance(list_armed_ink());
         for preset in PRESETS {
-            let fill = relative_luminance(list_armed_fill(&Theme::resolve(&preset.space_theme())));
-            let contrast = (ink + 0.05) / (fill + 0.05);
+            let theme = Theme::resolve(&preset.space_theme());
+            let ink = relative_luminance(list_armed_ink(&theme));
+            let fill = relative_luminance(list_armed_fill(&theme));
+            let contrast = (ink.max(fill) + 0.05) / (ink.min(fill) + 0.05);
             assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
         }
     }

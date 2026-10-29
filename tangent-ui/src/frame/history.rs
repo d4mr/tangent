@@ -289,7 +289,7 @@ impl HistoryPanelView {
                         .size(px(16.0))
                         .rounded_full()
                         .bg(if armed {
-                            components::list_armed_ink().opacity(0.16)
+                            components::list_armed_ink(theme).opacity(0.16)
                         } else {
                             theme.surface_hover
                         })
