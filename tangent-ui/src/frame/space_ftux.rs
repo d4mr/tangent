@@ -1011,12 +1011,11 @@ impl SidebarView {
                                         resolved.text.sidebar_row,
                                         resolved.text_muted,
                                     ))
+                                    // Opaque, not glass: laid out hidden until
+                                    // hover, and a hidden glass panel would still
+                                    // raise native glass.
                                     .child(
-                                        components::menu_surface(
-                                            &resolved,
-                                            &self.overlay_glass,
-                                            resolved.radius.lg,
-                                        )
+                                        components::card_surface(&resolved, resolved.radius.lg)
                                             .absolute()
                                             .right_0()
                                             .bottom(

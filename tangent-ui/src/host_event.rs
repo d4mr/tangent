@@ -192,7 +192,11 @@ pub enum HostEvent {
     },
     NavBack,
     NavForward,
+    /// Reload, always. The bar sends [`HostEvent::NavStop`] when it shows
+    /// the stop X, so the host never re-decides the verb from its own
+    /// loading state, which the button may not have seen yet.
     NavReload,
+    NavStop,
 
     // --- Chrome keyboard focus ---
     /// Escape handed keyboard focus from a chrome control back to the page:
@@ -250,6 +254,12 @@ pub enum HostEvent {
         peek_tab_id: String,
     },
     PeekNavReload {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
+    PeekNavStop {
         generation: u64,
         profile_key: String,
         anchor_tab_id: String,
@@ -829,6 +839,21 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"peek_nav_reload","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::PeekNavStop {
+                generation: 9,
+                profile_key: "Profile 1".into(),
+                anchor_tab_id: "11111111-1111-4111-8111-111111111111".into(),
+                peek_tab_id: "44444444-4444-4444-8444-444444444444".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"peek_nav_stop","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::NavStop.to_json().unwrap(),
+            r#"{"type":"nav_stop"}"#
         );
         assert_eq!(
             HostEvent::FavoriteDemoted {

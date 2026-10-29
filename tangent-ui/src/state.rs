@@ -565,7 +565,6 @@ pub struct HistoryPanel {
     pub input: String,
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
-    pub opened_at: std::time::Instant,
 }
 
 /// One row in the Downloads library panel (per-profile DownloadManager,

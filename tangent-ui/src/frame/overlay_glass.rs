@@ -1,11 +1,14 @@
 //! Native backdrop geometry for floating GPUI glass surfaces.
 //!
 //! GPUI knows the real laid-out bounds, while AppKit owns the within-window
-//! backdrop view. Every glass panel carries a paint probe, placed by
-//! [`crate::components::menu_surface`] itself so no panel can lack one. Paint
-//! order is z-order, so the probe painted LAST is the frontmost panel's; the
-//! root's last child emits that top-down, window-local rect only when the
-//! geometry changes.
+//! backdrop view. Every glass panel carries a probe, placed by
+//! [`crate::components::menu_surface`] itself so no panel can lack one. The
+//! probes record in prepaint, in tree order, which is z-order, so the probe
+//! recorded LAST is the frontmost panel's; the root's last child emits that
+//! top-down, window-local rect during paint, only when it changed.
+//!
+//! Prepaint runs for a `.invisible()` subtree too (only its paint is
+//! skipped), so a glass panel must be in the tree only while it is shown.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,12 +43,18 @@ impl OverlayGlassUi {
     pub(super) fn begin_frame(&mut self) {
         self.geometry = None;
     }
+
+    /// Whether a glass panel recorded itself in this frame's prepaint. Read
+    /// during paint, it is this frame's fact, not the last one's.
+    pub(super) fn panel_on_screen(&self) -> bool {
+        self.geometry.is_some()
+    }
 }
 
-/// Overlay a zero-cost paint probe on the actual rounded panel. Bounds are
-/// GPUI window-space logical pixels with the same top-left origin used by
-/// mouse input and the sidebar resize-zone push. Each probe overwrites the
-/// slot, so the frontmost (last painted) panel's rect is what is published.
+/// Overlay a zero-cost probe on the actual rounded panel. Bounds are GPUI
+/// window-space logical pixels with the same top-left origin used by mouse
+/// input and the sidebar resize-zone push. Each probe overwrites the slot, so
+/// the frontmost (last recorded) panel's rect is what is published.
 pub(crate) fn panel_probe(cell: OverlayGlass, corner_radius: Pixels) -> impl IntoElement {
     gpui::canvas(
         move |bounds: Bounds<Pixels>, _window, _cx| {

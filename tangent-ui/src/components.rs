@@ -49,16 +49,20 @@ gpui::actions!(
 
 /// Make `element` a keyboard-reachable chrome control that runs `activate`
 /// when a screen reader presses it or Enter or Space arrives while it holds
-/// keyboard focus. Pointer handlers stay the caller's: a press often does more
-/// than activate (a tab row also arms a drag).
+/// keyboard focus, and that shows [`focus_ring`] while focus arrived from the
+/// keyboard. Pointer handlers stay the caller's: a press often does more than
+/// activate (a tab row also arms a drag).
 pub(crate) fn chrome_control(
+    theme: &Theme,
     element: Stateful<Div>,
     activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let activate = std::rc::Rc::new(activate);
     let from_keyboard = activate.clone();
+    let ring = focus_ring(theme);
     element
         .tab_index(0)
+        .focus_visible(move |style| style.shadow(vec![ring]))
         .key_context(CHROME_CONTROL)
         .on_action(move |_: &Activate, window, cx| from_keyboard(window, cx))
         .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
@@ -333,19 +337,22 @@ pub fn caret_follows_text() -> impl IntoElement {
     .size_0()
 }
 
-/// The search glyph and a borderless input: the palette's location field and
-/// the landing's new-tab field.
+/// The search glyph and a borderless input: the command bar's location field
+/// and History's search, at Landing's field size (56px, `palette_input` ×1.3)
+/// so every "type where to go" field reads alike. The glyph sits as far in
+/// from the side as from the top.
 pub fn search_field(
     theme: &Theme,
     id: &'static str,
     input: &gpui::Entity<gpui_component::input::InputState>,
 ) -> impl IntoElement + use<> {
+    const HEIGHT: f32 = 56.0;
     div()
         .flex()
         .items_center()
-        .h(px(48.0))
-        .px(px(14.0))
-        .text_size(theme.text.palette_input)
+        .h(px(HEIGHT))
+        .px(px((HEIGHT - 18.0) / 2.0))
+        .text_size(theme.text.palette_input * 1.3)
         .child(
             div()
                 .flex()
@@ -374,6 +381,124 @@ pub fn search_field(
                         .w_full(),
                 ),
         )
+}
+
+/// Height and type of a [`list_row`]: generous, so a pointer or a glance
+/// lands without aiming.
+const LIST_ROW_HEIGHT: f32 = 44.0;
+const LIST_ROW_TEXT: f32 = 15.0;
+
+/// One row of a chrome result list: the command bar's suggestions and
+/// History's visits speak this one language. The armed row is the list's one
+/// colour: a solid fill in the space's own colour ([`list_armed_fill`]), inset
+/// from the panel edge; everything else stays quiet. Arming (keyboard, and the
+/// pointer that moves over a row) is the caller's.
+pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .gap(theme.space.lg)
+        .h(px(LIST_ROW_HEIGHT))
+        .mx(theme.space.md)
+        .px(theme.space.lg)
+        .rounded(theme.radius.lg)
+        .cursor_pointer()
+        .text_size(px(LIST_ROW_TEXT))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(if armed {
+            list_armed_ink()
+        } else {
+            theme.text_secondary
+        })
+        .when(armed, |row| row.bg(list_armed_fill(theme)))
+}
+
+/// The armed row's fill: the space's `shaded` identity tone. Every theme
+/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so
+/// [`list_armed_ink`] reads on it in all of them; `accent` is tuned to be ink
+/// on the chrome and is too pale under white text in the dark themes.
+pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
+    theme.identity.shaded
+}
+
+pub(crate) fn list_armed_ink() -> Hsla {
+    gpui::hsla(0.0, 0.0, 0.98, 1.0)
+}
+
+/// Secondary ink on a row: muted, or the armed ink softened when the row is
+/// armed (muted grey on a saturated fill reads as dirt).
+pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
+    if armed {
+        list_armed_ink().opacity(0.72)
+    } else {
+        theme.text_muted
+    }
+}
+
+/// A row's leading 16px slot: a glyph centred where a favicon would sit, so
+/// every title in the list starts on one edge.
+pub(crate) fn list_row_glyph(theme: &Theme, glyph: &'static str, armed: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(16.0))
+        .child(crate::icons::icon(glyph, px(16.0), list_row_quiet(theme, armed)))
+}
+
+/// A row's title, with the typed query picked out where it occurs: the eye
+/// lands on why this row matched. On the armed fill the whole title already
+/// wears the armed ink, so the match is carried by weight alone.
+pub(crate) fn list_row_title(theme: &Theme, text: &str, query: &str, armed: bool) -> Div {
+    let text: SharedString = text.to_owned().into();
+    let highlights = match_range(&text, query).map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                color: (!armed).then_some(theme.text_primary),
+                font_weight: Some(gpui::FontWeight::BOLD),
+                ..Default::default()
+            },
+        )
+    });
+    div()
+        .flex_none()
+        // Room is left for the detail beside it, at any panel width.
+        .max_w(gpui::relative(0.7))
+        .min_w_0()
+        .truncate()
+        .child(gpui::StyledText::new(text).with_highlights(highlights))
+}
+
+/// The quiet text after a title or at a row's end: a host, a shortcut,
+/// "Switch to Tab".
+pub(crate) fn list_row_detail(theme: &Theme, text: impl Into<SharedString>, armed: bool) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(theme.text.sidebar_row)
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_color(list_row_quiet(theme, armed))
+        .child(text.into())
+}
+
+/// Where `query` first occurs in `text`, ignoring case. `None` when it does
+/// not, or when lowercasing moved byte offsets (a highlight must land on the
+/// characters it names, or not at all).
+fn match_range(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let start = lower.find(&query)?;
+    let end = start + query.len();
+    (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
 }
 
 /// The floating-panel plate every transient surface shares — glass done the
@@ -480,6 +605,47 @@ fn panel_edge(theme: &Theme, glass: &MenuGlass, radius: Pixels) -> Div {
         .shadow(shadows)
 }
 
+/// Which edge a menu or panel grows from: the side of its anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelAnchor {
+    /// Hangs below its trigger (a top-bar menu): arrives travelling down.
+    #[expect(dead_code, reason = "for the routed top-bar menus in docs/motion.md")]
+    Above,
+    /// Stands above its trigger, or floats (a palette): arrives rising.
+    Below,
+}
+
+/// Wear a menu or panel's entry and exit (docs/motion.md): opacity with
+/// [`anim::PANEL_RISE`] of travel away from `anchor`, eased in over
+/// [`anim::PANEL_ENTER_MS`] and back out, faster, over
+/// [`anim::PANEL_EXIT_MS`]. The owner holds the [`anim::Presence`], mounts
+/// the panel while [`anim::Presence::is_mounted`], and keys input on
+/// [`anim::Presence::is_open`], so an exiting panel never takes a click.
+/// Native glass stays through the exit: the captured page under the fading
+/// panel is what keeps the fade seamless. The travel is the panel's top margin: apply this last.
+///
+/// [`anim::PANEL_RISE`]: crate::frame::anim::PANEL_RISE
+/// [`anim::PANEL_ENTER_MS`]: crate::frame::anim::PANEL_ENTER_MS
+/// [`anim::PANEL_EXIT_MS`]: crate::frame::anim::PANEL_EXIT_MS
+/// [`anim::Presence`]: crate::frame::anim::Presence
+/// [`anim::Presence::is_mounted`]: crate::frame::anim::Presence::is_mounted
+/// [`anim::Presence::is_open`]: crate::frame::anim::Presence::is_open
+pub(crate) fn presented<E: Styled>(
+    panel: E,
+    presence: &crate::frame::anim::Presence,
+    anchor: PanelAnchor,
+) -> E {
+    let visibility = presence.visibility();
+    let toward_anchor = match anchor {
+        PanelAnchor::Above => -1.0,
+        PanelAnchor::Below => 1.0,
+    };
+    let travel = crate::frame::anim::PANEL_RISE * (1.0 - visibility) * toward_anchor;
+    // A top margin, so it composes with an absolute panel's own `top`
+    // inset (and leaves no hole in a flow layout's siblings above it).
+    panel.mt(px(travel)).opacity(visibility)
+}
+
 /// The transparent full-window click-catcher behind transient UI: callers
 /// attach their own dismiss listener(s) and the panel as a child (with the
 /// panel stopping propagation so inside-clicks don't dismiss).
@@ -563,11 +729,9 @@ pub const MENU_ROW_GROUP: &str = "menu-row";
 /// way [`favorite_tile_style`] derives favorites tiles (translucent ink
 /// overlay — near-white on a dark surface, near-black on a light one), NO
 /// border, gentle radius. Hover brightens the fill one legible alpha step.
-/// The rest/hover fills are squircle plates (superellipse corners,
-/// `crate::squircle` — the sidebar rows' treatment, one `CORNER_SMOOTHING`
-/// for the whole chrome); hover REPLACES rest via the rest/hover plate pair
-/// so the translucent fills never stack. The old `.active()` pressed step is
-/// gone with the quad fills — same trade the sidebar rows made. Shared base
+/// One [`crate::squircle::state_plate`] carries both fills (superellipse
+/// corners, the sidebar rows' treatment): hover replaces rest, never stacks
+/// on it, and a press gives and springs back. Shared base
 /// of [`menu_tile_base`] (tooltip-labeled, icon-only) and
 /// [`menu_action_tile`] (visibly labeled).
 fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
@@ -584,17 +748,11 @@ fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .justify_center()
         .rounded(theme.radius.md)
         .cursor_pointer()
-        .child(crate::squircle::rest_plate(
+        .child(crate::squircle::state_plate(
             MENU_TILE_GROUP,
             theme.radius.md,
             Some(fill),
-            None,
-        ))
-        .child(crate::squircle::hover_plate(
-            MENU_TILE_GROUP,
-            theme.radius.md,
             Some(fill_hover),
-            None,
         ))
 }
 
@@ -758,10 +916,11 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
 pub const SIDEBAR_ROW_GROUP: &str = "sidebar-row";
 
 /// Base sidebar row (tabs, folders, actions): fixed height, token hover /
-/// active / selected treatment. Caller adds content (favicon, title, close
-/// button) and listeners. The hover/selected fills are squircle plates
-/// (superellipse corners, `crate::squircle`) painted behind the caller's
-/// children, replacing the old rectangular `.bg()` fills.
+/// selected treatment. Caller adds content (favicon, title, close button)
+/// and listeners. The fill is one squircle [`crate::squircle::state_plate`]
+/// painted behind the caller's children, keyed the same selected or not,
+/// so a press that selects the row (tabs select on mouse-down) carries
+/// through the swap and settles into the selected fill.
 pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> Stateful<Div> {
     let mut row = div()
         .id(id)
@@ -780,28 +939,22 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
-    if selected {
-        row = row
-            .child(crate::squircle::plate(
-                theme.radius.sm,
-                Some(theme.surface_active),
-                None,
-            ))
-            .text_color(theme.ink(InkRole::RowTitleActive));
+    // No held pressed fill: mouse-up isn't guaranteed to reach GPUI through
+    // the host forwarding, so a held press could stick (clicking several rows
+    // looked like multi-select). The plate's press is a self-ending impulse,
+    // and `selected` (the active tab) is the sole persistent indicator.
+    let (rest, hover, ink) = if selected {
+        let fill = Some(theme.surface_active);
+        (fill, fill, InkRole::RowTitleActive)
     } else {
-        // No `.active()` pressed-state fill: mouse-up isn't guaranteed to reach
-        // GPUI through the host forwarding, so a pressed row could keep its
-        // highlight — clicking several rows looked like multi-select. The
-        // `selected` (active tab) state is the sole persistent indicator.
-        row = row.text_color(theme.ink(InkRole::RowTitleInactive)).child(
-            crate::squircle::hover_plate(
-                SIDEBAR_ROW_GROUP,
-                theme.radius.sm,
-                Some(theme.surface_hover),
-                None,
-            ),
-        );
-    }
+        (None, Some(theme.surface_hover), InkRole::RowTitleInactive)
+    };
+    row = row.text_color(theme.ink(ink)).child(crate::squircle::state_plate(
+        SIDEBAR_ROW_GROUP,
+        theme.radius.sm,
+        rest,
+        hover,
+    ));
     row
 }
 
@@ -887,7 +1040,8 @@ impl RenderOnce for FaviconSlot {
                     crate::icons::icon(crate::icons::LOADER, px(15.0), theme.accent)
                         .with_animation(
                             loader_id,
-                            Animation::new(Duration::from_millis(820)).repeat(),
+                            Animation::new(Duration::from_millis(crate::frame::anim::SPIN_MS))
+                                .repeat(),
                             |icon, delta| {
                                 icon.with_transformation(Transformation::rotate(percentage(delta)))
                             },
@@ -922,18 +1076,24 @@ pub fn icon_button_small(
     div()
         .id(id)
         .group(group)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .size(px(20.0))
         .rounded(theme.radius.sm)
         .cursor_pointer()
-        .hover(|style| style.bg(theme.surface_hover))
+        .child(crate::squircle::hover_plate(
+            group,
+            theme.radius.sm,
+            Some(theme.surface_hover),
+            None,
+        ))
         .child(glyph)
 }
 
 /// An 18px control on a list row (mark read, remove): one glyph over a hover
-/// wash.
+/// plate that presses.
 pub fn row_control(
     theme: &Theme,
     id: &'static str,
@@ -946,13 +1106,24 @@ pub fn row_control(
         .flex()
         .items_center()
         .justify_center()
+        .relative()
         .rounded(theme.radius.sm)
-        .hover(|s| s.bg(theme.surface_hover))
+        .child(crate::squircle::hover_plate(
+            "row-control",
+            theme.radius.sm,
+            Some(theme.surface_hover),
+            None,
+        ))
         .child(crate::icons::icon(icon_name, px(13.0), ink))
 }
 
 /// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
+///
+/// A press shows in the same frame as the mouse-down: the held fill is a
+/// GPUI active style, not something a handler has to remember to paint.
+/// `lean` shifts the glyph horizontally (px): back and forward lean the way
+/// they go while held.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -960,6 +1131,7 @@ pub fn icon_button_ink(
     theme: &Theme,
     enabled: bool,
     ink: crate::theme::StripInk,
+    lean: f32,
 ) -> Stateful<Div> {
     // One shared group name is safe: groups push/pop on a paint-time stack, so
     // each button's icon resolves group_hover to its own button.
@@ -976,25 +1148,31 @@ pub fn icon_button_ink(
     if enabled {
         glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
     }
-    let button = div()
+    if lean != 0.0 {
+        glyph =
+            glyph.with_transformation(Transformation::translate(gpui::point(px(lean), px(0.0))));
+    }
+    div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label)
         .aria_disabled(!enabled)
         .group(group)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .size(px(28.0))
         .rounded(theme.radius.sm)
-        .child(glyph);
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(move |style| style.bg(ink.hover_fill))
-    } else {
-        button
-    }
+        .when(enabled, |button| {
+            button.cursor_pointer().child(crate::squircle::hover_plate(
+                group,
+                theme.radius.sm,
+                Some(ink.hover_fill),
+                None,
+            ))
+        })
+        .child(glyph)
 }
 
 pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
@@ -1794,6 +1972,51 @@ mod glass_probe_tests {
             "glass built outside glass_surface: {hits:#?}"
         );
     }
+
+    /// A probe records during prepaint, which GPUI runs for an `.invisible()`
+    /// subtree too, so a glass surface that is laid out hidden (a hover tip)
+    /// raises native glass and the page capture while nothing shows. Checks
+    /// the methods chained on each glass surface itself.
+    #[test]
+    fn no_glass_surface_is_laid_out_hidden() {
+        let frame = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frame");
+        let (glass, hidden) = (concat!("menu", "_surface("), concat!(".invisible", "()"));
+        let mut hits = Vec::new();
+        for entry in std::fs::read_dir(&frame).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = source.lines().collect();
+            let indent = |l: &str| l.len() - l.trim_start().len();
+            for (n, line) in lines.iter().enumerate() {
+                if !line.contains(glass) {
+                    continue;
+                }
+                // The surface's own chain: the first `.method` line after the
+                // call fixes the chain's indent; it ends at the first line
+                // that dedents past it.
+                let Some(start) = lines[n + 1..]
+                    .iter()
+                    .position(|l| l.trim_start().starts_with('.'))
+                    .map(|i| n + 1 + i)
+                else {
+                    continue;
+                };
+                let chain = indent(lines[start]);
+                for (m, l) in lines[start..].iter().enumerate() {
+                    if !l.trim().is_empty() && indent(l) < chain {
+                        break;
+                    }
+                    if indent(l) == chain && l.trim_start().starts_with(hidden) {
+                        hits.push(format!("{}:{}", path.display(), start + 1 + m));
+                    }
+                }
+            }
+        }
+        assert!(hits.is_empty(), "glass surface laid out hidden: {hits:#?}");
+    }
 }
 
 #[cfg(test)]
@@ -1843,5 +2066,39 @@ mod grain_tests {
         for (scale, expect_index) in [(1.0f32, 0usize), (2.0, 1), (2.4, 1), (3.0, 2), (4.0, 2)] {
             assert_eq!(grain_index(scale), expect_index, "scale {scale}");
         }
+    }
+}
+
+#[cfg(test)]
+mod list_row_tests {
+    use super::{list_armed_fill, list_armed_ink, match_range};
+    use crate::theme::{PRESETS, Theme, relative_luminance};
+
+    /// The armed row is a list's one colour moment, so its words must read
+    /// on it in every space: WCAG AA for body text, in all twelve presets.
+    #[test]
+    fn the_armed_row_reads_in_every_preset() {
+        let ink = relative_luminance(list_armed_ink());
+        for preset in PRESETS {
+            let fill = relative_luminance(list_armed_fill(&Theme::resolve(&preset.space_theme())));
+            let contrast = (ink + 0.05) / (fill + 0.05);
+            assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
+        }
+    }
+
+    #[test]
+    fn the_typed_query_is_found_whatever_its_case() {
+        assert_eq!(match_range("GitHub Issues", "hub"), Some(3..6));
+        assert_eq!(match_range("GitHub Issues", "  ISS "), Some(7..10));
+        assert_eq!(match_range("GitHub", ""), None);
+        assert_eq!(match_range("GitHub", "lab"), None);
+    }
+
+    /// A highlight must land on the characters it names. Where lowercasing
+    /// changes byte lengths the offsets no longer line up, so there is none.
+    #[test]
+    fn no_highlight_where_case_folding_moves_the_bytes() {
+        assert_eq!(match_range("İstanbul guide", "guide"), None);
+        assert_eq!(match_range("café menu", "menu"), Some(6..10));
     }
 }

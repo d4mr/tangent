@@ -847,12 +847,11 @@ impl SidebarView {
                                 )
                             })
                             // Hover tip: the space's name floating above the rail.
+                            // Opaque, not glass: it is always laid out (hidden
+                            // until hover), and a hidden glass panel would
+                            // still record its probe and raise native glass.
                             .child(
-                                components::menu_surface(
-                                    theme,
-                                    &self.overlay_glass,
-                                    theme.radius.sm,
-                                )
+                                components::card_surface(theme, theme.radius.sm)
                                 .absolute()
                                 .bottom(px(32.0))
                                 .left(px(-4.0))

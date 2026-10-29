@@ -17,7 +17,7 @@
 //! mirrors the site menu's open state into [`TopBar::set_site_menu_held`] so
 //! the button shows pressed while the overlay is up.
 
-use super::page_identity::{PageIdentity, SiteMarker, project_page_identity};
+use super::page_identity::{ADDRESS_PLACEHOLDER, PageIdentity, SiteMarker, project_page_identity};
 use super::*;
 use crate::host_event::{AnchorRect, HostEvent, PageInfoSubject};
 
@@ -74,15 +74,21 @@ pub(super) struct TopBar {
     /// stays root-owned in menus.rs). The parent writes it on every
     /// open/close so the button shows held while the menu is up.
     site_menu_held: bool,
-    /// Copy-link feedback: stamped when the URL lands on the clipboard.
-    /// Drives both the link→check glyph morph and the "Link copied" toast;
-    /// cleared by [`TopBar::copy_frame`] once the toast has faded.
+    /// Copy-link feedback: stamped when the URL lands on the clipboard. The
+    /// pill itself says "Copied" (the confirmation appears where the click
+    /// was, not in a toast across the window); cleared by
+    /// [`TopBar::copy_frame`] once the pill has turned back.
     copied_at: Option<std::time::Instant>,
-    /// Notify loop behind the copy feedback (morph + toast).
+    /// Notify loop behind the copy feedback.
     copy_clock: AnimClock,
+    /// Back/forward glyphs lean the way they go while pressed and settle on
+    /// release. Retargetable, so a quick double press never snaps.
+    back_nudge: Nudge,
+    forward_nudge: Nudge,
+    nudge_clock: AnimClock,
     /// Host notice: the latest cancelled profile deletion. The window
     /// bar shows each `BrowserState::profile_deletion_refused` generation
-    /// once, as a pill under the copy toast.
+    /// once, as a pill below the strip.
     seen_refusal_generation: u64,
     notice: Option<(String, std::time::Instant)>,
     notice_clock: AnimClock,
@@ -131,6 +137,10 @@ struct TopBarProjection {
     sidebar_collapsed: bool,
     pinned_actions: Vec<crate::state::ExtensionAction>,
     page_actions_visible: bool,
+    /// Whether the centre names anything at all. Not on an empty space:
+    /// Landing's own field is the one place to type there, and the bar
+    /// saying "Search or enter address" above it said it twice.
+    url_shown: bool,
     url_interactive: bool,
     reload_enabled: bool,
 }
@@ -151,6 +161,7 @@ impl TopBarProjection {
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
+            url_shown: true,
             url_interactive: false,
             reload_enabled: false,
         }
@@ -163,6 +174,100 @@ const URL_PILL_MAX: gpui::Pixels = px(520.0);
 /// The copy-link glyph, smaller than the nav cluster's 16px: a secondary
 /// action attached to the pill, not a peer of back/forward/reload.
 const COPY_GLYPH: gpui::Pixels = px(13.0);
+
+/// How far (px) a pressed back/forward chevron leans toward where it goes.
+const NUDGE_PX: f32 = 1.5;
+
+/// A one-axis motion that can be retargeted mid-flight: it always departs
+/// from wherever it currently is, so a press that lands during the previous
+/// release continues smoothly instead of jumping.
+#[derive(Clone, Copy)]
+struct Nudge {
+    from: f32,
+    to: f32,
+    at: std::time::Instant,
+    ms: f32,
+}
+
+impl Nudge {
+    fn rest() -> Self {
+        Self {
+            from: 0.0,
+            to: 0.0,
+            at: std::time::Instant::now(),
+            ms: 1.0,
+        }
+    }
+
+    fn value(&self) -> f32 {
+        let t = (self.at.elapsed().as_secs_f32() * 1000.0 / self.ms).min(1.0);
+        self.from + (self.to - self.from) * eased_out_cubic(t)
+    }
+
+    fn settled(&self) -> bool {
+        self.at.elapsed().as_secs_f32() * 1000.0 >= self.ms
+    }
+
+    fn retarget(&mut self, to: f32, ms: f32) {
+        *self = Self {
+            from: self.value(),
+            to,
+            at: std::time::Instant::now(),
+            ms,
+        };
+    }
+}
+
+/// The loading glint's timing. A load that finishes inside the delay shows
+/// nothing at all: an indicator that blinks for a fast page is noise.
+const GLINT_DELAY_S: f32 = 0.15;
+const GLINT_FADE_IN_S: f32 = 0.2;
+const GLINT_FADE_OUT_S: f32 = 0.28;
+/// One pass of the glint across its track.
+const GLINT_PASS_S: f32 = 1.25;
+/// The glint's length, as a fraction of its track.
+const GLINT_LEN: f32 = 0.38;
+
+/// Where the loading glint is: `opacity`, and the head's progress across
+/// the track (`None` under Reduce Motion, which shows a still line).
+///
+/// It is honest about what it knows. The host reports THAT a page is
+/// loading, not how far along it is, so nothing here fills up or pretends
+/// to advance: a soft light passes over the frame, fading in at one end and
+/// out at the other, for as long as the page is loading.
+fn glint_frame(since_start_s: f32, since_end_s: Option<f32>, reduced: bool) -> (f32, Option<f32>) {
+    if reduced {
+        // Reduce Motion: no fades and no travel. The line is there or not.
+        let shown = since_start_s >= GLINT_DELAY_S && since_end_s.is_none();
+        return (if shown { 1.0 } else { 0.0 }, None);
+    }
+    let appear = ((since_start_s - GLINT_DELAY_S) / GLINT_FADE_IN_S).clamp(0.0, 1.0);
+    let leave = since_end_s.map_or(1.0, |end| 1.0 - (end / GLINT_FADE_OUT_S).min(1.0));
+    let opacity = eased_out_cubic(appear) * leave;
+    if reduced {
+        return (opacity, None);
+    }
+    let phase = ((since_start_s - GLINT_DELAY_S).max(0.0) / GLINT_PASS_S).fract();
+    // Ease in and out of each pass, so the light gathers speed across the
+    // middle and never visibly turns around at an edge.
+    let head = 0.5 - 0.5 * (std::f32::consts::PI * phase).cos();
+    (opacity, Some(head))
+}
+
+/// The pill's "Copied" turn: 140ms in, held long enough to read, 220ms back.
+const COPIED_IN_S: f32 = 0.14;
+const COPIED_HOLD_S: f32 = 1.1;
+const COPIED_OUT_S: f32 = 0.22;
+const COPIED_TOTAL_S: f32 = COPIED_HOLD_S + COPIED_OUT_S;
+
+/// How far the pill has turned to "Copied" at `t` seconds after the copy.
+fn copied_morph(t: f32) -> f32 {
+    if t < COPIED_HOLD_S {
+        eased_out_cubic(t / COPIED_IN_S)
+    } else {
+        1.0 - eased_out_cubic((t - COPIED_HOLD_S) / COPIED_OUT_S)
+    }
+}
 
 /// How long the release tail runs.
 const RELOAD_TAIL_S: f32 = 0.56;
@@ -262,6 +367,7 @@ fn project_top_bar(
             .cloned()
             .collect(),
         page_actions_visible: true,
+        url_shown: !state.empty_state,
         url_interactive: true,
         reload_enabled: true,
     }
@@ -297,12 +403,15 @@ fn host_epochs_for(source: TopBarSource, loading: u64, reload: u64) -> (u64, u64
     }
 }
 
-/// The three verbs the bar's nav cluster can send.
+/// The verbs the bar's nav cluster can send. Stop is its own verb: the
+/// button sends what it shows, and the host never re-decides between
+/// reloading and stopping from a loading state the button did not see.
 #[derive(Clone, Copy)]
 enum NavVerb {
     Back,
     Forward,
     Reload,
+    Stop,
 }
 
 impl TopBar {
@@ -325,6 +434,7 @@ impl TopBar {
                 NavVerb::Back => HostEvent::NavBack,
                 NavVerb::Forward => HostEvent::NavForward,
                 NavVerb::Reload => HostEvent::NavReload,
+                NavVerb::Stop => HostEvent::NavStop,
             },
             // A Peek bar with no attached Peek has nothing to command. It can
             // render for a frame during teardown; it must not fall back to the
@@ -349,6 +459,12 @@ impl TopBar {
                         peek_tab_id,
                     },
                     NavVerb::Reload => HostEvent::PeekNavReload {
+                        generation,
+                        profile_key,
+                        anchor_tab_id,
+                        peek_tab_id,
+                    },
+                    NavVerb::Stop => HostEvent::PeekNavStop {
                         generation,
                         profile_key,
                         anchor_tab_id,
@@ -382,6 +498,9 @@ impl TopBar {
             site_menu_held: false,
             copied_at: None,
             copy_clock: AnimClock::new(),
+            back_nudge: Nudge::rest(),
+            forward_nudge: Nudge::rest(),
+            nudge_clock: AnimClock::new(),
             // A window opened after a cancellation does not replay it.
             seen_refusal_generation: crate::state::BROWSER.with(|browser| {
                 browser
@@ -410,15 +529,15 @@ impl TopBar {
         }
     }
 
-    /// Loading-pill state machine: stamp on load-start, arm the fade-out on
-    /// load-end, clear after the fade. Returns `(opacity, width_fraction)`
-    /// while the pill is visible.
+    /// Loading-glint state machine: stamp on load-start, arm the fade-out on
+    /// load-end, clear after the fade. Returns [`glint_frame`]'s
+    /// `(opacity, head)` while the glint is up.
     fn pill_frame(
         &mut self,
         active_is_loading: bool,
         load_started: bool,
         cx: &mut Context<Self>,
-    ) -> Option<(f32, f32)> {
+    ) -> Option<(f32, Option<f32>)> {
         if load_started {
             self.pill_clock.stamp(cx);
             self.pill_fade_out = None;
@@ -433,71 +552,80 @@ impl TopBar {
         }
         let reduced = self.pill_clock.reduced();
         if let Some(out) = self.pill_fade_out
-            && (reduced || out.elapsed().as_millis() > 260)
+            && (reduced || out.elapsed().as_secs_f32() > GLINT_FADE_OUT_S)
         {
             self.pill_clock.clear_stamp();
             self.pill_fade_out = None;
         }
-        let pill: Option<(f32, f32)> = self.pill_clock.started().map(|started| {
-            if reduced {
-                // Reduce Motion: a steady bar for as long as the page loads.
-                return (1.0, 0.32);
-            }
-            let t = started.elapsed().as_secs_f32();
-            let fade_in = (t * 5.0).min(1.0);
-            let fade_out = self
-                .pill_fade_out
-                .map(|out| 1.0 - (out.elapsed().as_secs_f32() * 4.0).min(1.0))
-                .unwrap_or(1.0);
-            // Length breathes between ~22% and ~42% of the island width.
-            let frac = 0.32 + 0.10 * (t * 2.4).sin();
-            (fade_in * fade_out, frac)
+        let pill = self.pill_clock.started().map(|started| {
+            glint_frame(
+                started.elapsed().as_secs_f32(),
+                self.pill_fade_out.map(|out| out.elapsed().as_secs_f32()),
+                reduced,
+            )
         });
         if pill.is_none() {
             self.pill_clock.stop();
-        } else if !reduced {
-            self.pill_clock
-                .ensure_running(cx, |view| view.pill_clock.started().is_some());
+        } else {
+            // Reduce Motion needs ticks only to cross the appearance delay;
+            // after that the line is still, and the load's end arrives as a
+            // host push of its own.
+            self.pill_clock.ensure_running(cx, |view| {
+                view.pill_clock.started().is_some_and(|started| {
+                    !view.pill_clock.reduced() || started.elapsed().as_secs_f32() <= GLINT_DELAY_S
+                })
+            });
         }
         pill
     }
 
-    /// Copy-feedback state machine, driven by `copied_at`. Returns
-    /// `(glyph_morph, toast)`: `glyph_morph` is the link→check crossfade
-    /// fraction (`None` once the glyph has settled back to the link), `toast`
-    /// is `(opacity, rise_px)` for the "Link copied" pill (`None` after it
-    /// fades). Clears `copied_at` when both are done.
-    fn copy_frame(&mut self, cx: &mut Context<Self>) -> (Option<f32>, Option<(f32, f32)>) {
-        // Toast: 150ms in, hold to 1.65s, 250ms out => 1.9s total (the glyph
-        // morph — 150ms in, hold to 1.2s, 150ms back — ends earlier).
-        const TOTAL_S: f32 = 1.9;
+    /// Lean a chevron toward where it goes while the pointer holds it.
+    /// Pointer only: Cmd+[ is a high-frequency key and must not animate.
+    fn press_nudge(&mut self, verb: NavVerb, held: bool, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let (nudge, toward) = match verb {
+            NavVerb::Back => (&mut self.back_nudge, -NUDGE_PX),
+            NavVerb::Forward => (&mut self.forward_nudge, NUDGE_PX),
+            NavVerb::Reload | NavVerb::Stop => return,
+        };
+        // In fast, out with a little more time: the press lands, the
+        // release settles.
+        if held {
+            nudge.retarget(toward, 90.0);
+        } else if nudge.to != 0.0 {
+            nudge.retarget(0.0, 240.0);
+        } else {
+            return;
+        }
+        self.nudge_clock.ensure_running(cx, |view| {
+            !(view.back_nudge.settled() && view.forward_nudge.settled())
+        });
+        cx.notify();
+    }
+
+    /// Copy-feedback state machine, driven by `copied_at`: how far the pill
+    /// has turned from the address to "Copied" (`0..=1`), or `None` once it
+    /// has turned back. Clears `copied_at` when done.
+    fn copy_frame(&mut self, cx: &mut Context<Self>) -> Option<f32> {
         if let Some(at) = self.copied_at
-            && at.elapsed().as_secs_f32() >= TOTAL_S
+            && at.elapsed().as_secs_f32() >= COPIED_TOTAL_S
         {
             self.copied_at = None;
         }
         let Some(at) = self.copied_at else {
             self.copy_clock.stop();
-            return (None, None);
+            return None;
         };
         self.copy_clock
             .ensure_running(cx, |view| view.copied_at.is_some());
-        let t = at.elapsed().as_secs_f32();
-        let glyph = (t < 1.35).then(|| {
-            if t < 1.2 {
-                eased_out_cubic(t / 0.15)
-            } else {
-                1.0 - eased_out_cubic((t - 1.2) / 0.15)
-            }
-        });
-        let opacity = if t < 1.65 {
-            eased_out_cubic(t / 0.15)
+        // Reduce Motion: the words change, nothing moves or fades.
+        Some(if cx.reduce_motion() {
+            1.0
         } else {
-            1.0 - eased_out_cubic((t - 1.65) / 0.25)
-        };
-        // Entry slide: starts 6px high, settles onto its rest position.
-        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
-        (glyph, Some((opacity, rise)))
+            copied_morph(at.elapsed().as_secs_f32())
+        })
     }
 
     /// Host-notice state machine: takes a new refusal generation, then
@@ -607,11 +735,10 @@ impl TopBar {
         None
     }
 
-    /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
-    /// a drag that leaves it): hand the wound angle to the tail.
-    /// Copy the whole URL (the same source the palette's "Copy Current URL"
-    /// uses), then morph link to check and raise the toast.
-    fn copy_url(&mut self, cx: &mut Context<Self>) {
+    /// Copy the whole URL and turn the pill to "Copied". The one copy path:
+    /// the pill's link button and Copy Current URL (palette, menu, ⇧⌘C) both
+    /// land here, so every copy is confirmed in the same place.
+    pub(super) fn copy_url(&mut self, cx: &mut Context<Self>) {
         let url = self.state.borrow().url_text.clone();
         if url.is_empty() {
             return;
@@ -621,6 +748,8 @@ impl TopBar {
         cx.notify();
     }
 
+    /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
+    /// a drag that leaves it): hand the wound angle to the tail.
     fn end_reload_press(&mut self, cx: &mut Context<Self>) {
         if let Some(pressed) = self.reload_pressed.take() {
             self.reload_release = Some((std::time::Instant::now(), Self::held_angle(pressed)));
@@ -649,6 +778,7 @@ fn zoom_indicator(
         .text_size(theme.text.section_header)
         .text_color(ink.muted)
         .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
+        .active(move |s| s.bg(ink.active_fill))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, _| {
@@ -658,6 +788,7 @@ fn zoom_indicator(
         .child(format!("{zoom}%"))
         .map(|button| {
             components::chrome_control(
+                theme,
                 button,
                 components::activation(cx, |this, _, _| {
                     this.bridge.emit(HostEvent::ZoomReset)
@@ -708,6 +839,7 @@ impl Render for TopBar {
             sidebar_collapsed,
             pinned_actions,
             page_actions_visible,
+            url_shown,
             url_interactive,
             reload_enabled,
         } = projection;
@@ -719,7 +851,7 @@ impl Render for TopBar {
         // A draft has no page feedback. Drop any in-flight pill/spin/copy
         // animation immediately, while consuming the host epochs privately so
         // discarding the draft does not replay hidden page activity.
-        let (pill, copy_glyph, copy_toast, reload_angle) = if draft_open {
+        let (pill, copied, reload_angle) = if draft_open {
             self.pill_clock.stop();
             self.pill_fade_out = None;
             self.copied_at = None;
@@ -729,7 +861,7 @@ impl Render for TopBar {
             self.reload_clock.stop();
             self.seen_loading_generation = host_loading_generation;
             self.seen_reload_generation = host_reload_generation;
-            (None, None, None, None)
+            (None, None, None)
         } else {
             // Loading pill: while the ACTIVE tab loads, a thin pill floats in
             // the top frame gutter — fades in, oscillates, then fades out.
@@ -743,9 +875,9 @@ impl Render for TopBar {
             let new_reload_epochs = reload_generation.wrapping_sub(self.seen_reload_generation);
             self.seen_reload_generation = reload_generation;
             let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
-            let (copy_glyph, copy_toast) = self.copy_frame(cx);
+            let copied = self.copy_frame(cx);
             let reload_angle = self.reload_frame(new_reload_epochs, cx);
-            (pill, copy_glyph, copy_toast, reload_angle)
+            (pill, copied, reload_angle)
         };
         // An app fact, not page feedback: it shows over a draft too.
         let notice = self.notice_frame(cx);
@@ -781,6 +913,8 @@ impl Render for TopBar {
         // the exact Landing/draft glass material, and that resolved surface
         // alone selects the ink pole.
         let ink = theme.strip_ink(strip_surface);
+        // The pill's own content, faded while it says "Copied".
+        let content_opacity = copied.map_or(1.0, |turn| 1.0 - turn);
 
         // Top frame gutter above the strip; the loading pill floats inside
         // it. Full width inside the parent's right-frame-edge inset. No fill
@@ -802,13 +936,41 @@ impl Render for TopBar {
                 self.drag_regions.clone(),
                 drag_regions::DragProbe::Gutter,
             ));
-        if let Some((opacity, frac)) = pill {
+        // The loading glint: a soft light passing along a short track in the
+        // gutter's centre. Its ends fade with the pass, so it never appears
+        // to hit a wall.
+        if let Some((opacity, head)) = pill.filter(|(opacity, _)| *opacity > 0.0) {
+            let ink = theme.text_primary;
+            let light = match head {
+                Some(head) => {
+                    let left = head * (1.0 + GLINT_LEN) - GLINT_LEN;
+                    let envelope = (std::f32::consts::PI * head).sin();
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(gpui::relative(left))
+                        .w(gpui::relative(GLINT_LEN))
+                        .rounded_full()
+                        .bg(gpui::linear_gradient(
+                            90.0,
+                            gpui::linear_color_stop(ink.alpha(0.0), 0.0),
+                            gpui::linear_color_stop(ink.alpha(0.7 * opacity * envelope), 1.0),
+                        ))
+                }
+                // Reduce Motion: a still, quiet line for as long as it loads.
+                None => div()
+                    .size_full()
+                    .rounded_full()
+                    .bg(ink.alpha(0.4 * opacity)),
+            };
             gutter = gutter.child(
                 div()
-                    .h(px(3.0))
-                    .w(gpui::relative(frac))
-                    .rounded_full()
-                    .bg(theme.text_primary.alpha(0.85 * opacity)),
+                    .relative()
+                    .w(gpui::relative(0.36))
+                    .h(px(2.0))
+                    .overflow_hidden()
+                    .child(light),
             );
         }
 
@@ -851,6 +1013,7 @@ impl Render for TopBar {
             .child({
                 let expand = sidebar_collapsed.then(|| {
                     components::chrome_control(
+                        &theme,
                         components::icon_button_ink(
                             "sidebar-expand",
                             "Show sidebar",
@@ -858,6 +1021,7 @@ impl Render for TopBar {
                             &theme,
                             true,
                             ink,
+                            0.0,
                         ),
                         components::activation(cx, |_, _, cx| cx.emit(TopBarEvent::ToggleSidebar)),
                     )
@@ -868,42 +1032,67 @@ impl Render for TopBar {
                         }),
                     )
                 });
-                let mut back = components::icon_button_ink(
+                // Back and forward act on the press (a browser's history
+                // buttons must never wait for the release) and lean the way
+                // they go while held.
+                let history_button = |verb: NavVerb,
+                                      id: &'static str,
+                                      label: &'static str,
+                                      glyph: &'static str,
+                                      enabled: bool,
+                                      lean: f32,
+                                      cx: &mut Context<Self>| {
+                    let button = components::icon_button_ink(
+                        id,
+                        label,
+                        glyph,
+                        &theme,
+                        enabled,
+                        ink,
+                        if enabled { lean } else { 0.0 },
+                    );
+                    if !enabled {
+                        return button;
+                    }
+                    components::chrome_control(
+                        &theme,
+                        button,
+                        components::activation(cx, move |this, _, _| this.emit_nav(verb)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.emit_nav(verb);
+                            this.press_nudge(verb, true, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.press_nudge(verb, false, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.press_nudge(verb, false, cx)),
+                    )
+                };
+                let back = history_button(
+                    NavVerb::Back,
                     "nav-back",
                     "Back",
                     crate::icons::CHEVRON_LEFT,
-                    &theme,
                     can_go_back,
-                    ink,
+                    self.back_nudge.value(),
+                    cx,
                 );
-                if can_go_back {
-                    back = components::chrome_control(
-                        back,
-                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Back)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Back)),
-                    );
-                }
-                let mut forward = components::icon_button_ink(
+                let forward = history_button(
+                    NavVerb::Forward,
                     "nav-forward",
                     "Forward",
                     crate::icons::CHEVRON_RIGHT,
-                    &theme,
                     can_go_forward,
-                    ink,
+                    self.forward_nudge.value(),
+                    cx,
                 );
-                if can_go_forward {
-                    forward = components::chrome_control(
-                        forward,
-                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Forward)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Forward)),
-                    );
-                }
                 // Reload: X (stop) while the page loads, except while a
                 // host-driven full-turn latch owns the reload glyph. The
                 // epoch comes from a primary-main-frame DidStartNavigation
@@ -959,16 +1148,29 @@ impl Render for TopBar {
                     .rounded(theme.radius.sm)
                     .child(glyph);
                 if reload_enabled {
+                    let verb = if show_stop {
+                        NavVerb::Stop
+                    } else {
+                        NavVerb::Reload
+                    };
                     reload = components::chrome_control(
+                        &theme,
                         reload,
-                        components::activation(cx, |this, _, _| this.emit_nav(NavVerb::Reload)),
+                        components::activation(cx, move |this, _, _| this.emit_nav(verb)),
                     );
                     reload = reload
                         .cursor_pointer()
                         .hover(move |style| style.bg(ink.hover_fill))
+                        .active(move |style| style.bg(ink.active_fill))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
+                                if show_stop {
+                                    // The X stops, and a stop does not twirl:
+                                    // the held fill is its acknowledgement.
+                                    this.emit_nav(NavVerb::Stop);
+                                    return;
+                                }
                                 this.emit_nav(NavVerb::Reload);
                                 // The twirl is the GESTURE's, not the
                                 // navigation's: it winds while held and
@@ -1016,9 +1218,10 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child({
+                    .children(url_shown.then(|| {
                         let mut url_bar = div()
                             .id("url-bar")
+                            .group("url-pill")
                             .min_w(URL_PILL_MIN)
                             .max_w(URL_PILL_MAX)
                             .h(px(26.0))
@@ -1051,11 +1254,9 @@ impl Render for TopBar {
                             // content run is measured and centred together and
                             // the spacing is constant at every length.
                             //
-                            // It writes the FULL url (WindowState.url_text —
-                            // the same source the palette's "Copy Current URL"
-                            // uses; the pill shows page_identity's short
-                            // label), then morphs link→check and raises the
-                            // toast.
+                            // It writes the FULL url (WindowState.url_text;
+                            // the pill shows page_identity's short label),
+                            // then the pill turns to "Copied".
                             .children((!url_text.is_empty()).then(|| {
                                 let group = "copy-link";
                                 let button = div()
@@ -1077,6 +1278,7 @@ impl Render for TopBar {
                                     ))
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(ink.hover_fill))
+                                    .active(move |style| style.bg(ink.active_fill))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1088,46 +1290,18 @@ impl Render for TopBar {
                                         }),
                                     );
                                 let button = components::chrome_control(
+                                    &theme,
                                     button.role(gpui::Role::Button).aria_label("Copy link"),
                                     components::activation(cx, |this, _, cx| this.copy_url(cx)),
                                 );
-                                match copy_glyph {
-                                    // At rest: a plain link glyph with the
-                                    // standard group-hover brighten.
-                                    None => button.child(
-                                        crate::icons::icon(
-                                            crate::icons::LINK,
-                                            COPY_GLYPH,
-                                            ink.text.alpha(0.78),
-                                        )
-                                        .group_hover(group, move |style| {
-                                            style.text_color(ink.text)
-                                        }),
-                                    ),
-                                    // Mid-feedback: link and check stacked,
-                                    // opacity crossfaded (colors pinned for the
-                                    // morph; hover recolor resumes when it
-                                    // settles).
-                                    Some(f) => button.child(
-                                        div()
-                                            .relative()
-                                            .size(COPY_GLYPH)
-                                            .child(div().absolute().inset_0().child(
-                                                crate::icons::icon(
-                                                    crate::icons::LINK,
-                                                    COPY_GLYPH,
-                                                    ink.text.alpha(0.78 * (1.0 - f)),
-                                                ),
-                                            ))
-                                            .child(div().absolute().inset_0().child(
-                                                crate::icons::icon(
-                                                    crate::icons::CHECK,
-                                                    COPY_GLYPH,
-                                                    ink.text.alpha(0.90 * f),
-                                                ),
-                                            )),
-                                    ),
-                                }
+                                button.opacity(content_opacity).child(
+                                    crate::icons::icon(
+                                        crate::icons::LINK,
+                                        COPY_GLYPH,
+                                        ink.text.alpha(0.78),
+                                    )
+                                    .group_hover(group, move |style| style.text_color(ink.text)),
+                                )
                             }))
                             // The security marker sits directly before the
                             // label it qualifies. Words for the two warnings
@@ -1147,6 +1321,7 @@ impl Render for TopBar {
                                 };
                                 let mut chip = div()
                                     .id("site-marker")
+                                    .opacity(content_opacity)
                                     .flex()
                                     .flex_none()
                                     .items_center()
@@ -1165,6 +1340,7 @@ impl Render for TopBar {
                                     chip = chip
                                         .cursor_pointer()
                                         .hover(move |style| style.bg(ink.hover_fill))
+                                        .active(move |style| style.bg(ink.active_fill))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(
@@ -1202,13 +1378,23 @@ impl Render for TopBar {
                                     .id("url-text")
                                     .role(gpui::Role::TextInput)
                                     .aria_label("Address")
-                                    .aria_placeholder("Search or enter address")
+                                    .aria_placeholder(ADDRESS_PLACEHOLDER)
                                     .min_w(px(0.0))
-                                    .overflow_hidden()
+                                    .truncate()
+                                    .opacity(content_opacity)
                                     .text_size(theme.text.url_text)
                                     .text_color(ink.muted)
+                                    // The address wakes with the pill: hovering
+                                    // anywhere on it brightens the words, which
+                                    // set their own ink and so would not inherit
+                                    // the pill's hover colour.
+                                    .when(url_interactive, |text| {
+                                        text.group_hover("url-pill", move |s| {
+                                            s.text_color(ink.text)
+                                        })
+                                    })
                                     .child(if url_text.is_empty() {
-                                        "Search or enter address".to_string()
+                                        ADDRESS_PLACEHOLDER.to_string()
                                     } else {
                                         url_text.clone()
                                     });
@@ -1217,6 +1403,7 @@ impl Render for TopBar {
                                 }
                                 if url_interactive {
                                     text = components::chrome_control(
+                                        &theme,
                                         text,
                                         components::activation(cx, |_, _, cx| {
                                             cx.emit(TopBarEvent::OpenPalette)
@@ -1224,11 +1411,37 @@ impl Render for TopBar {
                                     );
                                 }
                                 text
-                            });
+                            })
+                            // "Copied": the pill says it, in its own place and
+                            // at its own size. The address fades under it
+                            // (keeping the pill's width, so nothing beside it
+                            // moves) and the words rise in over it.
+                            .children(copied.map(|turn| {
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(px(3.0 * (1.0 - turn)))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.0))
+                                    .opacity(turn)
+                                    .text_size(theme.text.url_text)
+                                    .text_color(ink.text)
+                                    .child(crate::icons::icon(
+                                        crate::icons::CHECK,
+                                        COPY_GLYPH,
+                                        ink.text,
+                                    ))
+                                    .child("Copied")
+                            }));
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
+                                .active(move |s| s.bg(ink.active_fill))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _, _, cx| {
@@ -1237,7 +1450,7 @@ impl Render for TopBar {
                                 );
                         }
                         url_bar
-                    }),
+                    })),
             )
             // With no right cluster (the Peek bar: no page actions), an
             // invisible mirror of the nav cluster keeps the URL centred in
@@ -1305,6 +1518,7 @@ impl Render for TopBar {
                             .rounded(theme.radius.sm)
                             .cursor_pointer()
                             .hover(move |style| style.bg(ink.hover_fill))
+                            .active(move |style| style.bg(ink.active_fill))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1361,6 +1575,7 @@ impl Render for TopBar {
                     }))
                     .child({
                         let mut button = components::chrome_control(
+                            &theme,
                             components::icon_button_ink(
                                 "site-menu",
                                 "Site settings",
@@ -1368,6 +1583,7 @@ impl Render for TopBar {
                                 &theme,
                                 true,
                                 ink,
+                                0.0,
                             )
                             .aria_expanded(self.site_menu_held),
                             components::activation(cx, |_, _, cx| {
@@ -1387,27 +1603,20 @@ impl Render for TopBar {
                     })
             }));
 
-        // "Link copied" toast: a rounded pill at the window's top-right, just
-        // below the strip. Absolute within the bar's wrapper (which spans to
-        // the window's right edge); nothing is clipped since neither wrapper
-        // hides overflow, and overlays below the strip are established
-        // grammar (the site menu draws there too). Menu-row scale (13px
-        // label, MENU_ROW_HEIGHT pill) — the toast is a focal confirmation,
-        // not chrome furniture.
+        // Host notice: a glass pill at the window's top-right, just below the
+        // strip, over the page. Nothing is clipped since neither wrapper hides
+        // overflow, and overlays below the strip are established grammar (the
+        // site menu draws there too). Menu-row scale: a focal message, not
+        // chrome furniture.
         //
         // Glass: the pill sits over the native page layer but is not a
-        // registered native overlay-glass surface. A dedicated AppKit panel
-        // for a 1.9s toast costs more than it shows, so its GPUI blur samples
+        // registered native overlay-glass surface, so its GPUI blur samples
         // only GPUI pixels and otherwise lands on the luma-clamped scrim
         // fallback; menu_glass's tint/grade keeps it legible over any page.
-        let toast_pill = |top: gpui::Pixels,
-                          opacity: f32,
-                          glyph: &'static str,
-                          ink: gpui::Hsla,
-                          label: gpui::SharedString| {
+        let notice = notice.map(|(text, opacity, rise)| {
             div()
                 .absolute()
-                .top(top)
+                .top(edge + bar_height + px(10.0 - rise))
                 .right(px(12.0))
                 .opacity(opacity)
                 .child(
@@ -1419,40 +1628,13 @@ impl Render for TopBar {
                         .gap(theme.space.sm)
                         .text_size(px(components::MENU_ROW_TEXT))
                         .text_color(theme.text_primary)
-                        .child(crate::icons::icon(glyph, px(15.0), ink))
-                        .child(label),
+                        .child(crate::icons::icon(
+                            crate::icons::INFO,
+                            px(15.0),
+                            theme.text_secondary,
+                        ))
+                        .child(text),
                 )
-        };
-        let toast = copy_toast.map(|(opacity, rise)| {
-            let top = edge + bar_height + px(10.0 - rise);
-            toast_pill(
-                top,
-                opacity,
-                crate::icons::CHECK,
-                theme.accent,
-                "Link copied".into(),
-            )
-        });
-
-        // Host notice: the same pill grammar, one row under the copy toast
-        // when both are up, with the info glyph instead of the check.
-        let notice_top = edge
-            + bar_height
-            + px(10.0)
-            + if toast.is_some() {
-                px(components::MENU_ROW_HEIGHT + 8.0)
-            } else {
-                px(0.0)
-            };
-        let notice = notice.map(|(text, opacity, rise)| {
-            let top = notice_top - px(rise);
-            toast_pill(
-                top,
-                opacity,
-                crate::icons::INFO,
-                theme.text_secondary,
-                text.into(),
-            )
         });
 
         // The Peek bar has NO gutter: the Peek card's top edge IS its nav
@@ -1469,7 +1651,6 @@ impl Render for TopBar {
             .flex_col()
             .children(has_gutter.then_some(gutter))
             .child(strip)
-            .children(toast)
             .children(notice)
     }
 }
@@ -1535,6 +1716,17 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+    }
+
+    /// On an empty space the centre is blank: Landing's field below is the
+    /// one place to type, so the bar names no page and offers no field.
+    #[test]
+    fn an_empty_space_leaves_the_centre_blank() {
+        let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        state.url_text = "https://tangent.place/".into();
+        assert!(project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        state.empty_state = true;
+        assert!(!project_top_bar(&state, false, TopBarSource::Window).url_shown);
     }
 
     /// The zoom the host pushes is the page the viewport shows: the
@@ -1723,6 +1915,72 @@ mod tests {
             }
         }
         assert_eq!(flips, 1, "the glyph must change exactly once during a load");
+    }
+
+    /// A page that loads faster than the delay shows no glint at all; a slow
+    /// one fades it in, and the light only ever travels one way.
+    #[test]
+    fn the_glint_skips_fast_loads_and_travels_one_way() {
+        use super::{GLINT_DELAY_S, GLINT_FADE_OUT_S, GLINT_PASS_S, glint_frame};
+        let (opacity, _) = glint_frame(GLINT_DELAY_S * 0.9, None, false);
+        assert_eq!(opacity, 0.0, "a load inside the delay must not blink");
+        let (opacity, _) = glint_frame(GLINT_DELAY_S * 0.9, Some(0.01), false);
+        assert_eq!(opacity, 0.0, "nor flash on its way out");
+
+        let (opacity, _) = glint_frame(GLINT_DELAY_S + 1.0, None, false);
+        assert!((opacity - 1.0).abs() < 1e-4, "a slow load shows it fully");
+        let (opacity, _) = glint_frame(GLINT_DELAY_S + 1.0, Some(GLINT_FADE_OUT_S), false);
+        assert!(opacity.abs() < 1e-4, "it is gone when the fade ends");
+
+        let mut previous = -1.0;
+        for step in 0..100 {
+            let t = GLINT_DELAY_S + GLINT_PASS_S * step as f32 / 100.0;
+            let head = glint_frame(t, None, false)
+                .1
+                .expect("travels without Reduce Motion");
+            assert!(head >= previous, "the light never turns back mid-pass");
+            assert!((0.0..=1.0).contains(&head));
+            previous = head;
+        }
+        assert_eq!(
+            glint_frame(GLINT_DELAY_S + 1.0, None, true),
+            (1.0, None),
+            "Reduce Motion holds it still, at full strength"
+        );
+        assert_eq!(
+            glint_frame(GLINT_DELAY_S * 0.5, None, true).0,
+            0.0,
+            "and still skips fast loads"
+        );
+    }
+
+    #[test]
+    fn the_pill_turns_to_copied_and_back_to_exactly_the_address() {
+        use super::{COPIED_HOLD_S, COPIED_IN_S, COPIED_TOTAL_S, copied_morph};
+        assert!(copied_morph(0.0).abs() < 1e-4);
+        assert!((copied_morph(COPIED_IN_S) - 1.0).abs() < 1e-4);
+        assert!((copied_morph(COPIED_HOLD_S - 0.01) - 1.0).abs() < 1e-4);
+        assert!(
+            copied_morph(COPIED_TOTAL_S).abs() < 1e-4,
+            "a turn that stops short leaves the address half-faded"
+        );
+    }
+
+    /// A press during the previous release departs from where the glyph IS,
+    /// not from rest or from the full lean: no jump either way.
+    #[test]
+    fn a_nudge_retargeted_mid_flight_departs_from_where_it_is() {
+        let mut nudge = super::Nudge {
+            from: -1.5,
+            to: 0.0,
+            at: std::time::Instant::now() - std::time::Duration::from_millis(60),
+            ms: 240.0,
+        };
+        let midway = nudge.value();
+        assert!(midway > -1.5 && midway < 0.0, "{midway}");
+        nudge.retarget(-1.5, 90.0);
+        assert!((nudge.value() - midway).abs() < 0.05);
+        assert!(!nudge.settled());
     }
 
     #[test]

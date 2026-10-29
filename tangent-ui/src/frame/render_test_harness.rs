@@ -35,6 +35,7 @@ pub const SURFACES: &[&str] = &[
     "top_bar",
     "site_menu",
     "command_bar",
+    "command_bar_typed",
     "peek",
     "library_media",
     "library_downloads",
@@ -46,6 +47,9 @@ pub const SURFACES: &[&str] = &[
     "cards_more",
     "drag_ghost",
     "history",
+    "history_close",
+    "row_press",
+    "row_hover_out",
 ];
 
 /// What the caller asked for (parsed by the example's `main`).
@@ -75,6 +79,11 @@ pub struct Fixture {
     pub sidebar_width: Option<f32>,
     /// No tabs: Landing.
     pub empty: bool,
+    /// The active space's favorites, in order (the sidebar grid). None by
+    /// default: a first run has none.
+    pub favorites: Vec<FixtureTab>,
+    /// The host-pushed local hour Landing's greeting reads (255 = unset).
+    pub local_hour: u8,
     /// Downloads Library rows, newest first.
     pub downloads: Vec<FixtureDownload>,
     /// Now playing (the Media Library and the sidebar media card): the tab
@@ -169,6 +178,8 @@ impl Default for Fixture {
             })
             .collect(),
             media_tab: Some(6),
+            favorites: Vec::new(),
+            local_hour: 19,
             sidebar_width: None,
             empty: false,
             page_color: "#fbfbfa".into(),
@@ -378,8 +389,41 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
     if let Some(active) = state.tabs.get(fixture.active_tab.min(state.tabs.len().saturating_sub(1))) {
         state.active_tab_id = Some(active.key.clone());
         state.url_text = active.url.clone();
+        // The host paints the strip in the page's own document background
+        // (TangentBrowserView::ResolveStripColor), so strip and page read as
+        // one card. Unset, every render showed the unknown-colour fallback,
+        // which a painted page never wears.
+        state.url_bar_color = hex(&fixture.page_color)
+            .ok()
+            .map(|Rgba([r, g, b, _])| gpui::rgb(u32::from_be_bytes([0, r, g, b])).into());
+        // The top bar reads the displayed page's load, not the tab row's: a
+        // loading fixture tab starts one load cycle there.
+        state.displayed_is_loading = active.is_loading;
+        state.displayed_loading_generation = u64::from(active.is_loading);
     }
     state.active_space_id = Some(space_id(0));
+    state.local_hour = fixture.local_hour;
+    state.saved_tabs = fixture
+        .favorites
+        .iter()
+        .enumerate()
+        .map(|(n, favorite)| crate::state::SavedTab {
+            target: crate::state::SavedTarget::parse(profile.clone(), space_id(0), Uuid::from_u128(n as u128 + 100))
+                .expect("non-nil saved ids"),
+            title: favorite.title.clone(),
+            url: favorite.url.clone(),
+            favicon_png: Some(favicon(n + 40)),
+            tab_key: None,
+            is_favorite: true,
+            favorite_index: n as u32,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        })
+        .collect();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
@@ -454,7 +498,7 @@ fn open_surface(
 ) {
     match surface {
         "site_menu" => frame.toggle_site_menu(cx),
-        "command_bar" => frame.open_palette(PaletteMode::Navigate, window, cx),
+        "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),
         "library_downloads" => frame.open_library(LibrarySection::Downloads, window, cx),
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),
@@ -529,8 +573,27 @@ fn open_surface(
             drop(state);
             cx.notify();
         }
+        // Opened before the clock starts (see `run`); t=0 is the close.
+        "history_close" => frame.history_panel.update(cx, |panel, cx| panel.force_close(cx)),
         _ => {}
     }
+}
+
+/// Where the pointer scripts of `row_press` / `row_hover_out` aim: the
+/// fourth tab row of the default fixture ("Pull request #482"), and a spot
+/// of empty sidebar below the list.
+const ROW_POINT: (f32, f32) = (100.0, 344.0);
+const EMPTY_SIDEBAR_POINT: (f32, f32) = (100.0, 700.0);
+
+fn pointer(cx: &mut VisualTestAppContext, mounted: &Mounted, (x, y): (f32, f32), down: bool) {
+    let position = gpui::point(px(x), px(y));
+    let window: gpui::AnyWindowHandle = mounted.frame.into();
+    if down {
+        cx.simulate_mouse_down(window, position, MouseButton::Left, gpui::Modifiers::default());
+    } else {
+        cx.simulate_mouse_move(window, position, None, gpui::Modifiers::default());
+    }
+    cx.run_until_parked();
 }
 
 /// The page cards (`frame::surfaces`): every kind, in both panes' columns.
@@ -678,6 +741,7 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
             Some((0.0, 0.0, (sidebar + 80.0).max(380.0), state.height as f32))
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),
+        "row_press" | "row_hover_out" => Some((0.0, 236.0, sidebar.min(200.0), 220.0)),
         _ => None,
     }
 }
@@ -912,7 +976,12 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
     // live recede exactly like the plate (underlay.rs).
     if let Some((x, y, w, h)) = facts.plate_rect() {
         let strip = crate::state::TOP_BAR_HEIGHT;
-        page(&mut image, scaled((x, y + strip, w, h - strip)), radius, scale, page_color);
+        let rect = scaled((x, y + strip, w, h - strip));
+        page(&mut image, rect, radius, scale, page_color);
+        // The host rounds only the page's bottom corners
+        // (tangent_browser_view_layout.cc `both_bottom`); the strip owns the
+        // top ones, so square the page's top where it meets the strip.
+        fill(&mut image, (rect.0, rect.1, rect.2, radius), 0.0, page_color);
     }
     let report = PEEK_REPORT.with(Cell::get).filter(|_| state.peek.is_some());
     if let Some(report) = report
@@ -933,6 +1002,36 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
         page(&mut image, rect, 0.0, scale, page_color);
     }
     Ok(image)
+}
+
+/// Type `query` into the open palette key by key through the real input
+/// path and arm the first row, then stand in for the host's omnibox answer
+/// (absent here) with one row of each kind, so the rendered rows carry every
+/// treatment at once.
+fn type_query(cx: &mut VisualTestAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
+    // ⌘A first: the offscreen window never becomes key, so the select-all
+    // that Cmd-L opens with does not hold and typing would append. ↓ last
+    // arms the first row, so the shot carries the armed treatment too.
+    let typed = (0..query.len()).map(|at| &query[at..at + 1]);
+    let keys = std::iter::once("cmd-a").chain(typed).chain(std::iter::once("down"));
+    for key in keys {
+        let key = gpui::Keystroke::parse(key)?;
+        cx.update_window(mounted.frame.into(), |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+        })?;
+        cx.run_until_parked();
+    }
+    let row = |title: &str, url: &str, kind| crate::state::PaletteSuggestion {
+        title: title.into(),
+        url: url.into(),
+        kind,
+    };
+    mounted.state.borrow_mut().palette_suggestions = vec![
+        row("tangent browser", "https://search.example.com/?q=tangent+browser", crate::state::PaletteSuggestionKind::Search),
+        row("Tangent — a browser that keeps your place", "https://tangent.place/", crate::state::PaletteSuggestionKind::History),
+        row("tangent.place/changelog", "https://tangent.place/changelog", crate::state::PaletteSuggestionKind::Url),
+    ];
+    Ok(())
 }
 
 fn crop(image: RgbaImage, region: Option<(f32, f32, f32, f32)>, scale: f32) -> RgbaImage {
@@ -973,12 +1072,37 @@ pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
         clock.advance(500);
         tick(&mut clock.cx, &mounted)?;
         let surface = request.surface.clone();
+        if surface == "history_close" {
+            clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
+                if let Some(root) = window.root::<BrowserFrame>().flatten() {
+                    root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
+                }
+            })?;
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(400);
+            tick(&mut clock.cx, &mounted)?;
+        }
+        // Pointer scripts rest the pointer on the row first, so the open
+        // instant is the press (or the leave), not the hover.
+        if matches!(surface.as_str(), "row_press" | "row_hover_out") {
+            pointer(&mut clock.cx, &mounted, ROW_POINT, false);
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(300);
+            tick(&mut clock.cx, &mounted)?;
+            match surface.as_str() {
+                "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
+                _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
+            }
+        }
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
                 root.update(cx, |frame, cx| open_surface(&surface, frame, window, cx));
             }
         })?;
         clock.cx.run_until_parked();
+        if request.surface == "command_bar_typed" {
+            type_query(&mut clock.cx, &mounted, "tang")?;
+        }
         let region = if request.full {
             None
         } else {

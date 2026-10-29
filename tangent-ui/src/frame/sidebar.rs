@@ -823,6 +823,7 @@ impl SidebarView {
                 }),
             );
         button = components::chrome_control(
+            &theme,
             button,
             components::activation(cx, |_, _, cx| {
                 cx.emit(SidebarEvent::OpenPalette(PaletteMode::NewTab))
