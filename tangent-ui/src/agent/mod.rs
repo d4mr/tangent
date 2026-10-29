@@ -11,9 +11,12 @@
 //! them by path without building the browser chrome.
 
 pub mod classify;
+pub mod endpoint;
 pub mod pairing;
 pub mod peer;
 pub mod scrub;
+pub mod server;
+pub mod targets;
 pub mod wire;
 
 #[cfg(test)]
