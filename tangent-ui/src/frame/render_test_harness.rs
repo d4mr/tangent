@@ -1824,10 +1824,10 @@ fn capture(
 /// treatment at once.
 fn type_query(cx: &mut HeadlessAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
     // ⌘A first: the offscreen window never becomes key, so the select-all
-    // that Cmd-L opens with does not hold and typing would append. ↓ last
-    // arms the first row, so the shot carries the armed treatment too.
+    // that Cmd-L opens with does not hold and typing would append. No ↓:
+    // the first row is armed untouched, and the shot shows that.
     let typed = (0..query.len()).map(|at| &query[at..at + 1]);
-    let keys = std::iter::once("cmd-a").chain(typed).chain(std::iter::once("down"));
+    let keys = std::iter::once("cmd-a").chain(typed);
     for key in keys {
         let key = gpui::Keystroke::parse(key)?;
         cx.update_window(mounted.frame.into(), |_, window, cx| {
