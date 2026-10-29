@@ -473,6 +473,24 @@ impl Render for SpacesOverview {
                     .children(super::frame_fill_children(&stage, px(0.0), px(win_h), px(win_h)))
                     .when(stage.grain > 0.0, |el| el.child(components::grain_overlay(&stage))),
             )
+            // The stage recedes behind the columns, darkening in from the
+            // rail's edge so the seam stays invisible: the active space's
+            // own column then floats on it instead of vanishing into it.
+            .child({
+                let depth = if stage.appearance.is_dark() { 0.5 } else { 0.16 };
+                let ramp = (140.0 / full_w.max(1.0)).min(1.0);
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(full_w))
+                    .h(px(win_h))
+                    .bg(gpui::linear_gradient(
+                        90.0,
+                        gpui::linear_color_stop(gpui::black().opacity(0.0), 0.0),
+                        gpui::linear_color_stop(gpui::black().opacity(depth), ramp),
+                    ))
+            })
             .child(
                 div()
                     .id("spaces-overview-strip")
@@ -835,6 +853,14 @@ fn column_shadow() -> Vec<gpui::BoxShadow> {
             blur_radius: px(32.0),
             spread_radius: px(-8.0),
             inset: false,
+        },
+        // A lit top edge: the column is a slab standing on the stage.
+        gpui::BoxShadow {
+            color: gpui::white().opacity(0.07),
+            offset: gpui::point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
         },
     ]
 }

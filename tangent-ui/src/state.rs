@@ -675,9 +675,11 @@ pub enum LibrarySection {
     Spaces,
 }
 
-/// The Library panel's fixed minimum width. The panel opens at `max(sidebar_width, LIBRARY_MIN_WIDTH)` —
-/// never narrower than this, never narrower than the sidebar.
-pub const LIBRARY_MIN_WIDTH: f32 = 300.0;
+/// The Library panel's minimum width: room for the rail plus a download's whole
+/// name at body size. The panel opens at `max(sidebar_width,
+/// LIBRARY_MIN_WIDTH)`, never narrower than this and never narrower than the
+/// sidebar.
+pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
 
 /// One clock for every leg of the Library open/close animation: the width
 /// ease in [`WindowState::effective_sidebar_width`], the strip's slide
@@ -719,8 +721,10 @@ pub struct DownloadsPanel {
     /// 0 = nothing armed; 1.. = 1-based index into the section's visible
     /// items (Downloads rows, Media tiles).
     pub selection: usize,
-    /// The kind chip in force; `None` shows every download.
+    /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
+    /// The filter menu is open.
+    pub filter_open: bool,
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind
