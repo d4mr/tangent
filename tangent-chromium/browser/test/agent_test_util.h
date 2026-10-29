@@ -26,7 +26,7 @@ namespace tangent::agent_test {
 // browsertest can drive the C++ half without the Rust core.
 class RecordingDelegate : public TangentAgentSessions::Delegate {
  public:
-  struct Opened {
+  struct OpenedTab {
     std::optional<workspace::TabTarget> tab;
     std::string target_id;
     std::string space_id;
@@ -67,7 +67,7 @@ class RecordingDelegate : public TangentAgentSessions::Delegate {
   std::map<uint64_t, bool> attached;
   std::map<uint64_t, std::vector<std::string>> messages;
   std::vector<uint64_t> detached;
-  std::map<uint64_t, Opened> opened;
+  std::map<uint64_t, OpenedTab> opened;
   std::map<uint64_t, bool> closed;
 };
 
