@@ -418,6 +418,17 @@ class TangentBrowserView : public BrowserView,
   // GetActiveWebContents() (this window's own active tab).
   content::WebContents* EffectiveActiveWebContents();
 
+  // The Peek attached in this viewport: WorkspaceState's Live Peek placed here,
+  // resolved to its exact host incarnation and tab, and checked against the
+  // native presenter showing exactly that page. Page commands act on its page;
+  // Cmd-W dismisses and Cmd-O promotes it.
+  struct AttachedPeek {
+    workspace::PeekTarget target;
+    raw_ptr<Browser> host = nullptr;
+    raw_ptr<content::WebContents> contents = nullptr;
+  };
+  std::optional<AttachedPeek> AttachedPeekPage() const;
+
   // Page chrome follows an attached Peek in the active pane, while tab
   // membership commands continue to use EffectiveActiveWebContents(). This
   // separation is what keeps Cmd-D/Cmd-W from admitting Peek into ordinary
@@ -551,8 +562,6 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
-  std::optional<workspace::PeekCommandTarget>
-  AttachedPeekCommandTarget() const;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
   TangentBrowserView* TangentCommandTarget();

@@ -286,6 +286,14 @@ content::WebContents* FindTabByUuidInModel(TabStripModel* model,
   return TangentTabId::FindInModel(model, uuid);
 }
 
+// The command naming `peek` as shown in `viewport_id`.
+workspace::PeekCommandTarget PeekCommandTargetIn(
+    const std::string& viewport_id, const workspace::PeekTarget& peek) {
+  return workspace::PeekCommandTarget{workspace::ViewportId(viewport_id),
+                                      peek.profile_key, peek.anchor_tab_id,
+                                      peek.generation, peek.peek_tab_id};
+}
+
 content::WebContents* ResolveTabInHost(Browser* host,
                                        const workspace::TabId& tab_id) {
   if (!host) {
@@ -2360,9 +2368,9 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // Cmd+O while a Peek is attached promotes it to a real tab (the same
       // command the Peek's margin control emits); the stock open-file dialog
       // keeps the shortcut when no Peek is up.
-      if (std::optional<workspace::PeekCommandTarget> peek =
-              AttachedPeekCommandTarget()) {
-        TangentWorkspaceService::GetInstance()->PromotePeek(std::move(*peek));
+      if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
+        TangentWorkspaceService::GetInstance()->PromotePeek(
+            PeekCommandTargetIn(viewport_id_, peek->target));
         return true;
       }
       return false;
@@ -2375,9 +2383,9 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // tab while a foreign-profile transplant is displayed. Falling through
       // here would close a tab of an inactive space and could empty or close
       // the visible Browser window. Never let the stock route run.
-      if (std::optional<workspace::PeekCommandTarget> peek =
-              AttachedPeekCommandTarget()) {
-        TangentWorkspaceService::GetInstance()->DismissPeek(std::move(*peek));
+      if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
+        TangentWorkspaceService::GetInstance()->DismissPeek(
+            PeekCommandTargetIn(viewport_id_, peek->target));
         return true;
       }
       if (MaybeUnloadPersistentTabOnClose()) {
@@ -2647,57 +2655,47 @@ content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
   return GetActiveWebContents();
 }
 
-std::optional<workspace::PeekCommandTarget>
-TangentBrowserView::AttachedPeekCommandTarget() const {
+std::optional<TangentBrowserView::AttachedPeek>
+TangentBrowserView::AttachedPeekPage() const {
+  // Authority first: the Live Peek WorkspaceState places in this viewport,
+  // never a page found by focus or by scanning hosts.
+  const workspace::PeekRecord* record =
+      TangentWorkspaceService::GetInstance()->state().LivePeekPlacedIn(
+          workspace::ViewportId(viewport_id_));
+  if (!record) {
+    return std::nullopt;
+  }
+  Browser* host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
+      record->peek_host_incarnation);
+  content::WebContents* contents =
+      host ? ResolveTabInHost(host, record->peek_tab_id) : nullptr;
+  if (!contents || contents->IsBeingDestroyed()) {
+    return std::nullopt;
+  }
+  // Checked effect: the native presenter shows exactly this Peek. While it
+  // does not (attach in flight or failed) the user sees the anchor, and page
+  // commands stay with the anchor.
   TransplantController* transplant = transplant_controller_.get();
   PeekOverlayPresenter* presenter =
       transplant ? transplant->peek_presenter() : nullptr;
-  if (presenter && presenter->is_attached()) {
-    const PeekAttachmentTarget& attached = presenter->target();
-    content::WebContents* contents = attached.contents;
-    Browser* host = attached.home;
-    Profile* profile =
-        contents ? Profile::FromBrowserContext(contents->GetBrowserContext())
-                 : nullptr;
-    const std::string profile_key = ProfileRuntimeKey(profile);
-    const base::Uuid anchor_id = TangentTabId::FromBytes(attached.anchor_tab_id);
-    const base::Uuid peek_id = TangentTabId::FromBytes(attached.peek_tab_id);
-    const workspace::PeekTarget target{
-        workspace::ProfileKey(profile_key),
-        workspace::TabId(anchor_id.AsLowercaseString()), attached.generation,
-        workspace::TabId(peek_id.AsLowercaseString())};
-    const workspace::PeekRecord* record =
-        TangentWorkspaceService::GetInstance()->state().FindPeek(target);
-    const std::optional<workspace::PeekPlacement> placement =
-        record ? TangentWorkspaceService::GetInstance()->state().PlacementForPeek(
-                     record->anchor)
-               : std::nullopt;
-    if (record && placement && placement->viewport_id.value() == viewport_id_ &&
-        TangentPresenterManager::GetInstance()->ResolvePeekHost(
-            record->peek_host_incarnation) == host &&
-        contents && !contents->IsBeingDestroyed() &&
-        ResolveTabInHost(host, record->peek_tab_id) == contents) {
-      return workspace::PeekCommandTarget{
-          workspace::ViewportId(viewport_id_), target.profile_key,
-          target.anchor_tab_id, target.generation, target.peek_tab_id};
-    }
+  if (!presenter || !presenter->is_attached()) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  const PeekAttachmentTarget& attached = presenter->target();
+  if (attached.generation != record->generation || attached.home != host ||
+      attached.contents != contents ||
+      TangentTabId::FromBytes(attached.anchor_tab_id).AsLowercaseString() !=
+          record->anchor.anchor_tab_id.value() ||
+      TangentTabId::FromBytes(attached.peek_tab_id).AsLowercaseString() !=
+          record->peek_tab_id.value()) {
+    return std::nullopt;
+  }
+  return AttachedPeek{record->target(), host, contents};
 }
 
 content::WebContents* TangentBrowserView::EffectivePageWebContents() {
-  if (const std::optional<workspace::PeekCommandTarget> target =
-          AttachedPeekCommandTarget()) {
-    const workspace::PeekRecord* record =
-        TangentWorkspaceService::GetInstance()->state().FindPeek(
-            target->resource_target());
-    Browser* host = record ? TangentPresenterManager::GetInstance()->ResolvePeekHost(
-                                 record->peek_host_incarnation)
-                           : nullptr;
-    if (content::WebContents* contents =
-            record ? ResolveTabInHost(host, record->peek_tab_id) : nullptr) {
-      return contents;
-    }
+  if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
+    return peek->contents;
   }
   return EffectiveActiveWebContents();
 }
@@ -3739,20 +3737,12 @@ content::NavigationController* TangentBrowserView::AttachedPeekController(
     const base::DictValue& event) {
   const std::optional<workspace::PeekCommandTarget> command =
       ParsePeekCommandTarget(event, viewport_id_);
-  const std::optional<workspace::PeekCommandTarget> attached =
-      AttachedPeekCommandTarget();
+  const std::optional<AttachedPeek> attached = AttachedPeekPage();
   if (!command || !attached ||
-      command->resource_target() != attached->resource_target()) {
+      command->resource_target() != attached->target) {
     return nullptr;
   }
-  TransplantController* transplant = transplant_controller_.get();
-  PeekOverlayPresenter* presenter =
-      transplant ? transplant->peek_presenter() : nullptr;
-  if (!presenter || !presenter->is_attached()) {
-    return nullptr;
-  }
-  content::WebContents* contents = presenter->target().contents;
-  return contents ? &contents->GetController() : nullptr;
+  return &attached->contents->GetController();
 }
 
 void TangentBrowserView::OnEventPeekNavBack(const base::DictValue& event) {

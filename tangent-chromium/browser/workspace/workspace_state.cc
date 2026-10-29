@@ -1034,6 +1034,29 @@ std::optional<PeekPlacement> WorkspaceState::PlacementForPeek(
   return std::nullopt;
 }
 
+const PeekRecord* WorkspaceState::LivePeekPlacedIn(
+    const ViewportId& viewport_id) const {
+  const auto viewport = viewports_.find(viewport_id);
+  if (viewport == viewports_.end() || !viewport->second.displayed ||
+      !viewport->second.committed_space_id) {
+    return nullptr;
+  }
+  const DisplayedTab* single =
+      std::get_if<DisplayedTab>(&*viewport->second.displayed);
+  const auto space = spaces_.find(*viewport->second.committed_space_id);
+  if (!single || !single->is_favorite || space == spaces_.end()) {
+    return nullptr;
+  }
+  const PeekRecord* record =
+      FindPeek(ProfileScopedAnchor{space->second.profile_key, single->tab_id});
+  if (!record || record->phase != PeekPhase::kLive) {
+    return nullptr;
+  }
+  const std::optional<PeekPlacement> placement =
+      PlacementForPeek(record->anchor);
+  return placement && placement->viewport_id == viewport_id ? record : nullptr;
+}
+
 Status WorkspaceState::CommitPromotedPeek(
     const ViewportId& source_viewport_id,
     const PeekTarget& target,
