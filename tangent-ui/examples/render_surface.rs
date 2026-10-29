@@ -17,8 +17,10 @@ fn main() {
 
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--compose") {
-        return compose(&args);
+    match args.first().map(String::as_str) {
+        Some("--compose") => return compose(&args),
+        Some("--sheet") => return sheet(&args),
+        _ => {}
     }
     let flag = |name: &str| {
         args.iter()
@@ -26,7 +28,7 @@ fn run() -> anyhow::Result<()> {
             .and_then(|index| args.get(index + 1).cloned())
     };
     let Some(surface) = args.first().filter(|arg| !arg.starts_with("--")).cloned() else {
-        anyhow::bail!("{USAGE}\nsurfaces: {}", SURFACES.join(", "));
+        anyhow::bail!("{USAGE}\nsurfaces: glass (every glass surface), {}", SURFACES.join(", "));
     };
     let Some(out) = flag("--out") else {
         anyhow::bail!("{USAGE}");
@@ -89,5 +91,27 @@ fn compose(args: &[String]) -> anyhow::Result<()> {
     for path in written {
         println!("{}", path.display());
     }
+    Ok(())
+}
+
+/// `render_surface --sheet OUT.png [--columns N] [--width PT] [--title T] PNG...`:
+/// one labelled grid of the given renders.
+fn sheet(args: &[String]) -> anyhow::Result<()> {
+    const SHEET_USAGE: &str = "usage: render_surface --sheet OUT.png [--columns N] [--width PT] [--title T] PNG...";
+    let Some(out) = args.get(1) else {
+        anyhow::bail!(SHEET_USAGE);
+    };
+    let (mut columns, mut width, mut title, mut files) = (2usize, 720.0f32, String::new(), Vec::new());
+    let mut rest = args[2..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--columns" => columns = rest.next().ok_or_else(|| anyhow::anyhow!(SHEET_USAGE))?.parse()?,
+            "--width" => width = rest.next().ok_or_else(|| anyhow::anyhow!(SHEET_USAGE))?.parse()?,
+            "--title" => title = rest.next().ok_or_else(|| anyhow::anyhow!(SHEET_USAGE))?.clone(),
+            file => files.push(PathBuf::from(file)),
+        }
+    }
+    render_harness::contact_sheet(&files, columns, width, &title, out.as_ref())?;
+    println!("{out}");
     Ok(())
 }
