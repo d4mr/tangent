@@ -1313,6 +1313,8 @@ impl Theme {
         .to_hsla()
     }
 
+    /// The Peek's margin controls: (pill, hovered button plate, ink). Solid and
+    /// dark, so they read on any scrim.
     pub fn peek_control(&self) -> (Hsla, Hsla, Hsla) {
         let hue = Oklch::from_hsla(self.frame_base).h_deg;
         let disc = |l: f32| {

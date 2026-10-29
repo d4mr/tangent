@@ -39,6 +39,48 @@ pub(super) enum TopBarEvent {
 
 impl gpui::EventEmitter<TopBarEvent> for TopBar {}
 
+/// How a bar's controls show this frame. The window bar's fade out as a Peek
+/// recedes the window (their opacity); the Peek bar's fade in over
+/// [`anim::FADE_MS`] from the frame its card settles and the live bar first
+/// renders, keyed by the Peek's generation so every Peek replays it. The URL
+/// label never fades: the in-motion facsimile already shows it in place.
+#[derive(Clone, Copy)]
+enum Reveal {
+    Window(f32),
+    Peek(u64),
+}
+
+impl Reveal {
+    fn apply<E: IntoElement + Styled + 'static>(self, element: E, name: &'static str) -> gpui::AnyElement {
+        match self {
+            Reveal::Window(opacity) => element.opacity(opacity).into_any_element(),
+            Reveal::Peek(_) => self.glyph(element, name, 1.0),
+        }
+    }
+
+    /// A glyph inside the URL pill at `base` opacity: still in the window
+    /// bar (the Peek card covers it), arriving with the controls in the Peek
+    /// bar.
+    fn glyph<E: IntoElement + Styled + 'static>(
+        self,
+        element: E,
+        name: &'static str,
+        base: f32,
+    ) -> gpui::AnyElement {
+        match self {
+            Reveal::Window(_) => element.opacity(base).into_any_element(),
+            Reveal::Peek(generation) => element
+                .with_animation(
+                    ElementId::Name(format!("peek-bar-{name}-{generation}").into()),
+                    Animation::new(Duration::from_millis(anim::FADE_MS as u64))
+                        .with_easing(anim::eased_out_cubic),
+                    move |element, t| element.opacity(base * t),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
 /// Which page's chrome this bar is.
 ///
 /// A Peek gets this same component, so its URL bar and the window's cannot
@@ -175,6 +217,27 @@ const URL_PILL_MAX: gpui::Pixels = px(520.0);
 /// The copy-link glyph, smaller than the nav cluster's 16px: a secondary
 /// action attached to the pill, not a peer of back/forward/reload.
 const COPY_GLYPH: gpui::Pixels = px(13.0);
+
+/// The URL pill's content run: its padding, the gap between items, the copy
+/// button and the marker chip's horizontal padding around its glyph.
+const URL_PILL_PAD_L: f32 = 6.0;
+const URL_PILL_PAD_R: f32 = 12.0;
+const URL_RUN_GAP: f32 = 6.0;
+const COPY_BUTTON: f32 = 18.0;
+const MARKER_PAD: f32 = 2.0;
+
+/// The room the URL pill's centred run takes before and after its label:
+/// what the Peek's in-motion facsimile reserves so its label lands where the
+/// live bar's does. A marker's warning words are not counted.
+pub(super) fn url_run_padding(has_url: bool, has_marker: bool) -> (f32, f32) {
+    let copy = if has_url { COPY_BUTTON + URL_RUN_GAP } else { 0.0 };
+    let marker = if has_marker {
+        MARKER_PAD * 2.0 + f32::from(COPY_GLYPH) + URL_RUN_GAP
+    } else {
+        0.0
+    };
+    (URL_PILL_PAD_L + copy + marker, URL_PILL_PAD_R)
+}
 
 /// How far (px) a pressed back/forward chevron leans toward where it goes.
 const NUDGE_PX: f32 = 1.5;
@@ -812,8 +875,19 @@ impl Render for TopBar {
         // listeners built below.
         let theme = self.theme.borrow().clone();
         let draft_open = self.space_draft.borrow().is_presented();
-        let (projection, strip_surface, host_loading_generation, host_reload_generation) = {
+        let (projection, strip_surface, host_loading_generation, host_reload_generation, controls) = {
             let state = self.state.borrow();
+            // The window bar's controls leave as a Peek recedes the window:
+            // the Peek's own margin controls stand right over them. The Peek
+            // bar's arrive once its card settles (`Reveal::Peek`).
+            let controls = match self.source {
+                TopBarSource::Window => {
+                    Reveal::Window(1.0 - state.peek_recede.clamp(0.0, 1.0))
+                }
+                TopBarSource::Peek => {
+                    Reveal::Peek(state.peek.as_ref().map_or(0, |peek| peek.generation))
+                }
+            };
             let (loading_epoch, reload_epoch) = host_epochs_for(
                 self.source,
                 state.displayed_loading_generation,
@@ -833,6 +907,7 @@ impl Render for TopBar {
                 ),
                 loading_epoch,
                 reload_epoch,
+                controls,
             )
         };
         let TopBarProjection {
@@ -1180,7 +1255,7 @@ impl Render for TopBar {
                             cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
                         );
                 }
-                div()
+                let cluster = div()
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)
@@ -1195,7 +1270,8 @@ impl Render for TopBar {
                     .children(expand)
                     .child(back)
                     .child(forward)
-                    .children(page_shown.then_some(reload))
+                    .children(page_shown.then_some(reload));
+                controls.apply(cluster, "nav")
             })
             // Stealth URL: quiet text sized to its own content, brightening
             // on hover; clicking opens the palette in Navigate mode.
@@ -1213,8 +1289,8 @@ impl Render for TopBar {
                             .min_w(URL_PILL_MIN)
                             .max_w(URL_PILL_MAX)
                             .h(px(26.0))
-                            .pl(px(6.0))
-                            .pr(px(12.0))
+                            .pl(px(URL_PILL_PAD_L))
+                            .pr(px(URL_PILL_PAD_R))
                             // One line always: in a narrow strip (the Peek
                             // card at its 1/3 start size) the host would
                             // otherwise wrap onto a second line inside the
@@ -1223,7 +1299,7 @@ impl Render for TopBar {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(6.0))
+                            .gap(px(URL_RUN_GAP))
                             .rounded(theme.radius.full)
                             .overflow_hidden()
                             // Drag-zone probe: the pill itself is a click
@@ -1258,7 +1334,7 @@ impl Render for TopBar {
                                     .items_center()
                                     .justify_center()
                                     .flex_none()
-                                    .size(px(18.0))
+                                    .size(px(COPY_BUTTON))
                                     .rounded(theme.radius.xs)
                                     // Drag-zone probe; the render-side clear
                                     // above handles the empty-URL frames where
@@ -1285,14 +1361,15 @@ impl Render for TopBar {
                                     button.role(gpui::Role::Button).aria_label("Copy link"),
                                     components::activation(cx, |this, _, cx| this.copy_url(cx)),
                                 );
-                                button.opacity(content_opacity).child(
+                                let button = button.child(
                                     crate::icons::icon(
                                         crate::icons::LINK,
                                         COPY_GLYPH,
                                         ink.text.alpha(0.78),
                                     )
                                     .group_hover(group, move |style| style.text_color(ink.text)),
-                                )
+                                );
+                                controls.glyph(button, "copy", content_opacity)
                             }))
                             // The security marker sits directly before the
                             // label it qualifies. Words for the two warnings
@@ -1320,7 +1397,7 @@ impl Render for TopBar {
                                     .items_center()
                                     .gap(px(4.0))
                                     .h(px(18.0))
-                                    .px(px(2.0))
+                                    .px(px(MARKER_PAD))
                                     .rounded(theme.radius.xs)
                                     .children(marker_interactive.then(|| {
                                         strip_plate("site-marker", theme.radius.xs, ink)
@@ -1363,7 +1440,7 @@ impl Render for TopBar {
                                             ),
                                         );
                                 }
-                                chip
+                                controls.glyph(chip, "marker", content_opacity)
                             }))
                             .child({
                                 // The address as assistive technology reads
@@ -1479,7 +1556,7 @@ impl Render for TopBar {
             // no zoom, extension, or site-menu affordance may imply
             // that the committed page is still live underneath.
             .children(page_actions_visible.then(|| {
-                div()
+                let cluster = div()
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)
@@ -1593,7 +1670,8 @@ impl Render for TopBar {
                             button = button.bg(ink.active_fill);
                         }
                         button
-                    }))
+                    }));
+                controls.apply(cluster, "page-actions")
             }));
 
         // Host notice: a glass pill at the window's top-right, just below the

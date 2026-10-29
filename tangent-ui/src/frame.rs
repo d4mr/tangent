@@ -2518,18 +2518,17 @@ impl BrowserFrame {
         promote: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (disc, disc_hover, ink) = self.theme.peek_control();
+        let (_, disc_hover, ink) = self.theme.peek_control();
         let target = peek.clone();
         div()
             .id(ElementId::Name(
                 format!("peek-{name}-{}", peek.generation).into(),
             ))
-            .size(px(32.0))
+            .size(px(PEEK_CONTROL_SIZE))
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(disc)
             .cursor_pointer()
             .hover(move |style| style.bg(disc_hover))
             .on_mouse_down(
@@ -2643,7 +2642,16 @@ impl BrowserFrame {
         };
         // The same label the settled Peek bar shows, so a file Peek is not
         // blank in motion.
-        let motion_url = page_identity::project_page_identity(&peek.url, peek.security_level).label;
+        let motion_identity = page_identity::project_page_identity(&peek.url, peek.security_level);
+        // The live bar centres its URL pill's whole run: padding, the copy
+        // button, the security marker, then the label. The facsimile holds
+        // the same run with the glyphs' room left empty, so the label is
+        // where the live bar puts it on the frame that swaps them.
+        let (motion_lead, motion_trail) = top_bar::url_run_padding(
+            !peek.url.is_empty(),
+            motion_identity.marker.is_some(),
+        );
+        let motion_url = motion_identity.label;
         let motion_ink = theme.strip_ink(strip_surface);
         let motion_text = px((f32::from(theme.text.url_text) * motion_scale).max(1.0));
         div()
@@ -2691,7 +2699,9 @@ impl BrowserFrame {
                                     .text_size(motion_text)
                                     .line_height(motion_text)
                                     .text_color(motion_ink.muted)
-                                    .child(motion_url)
+                                    .child(div().flex_none().w(px(motion_lead * motion_scale)))
+                                    .child(div().whitespace_nowrap().child(motion_url))
+                                    .child(div().flex_none().w(px(motion_trail * motion_scale)))
                             }),
                     )
                     .when_some(peek_find.filter(|_| card_settled), |card, (id, find)| {
@@ -2759,15 +2769,26 @@ impl BrowserFrame {
                         )
                     }),
             )
+            // The controls ride the card's top-right corner through the open
+            //, one
+            // pill top-aligned 8pt below the card's top, and leave the moment
+            // a close begins. The window bar's own controls under it have
+            // faded with the recede (`TopBar`).
             .when(self.peek_close.is_none(), |overlay| {
+                let (pill, _, _) = theme.peek_control();
                 overlay.child(
                     div()
                         .absolute()
                         .left(px(x as f32 + width.max(0) as f32 + 13.0))
-                        .top(px(y as f32 + 7.5))
+                        .top(px(y as f32 + 8.0))
                         .flex()
                         .flex_col()
-                        .gap(px(9.0))
+                        .p(px(PEEK_PILL_INSET))
+                        .rounded_full()
+                        .bg(pill)
+                        .border_1()
+                        .border_color(gpui::white().alpha(0.08))
+                        .shadow(theme.panel_shadow())
                         .child(self.peek_margin_control(
                             &peek,
                             "dismiss",
@@ -2977,6 +2998,11 @@ pub(crate) const PEEK_START_PAGE_FACTOR: f32 = 2.25;
 /// [`eased_spring_out`] overshoot is ~0.4%; this is the safety cap on the
 /// lerp, not a target).
 pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.02;
+
+/// The Peek's margin controls: 32pt buttons in one pill, 2pt inside its
+/// edge, so the pill is 36pt wide.
+const PEEK_CONTROL_SIZE: f32 = 32.0;
+const PEEK_PILL_INSET: f32 = 2.0;
 
 /// The Peek PAGE's currently PRESENTED rect `(x, y, width, height)`: the page
 /// part — below the card's scaled bar ([`peek_bar_height`]) — of the growing
