@@ -57,7 +57,7 @@ mod history;
 mod landing;
 mod library;
 mod menus;
-mod overlay_glass;
+pub(crate) mod overlay_glass;
 mod page_identity;
 mod palette;
 #[cfg(test)]
@@ -1372,6 +1372,7 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
+                overlay_glass.clone(),
                 window,
                 cx,
             )
@@ -1396,6 +1397,7 @@ impl BrowserFrame {
             landing::LandingInputView::new(
                 theme_shared.clone(),
                 bridge.clone(),
+                overlay_glass.clone(),
                 focus_handle.clone(),
                 window,
                 cx,
@@ -1426,6 +1428,7 @@ impl BrowserFrame {
                 theme_shared.clone(),
                 bridge.clone(),
                 drag_regions.clone(),
+                overlay_glass.clone(),
                 top_bar::TopBarSource::Window,
             )
         });
@@ -1446,6 +1449,7 @@ impl BrowserFrame {
                 theme_shared.clone(),
                 bridge.clone(),
                 peek_drag_regions,
+                overlay_glass.clone(),
                 top_bar::TopBarSource::Peek,
             )
         });
@@ -1477,6 +1481,7 @@ impl BrowserFrame {
                 drag_regions.clone(),
                 space_draft.clone(),
                 space_name_input.clone(),
+                overlay_glass.clone(),
                 window,
                 cx,
             )
@@ -4181,19 +4186,9 @@ impl Render for BrowserFrame {
         // drag-zone assembler read it. (The frame fill itself is the
         // underlay's, one full-window stack — this root slices nothing.)
         let viewport_size = window.viewport_size();
-        // Native overlay glass follows the topmost supported surface in the
-        // same order those children are appended below. Reset the probe slot
-        // once per render; paint repopulates it with real laid-out bounds.
-        let frontmost_glass = if self.site_menu_open {
-            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
-        } else if self.theme_picker.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
-        } else if self.palette.read(cx).is_open() {
-            Some(overlay_glass::OverlayGlassSurface::Palette)
-        } else {
-            None
-        };
-        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
+        // Native overlay glass follows the frontmost glass panel: reset the
+        // probe slot once per render; paint repopulates it, last panel wins.
+        self.overlay_glass.borrow_mut().begin_frame();
         // Drop zones are facts of the frame that paints them: forget the last
         // frame's, this paint's probes record what is on screen.
         let refuses_durable = self.state.borrow().seal.refuses_durable();

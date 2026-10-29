@@ -791,11 +791,9 @@ impl BrowserFrame {
     /// Every card's frame, a surface's or an app card's.
     fn card_shell(&self, id: ElementId) -> Stateful<Div> {
         let theme = &self.theme;
-        components::menu_surface(theme)
-            // Opaque: the page is a native layer under GPUI, so backdrop blur
-            // has nothing to sample here and a tint would let page content
-            // bleed through the copy.
-            .bg(theme.palette_bg)
+        // Opaque: the card sits on the native page, where a tint would let
+        // page content bleed through the copy.
+        components::card_surface(theme, theme.radius.lg)
             .id(id)
             .relative()
             .w_full()

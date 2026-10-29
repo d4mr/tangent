@@ -910,7 +910,11 @@ impl SidebarView {
                                     )
                                     .children((profile_menu_open && !submitting).then(|| {
                                         gpui::deferred(
-                                            components::menu_surface(&resolved)
+                                            components::menu_surface(
+                                                &resolved,
+                                                &self.overlay_glass,
+                                                resolved.radius.lg,
+                                            )
                                             .absolute()
                                             .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
                                             .right_0()
@@ -1008,7 +1012,11 @@ impl SidebarView {
                                         resolved.text_muted,
                                     ))
                                     .child(
-                                        components::menu_surface(&resolved)
+                                        components::menu_surface(
+                                            &resolved,
+                                            &self.overlay_glass,
+                                            resolved.radius.lg,
+                                        )
                                             .absolute()
                                             .right_0()
                                             .bottom(

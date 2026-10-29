@@ -238,6 +238,9 @@ pub(crate) struct MenuGlass {
     pub luma_max: f32,
     /// Inner top highlight (1px inset shadow) selling the glass edge.
     pub highlight: Hsla,
+    /// The one 1px border: a light hairline on dark glass, the theme's
+    /// border on milk glass (where white would vanish).
+    pub hairline: Hsla,
 }
 
 /// Backdrop blur radius shared by every menu surface. 72pt is the
@@ -251,75 +254,53 @@ pub(crate) const MENU_GLASS_BLUR: f32 = 72.0;
 pub(crate) const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.015, 0.14);
 pub(crate) const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.50, 0.88);
 
+/// How much of the backdrop the one glass material lets through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlassWeight {
+    /// Menus, pickers and popovers.
+    Regular,
+    /// The command bar: a large panel over arbitrary page content, darker
+    /// (or milkier) so nothing behind it resolves even at a glance.
+    Dense,
+}
+
 /// Resolve the glass recipe for the theme's appearance (keyed off the
 /// palette tint's luminance, as the old recipe was). Values are documented
 /// on [`menu_surface`].
-pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
+pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
     // The tint alpha is theme-resolved (`Theme::palette_tint_alpha`): the
     // baseline recipe values (0.62 dark / 0.55 light) eased toward the fixed
     // endpoint derived from the one Glass knob. That endpoint incorporates
     // the contrast minimum at this shader's luma-clamped pole; there is no
     // live per-theme alpha clamp.
     let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
+    let dense = weight == GlassWeight::Dense;
+    let tint_alpha = if dense {
+        (theme.palette_tint_alpha + 0.14).min(0.9)
+    } else {
+        theme.palette_tint_alpha
+    };
     if light {
         MenuGlass {
-            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
+            tint: theme.palette_bg.alpha(tint_alpha),
             saturation: 1.6,
-            luma_min: MENU_GLASS_LUMA_LIGHT.0,
+            luma_min: if dense { 0.62 } else { MENU_GLASS_LUMA_LIGHT.0 },
             luma_max: MENU_GLASS_LUMA_LIGHT.1,
             highlight: gpui::hsla(0.0, 0.0, 1.0, 0.85),
+            hairline: theme.border,
         }
     } else {
         MenuGlass {
-            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
+            tint: theme.palette_bg.alpha(tint_alpha),
             saturation: 1.8,
             luma_min: MENU_GLASS_LUMA_DARK.0,
-            luma_max: MENU_GLASS_LUMA_DARK.1,
+            luma_max: if dense { 0.08 } else { MENU_GLASS_LUMA_DARK.1 },
             highlight: gpui::hsla(0.0, 0.0, 1.0, 0.13),
+            hairline: gpui::hsla(0.0, 0.0, 1.0, 0.10),
         }
     }
 }
 
-/// The floating-panel plate every transient surface shares — glass done the
-/// way native materials actually do it, not the way CSS tutorials do.
-///
-/// Why the first recipe failed: a 0.32-0.45α tint source-over a plain blur
-/// means the BACKDROP owns the surface's luminance — over a white page a
-/// dark menu washed out to illegible gray mush. Native materials never let
-/// that happen:
-///
-///
-/// The fork's `backdrop_luminance(min, max)` knob is that middle step:
-/// blurred linear-space luma is remapped into `[min, max]` (down = exposure
-/// scale so hue survives; up = additive lift so black can rise), then the
-/// tint composites source-over on top.
-///
-/// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
-/// worst case — see `menu_glass_survives_hostile_backdrops`). The tint
-/// alphas below are the BASELINE values; the actual alpha ships as
-/// `Theme::palette_tint_alpha` — the baseline eased toward the fixed
-/// pole-tested endpoint by the one Glass knob:
-/// - **dark**: graphite `palette_bg` tint @ **0.74α**, blur **72px**,
-///   saturation **1.8**, luma range **[0.015, 0.14]** (linear) — a white
-///   page shows through as a dim glow, a black page floors just above
-///   pitch (macOS dark materials never hit true black).
-/// - **light**: tint @ **0.70α**, saturation **1.6**, luma range
-///   **[0.50, 0.88]** — a black page shows through as a grey wash and a
-///   white page never reads as bare white.
-/// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
-///   (inset white shadow — 0.13α dark / 0.85α light), and the two-layer
-///   panel elevation ([`Theme::panel_shadow`]). Inset shadows paint after
-///   the tint, so the highlight sits on the finished material.
-///
-/// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
-/// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
-/// clamp is what makes that sound — the surface now provably stays on
-/// `palette_bg`'s side of mid-gray over any page, where before a white page
-/// could flip the surface light while the inks still assumed dark.
-///
-/// Callers position it, then may override the parts their surface tunes
-/// (`.bg(..)`, `.rounded(..)`, `.overflow_hidden()`) — chained setters
-/// replace the base values.
 /// Placed just before a gpui-component `Input`, inside the element that sets
 /// its text colour: paints the input's caret in that same ink.
 ///
@@ -383,8 +364,95 @@ pub fn search_field(
         )
 }
 
-pub fn menu_surface(theme: &Theme) -> Div {
-    let glass = menu_glass(theme);
+/// The floating-panel plate every transient surface shares — glass done the
+/// way native materials actually do it, not the way CSS tutorials do.
+///
+/// Why the first recipe failed: a 0.32-0.45α tint source-over a plain blur
+/// means the BACKDROP owns the surface's luminance — over a white page a
+/// dark menu washed out to illegible gray mush. Native materials never let
+/// that happen:
+///
+///
+/// The fork's `backdrop_luminance(min, max)` knob is that middle step:
+/// blurred linear-space luma is remapped into `[min, max]` (down = exposure
+/// scale so hue survives; up = additive lift so black can rise), then the
+/// tint composites source-over on top.
+///
+/// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
+/// worst case — see `menu_glass_survives_hostile_backdrops`). The tint
+/// alphas below are the BASELINE values; the actual alpha ships as
+/// `Theme::palette_tint_alpha` — the baseline eased toward the fixed
+/// pole-tested endpoint by the one Glass knob:
+/// - **dark**: graphite `palette_bg` tint @ **0.74α**, blur **72px**,
+///   saturation **1.8**, luma range **[0.015, 0.14]** (linear) — a white
+///   page shows through as a dim glow, a black page floors just above
+///   pitch (macOS dark materials never hit true black).
+/// - **light**: tint @ **0.70α**, saturation **1.6**, luma range
+///   **[0.50, 0.88]** — a black page shows through as a grey wash and a
+///   white page never reads as bare white.
+/// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
+///   (inset white shadow — 0.13α dark / 0.85α light), and the two-layer
+///   panel elevation ([`Theme::panel_shadow`]). Inset shadows paint after
+///   the tint, so the highlight sits on the finished material.
+///
+/// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
+/// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
+/// clamp is what makes that sound — the surface now provably stays on
+/// `palette_bg`'s side of mid-gray over any page, where before a white page
+/// could flip the surface light while the inks still assumed dark.
+///
+/// Every glass panel carries its native-backdrop probe
+/// ([`crate::frame::overlay_glass::panel_probe`]), placed here so no panel
+/// can lack one: GPUI's blur samples only GPUI's own pixels, and without the
+/// probe the web page behind a panel showed through crisp. `radius` rounds
+/// both the panel and the probe, so they cannot disagree. Callers position
+/// it, then may tune `.overflow_hidden()` and their padding.
+pub(crate) fn menu_surface(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    glass_surface(theme, GlassWeight::Regular, glass_slot, radius)
+}
+
+/// [`menu_surface`] at [`GlassWeight::Dense`]: the same material, letting
+/// less of the backdrop through.
+pub(crate) fn dense_menu_surface(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    glass_surface(theme, GlassWeight::Dense, glass_slot, radius)
+}
+
+fn glass_surface(
+    theme: &Theme,
+    weight: GlassWeight,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    let glass = menu_glass(theme, weight);
+    panel_edge(theme, &glass, radius)
+        .bg(glass.tint)
+        .backdrop_blur(px(MENU_GLASS_BLUR))
+        .backdrop_saturation(glass.saturation)
+        .backdrop_luminance(glass.luma_min, glass.luma_max)
+        .child(crate::frame::overlay_glass::panel_probe(
+            glass_slot.clone(),
+            radius,
+        ))
+}
+
+/// An OPAQUE card with the glass panels' edge: for a card that sits on the
+/// native page, where a translucent tint would let the page bleed through
+/// its copy.
+pub(crate) fn card_surface(theme: &Theme, radius: Pixels) -> Div {
+    panel_edge(theme, &menu_glass(theme, GlassWeight::Regular), radius).bg(theme.palette_bg)
+}
+
+/// The floating-panel edge grammar: hairline ring, 1px inner top highlight
+/// and the two-layer panel elevation.
+fn panel_edge(theme: &Theme, glass: &MenuGlass, radius: Pixels) -> Div {
     let mut shadows = theme.panel_shadow();
     shadows.push(gpui::BoxShadow {
         color: glass.highlight,
@@ -394,13 +462,9 @@ pub fn menu_surface(theme: &Theme) -> Div {
         inset: true,
     });
     div()
-        .bg(glass.tint)
-        .backdrop_blur(px(MENU_GLASS_BLUR))
-        .backdrop_saturation(glass.saturation)
-        .backdrop_luminance(glass.luma_min, glass.luma_max)
-        .rounded(theme.radius.lg)
+        .rounded(radius)
         .border_1()
-        .border_color(theme.border)
+        .border_color(glass.hairline)
         .shadow(shadows)
 }
 
@@ -1629,8 +1693,11 @@ mod tests {
             Theme::default_dark(),
             Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
         ];
-        for theme in &themes {
-            let glass = menu_glass(theme);
+        for (theme, weight) in themes
+            .iter()
+            .flat_map(|t| [(t, GlassWeight::Regular), (t, GlassWeight::Dense)])
+        {
+            let glass = menu_glass(theme, weight);
             let dark_glass = crate::theme::relative_luminance(theme.palette_bg) < 0.5;
             for (label, ink) in [
                 ("text_primary", theme.text_primary),
@@ -1659,6 +1726,59 @@ mod tests {
                 assert!(mean > 0.75, "light glass swallowed by black: {mean:.3}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod glass_probe_tests {
+    /// Native glass only reaches a GPUI panel through its overlay-glass
+    /// probe, so a blurred surface without one renders with GPUI's blur
+    /// alone and the page behind it stays legible. The probe therefore lives inside [`super::glass_surface`]
+    /// and nowhere else: this fails if any other file blurs or probes.
+    #[test]
+    fn glass_is_only_built_by_glass_surface() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push((
+                        path.display().to_string(),
+                        std::fs::read_to_string(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        // Split so this test's own source never matches.
+        let (blur, probe) = (concat!(".backdrop", "_blur("), concat!("panel", "_probe("));
+        let mut hits = Vec::new();
+        for (path, source) in &files {
+            for (n, line) in source.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains(blur) || code.contains(probe) {
+                    hits.push(format!("{path}:{}", n + 1));
+                }
+            }
+        }
+        let builder = include_str!("components.rs");
+        let body = &builder[builder.find("fn glass_surface(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(
+            body.contains(blur) && body.contains(probe),
+            "glass_surface must blur AND place the probe",
+        );
+        // Exactly the two in glass_surface, plus panel_probe's definition.
+        assert_eq!(
+            hits.len(),
+            3,
+            "glass built outside glass_surface: {hits:#?}"
+        );
     }
 }
 

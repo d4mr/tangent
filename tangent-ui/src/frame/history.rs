@@ -34,6 +34,7 @@ pub(super) struct HistoryPanelView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
+    overlay_glass: super::overlay_glass::OverlayGlass,
     /// The open panel's live state; `None` renders as `gpui::Empty`.
     panel: Option<HistoryPanel>,
     /// Short notify loop for the 120ms open bloom — this view's OWN clock
@@ -59,6 +60,7 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -87,6 +89,7 @@ impl HistoryPanelView {
             state,
             theme,
             bridge,
+            overlay_glass,
             panel: None,
             bloom_clock: AnimClock::new(),
             search,
@@ -381,7 +384,7 @@ impl HistoryPanelView {
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
             .child(
-                components::menu_surface(theme)
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
                     .id("history-panel")
                     .relative()
                     .top(px(-6.0 * (1.0 - e)))
@@ -390,7 +393,6 @@ impl HistoryPanelView {
                     .h(px(480.0))
                     .flex()
                     .flex_col()
-                    .rounded(theme.radius.lg)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(input_row)

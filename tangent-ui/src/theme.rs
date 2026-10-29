@@ -1282,14 +1282,14 @@ impl Theme {
         let dark = relative_luminance(self.palette_bg) < 0.5;
         vec![
             BoxShadow {
-                color: black().alpha(if dark { 0.42 } else { 0.18 }),
+                color: black().alpha(if dark { 0.28 } else { 0.12 }),
                 offset: point(px(0.0), px(14.0)),
                 blur_radius: px(36.0),
                 spread_radius: px(-8.0),
                 inset: false,
             },
             BoxShadow {
-                color: black().alpha(if dark { 0.24 } else { 0.08 }),
+                color: black().alpha(if dark { 0.14 } else { 0.06 }),
                 offset: point(px(0.0), px(2.0)),
                 blur_radius: px(6.0),
                 spread_radius: px(0.0),

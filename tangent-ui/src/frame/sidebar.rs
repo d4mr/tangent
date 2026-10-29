@@ -340,6 +340,7 @@ pub(super) struct SidebarView {
     /// with the root: this view's first-content-top probe bounds drag zone 1
     /// (the sidebar's top area, up to the window top).
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+    pub(super) overlay_glass: super::overlay_glass::OverlayGlass,
     /// Per-column theme override, `Some` only for the duration of one
     /// [`Self::render_space_column`] build (set on entry, cleared before the
     /// element is returned). Every column-scoped render helper reads its
@@ -456,6 +457,7 @@ impl SidebarView {
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
         space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
         space_name_input: Entity<InputState>,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -534,6 +536,7 @@ impl SidebarView {
             hairline_clock: AnimClock::new(),
             slide_from: None,
             drag_regions,
+            overlay_glass,
             column_theme: None,
         }
     }

@@ -1,9 +1,11 @@
 //! Native backdrop geometry for floating GPUI glass surfaces.
 //!
 //! GPUI knows the real laid-out bounds, while AppKit owns the within-window
-//! backdrop view. Each supported panel carries a paint probe; the root's last
-//! paint probe selects the frontmost open surface and emits its top-down,
-//! window-local rect only when that geometry changes.
+//! backdrop view. Every glass panel carries a paint probe, placed by
+//! [`crate::components::menu_surface`] itself so no panel can lack one. Paint
+//! order is z-order, so the probe painted LAST is the frontmost panel's; the
+//! root's last child emits that top-down, window-local rect only when the
+//! geometry changes.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,14 +13,7 @@ use std::rc::Rc;
 use gpui::{Bounds, IntoElement, Pixels, Styled};
 
 use super::HostBridge;
-use crate::host_event::HostEvent;#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OverlayGlassSurface {
-    Palette,
-    ThemePicker,
-    SiteMenu,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+use crate::host_event::HostEvent;#[derive(Clone, Copy, Debug, PartialEq)]
 struct OverlayGlassGeometry {
     x: f32,
     y: f32,
@@ -27,9 +22,12 @@ struct OverlayGlassGeometry {
     corner_radius: f32,
 }
 
+/// The window's one glass-geometry slot, shared by every view that paints a
+/// glass panel and the root's assembler.
+pub(crate) type OverlayGlass = Rc<RefCell<OverlayGlassUi>>;
+
 #[derive(Default)]
-pub(super) struct OverlayGlassUi {
-    desired: Option<OverlayGlassSurface>,
+pub(crate) struct OverlayGlassUi {
     geometry: Option<OverlayGlassGeometry>,
     /// `None` also represents the hidden state, avoiding a redundant hidden
     /// push during the first paint of a window.
@@ -39,25 +37,19 @@ pub(super) struct OverlayGlassUi {
 impl OverlayGlassUi {
     /// Starts a new root render. Paint probes repopulate `geometry` after
     /// layout, and the last-child assembler publishes it.
-    pub(super) fn begin_frame(&mut self, desired: Option<OverlayGlassSurface>) {
-        self.desired = desired;
+    pub(super) fn begin_frame(&mut self) {
         self.geometry = None;
     }
 }
 
 /// Overlay a zero-cost paint probe on the actual rounded panel. Bounds are
 /// GPUI window-space logical pixels with the same top-left origin used by
-/// mouse input and the sidebar resize-zone push.
-pub(super) fn panel_probe(
-    cell: Rc<RefCell<OverlayGlassUi>>,
-    surface: OverlayGlassSurface,
-    corner_radius: Pixels,
-) -> impl IntoElement {
+/// mouse input and the sidebar resize-zone push. Each probe overwrites the
+/// slot, so the frontmost (last painted) panel's rect is what is published.
+pub(crate) fn panel_probe(cell: OverlayGlass, corner_radius: Pixels) -> impl IntoElement {
     gpui::canvas(
         move |bounds: Bounds<Pixels>, _window, _cx| {
-            if let Ok(mut ui) = cell.try_borrow_mut()
-                && ui.desired == Some(surface)
-            {
+            if let Ok(mut ui) = cell.try_borrow_mut() {
                 ui.geometry = Some(OverlayGlassGeometry {
                     x: bounds.origin.x.into(),
                     y: bounds.origin.y.into(),
@@ -118,7 +110,7 @@ fn push_if_changed(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
 
 /// Last child of the root: runs after the panel probes and emits only when the
 /// frontmost surface's rect (or visibility) changed, never merely per paint.
-pub(super) fn assembler(cell: Rc<RefCell<OverlayGlassUi>>, bridge: HostBridge) -> impl IntoElement {
+pub(super) fn assembler(cell: OverlayGlass, bridge: HostBridge) -> impl IntoElement {
     gpui::canvas(
         |_bounds, _window, _cx| {},
         move |_bounds, _prepaint, _window, _cx| push_if_changed(&cell, &bridge),

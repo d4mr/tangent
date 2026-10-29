@@ -16,6 +16,7 @@ impl gpui::EventEmitter<LandingInputEvent> for LandingInputView {}
 pub(super) struct LandingInputView {
     theme: Rc<RefCell<Theme>>,
     bridge: HostBridge,
+    overlay_glass: super::overlay_glass::OverlayGlass,
     release_focus: FocusHandle,
     input: String,
     focused: bool,
@@ -27,6 +28,7 @@ impl LandingInputView {
     pub(super) fn new(
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         release_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -60,6 +62,7 @@ impl LandingInputView {
         Self {
             theme,
             bridge,
+            overlay_glass,
             release_focus,
             input: String::new(),
             focused: false,
@@ -119,10 +122,9 @@ impl Render for LandingInputView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
         let has_input = !self.input.is_empty();
-        components::menu_surface(&theme)
+        components::menu_surface(&theme, &self.overlay_glass, theme.radius.lg)
             .id("landing-new-tab")
             .w(px(560.0))
-            .rounded(theme.radius.lg)
             .overflow_hidden()
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.

@@ -848,19 +848,22 @@ impl SidebarView {
                             })
                             // Hover tip: the space's name floating above the rail.
                             .child(
-                                components::menu_surface(theme)
-                                    .absolute()
-                                    .bottom(px(32.0))
-                                    .left(px(-4.0))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(theme.radius.sm)
-                                    .whitespace_nowrap()
-                                    .text_size(theme.text.section_header)
-                                    .text_color(theme.text_secondary)
-                                    .invisible()
-                                    .group_hover(space_group.clone(), |s| s.visible())
-                                    .child(space.name.clone()),
+                                components::menu_surface(
+                                    theme,
+                                    &self.overlay_glass,
+                                    theme.radius.sm,
+                                )
+                                .absolute()
+                                .bottom(px(32.0))
+                                .left(px(-4.0))
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .whitespace_nowrap()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_secondary)
+                                .invisible()
+                                .group_hover(space_group.clone(), |s| s.visible())
+                                .child(space.name.clone()),
                             );
 
                         space_element = space_element.hover(|s| s.bg(theme.surface_hover));
@@ -1215,7 +1218,7 @@ impl BrowserFrame {
             // sidebar's space-swipe listener underneath.
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
-                components::menu_surface(theme)
+                components::menu_surface(theme, &self.overlay_glass, px(20.0))
                     .absolute()
                     .left(px(panel_left))
                     .bottom(px(40.0))

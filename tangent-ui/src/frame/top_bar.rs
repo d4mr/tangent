@@ -106,6 +106,7 @@ pub(super) struct TopBar {
     /// cluster bounds; the strip's dead space between them becomes window
     /// drag handles.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+    overlay_glass: super::overlay_glass::OverlayGlass,
     /// Whose page this bar shows. Set once at construction; the root builds
     /// one bar per source.
     source: TopBarSource,
@@ -365,6 +366,7 @@ impl TopBar {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         source: TopBarSource,
     ) -> Self {
         TopBar {
@@ -374,6 +376,7 @@ impl TopBar {
             theme,
             bridge,
             drag_regions,
+            overlay_glass,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
@@ -1408,8 +1411,7 @@ impl Render for TopBar {
                 .right(px(12.0))
                 .opacity(opacity)
                 .child(
-                    components::menu_surface(&theme)
-                        .rounded(theme.radius.full)
+                    components::menu_surface(&theme, &self.overlay_glass, theme.radius.full)
                         .h(px(components::MENU_ROW_HEIGHT))
                         .px(px(14.0))
                         .flex()

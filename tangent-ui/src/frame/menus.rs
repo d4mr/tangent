@@ -151,7 +151,7 @@ impl BrowserFrame {
             cx.listener(|this, _, _, cx| this.close_transient_ui(cx)),
         )
         .child(
-            components::menu_surface(theme)
+            components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
                 .absolute()
                 .top(px(42.0))
                 .right(px(14.0))
@@ -161,11 +161,6 @@ impl BrowserFrame {
                 .flex_col()
                 .gap(theme.space.sm)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(overlay_glass::panel_probe(
-                    self.overlay_glass.clone(),
-                    overlay_glass::OverlayGlassSurface::SiteMenu,
-                    theme.radius.lg,
-                ))
                 .child(
                     // The labeled quick action spans the available row width.
                     div().flex().gap(theme.space.sm).child(
