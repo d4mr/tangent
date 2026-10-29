@@ -6,8 +6,8 @@
 //! every reachable color livable: darks near the gamut ceiling, mids forced
 //! dusty, lights creamy.
 //!
-//! Each SEED has exactly three continuous controls: hue `H` (degrees), depth
-//! `r` (puck radius -> lightness via [`puck_lightness`]) and saturation `s`
+//! Each SEED has exactly three continuous controls: hue `H` (degrees),
+//! lightness `L` (in [`PUCK_L_MIN`]..=[`PUCK_L_MAX`]) and saturation `s`
 //! (fraction of the allowed chroma budget). A theme carries a LIST of 1..=4
 //! such seeds: one seed paints a flat frame, N seeds paint a gradient through
 //! the seeds in listed order at implicit even offsets. The aesthetic guarantee
@@ -242,39 +242,11 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
     }
 }
 
-// --- The puck's depth curve --------------------------------------------------
+// --- The seed lightness band -------------------------------------------------
 
-/// Lightness reachable from the puck (center r=0 airy, edge r=1 deep).
+/// The lightness band a seed may take (airy to deep).
 pub const PUCK_L_MAX: f32 = 0.93;
 pub const PUCK_L_MIN: f32 = 0.17;
-
-fn smoothstep(r: f32) -> f32 {
-    let r = r.clamp(0.0, 1.0);
-    r * r * (3.0 - 2.0 * r)
-}
-
-/// `L(r) = 0.93 − 0.76·smoothstep(r)`: more angular travel in the two good
-/// bands, a rush through the awkward mids.
-pub fn puck_lightness(r: f32) -> f32 {
-    PUCK_L_MAX - (PUCK_L_MAX - PUCK_L_MIN) * smoothstep(r)
-}
-
-/// Inverse of [`puck_lightness`] — places the puck for a stored seed. Solves
-/// the smoothstep cubic by 20 bisection steps (monotone on 0..=1).
-pub fn puck_radius(l: f32) -> f32 {
-    let target = ((PUCK_L_MAX - l.clamp(PUCK_L_MIN, PUCK_L_MAX)) / (PUCK_L_MAX - PUCK_L_MIN))
-        .clamp(0.0, 1.0);
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..20 {
-        let mid = (lo + hi) * 0.5;
-        if smoothstep(mid) < target {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    (lo + hi) * 0.5
-}
 
 // --- The manifold seed & the harmony constraint -------------------------------
 //
@@ -814,28 +786,6 @@ mod tests {
                 "unstable at L={l} s={s} H={h}: {hex} -> {}",
                 projected.to_hex()
             );
-        }
-    }
-
-    /// §2: the L(r) sample mapping and its inverse.
-    #[test]
-    fn puck_curve_matches_spec_table() {
-        let table: [(f32, f32); 7] = [
-            (0.0, 0.930),
-            (0.2, 0.851),
-            (0.4, 0.662),
-            (0.5, 0.550),
-            (0.6, 0.438),
-            (0.8, 0.249),
-            (1.0, 0.170),
-        ];
-        for (r, l) in table {
-            assert!(
-                (puck_lightness(r) - l).abs() < 0.001,
-                "L({r}) = {} != {l}",
-                puck_lightness(r)
-            );
-            assert!((puck_radius(l) - r).abs() < 0.002, "r({l}) != {r}");
         }
     }
 
