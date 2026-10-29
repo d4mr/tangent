@@ -21,6 +21,7 @@
 //!   sent anywhere: [`ExtensionRefusals::save`] writes the report to a local
 //!   file, and only when the user clicks Save Report.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -157,17 +158,12 @@ pub struct RefusalAlert {
 pub const SEND_FEEDBACK: usize = 1;
 
 impl RefusalAlert {
-    /// The alert's title: "<Extension> tried to open a new window".
-    pub fn title(&self) -> String {
-        format!("{} tried to {}", self.refusal.extension_name, self.refusal.kind.attempt())
-    }
-
-    /// The native notice: [OK] (the default, index 0) and [Send Feedback…]
-    /// ([`SEND_FEEDBACK`]).
+    /// The native notice, "<Extension> tried to open a new window": [OK]
+    /// (the default, index 0) and [Send Feedback…] ([`SEND_FEEDBACK`]).
     pub fn notice(&self) -> crate::alerts::Alert {
         crate::alerts::Alert {
             style: crate::alerts::AlertStyle::Informational,
-            title: self.title(),
+            title: format!("{} tried to {}", self.refusal.extension_name, self.refusal.kind.attempt()),
             message: "Tangent doesn't support that yet.".into(),
             buttons: vec!["OK".into(), "Send Feedback…".into()],
             destructive: false,
@@ -180,7 +176,7 @@ impl RefusalAlert {
 pub struct ExtensionRefusals {
     alerts: Vec<RefusalAlert>,
     /// (extension id, api) pairs the user has answered this session.
-    settled: Vec<(String, String)>,
+    settled: HashSet<(String, String)>,
     next_id: AlertId,
 }
 
@@ -221,10 +217,7 @@ impl ExtensionRefusals {
             return;
         };
         let alert = self.alerts.remove(at);
-        let key = (alert.refusal.extension_id, alert.refusal.api);
-        if !self.settled.contains(&key) {
-            self.settled.push(key);
-        }
+        self.settled.insert((alert.refusal.extension_id, alert.refusal.api));
     }
 
     /// The notice could not be shown (no window to attach it to): it goes
@@ -263,10 +256,7 @@ impl ExtensionRefusals {
         let report = FeedbackReport::new(&alert.refusal, trying_to_do, expected);
         alert.phase = match write_report(&report, &alert.refusal.user_data_dir, now_ms) {
             Ok(path) => {
-                let key = (alert.refusal.extension_id.clone(), alert.refusal.api.clone());
-                if !self.settled.contains(&key) {
-                    self.settled.push(key);
-                }
+                self.settled.insert((alert.refusal.extension_id.clone(), alert.refusal.api.clone()));
                 AlertPhase::Saved(path)
             }
             Err(error) => AlertPhase::SaveFailed(error),
@@ -307,12 +297,6 @@ impl FeedbackReport {
             trying_to_do: trying_to_do.trim().to_string(),
             expected: expected.trim().to_string(),
         }
-    }
-
-    /// Whether the user wrote anything: a report with both answers blank is
-    /// not saved.
-    pub fn has_answer(&self) -> bool {
-        !self.trying_to_do.is_empty() || !self.expected.is_empty()
     }
 
     /// The form's read-only context block: every field of the report except
@@ -377,7 +361,8 @@ fn reduced_string(text: &str) -> String {
 /// Writes `report` for [`ExtensionRefusals::save`]: the only I/O this module
 /// does.
 fn write_report(report: &FeedbackReport, user_data_dir: &Path, now_ms: u128) -> Result<PathBuf, String> {
-    if !report.has_answer() {
+    // A report with both answers blank is not saved.
+    if report.trying_to_do.is_empty() && report.expected.is_empty() {
         return Err("Write what you were trying to do or what you expected.".to_string());
     }
     let dir = user_data_dir.join("Tangent").join("Feedback");
