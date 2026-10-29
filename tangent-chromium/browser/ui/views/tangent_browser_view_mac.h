@@ -522,14 +522,9 @@ inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = 1u << 6;
 // GpuiSurfaceInfo::flags for kHttpAuth (TANGENT_SURFACE_FLAG_AUTH_*).
 inline constexpr uint32_t kGpuiSurfaceAuthProxy = 1u << 0;
 inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
-// GpuiSurfaceInfo::flags for kDownloadWarning
-// (TANGENT_SURFACE_FLAG_DOWNLOAD_*).
-inline constexpr uint32_t kGpuiSurfaceDownloadScanning = 1u << 0;
 // GpuiSurfaceInfo::flags for kInfoBar (TANGENT_SURFACE_FLAG_INFOBAR_*).
 inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
 // GpuiSurfaceInfo::flags for kContentChip (TANGENT_SURFACE_FLAG_CHIP_*).
-inline constexpr uint32_t kGpuiSurfaceChipBlocked = 1u << 0;
-inline constexpr uint32_t kGpuiSurfaceChipAllowed = 1u << 1;
 inline constexpr uint32_t kGpuiSurfaceChipModifiable = 1u << 2;
 inline constexpr uint32_t kGpuiSurfaceChipOpen = 1u << 3;
 inline constexpr uint32_t kGpuiSurfaceChipAllowSelected = 1u << 4;

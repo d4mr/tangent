@@ -263,8 +263,6 @@ struct DownloadWarningFacts {
   // Chromium's buttons in its order (primary first). Choosing one's key
   // (SurfaceAction::kChoose) runs that command.
   std::vector<Action> actions;
-  // A deep scan is running. Display only.
-  bool scanning = false;
 };
 
 // Facts of one confirm infobar (ConfirmInfoBarDelegate): Chromium's message,
@@ -397,8 +395,6 @@ struct ContentChipFacts {
     std::string title;
   };
 
-  // The chip shows something blocked (not merely in use).
-  bool blocked = false;
   // The chip's words (its tooltip).
   std::string tooltip;
   // The bubble exists: the user opened the chip (SurfaceAction::kOpen) or
@@ -410,12 +406,11 @@ struct ContentChipFacts {
   std::string message;
   std::vector<Entry> entries;
   // The bubble's radio; empty labels when it has none. kAllow / kDeny
-  // select one; the selection commits when the bubble closes. `allowed`:
-  // the allow choice is the one in force; `allow_selected`: it is the one
-  // selected. Not `modifiable` (policy): neither is accepted.
+  // select one; the selection commits when the bubble closes.
+  // `allow_selected`: the allow choice is the one selected. Not
+  // `modifiable` (policy): neither is accepted.
   std::string allow_label;
   std::string block_label;
-  bool allowed = false;
   bool allow_selected = false;
   bool modifiable = false;
   // SurfaceAction::kOpenSettings; "" when not offered.

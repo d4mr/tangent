@@ -126,7 +126,6 @@ void Project(const surfaces::DownloadWarningFacts& facts,
          .key = action.key,
          .text = action.label});
   }
-  row.flags = facts.scanning ? kGpuiSurfaceDownloadScanning : 0u;
 }
 
 void Project(const surfaces::InfoBarFacts& facts, GpuiSurfaceInfo& row) {
@@ -197,7 +196,6 @@ void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kContentChip;
   row.items.push_back(
       {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
-  row.flags = facts.blocked ? kGpuiSurfaceChipBlocked : 0u;
   if (!facts.open) {
     return;
   }
@@ -221,10 +219,9 @@ void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
     row.items.push_back(
         {.kind = kGpuiSurfaceItemChipDone, .text = facts.done_label});
   }
-  row.flags |= kGpuiSurfaceChipOpen |
-               (facts.allowed ? kGpuiSurfaceChipAllowed : 0u) |
-               (facts.allow_selected ? kGpuiSurfaceChipAllowSelected : 0u) |
-               (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
+  row.flags = kGpuiSurfaceChipOpen |
+              (facts.allow_selected ? kGpuiSurfaceChipAllowSelected : 0u) |
+              (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
 }
 #endif  // BUILDFLAG(IS_MAC)
 

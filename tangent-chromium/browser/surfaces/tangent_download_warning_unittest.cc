@@ -108,7 +108,6 @@ TEST_F(TangentDownloadWarningTest, AHeldDownloadPublishesChromiumsWarning) {
   EXPECT_NE(facts.actions[0].key, facts.actions[1].key);
   EXPECT_FALSE(facts.actions[0].label.empty());
   EXPECT_FALSE(facts.actions[1].label.empty());
-  EXPECT_FALSE(facts.scanning);
 
   // Updates while it waits never mint a second card.
   warnings_.Sync(&item_);

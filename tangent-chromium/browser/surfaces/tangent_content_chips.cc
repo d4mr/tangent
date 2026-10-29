@@ -294,7 +294,6 @@ class ContentChip : public SurfaceClient,
 
   ContentChipFacts Facts() const {
     ContentChipFacts facts;
-    facts.blocked = image_->is_blocked();
     facts.tooltip = base::UTF16ToUTF8(image_->get_tooltip());
     if (!bubble_) {
       return facts;
@@ -316,7 +315,6 @@ class ContentChip : public SurfaceClient,
           base::UTF16ToUTF8(content.radio_group.radio_items[allow]);
       facts.block_label =
           base::UTF16ToUTF8(content.radio_group.radio_items[1 - allow]);
-      facts.allowed = content.radio_group.default_item == allow;
       facts.allow_selected = selected_ == allow;
       facts.modifiable = content.is_user_modifiable;
     }

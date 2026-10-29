@@ -3128,8 +3128,6 @@ static_assert(kGpuiSurfaceItemDownloadDetail ==
 static_assert(kGpuiSurfaceItemDownloadAction ==
               TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION);
 static_assert(kGpuiSurfaceItemProminent == TANGENT_SURFACE_ITEM_FLAG_PROMINENT);
-static_assert(kGpuiSurfaceDownloadScanning ==
-              TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kInfoBar) ==
               TANGENT_SURFACE_KIND_INFOBAR);
 static_assert(kGpuiSurfaceItemInfoBarMessage ==
@@ -3165,8 +3163,6 @@ static_assert(kGpuiSurfaceItemChipTooltip == TANGENT_SURFACE_ITEM_CHIP_TOOLTIP);
 static_assert(kGpuiSurfaceItemChipMessage == TANGENT_SURFACE_ITEM_CHIP_MESSAGE);
 static_assert(kGpuiSurfaceItemChipEntry == TANGENT_SURFACE_ITEM_CHIP_ENTRY);
 static_assert(kGpuiSurfaceItemChipManage == TANGENT_SURFACE_ITEM_CHIP_MANAGE);
-static_assert(kGpuiSurfaceChipBlocked == TANGENT_SURFACE_FLAG_CHIP_BLOCKED);
-static_assert(kGpuiSurfaceChipAllowed == TANGENT_SURFACE_FLAG_CHIP_ALLOWED);
 static_assert(kGpuiSurfaceChipModifiable ==
               TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE);
 static_assert(kGpuiSurfaceItemChipDone == TANGENT_SURFACE_ITEM_CHIP_DONE);

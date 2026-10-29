@@ -365,15 +365,9 @@ typedef struct {
 #define TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE (1u << 1) /* credentials would
                                                          * travel in the
                                                          * clear */
-/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
-#define TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING (1u << 0) /* a deep scan runs */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_INFOBAR. */
 #define TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE (1u << 0) /* "dismiss" closes */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_CONTENT_CHIP. */
-#define TANGENT_SURFACE_FLAG_CHIP_BLOCKED (1u << 0)    /* something is
-                                                     * blocked */
-#define TANGENT_SURFACE_FLAG_CHIP_ALLOWED (1u << 1)    /* the site's setting
-                                                     * is the allow choice */
 #define TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE (1u << 2) /* the choice can be
                                                      * changed (not policy) */
 #define TANGENT_SURFACE_FLAG_CHIP_OPEN (1u << 3)       /* the bubble is open */
@@ -456,8 +450,8 @@ typedef struct {
  *   CONTENT_CHIP
  *               a location-bar content-setting chip (blocked pop-ups) and,
  *               while FLAG_CHIP_OPEN, its bubble. Closed: items = one
- *               ITEM_CHIP_TOOLTIP, title / labels "", flags at most
- *               FLAG_CHIP_BLOCKED; "open" opens it. Open: title = the
+ *               ITEM_CHIP_TOOLTIP, title / labels "", flags 0; "open"
+ *               opens it. Open: title = the
  *               bubble's title; primary_label / secondary_label = its
  *               allow / keep-blocking radio (both "" when it has none:
  *               "allow" / "deny" select one, committed on close);

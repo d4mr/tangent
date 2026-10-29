@@ -203,7 +203,6 @@ class DownloadWarning : public SurfaceClient,
     facts.file_name = base::UTF16ToUTF8(info_.title_text());
     facts.summary = base::UTF16ToUTF8(info_.warning_summary());
     facts.detail = base::UTF16ToUTF8(info_.warning_secondary_text());
-    facts.scanning = info_.has_progress_bar();
     for (const DownloadBubbleSecurityViewInfo::SubpageButton* button :
          Buttons()) {
       if (NeedsPassword(*item_, button->command)) {

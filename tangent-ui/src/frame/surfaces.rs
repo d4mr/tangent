@@ -24,7 +24,7 @@
 //! Escape, an outside click, or the card going away.
 //!
 //! App cards: the same layer also draws cards Tangent raises itself
-//! ([`CardId::App`]), today an extension refusal's feedback form.
+//! ([`CardId::Feedback`]), today an extension refusal's feedback form.
 //! They lead the leading pane's column and its keyboard order, share the
 //! cards' shell, arming and keyboard path, and answer into Rust state
 //! (`BROWSER`, the window's own state), never as a host event.
@@ -77,13 +77,6 @@ impl AuthFields {
         self.username.read(cx).focus_handle(cx).is_focused(window)
             || self.password.read(cx).focus_handle(cx).is_focused(window)
     }
-
-    fn credentials(&self, cx: &App) -> Credentials {
-        Credentials {
-            username: self.username.read(cx).value().to_string(),
-            password: self.password.read(cx).value().to_string(),
-        }
-    }
 }
 
 /// What a find card's field has taken from Chromium so far.
@@ -132,25 +125,13 @@ impl FindField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum CardId {
     Surface(SurfaceId),
-    App(AppCardKey),
-}
-
-/// A card Tangent raises itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum AppCardKey {
     /// An extension refusal's feedback form.
-    ExtensionFeedback(AlertId),
+    Feedback(AlertId),
 }
 
 impl From<SurfaceId> for CardId {
     fn from(id: SurfaceId) -> Self {
         Self::Surface(id)
-    }
-}
-
-impl From<AppCardKey> for CardId {
-    fn from(key: AppCardKey) -> Self {
-        Self::App(key)
     }
 }
 
@@ -166,8 +147,8 @@ pub(super) struct FeedbackCard {
 }
 
 impl FeedbackCard {
-    fn key(&self) -> AppCardKey {
-        AppCardKey::ExtensionFeedback(self.alert)
+    fn key(&self) -> CardId {
+        CardId::Feedback(self.alert)
     }
 
     /// The form is up: the answer fields, [Save Report] and [Cancel].
@@ -207,10 +188,6 @@ impl FeedbackFields {
     fn focused(&self, window: &Window, cx: &App) -> bool {
         self.trying.read(cx).focus_handle(cx).is_focused(window)
             || self.expected.read(cx).focus_handle(cx).is_focused(window)
-    }
-
-    fn answers(&self, cx: &App) -> (String, String) {
-        (self.trying.read(cx).value().to_string(), self.expected.read(cx).value().to_string())
     }
 }
 
@@ -252,7 +229,7 @@ impl SurfacesUi {
         let app_cards = &self.app_cards;
         self.shown_at.retain(|id, _| match id {
             CardId::Surface(id) => live.iter().any(|s| s.id == *id),
-            CardId::App(key) => app_cards.iter().any(|card| card.key() == *key),
+            CardId::Feedback(alert) => app_cards.iter().any(|card| card.alert == *alert),
         });
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
         let fields_before = self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len();
@@ -292,7 +269,7 @@ impl SurfacesUi {
             let saved = |card: &FeedbackCard| matches!(card.phase, AlertPhase::Saved(_));
             let was_saved = self.app_cards.iter().find(|old| old.alert == card.alert).map(saved);
             if was_saved != Some(saved(card)) {
-                self.shown_at.insert(card.key().into(), now);
+                self.shown_at.insert(card.key(), now);
             }
         }
         self.app_cards = cards;
@@ -446,15 +423,6 @@ fn action_label(action: SurfaceAction) -> &'static str {
     }
 }
 
-/// The auth card's heading. The origin is Chromium's, verbatim.
-fn http_auth_heading(auth: &HttpAuth) -> String {
-    if auth.proxy {
-        format!("Sign in to the proxy {}", auth.origin)
-    } else {
-        format!("Sign in to {}", auth.origin)
-    }
-}
-
 /// What the chooser's primary button sends, or `None` while it is disabled.
 fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceAction, Vec<u64>)> {
     if !selected.is_empty() && chooser.can_choose() {
@@ -526,7 +494,7 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
                 stops.push(KeyStop::Answer(action, choices));
             }
             stops.push(answer(SurfaceAction::Deny));
-            if chooser.rescan && chooser.can_rescan() {
+            if chooser.can_rescan() {
                 stops.push(answer(SurfaceAction::Rescan));
             }
             stops.push(dismiss);
@@ -610,7 +578,7 @@ fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
         CardId::Surface(id) => {
             live.iter().find(|s| s.id == id).map(|s| key_stops(s, ui)).unwrap_or_default()
         }
-        CardId::App(AppCardKey::ExtensionFeedback(alert)) => ui
+        CardId::Feedback(alert) => ui
             .app_cards
             .iter()
             .find(|card| card.alert == alert)
@@ -623,7 +591,7 @@ fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
 /// leading pane's column (app cards first), then the trailing pane's.
 fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     let app = ui.app_cards.iter().flat_map(|card| {
-        feedback_stops(card, ui).into_iter().map(|stop| KeyCursor { id: card.key().into(), stop })
+        feedback_stops(card, ui).into_iter().map(|stop| KeyCursor { id: card.key(), stop })
     });
     let surfaces = [Pane::Leading, Pane::Trailing]
         .into_iter()
@@ -1529,7 +1497,7 @@ impl BrowserFrame {
                             self.answer_surface(id, action, Vec::new(), window);
                         }
                     }
-                    Some((CardId::App(AppCardKey::ExtensionFeedback(alert)), stops)) => {
+                    Some((CardId::Feedback(alert), stops)) => {
                         if let Some(answer) = feedback_escape(&stops) {
                             self.answer_feedback(alert, answer, window, cx);
                         }
@@ -1551,7 +1519,7 @@ impl BrowserFrame {
         };
         let id = match id {
             CardId::Surface(id) => id,
-            CardId::App(AppCardKey::ExtensionFeedback(alert)) => {
+            CardId::Feedback(alert) => {
                 self.use_feedback_stop(alert, stop, window, cx);
                 return;
             }
@@ -1661,7 +1629,10 @@ impl BrowserFrame {
             let Some(fields) = ui.auth_fields.get(&id) else {
                 return;
             };
-            fields.credentials(cx)
+            Credentials {
+                username: fields.username.read(cx).value().to_string(),
+                password: fields.password.read(cx).value().to_string(),
+            }
         };
         self.send_surface_answer(id, SurfaceAction::SignIn, Vec::new(), Some(credentials), window);
     }
@@ -1687,7 +1658,8 @@ impl BrowserFrame {
             div()
                 .pr(px(20.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(http_auth_heading(auth)),
+                // The origin is Chromium's, verbatim.
+                .child(format!("Sign in to {}{}", if auth.proxy { "the proxy " } else { "" }, auth.origin)),
         );
         if auth.not_private {
             card = card.child(
@@ -2174,7 +2146,7 @@ impl BrowserFrame {
     /// never an imitation of the native notice that opened it.
     fn render_feedback_card(&self, card: &FeedbackCard, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
-        let key = card.key();
+        let alert = card.alert;
         let heading = |text: String| div().pr(px(20.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(text);
         let note = |text: String| div().text_size(px(TEXT_SMALL)).text_color(theme.text_muted).child(text);
         let shell = self.card_shell(ElementId::Name(format!("app-feedback-{}", card.alert).into()));
@@ -2182,7 +2154,7 @@ impl BrowserFrame {
             return shell
                 .child(heading("Report saved".into()))
                 .child(note(format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
-                .child(self.feedback_button(key, FeedbackAnswer::Done, true, cx));
+                .child(self.feedback_button(alert, FeedbackAnswer::Done, true, cx));
         }
         let mut form = shell
             .child(heading(format!("Send feedback about {}", card.extension_name)))
@@ -2202,7 +2174,7 @@ impl BrowserFrame {
                     .child(div().text_color(theme.text_secondary).child(label))
                     .child(
                         self.key_ring(
-                            key,
+                            CardId::Feedback(alert),
                             &KeyStop::FeedbackField(index),
                             div()
                                 .px(theme.space.sm)
@@ -2246,27 +2218,26 @@ impl BrowserFrame {
                 .flex()
                 .flex_col()
                 .gap(theme.space.xs)
-                .child(self.feedback_button(key, FeedbackAnswer::Save, true, cx))
-                .child(self.feedback_button(key, FeedbackAnswer::Cancel, false, cx)),
+                .child(self.feedback_button(alert, FeedbackAnswer::Save, true, cx))
+                .child(self.feedback_button(alert, FeedbackAnswer::Cancel, false, cx)),
         )
     }
 
     fn feedback_button(
         &self,
-        key: AppCardKey,
+        alert: AlertId,
         answer: FeedbackAnswer,
         primary: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = &self.theme;
-        let AppCardKey::ExtensionFeedback(alert) = key;
         let id = ElementId::Name(format!("app-feedback-{alert}-{answer:?}").into());
         let button = if primary {
             components::primary_button(id, theme, true)
         } else {
             secondary_button(id, theme)
         };
-        self.key_ring(key, &KeyStop::Feedback(answer), button)
+        self.key_ring(CardId::Feedback(alert), &KeyStop::Feedback(answer), button)
             .h(px(BUTTON_H))
             .child(answer.label())
             .on_mouse_down(
@@ -2288,15 +2259,15 @@ impl BrowserFrame {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let key = AppCardKey::ExtensionFeedback(alert);
+        let key = CardId::Feedback(alert);
         if !window.is_window_active() || !self.surfaces_ui.borrow().armed(key, Instant::now()) {
             return;
         }
         match answer {
             FeedbackAnswer::Save => {
-                let Some((trying, expected)) =
-                    self.surfaces_ui.borrow().feedback_fields.get(&alert).map(|f| f.answers(cx))
-                else {
+                let Some((trying, expected)) = self.surfaces_ui.borrow().feedback_fields.get(&alert).map(|f| {
+                    (f.trying.read(cx).value().to_string(), f.expected.read(cx).value().to_string())
+                }) else {
                     return;
                 };
                 let now_ms = std::time::SystemTime::now()
@@ -2391,27 +2362,12 @@ fn signal_bars(level: u8, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::surfaces::PermissionPrompt;
-
-    fn surface(id: u64) -> Surface {
-        Surface {
-            id: SurfaceId(id),
-            pane: Pane::Leading,
-            facts: SurfaceFacts::Permission(PermissionPrompt {
-                origin: "meet.example.com".into(),
-                embedding_origin: None,
-                requests: vec![],
-                allow_once_available: true,
-                quiet: false,
-            }),
-        }
-    }
 
     #[test]
     fn a_card_arms_only_after_the_delay() {
         let mut ui = SurfacesUi::default();
         let t0 = Instant::now();
-        ui.reconcile(&[surface(7)], t0);
+        ui.reconcile(&[prompt_surface(7, Pane::Leading, false)], t0);
         assert!(!ui.armed(SurfaceId(7), t0));
         assert!(!ui.armed(SurfaceId(7), t0 + ARM_DELAY - Duration::from_millis(1)));
         assert!(ui.armed(SurfaceId(7), t0 + ARM_DELAY));
@@ -2422,12 +2378,12 @@ mod tests {
     fn a_surface_that_leaves_and_returns_rearms() {
         let mut ui = SurfacesUi::default();
         let t0 = Instant::now();
-        ui.reconcile(&[surface(7)], t0);
+        ui.reconcile(&[prompt_surface(7, Pane::Leading, false)], t0);
         ui.expanded.insert(SurfaceId(7));
         let later = t0 + ARM_DELAY * 4;
         ui.reconcile(&[], later);
         assert!(ui.expanded.is_empty());
-        ui.reconcile(&[surface(7)], later);
+        ui.reconcile(&[prompt_surface(7, Pane::Leading, false)], later);
         assert!(!ui.armed(SurfaceId(7), later));
     }
 
@@ -2660,7 +2616,6 @@ mod tests {
             id: SurfaceId(6),
             pane: Pane::Leading,
             facts: SurfaceFacts::ContentChip(ContentChip {
-                blocked: true,
                 tooltip: "Pop-ups blocked".into(),
                 bubble: None,
             }),
@@ -2675,7 +2630,6 @@ mod tests {
             id: SurfaceId(6),
             pane: Pane::Leading,
             facts: SurfaceFacts::ContentChip(ContentChip {
-                blocked: true,
                 tooltip: "Pop-ups blocked".into(),
                 bubble: Some(crate::surfaces::ChipBubble {
                     title: "Pop-ups blocked:".into(),
@@ -2684,7 +2638,6 @@ mod tests {
                     choice: Some(crate::surfaces::ChipChoice {
                         allow_label: "Always allow".into(),
                         block_label: "Continue blocking".into(),
-                        allowed: false,
                         allow_selected: false,
                         modifiable,
                     }),
@@ -2764,7 +2717,7 @@ mod tests {
     }
 
     fn app(alert: AlertId) -> CardId {
-        AppCardKey::ExtensionFeedback(alert).into()
+        CardId::Feedback(alert)
     }
 
     #[test]
@@ -2843,7 +2796,6 @@ mod tests {
                     label: "Delete".into(),
                     prominent: true,
                 }],
-                scanning: false,
             }),
         };
         assert_eq!(
