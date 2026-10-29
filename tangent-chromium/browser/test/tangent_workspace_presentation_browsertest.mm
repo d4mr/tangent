@@ -5716,8 +5716,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(host->tab_strip_model()->count(), host_count);
 
   // Each refusal is reported once, in order, with its kind, for GPUI to
-  // decide whether the user hears about it. A URL reaches the report as its
-  // origin only.
+  // decide whether the user hears about it. The arguments travel as the
+  // extension sent them; GPUI reduces them before anything is shown or saved.
   base::RunLoop().RunUntilIdle();
   std::vector<ExtensionRefusalKind> kinds;
   for (const ExtensionRefusalFact& fact : extension_refusals()) {
@@ -5736,7 +5736,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const ExtensionRefusalFact& last = extension_refusals().back();
   EXPECT_EQ(last.extension_id, extension->id());
   EXPECT_EQ(last.api, "windows.create");
-  EXPECT_EQ(last.arguments_json, R"([{"url":"https://example.com"}])");
+  EXPECT_EQ(last.arguments_json,
+            R"([{"url":"https://example.com/private/path?q=1"}])");
   ExpectSingle(space_id, tab, host);
   ExpectSystemInvariants();
 }

@@ -1,8 +1,8 @@
 //! Extension calls Tangent refused, as the user hears about them.
 //!
 //! The host reports every refusal as one fact ([`ExtensionRefusal`]): which
-//! extension, which API, what it asked for (URLs already reduced to origins
-//! by the host), and which refusal. Everything else is decided here;
+//! extension, which API, what it asked for (exactly as sent), and which
+//! refusal. Everything else is decided here;
 //! `extension_refusal_alert` presents the notice as a native sheet and the
 //! feedback form is a card in that window's surfaces layer
 //! (`frame/surfaces.rs`):
@@ -16,10 +16,10 @@
 //!   session.
 //! - **Feedback.** [Send Feedback…] opens a form whose [`FeedbackReport`]
 //!   holds exactly what it shows (the user's two answers and the context
-//!   block) and nothing else. There is no feedback backend
-//!   (decisions-brief.md, Backend requirements), so
-//!   [`ExtensionRefusals::save`] writes the report to a local file, and only
-//!   when the user clicks Save Report.
+//!   block) and nothing else, its arguments reduced so that it never carries
+//!   a path, a query or a home folder ([`reduced_arguments`]). Nothing is
+//!   sent anywhere: [`ExtensionRefusals::save`] writes the report to a local
+//!   file, and only when the user clicks Save Report.
 
 use std::path::{Path, PathBuf};
 
@@ -121,7 +121,8 @@ pub struct ExtensionRefusal {
     pub extension_version: String,
     /// The extension API, e.g. `windows.create`.
     pub api: String,
-    /// The call's arguments as JSON, URLs reduced to origins by the host.
+    /// The call's arguments as JSON, exactly as the extension sent them. Only
+    /// [`reduced_arguments`] of them ever reaches a report.
     pub arguments: String,
     pub tangent_version: String,
     /// Where this browser keeps its files (Chromium's user data dir); a
@@ -301,7 +302,7 @@ impl FeedbackReport {
                 version: refusal.extension_version.clone(),
             },
             api: refusal.api.clone(),
-            arguments: refusal.arguments.clone(),
+            arguments: reduced_arguments(&refusal.arguments),
             trying_to_do: trying_to_do.trim().to_string(),
             expected: expected.trim().to_string(),
         }
@@ -331,6 +332,45 @@ impl FeedbackReport {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a report of strings always serializes")
     }
+}
+
+/// The call's arguments as a report holds them: every URL becomes its origin
+/// (a URL with no host, or a `file:` URL, becomes its bare scheme), and every
+/// other string that could name a file (one with a path separator, or one
+/// starting with `~`) becomes `<path>`. So a report never carries a path, a
+/// query, credentials or a home folder, and with it the user's account name.
+/// Object keys are the API's own schema names and stay.
+pub fn reduced_arguments(arguments: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(value) => reduced(value).to_string(),
+        Err(_) => "<unreadable>".into(),
+    }
+}
+
+fn reduced(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(reduced_string(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(reduced).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(key, item)| (key, reduced(item))).collect()),
+        other => other,
+    }
+}
+
+fn reduced_string(text: &str) -> String {
+    if let Ok(url) = url::Url::parse(text) {
+        return match (url.scheme(), url.host_str()) {
+            ("file", _) | (_, None) => format!("{}:", url.scheme()),
+            (scheme, Some(host)) => match url.port() {
+                Some(port) => format!("{scheme}://{host}:{port}"),
+                None => format!("{scheme}://{host}"),
+            },
+        };
+    }
+    if text.starts_with('~') || text.contains(['/', '\\']) {
+        return "<path>".into();
+    }
+    text.into()
 }
 
 /// Writes `report` for [`ExtensionRefusals::save`]: the only I/O this module
@@ -520,6 +560,64 @@ mod tests {
         );
         // Neither the refusal code nor the save location is saved.
         assert!(!report.to_json().contains("nonexistent"));
+    }
+
+    #[test]
+    fn the_report_holds_no_absolute_path() {
+        let mut refusals = ExtensionRefusals::default();
+        let mut sent = refusal(RefusalKind::NewWindow, EXT, "windows.create");
+        sent.user_data_dir = PathBuf::from("/Users/someone/Library/Application Support/Tangent");
+        sent.arguments = r#"[{"url":[
+            "https://someone:pw@example.com:8443/Users/someone/a?q=someone#x",
+            "https://example.com/",
+            "file:///Users/someone/Desktop/notes.html",
+            "mailto:someone@example.com",
+            "about:blank",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/vault.html"],
+            "path":"/Users/someone/Downloads/notes.zip",
+            "home":"~/Documents",
+            "backslashed":"Users\\someone",
+            "relative":"pages/vault.html",
+            "type":"popup","focused":true,"tabId":7,"state":null}]"#
+            .into();
+        let id = new_id(refusals.report(sent));
+        let report = refusals.report_for(id, "keep my notes", "a window").unwrap();
+        let arguments: serde_json::Value = serde_json::from_str(&report.arguments).unwrap();
+        assert_eq!(
+            arguments,
+            serde_json::json!([{
+                "url": [
+                    "https://example.com:8443",
+                    "https://example.com",
+                    "file:",
+                    "mailto:",
+                    "about:",
+                    "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+                ],
+                "path": "<path>",
+                "home": "<path>",
+                "backslashed": "<path>",
+                "relative": "<path>",
+                "type": "popup",
+                "focused": true,
+                "tabId": 7,
+                "state": null,
+            }])
+        );
+        // Neither the saved text nor what the form shows names the account,
+        // its home folder or the user data dir.
+        for shown in [report.to_json(), report.context_block()] {
+            assert!(!shown.contains("someone"), "{shown}");
+            assert!(!shown.contains("/Users"), "{shown}");
+            assert!(!shown.contains("Library"), "{shown}");
+            assert!(!shown.contains('~'), "{shown}");
+        }
+    }
+
+    #[test]
+    fn unreadable_arguments_are_named_not_passed_on() {
+        assert_eq!(reduced_arguments("/Users/someone/x"), "<unreadable>");
+        assert_eq!(reduced_arguments("[]"), "[]");
     }
 
     #[test]
