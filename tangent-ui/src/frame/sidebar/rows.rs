@@ -24,7 +24,6 @@ impl SidebarView {
         } else {
             saved.title.clone()
         };
-        let url = saved.url.clone();
 
         let favicon_slot = div()
             .flex()
@@ -81,7 +80,6 @@ impl SidebarView {
                 cx.emit(SidebarEvent::BeginTabDrag {
                     identity: crate::state::DragIdentity::Saved(saved_for_drag.target()),
                     title: saved_for_drag.title.clone(),
-                    url: url.clone(),
                     favicon_png: row_favicon.clone(),
                     source: crate::state::DragSource::Saved,
                     position: event.position,
@@ -416,7 +414,6 @@ impl SidebarView {
                 cx.emit(SidebarEvent::BeginTabDrag {
                     identity: crate::state::DragIdentity::Live(tab_for_drag.key.clone()),
                     title: tab_for_drag.title.clone(),
-                    url: tab_for_drag.url.clone(),
                     favicon_png: tab_for_drag.favicon_png.clone(),
                     source: crate::state::DragSource::List,
                     position: event.position,
@@ -745,7 +742,6 @@ impl SidebarView {
                     cx.emit(SidebarEvent::BeginTabDrag {
                         identity,
                         title: favorite_for_drag.title.clone(),
-                        url: favorite_for_drag.url.clone(),
                         favicon_png: favorite_for_drag.favicon_png.clone(),
                         source: match &favorite_for_drag.identity {
                             FavoriteIdentity::Live(_) => crate::state::DragSource::Favorites,

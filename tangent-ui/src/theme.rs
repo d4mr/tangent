@@ -459,7 +459,6 @@ pub enum InkRole {
     RowTitleDormant,
     RowTitleViewedElsewhere,
     SecondaryChrome,
-    Placeholder,
 }
 
 /// Fully-resolved design tokens. Everything the UI paints comes from here.
@@ -576,7 +575,6 @@ impl Theme {
             InkRole::RowTitleInactive => self.text_secondary,
             InkRole::RowTitleDormant | InkRole::RowTitleViewedElsewhere => self.text_muted,
             InkRole::SecondaryChrome => self.text_muted,
-            InkRole::Placeholder => self.text_disabled,
         }
     }
 
@@ -1159,31 +1157,6 @@ impl Theme {
             ((t - offsets[i]) / span).clamp(0.0, 1.0)
         };
         mix_oklab(self.frame_stops[i], self.frame_stops[i + 1], u)
-    }
-
-    /// A single-`Background` slice of the window-space frame gradient for a
-    /// thin horizontal band spanning window-ys `[y0, y1]` (the 8px top and
-    /// bottom frame strips). Solid themes return `frame_base` — bit-exact
-    /// with the old per-region solids. Gradient themes get the containing
-    /// segment's stop colors with re-parameterized percentages, which is
-    /// EXACT wherever the band lies inside one gradient segment — always
-    /// true for 2-stop themes, and true for multi-stop themes unless a
-    /// dragged stop lands INSIDE the band (i.e. within the strip's ~8px of
-    /// the window edge); the residual there is a clamped tail bounded by
-    /// the band height, and the band's boundary against the segment it
-    /// samples stays exact. Use [`Theme::frame_fill_stack`] for tall
-    /// regions, which is exact for any stop count.
-    pub fn frame_fill_band(&self, y0: Pixels, y1: Pixels, window_height: Pixels) -> Background {
-        if !self.has_gradient() {
-            return self.frame_base.into();
-        }
-        let height = f32::from(window_height).max(1.0);
-        let t0 = (f32::from(y0) / height).clamp(0.0, 1.0);
-        let t1 = (f32::from(y1) / height).clamp(0.0, 1.0);
-        if t1 - t0 <= f32::EPSILON {
-            return self.frame_color_at(t0).into();
-        }
-        self.slice_background(t0, t1, &self.window_offsets())
     }
 
     /// The window-space frame gradient sliced to the horizontal band `[y0,
@@ -1850,7 +1823,6 @@ mod tests {
             theme.text_muted
         );
         assert_eq!(theme.ink(InkRole::SecondaryChrome), theme.text_muted);
-        assert_eq!(theme.ink(InkRole::Placeholder), theme.text_disabled);
 
         assert_ne!(
             theme.ink(InkRole::RowTitleActive),
@@ -3037,12 +3009,6 @@ mod tests {
     fn solid_theme_slices_are_the_solid() {
         let theme = Theme::default_dark();
         assert!(!theme.has_gradient());
-        assert_eq!(
-            theme
-                .frame_fill_band(px(0.0), px(8.0), px(900.0))
-                .as_solid(),
-            Some(theme.frame_base)
-        );
         let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
         assert_eq!(stack.len(), 1);
         assert_eq!(stack[0].0.as_solid(), Some(theme.frame_base));

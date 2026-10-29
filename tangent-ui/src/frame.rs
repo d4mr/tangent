@@ -1649,7 +1649,6 @@ impl BrowserFrame {
             SidebarEvent::BeginTabDrag {
                 identity,
                 title,
-                url,
                 favicon_png,
                 source,
                 position,
@@ -1657,7 +1656,6 @@ impl BrowserFrame {
                 self.begin_tab_drag(
                     identity.clone(),
                     title,
-                    url,
                     favicon_png.clone(),
                     *source,
                     *position,
@@ -2292,14 +2290,8 @@ impl BrowserFrame {
         }
     }
 
-    #[allow(dead_code)]
-    fn send_event(&self, event_json: &str) {
-        self.bridge.send_event(event_json);
-    }
-
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
-        let tab_open = self.state.borrow_mut().tab_menu.take().is_some();
-        let was_open = tab_open || self.site_menu_open;
+        let was_open = self.site_menu_open;
         self.site_menu_open = false;
         self.extension_pending_id = None;
         if was_open {
@@ -3539,7 +3531,7 @@ impl BrowserFrame {
         let (state_terms_ok, resizing) = {
             let s = self.state.borrow();
             (
-                s.tab_menu.is_none() && s.editor.is_none(),
+                s.editor.is_none(),
                 s.sidebar_resizing,
             )
         };
@@ -4088,14 +4080,6 @@ impl BrowserFrame {
         }
         if self.rebind_notice.is_some() {
             root = root.child(self.render_rebind_notice(cx));
-        }
-
-        // Tab context menu: a small popover (Split / Rename / Copy / Close)
-        // anchored at the right-click, over a transparent full-window backdrop
-        // that dismisses it on an outside click.
-        let tab_menu = self.state.borrow().tab_menu.clone();
-        if let Some((menu_tab_id, pos)) = tab_menu {
-            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
         }
 
         // History browse panel (palette's bigger sibling): a child entity

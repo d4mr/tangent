@@ -452,7 +452,6 @@ impl SidebarView {
         self.downloads_panel = Some(crate::state::DownloadsPanel {
             input: String::new(),
             selection: 0,
-            opened_at: std::time::Instant::now(),
             kind_filter: 0,
             filter_open: false,
         });

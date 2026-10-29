@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Pixels, Point, px};
+use gpui::{Pixels, px};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
@@ -722,7 +722,6 @@ pub struct DownloadsPanel {
     pub input: String,
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
-    pub opened_at: std::time::Instant,
     /// Kind filter: 0=All 1=Images 2=Documents 3=Archives 4=Media 5=Other.
     pub kind_filter: u8,
     /// The Filter chip's menu is open.
@@ -894,7 +893,6 @@ pub struct TabDrag {
     /// UUID let a drag compare under the scoped key but emit a different tab.
     pub identity: DragIdentity,
     pub title: String,
-    pub url: String,
     pub favicon_png: Option<Png>,
     pub source: DragSource,
     pub started_at: gpui::Point<Pixels>,
@@ -1051,9 +1049,6 @@ pub struct WindowState {
     pub icon_picker_tab: IconPickerTab,
     /// Unicode's nine user-facing emoji groups, in emoji-test ordering.
     pub icon_picker_emoji_group: u8,
-    /// Open tab context menu: (tab id, anchor position in window coords). Some
-    /// while a right-click menu (Split / Rename / Copy / Close) is shown.
-    pub tab_menu: Option<(TabKey, Point<Pixels>)>,
     pub sidebar_width: Pixels,
     /// Temporary effective width while the sidebar eases between expanded and
     /// collapsed. `sidebar_width` remains the user's persisted expanded width.
@@ -1233,7 +1228,6 @@ impl WindowState {
             icon_picker_query: String::new(),
             icon_picker_tab: IconPickerTab::Icons,
             icon_picker_emoji_group: 0,
-            tab_menu: None,
             sidebar_width: px(200.0),
             sidebar_transition_width: None,
             sidebar_collapsed: false,

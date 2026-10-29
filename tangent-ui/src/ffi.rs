@@ -18,8 +18,3 @@ pub unsafe fn c_str_to_string(ptr: *const c_char) -> String {
 pub fn bytes_to_uuid(bytes: [u8; 16]) -> uuid::Uuid {
     uuid::Uuid::from_bytes(bytes)
 }
-
-/// Convert Uuid to 16-byte array
-pub fn uuid_to_bytes(uuid: uuid::Uuid) -> [u8; 16] {
-    *uuid.as_bytes()
-}
