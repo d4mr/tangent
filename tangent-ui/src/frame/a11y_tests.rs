@@ -173,12 +173,20 @@ fn focused_label(cx: &mut VisualTestContext) -> String {
         .to_string()
 }
 
-fn focus_chrome(cx: &mut VisualTestContext) {
+/// The host's keyboard focus moving onto (`held`) or off the chrome.
+fn chrome_keyboard(cx: &mut VisualTestContext, held: bool) {
     let frame = cx
         .update(|window, _| window.root::<BrowserFrame>())
         .flatten()
         .expect("the root view is the BrowserFrame");
-    frame.update_in(cx, |frame, window, cx| frame.focus_chrome(window, cx));
+    frame.update_in(cx, |frame, window, cx| {
+        frame.set_chrome_keyboard(held, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn focus_chrome(cx: &mut VisualTestContext) {
+    chrome_keyboard(cx, true);
 }
 
 #[gpui::test]
@@ -360,4 +368,96 @@ fn escape_hands_keyboard_focus_back_to_the_page(cx: &mut TestAppContext) {
     let tree = tree(cx);
     assert_eq!(tree.focus, walk(&tree, tree.focus)[0]);
     assert_eq!(node(&tree, tree.focus).role(), Role::Window);
+}
+
+#[gpui::test]
+fn the_host_keyboard_returning_resumes_on_the_same_control(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    focus_chrome(cx);
+    assert_eq!(focused_label(cx), "Back");
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(focused_label(cx), "Copy link");
+
+    // Pane cycling lands on the chrome again (or the window comes back to
+    // the front): the control that had focus keeps it.
+    focus_chrome(cx);
+    assert_eq!(focused_label(cx), "Copy link");
+}
+
+#[gpui::test]
+fn the_host_keyboard_leaving_takes_focus_off_the_chrome(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    focus_chrome(cx);
+    cx.simulate_keystrokes("tab");
+    take_events();
+
+    // The page took the keyboard (a click on it, pane cycling): no chrome
+    // control keeps focus the keys no longer reach, and the host is not told
+    // what it already knows.
+    chrome_keyboard(cx, false);
+    let tree = tree(cx);
+    assert_eq!(node(&tree, tree.focus).role(), Role::Window);
+    assert!(take_events().is_empty());
+
+    // Entering again starts at the first control.
+    focus_chrome(cx);
+    assert_eq!(focused_label(cx), "Back");
+}
+
+#[gpui::test]
+fn the_host_keyboard_leaving_keeps_the_palette_field(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    let frame = cx
+        .update(|window, _| window.root::<BrowserFrame>())
+        .flatten()
+        .expect("the root view is the BrowserFrame");
+    frame.update_in(cx, |frame, window, cx| {
+        frame.open_palette(PaletteMode::Navigate, window, cx)
+    });
+    cx.run_until_parked();
+    let before = tree(cx);
+    assert_ne!(node(&before, before.focus).role(), Role::Window);
+
+    // Focus that is not on a chrome control is not the chrome's to drop.
+    chrome_keyboard(cx, false);
+    let after = tree(cx);
+    assert_eq!(after.focus, before.focus);
+}
+
+/// Back holds keyboard focus when the host says history has run out (Back
+/// pressed at its start), so Back stops being a keyboard stop under the
+/// focus.
+fn back_goes_away_under_focus(cx: &mut VisualTestContext) {
+    focus_chrome(cx);
+    assert_eq!(focused_label(cx), "Back");
+    let frame = cx
+        .update(|window, _| window.root::<BrowserFrame>())
+        .flatten()
+        .expect("the root view is the BrowserFrame");
+    frame.update(cx, |frame, cx| {
+        frame.bridge.state.borrow_mut().can_go_back = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    take_events();
+}
+
+#[gpui::test]
+fn escape_still_leaves_the_chrome_after_the_focused_control_goes_away(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    back_goes_away_under_focus(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(
+        take_events()
+            .iter()
+            .any(|event| event.contains("\"chrome_focus_released\""))
+    );
+}
+
+#[gpui::test]
+fn tab_still_walks_the_chrome_after_the_focused_control_goes_away(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    back_goes_away_under_focus(cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused_label(cx), "Reload");
 }

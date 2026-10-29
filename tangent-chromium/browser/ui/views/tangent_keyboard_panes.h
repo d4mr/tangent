@@ -1,0 +1,97 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_KEYBOARD_PANES_H_
+#define TANGENT_BROWSER_UI_VIEWS_TANGENT_KEYBOARD_PANES_H_
+
+#include "base/functional/callback.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/gfx/native_ui_types.h"
+#include "ui/views/view.h"
+
+namespace tangent {
+
+// The window's keyboard regions as Chromium's views focus stops: the GPUI
+// chrome and the displayed page. Chromium keeps one keyboard record per window,
+// the FocusManager's focused view, and moves it between panes with pane cycling
+// (IDC_FOCUS_NEXT_PANE: Cmd+Opt+Down, F6). Neither region is a views view of
+// its own -- GPUI draws the chrome into an NSView and the page lives in
+// NativeViewHosts that never take views focus -- so without these stops pane
+// cycling could not reach either one.
+
+// The GPUI chrome's stop, and the node through which Chromium's
+// accessibility tree descends into GPUI's.
+//
+// While this pane is the focused view the keyboard is at the chrome; which
+// control within it is GPUI's fact (its tab order, Enter and Space, Escape).
+// `on_keyboard` reports the edges: true when views focus lands here, false
+// when it leaves while the window is key. A window that stops being key is
+// not the keyboard leaving: views stores this pane and restores it when the
+// window comes back, and GPUI resumes on the same control.
+//
+// The converse needs a guard. Views also stores the focused view whenever
+// AppKit makes something else first responder -- the page, on a click -- and
+// restores it whenever the window becomes key, so this pane can be named for
+// restore long after the page took the keyboard. A restore is refused unless
+// the chrome held the keyboard when the window stopped being key.
+//
+// GetNativeViewAccessible() is the GPUI host NSView; AccessKit answers its
+// children, hit test and focus from GPUI's tree. The pane paints nothing and
+// takes no mouse input: GPUI's host NSView and the views-tree forwarding in
+// TangentBrowserView own both.
+class TangentChromePane : public views::View {
+  METADATA_HEADER(TangentChromePane, views::View)
+
+ public:
+  explicit TangentChromePane(
+      base::RepeatingCallback<void(bool held)> on_keyboard);
+  TangentChromePane(const TangentChromePane&) = delete;
+  TangentChromePane& operator=(const TangentChromePane&) = delete;
+  ~TangentChromePane() override;
+
+  // The GPUI host NSView's accessible object, known once the bridge exists.
+  void SetAccessible(gfx::NativeViewAccessible accessible);
+
+  // views::View:
+  void RequestFocus() override;
+  bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override;
+  gfx::NativeViewAccessible GetNativeViewAccessible() override;
+
+ protected:
+  // views::View:
+  void OnFocus() override;
+  void OnBlur() override;
+
+ private:
+  base::RepeatingCallback<void(bool held)> on_keyboard_;
+  gfx::NativeViewAccessible accessible_;
+  // Whether the chrome holds the window's keyboard: set when views focus
+  // lands here, cleared when it leaves while the window is key.
+  bool holds_keyboard_ = false;
+};
+
+// The displayed page's stop. Focusing it gives the page the keyboard
+// (`focus_page`) inside the views focus change, so the record keeps naming
+// this stop while the page has the keyboard -- the contract views::WebView
+// keeps. TangentBrowserView lists it only while a page is displayed. Invisible
+// to accessibility: the page's own tree is the web contents'.
+class TangentPagePane : public views::View {
+  METADATA_HEADER(TangentPagePane, views::View)
+
+ public:
+  explicit TangentPagePane(base::RepeatingClosure focus_page);
+  TangentPagePane(const TangentPagePane&) = delete;
+  TangentPagePane& operator=(const TangentPagePane&) = delete;
+  ~TangentPagePane() override;
+
+ protected:
+  // views::View:
+  void OnFocus() override;
+
+ private:
+  base::RepeatingClosure focus_page_;
+};
+
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_KEYBOARD_PANES_H_

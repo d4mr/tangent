@@ -109,6 +109,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_favicon_controller.h",
   "//tangent/browser/ui/views/tangent_history_controller.cc",
   "//tangent/browser/ui/views/tangent_history_controller.h",
+  "//tangent/browser/ui/views/tangent_keyboard_panes.cc",
+  "//tangent/browser/ui/views/tangent_keyboard_panes.h",
   "//tangent/browser/ui/views/tangent_native_view_host.cc",
   "//tangent/browser/ui/views/tangent_native_view_host.h",
   "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.cc",

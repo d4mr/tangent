@@ -146,6 +146,7 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
+#include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/ui/views/tangent_surfaces_controller.h"
 #include "tangent/browser/surfaces/tangent_find_bar.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
@@ -160,6 +161,8 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/accelerators/accelerator_manager.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/hit_test.h"
@@ -172,6 +175,8 @@
 #include "ui/content_accelerators/accelerator_util.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/image/image.h"
@@ -181,6 +186,7 @@
 #include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/controls/menu/menu_runner.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/view.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/window/non_client_view.h"
@@ -1391,6 +1397,8 @@ TangentBrowserView::~TangentBrowserView() {
   // so they do not dangle across those frees (dangling-raw_ptr detector).
   tangent_layout_ = nullptr;
   gpui_host_ = nullptr;
+  chrome_pane_ = nullptr;
+  page_pane_ = nullptr;
   extension_popup_anchor_ = nullptr;
   peek_scrim_ = nullptr;
 }
@@ -1513,6 +1521,16 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // either way). Keyboard focus behavior is unaffected by this flag.
   gpui_host_->SetCanProcessEventsWithinSubtree(false);
 
+  // Right after gpui_host_, so the chrome comes first among this view's
+  // accessibility children.
+  chrome_pane_ = AddChildViewAt(
+      std::make_unique<TangentChromePane>(base::BindRepeating(
+          &TangentBrowserView::OnChromeKeyboard, base::Unretained(this))),
+      1);
+  page_pane_ = AddChildView(
+      std::make_unique<TangentPagePane>(base::BindRepeating(
+          &TangentBrowserView::FocusDisplayedPage, base::Unretained(this))));
+
   extension_popup_anchor_ = AddChildView(std::make_unique<views::View>());
   extension_popup_anchor_->SetCanProcessEventsWithinSubtree(false);
 
@@ -1522,12 +1540,29 @@ void TangentBrowserView::InitializeWorkspaceViewport(
                   "rolling back to stock BrowserView";
     RemoveChildViewT(extension_popup_anchor_.get());
     extension_popup_anchor_ = nullptr;
+    RemoveChildViewT(page_pane_.get());
+    page_pane_ = nullptr;
+    RemoveChildViewT(chrome_pane_.get());
+    chrome_pane_ = nullptr;
     RemoveChildViewT(gpui_host_.get());
     gpui_host_ = nullptr;
     return;
   }
   if (!gpui_created) {
     CHECK_IS_TEST();
+  }
+#if BUILDFLAG(IS_MAC)
+  chrome_pane_->SetAccessible(
+      AttachGpuiAccessibilityMac(gpui_handle_, GetNativeViewAccessible()));
+#endif
+  // F6 and Shift+F6 cycle panes, as on every other desktop platform;
+  // Chromium's macOS table has only Cmd+Opt+Down and Cmd+Opt+Up.
+  if (views::FocusManager* focus_manager = GetFocusManager()) {
+    for (const int modifiers : {ui::EF_NONE, ui::EF_SHIFT_DOWN}) {
+      focus_manager->RegisterAccelerator(
+          ui::Accelerator(ui::VKEY_F6, modifiers),
+          ui::AcceleratorManager::kNormalPriority, this);
+    }
   }
 
   viewport_id_ =
@@ -1982,8 +2017,10 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
 void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
 #if BUILDFLAG(IS_MAC)
   // While a GPUI text surface (modal palette or Landing's inline new-tab
-  // field) is focused it owns the keyboard.
-  if (gpui_handle_ && gpui_wants_keys_) {
+  // field) is focused it owns the keyboard; so does the chrome while its
+  // pane holds views focus.
+  if (gpui_handle_ &&
+      (gpui_wants_keys_ || (chrome_pane_ && chrome_pane_->HasFocus()))) {
     if (ForwardKeyEventGpuiMac(gpui_handle_, *event)) {
       event->SetHandled();
       return;
@@ -2382,11 +2419,41 @@ void TangentBrowserView::SetFocusToLocationBar(bool is_user_initiated) {
   BrowserView::SetFocusToLocationBar(is_user_initiated);
 }
 
+views::View* TangentBrowserView::chrome_pane() {
+  return chrome_pane_;
+}
+
 void TangentBrowserView::GetAccessiblePanes(std::vector<views::View*>* panes) {
-  BrowserView::GetAccessiblePanes(panes);
+  // Pane cycling moves the keyboard between this window's regions: the GPUI
+  // chrome, the displayed page, the devtools dock. BrowserView's own panes
+  // are Chrome's toolbar, tab strip, bookmark bar, infobars and side panel,
+  // which the layout zeroes (GPUI draws that UI; the chrome's stop reaches
+  // it); a zero-sized focusable one would take the keyboard out of sight.
+  // A GPUI surface holding the keyboard (palette, rename, a sheet) is modal,
+  // so there is nothing to cycle to until it closes.
+  if (gpui_wants_keys_) {
+    return;
+  }
+  if (chrome_pane_) {
+    panes->push_back(chrome_pane_);
+  }
+  if (page_pane_ && EffectiveActiveWebContents()) {
+    panes->push_back(page_pane_);
+  }
   if (devtools_dock_presenter_) {
     devtools_dock_presenter_->AppendAccessiblePanes(panes);
   }
+}
+
+bool TangentBrowserView::AcceleratorPressed(
+    const ui::Accelerator& accelerator) {
+  if (accelerator.key_code() == ui::VKEY_F6 &&
+      (accelerator.modifiers() & ~ui::EF_SHIFT_DOWN) == 0) {
+    return chrome::ExecuteCommand(browser(), accelerator.IsShiftDown()
+                                                 ? IDC_FOCUS_PREVIOUS_PANE
+                                                 : IDC_FOCUS_NEXT_PANE);
+  }
+  return BrowserView::AcceleratorPressed(accelerator);
 }
 
 void TangentBrowserView::InstallCustomLayoutManager() {
@@ -2924,6 +2991,18 @@ void TangentBrowserView::GrabKeyboardForGpui() {
   UpdateGpuiMouseIntercept();
 }
 
+void TangentBrowserView::OnChromeKeyboard(bool held) {
+#if BUILDFLAG(IS_MAC)
+  WindowSetChromeKeyboardGpuiMac(gpui_handle_, held);
+#endif
+}
+
+void TangentBrowserView::FocusDisplayedPage() {
+  if (content::WebContents* active_contents = EffectiveActiveWebContents()) {
+    active_contents->Focus();
+  }
+}
+
 void TangentBrowserView::ReleaseKeyboardFromGpui() {
   // The GPUI surface closed (commit/cancel/blur): return key routing + focus
   // to the active web contents.
@@ -2975,6 +3054,14 @@ void TangentBrowserView::OnEventPaletteClosed(const base::DictValue&) {
     palette_controller_->StopPaletteAutocomplete();
   }
   ReleaseKeyboardFromGpui();
+}
+
+void TangentBrowserView::OnEventChromeFocusReleased(const base::DictValue&) {
+  // Escape inside the chrome: the page takes the keyboard through its stop,
+  // so the views record names the page, not the chrome.
+  if (page_pane_) {
+    page_pane_->RequestFocus();
+  }
 }
 
 void TangentBrowserView::OnEventPaletteQuery(const base::DictValue& event) {

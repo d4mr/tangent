@@ -14,6 +14,7 @@
 
 #include "base/functional/callback.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace gfx {
 class RectF;
@@ -646,6 +647,15 @@ void WindowClosePaletteGpuiMac(uintptr_t handle);
 // The "focus inactive dialog" command: the window's prompt cards take the
 // keyboard (a card never takes it by itself).
 void WindowFocusSurfacesGpuiMac(uintptr_t handle);
+// Views focus moved onto (`held`) or off the window's TangentChromePane;
+// GPUI enters or leaves its controls.
+void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
+// The GPUI host NSView as Chromium's accessibility tree reaches it, with
+// `parent` (the views node above TangentChromePane) as its accessibility
+// parent. Null for a null handle.
+gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
+    uintptr_t handle,
+    gfx::NativeViewAccessible parent);
 // Cmd+1..9: forwards the bare ordinal (negative = last); GPUI resolves it.
 void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);

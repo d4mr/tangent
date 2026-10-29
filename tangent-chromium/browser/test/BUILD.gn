@@ -15,6 +15,7 @@ source_set("browser_tests") {
     "agent_test_util.h",
     "tangent_browser_test_base.mm",
     "tangent_browser_test_base.h",
+    "tangent_chrome_accessibility_browsertest.mm",
     "tangent_discard_identity_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
     "tangent_devtools_dock_browsertest.mm",
@@ -58,6 +59,7 @@ source_set("browser_tests") {
     "//testing/gtest",
     "//ui/base",
     "//ui/base:test_support",
+    "//ui/events",
     "//ui/views",
     "//url",
   ]

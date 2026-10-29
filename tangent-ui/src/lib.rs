@@ -2911,7 +2911,7 @@ pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void)
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.12.0\0";
+        static VERSION: &[u8] = b"0.13.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -2922,8 +2922,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x8368_f505_b3ad_ca55,
     0xcae3_bc0a_7da8_6836,
-    0x91a9_d937_f2b0_f397,
-    0x5c93_cefd_1768_d821,
+    0x7f23_a5fc_de2f_9c1c,
+    0x8805_f69d_1eee_42fd,
 ];
 
 #[cfg(test)]
@@ -4015,4 +4015,21 @@ pub unsafe extern "C" fn tangent_gpui_agent_answer_pairing(
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_pending_prompt() -> u64 {
     ffi_guard("tangent_gpui_agent_pending_prompt", || 0, agent::bridge::pending_prompt)
+}
+
+/// The host's keyboard focus moved onto (`held`) or off the window's chrome:
+/// its pane cycling reached the chrome, or the page or another pane took the
+/// keyboard. Entering resumes on the control that had focus, else the first.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_chrome_keyboard(handle: *mut c_void, held: bool) {
+    ffi_guard(
+        "tangent_gpui_window_set_chrome_keyboard",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            frame::set_chrome_keyboard(&handle, held);
+        },
+    )
 }
