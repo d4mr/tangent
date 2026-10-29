@@ -992,6 +992,7 @@ impl Render for TopBar {
         // its bottom edge meets content as one square, gapless seam.
         let strip = div()
             .id("top-bar")
+            .debug_selector(|| "top-bar".into())
             .role(gpui::Role::Toolbar)
             .aria_label(match self.source {
                 TopBarSource::Window => "Navigation",
@@ -1680,12 +1681,16 @@ impl Render for TopBar {
         // an attached Peek's) — same place, same clock, same fade, in the
         // frame above the card, which no scrim dims.
         let has_gutter = self.source == TopBarSource::Window;
+        // A draft has no page, so the window paints no page strip over it:
+        // the draft space's own frame shows from the gutter down (the root
+        // keeps the draft's click-blocker over this whole bar).
+        let has_strip = !(draft_open && self.source == TopBarSource::Window);
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(has_gutter.then_some(gutter))
-            .child(strip)
+            .children(has_strip.then_some(strip))
             .children(notice)
     }
 }

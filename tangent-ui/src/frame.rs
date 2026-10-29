@@ -81,7 +81,8 @@ mod top_bar;
 mod underlay;
 
 pub(crate) use anim::{
-    AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out, motion_progress,
+    AnimClock, LAYOUT_SPRING, Spring, eased_in_cubic, eased_out_cubic,
+    eased_spring_out, motion_progress,
 };
 pub(crate) use space_ftux::ProfileCreationTarget;
 pub(crate) use underlay::UnderlayFacts;
@@ -1537,6 +1538,7 @@ impl BrowserFrame {
             prev_empty_state: false,
             ghost_morph: None,
             prev_as_tile: false,
+            landing_patience: None,
             site_menu_open: false,
             extension_pending_id: None,
         };
@@ -2210,6 +2212,9 @@ pub struct BrowserFrame {
     ghost_morph: Option<(std::time::Instant, bool)>,
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
+    /// Ends a dropped reorder's hold if the host never applies it
+    /// ([`drag::LANDING_PATIENCE`]).
+    landing_patience: Option<gpui::Task<()>>,
     site_menu_open: bool,
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
@@ -4151,10 +4156,51 @@ impl BrowserFrame {
                     }
                 }
             };
-            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
+            root = root.child(self.render_drag_ghost(
+                drag,
+                sidebar_width,
+                tile_ness,
+                cx.reduce_motion(),
+            ));
         } else {
             self.ghost_morph = None;
             self.prev_as_tile = false;
+            // A dropped reorder waiting on the host: its ghost stays where it
+            // was let go until the pushed order shows the move, and then
+            // hands over to the row (the sidebar settles it) in this frame.
+            let waiting = {
+                let mut ui = self.drag_ui.borrow_mut();
+                let state = self.state.borrow();
+                let now_at = ui.landing.as_ref().map(|landing| {
+                    state.active_space_id.and_then(|id| {
+                        state.today_tabs(id).position(|tab| tab.key == landing.key)
+                    })
+                });
+                match now_at {
+                    // The row is gone (closed meanwhile): nothing to land.
+                    Some(None) => ui.landing = None,
+                    Some(Some(ix)) => {
+                        if let Some(landing) = ui.landing.as_mut()
+                            && ix != landing.from
+                        {
+                            landing.applied = true;
+                        }
+                    }
+                    None => {}
+                }
+                ui.landing
+                    .as_ref()
+                    .filter(|landing| !landing.applied)
+                    .map(|landing| landing.drag.clone())
+            };
+            if let Some(drag) = waiting {
+                root = root.child(self.render_drag_ghost(
+                    &drag,
+                    sidebar_width,
+                    0.0,
+                    cx.reduce_motion(),
+                ));
+            }
         }
 
         // Window-drag dead zones: keep the assembler after every drag probe so
@@ -4429,13 +4475,14 @@ impl Render for BrowserFrame {
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
         if draft_open {
-            // The viewport presents the draft theme's Landing material at its
-            // resolved glass strength. The host-side draft visibility effect
-            // suppresses the committed WebContents independently, so desktop
-            // blur can show through without leaking the previous page. The
-            // underlay paints no island plate (and so no shadow) while the
-            // draft's layout lease is held (frame/underlay.rs), for the same
-            // reason: an opaque plate would block that blur.
+            // The viewport previews the draft space itself: no page card at
+            // all, only the draft theme's own frame, full-bleed and at its
+            // resolved glass strength. The underlay paints that frame and no
+            // island plate while the draft's layout lease is held
+            // (frame/underlay.rs), the top bar paints no strip (top_bar.rs),
+            // and the host-side draft visibility effect suppresses the
+            // committed WebContents, so nothing of the previous page shows.
+            // This layer only keeps clicks off the page underneath.
             root = root.child(
                 div()
                     .absolute()
@@ -4443,10 +4490,6 @@ impl Render for BrowserFrame {
                     .right(island_edge)
                     .top(island_edge + bar_height)
                     .bottom(island_edge)
-                    .bg(page_card_surface(&theme, PageCardSurface::Glass))
-                    .rounded_bl(radius)
-                    .rounded_br(radius)
-                    .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
             );
@@ -4648,7 +4691,7 @@ mod draft_presentation_tests {
     }
 
     #[test]
-    fn landing_and_draft_share_the_resolved_space_glass_at_ruled_levels() {
+    fn landing_wears_the_resolved_space_glass_plate_at_ruled_levels() {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:books".into());
         for appearance in [Appearance::Dark, Appearance::Light] {
@@ -4661,13 +4704,6 @@ mod draft_presentation_tests {
                 });
                 let resolved = Theme::resolve(&controller.draft().unwrap().theme);
                 let island = page_card_surface(&resolved, PageCardSurface::Glass);
-                // An `assert_eq!` between two identical calls to this same
-                // pure function used to stand here. It could only have failed
-                // if `page_card_surface` were non-deterministic, and it proved
-                // nothing about landing and draft agreeing -- that they agree
-                // is structural (both call sites pass `Glass`), not something
-                // a second call can witness. The assertions below are what
-                // actually constrain the resolved value.
                 // The card is the PLATE, deliberately not frame_base: with the
                 // same colour an empty page would have no visible boundary
                 // against the sidebar.

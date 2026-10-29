@@ -801,9 +801,6 @@ pub struct BrowserState {
     /// The latest profile deletion the host cancelled, shown once per
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
-    /// True once the "Drag to add Favorites" empty-state card was dismissed
-    /// (session-scoped; it still re-appears as a drop target during a drag).
-    pub favorites_hint_dismissed: bool,
     /// Extension calls Tangent refused and what the user has been told
     ///: the one writer of which refusal alerts exist. Which window
     /// holds each is [`WindowState::extension_alerts`].
@@ -1076,7 +1073,10 @@ pub struct WindowState {
     /// Those four facts are never mutated, so releasing the lease restores
     /// their exact prior values rather than reconstructing an "opposite"
     /// command.
-    space_draft_sidebar_width: Option<Pixels>,
+    /// A flag, never a captured width: the width is `sidebar_width`'s one fact.
+    /// A snapshot of it would go stale on a resize mid-draft and leave the
+    /// draft under its own clip.
+    space_draft_layout_lease: bool,
     /// True while the scroll-wheel event currently being dispatched is a
     /// system momentum (fling) tick — FFI mouse kind 7 — false for
     /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
@@ -1235,7 +1235,7 @@ impl WindowState {
             sidebar_autohide: false,
             sidebar_peek: false,
             sidebar_resizing: false,
-            space_draft_sidebar_width: None,
+            space_draft_layout_lease: false,
             scroll_is_momentum: false,
             ghost: None,
             peek: None,
@@ -1512,6 +1512,25 @@ impl WindowState {
         visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
     }
 
+    /// The rows `folder` shows when open (its nested folders' own collapse
+    /// kept): what a folder that has just closed folds away.
+    pub fn saved_folder_run(&self, id: Uuid, folder: &SavedKey) -> Vec<VisibleSavedRow> {
+        let mut collapsed = self.collapsed_saved_folders.clone();
+        collapsed.remove(folder);
+        let rows = visible_saved_rows(&self.saved_tabs, id, &collapsed);
+        let Some(at) = rows
+            .iter()
+            .position(|row| row.is_folder && self.saved_tabs[row.index].key() == *folder)
+        else {
+            return Vec::new();
+        };
+        rows[at + 1..]
+            .iter()
+            .take_while(|row| row.depth > rows[at].depth)
+            .copied()
+            .collect()
+    }
+
     /// A saved folder's title and how many rows its subtree holds, read from
     /// this window's projection (the host pushes each space depth-first, so
     /// the subtree is the run of deeper rows after the folder). `None` when
@@ -1707,8 +1726,8 @@ impl WindowState {
     /// while peeked (content reflows right: the sidebar is fully interactive
     /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
-        if let Some(width) = self.space_draft_sidebar_width {
-            return width;
+        if self.space_draft_layout_lease {
+            return self.sidebar_width;
         }
         if let Some(width) = self.sidebar_transition_width {
             return width;
@@ -1760,21 +1779,17 @@ impl WindowState {
     /// Acquire the create-Space command's layout lease. Idempotent so a
     /// duplicate open notification cannot overwrite the receipt.
     pub fn begin_space_draft_layout(&mut self) -> bool {
-        if self.space_draft_sidebar_width.is_some() {
-            return false;
-        }
-        self.space_draft_sidebar_width = Some(self.sidebar_width);
-        true
+        !std::mem::replace(&mut self.space_draft_layout_lease, true)
     }
 
     /// Release the exact layout lease acquired by
     /// [`Self::begin_space_draft_layout`].
     pub fn end_space_draft_layout(&mut self) -> bool {
-        self.space_draft_sidebar_width.take().is_some()
+        std::mem::replace(&mut self.space_draft_layout_lease, false)
     }
 
     pub fn space_draft_layout_active(&self) -> bool {
-        self.space_draft_sidebar_width.is_some()
+        self.space_draft_layout_lease
     }
 
     /// HTML5 fullscreen normally hides all chrome. The create-Space layout
