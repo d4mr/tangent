@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::host_event::HostEvent;
-use gpui_component::input::Input;
 
 /// The new-tab field's measure: wide enough for a long URL at its display
 /// size, narrow enough to read as one object in a 1440 pt window.
@@ -129,13 +128,12 @@ impl Render for LandingInputView {
             .items_center()
             .px(theme.space.xl)
             .gap(theme.space.lg)
-            .text_size(theme.text.palette_input * 1.3)
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::icons::icon(
                 crate::icons::SEARCH,
-                theme.text.palette_input * 1.3,
+                components::field_text(&theme),
                 if self.focused {
                     theme.text_secondary
                 } else {
@@ -149,13 +147,7 @@ impl Render for LandingInputView {
                     .min_w_0()
                     .text_color(theme.text_primary)
                     .child(components::caret_follows_text())
-                    .child(
-                        Input::new(&self.input_state)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
+                    .child(components::field_input(&theme, &self.input_state)),
             )
     }
 }

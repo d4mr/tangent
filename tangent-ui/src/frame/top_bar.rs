@@ -163,7 +163,7 @@ impl TopBarProjection {
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
-            page_shown: true,
+            page_shown: false,
             url_interactive: false,
             reload_enabled: false,
         }
@@ -330,6 +330,7 @@ fn project_top_bar(
             // while the host says so (the Peek is attached).
             zoom: if state.zoom_on_peek { state.zoom_percent } else { 100 },
             active_is_loading: peek.is_loading,
+            page_shown: true,
             reload_enabled: true,
             ..TopBarProjection::blank()
         };
@@ -1759,6 +1760,7 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+        assert!(!draft.page_shown, "the draft has no page to name, reload or set up");
     }
 
     /// On an empty space the centre is blank (Landing's field below is the

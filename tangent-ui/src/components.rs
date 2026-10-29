@@ -356,35 +356,22 @@ pub fn caret_follows_text() -> impl IntoElement {
     .size_0()
 }
 
-/// The search glyph and a borderless input: the command bar's location field
-/// and History's search, at Landing's field size (56px, `palette_input` ×1.3)
-/// so every "type where to go" field reads alike. The glyph sits as far in
+/// The command bar's and History's search: the glyph in the rows' leading
+/// slot and the text on their title edge ([`list_row`]'s inset, padding, slot
+/// and gap), so field and list read as one column. The glyph sits as far in
 /// from the side as from the top.
 pub fn search_field(
     theme: &Theme,
     id: &'static str,
     input: &gpui::Entity<gpui_component::input::InputState>,
 ) -> impl IntoElement + use<> {
-    const HEIGHT: f32 = 56.0;
     div()
         .flex()
         .items_center()
-        .h(px(HEIGHT))
-        .px(px((HEIGHT - 18.0) / 2.0))
-        .text_size(theme.text.palette_input * 1.3)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .mr(theme.space.md)
-                .child(crate::icons::icon(
-                    crate::icons::SEARCH,
-                    px(15.0),
-                    theme.text_muted,
-                )),
-        )
+        .h(px(56.0))
+        .px(theme.space.md + theme.space.lg)
+        .gap(theme.space.lg)
+        .child(list_row_glyph(theme, crate::icons::SEARCH, false))
         .child(
             div()
                 .id(id)
@@ -392,14 +379,38 @@ pub fn search_field(
                 .min_w_0()
                 .text_color(theme.text_primary)
                 .child(caret_follows_text())
-                .child(
-                    gpui_component::input::Input::new(input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .w_full(),
-                ),
+                .child(field_input(theme, input)),
         )
+}
+
+/// A chrome field's borderless editor at [`field_text`], the largest type in
+/// its panel. The component's own padding and 14px type are overridden: the
+/// caller places the text.
+pub fn field_input(
+    theme: &Theme,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> gpui_component::input::Input {
+    gpui_component::input::Input::new(input)
+        .appearance(false)
+        .bordered(false)
+        .focus_bordered(false)
+        .px_0()
+        .text_size(field_text(theme))
+        .w_full()
+}
+
+/// What you type where you go: Landing's field, the command bar, History.
+pub fn field_text(theme: &Theme) -> gpui::Pixels {
+    theme.text.palette_input * 1.3
+}
+
+/// The command bar's and History's panel: menu glass at one measure, half
+/// the window, never cramped, never a banner.
+pub(crate) fn list_panel(theme: &Theme) -> Div {
+    menu_surface(theme)
+        .w(gpui::relative(0.5))
+        .min_w(px(560.0))
+        .max_w(px(760.0))
 }
 
 /// Height and type of a [`list_row`]: generous, so a pointer or a glance
@@ -1901,6 +1912,15 @@ mod list_row_tests {
             let fill = relative_luminance(list_armed_fill(&Theme::resolve(&preset.space_theme())));
             let contrast = (ink + 0.05) / (fill + 0.05);
             assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
+        }
+    }
+
+    /// What you type is the largest type in its panel, in every space.
+    #[test]
+    fn the_field_outranks_its_rows() {
+        for preset in PRESETS {
+            let theme = Theme::resolve(&preset.space_theme());
+            assert!(super::field_text(&theme) > gpui::px(super::LIST_ROW_TEXT), "{}", preset.name);
         }
     }
 

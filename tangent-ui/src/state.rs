@@ -1656,6 +1656,23 @@ impl WindowState {
         })
     }
 
+    /// What the command bar offers before anything is typed: the open tabs of
+    /// this window's other spaces, in rail order. Each stays in its own
+    /// space; choosing one switches there.
+    pub fn other_spaces_tabs(&self, limit: usize) -> Vec<Tab> {
+        let Some(active) = self.active_space_id else {
+            return Vec::new();
+        };
+        let spaces = self.presented_spaces();
+        spaces
+            .iter()
+            .filter(|space| space.id != active)
+            .flat_map(|space| self.today_tabs(space.id))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     /// Ctrl+1..9: the space this window's rail shows at `ordinal`. The rail
     /// order is [`Self::presented_spaces`], the one read path for spaces. A
     /// sealed window shows no rail and switches nowhere.
@@ -2832,6 +2849,19 @@ mod today_section_tests {
             .today_tabs(space_id)
             .map(|tab| tab.key.uuid())
             .collect()
+    }
+
+    /// Rail order is A, C, B, A2 with A active: C's tab, then B's, and never
+    /// the active space's own.
+    #[test]
+    fn the_command_bar_offers_the_other_spaces_tabs_in_rail_order() {
+        let state = window(
+            vec![tab(1, space()), tab(2, other_space()), tab(3, third_space())],
+            Vec::new(),
+        );
+        let ids: Vec<Uuid> = state.other_spaces_tabs(5).iter().map(|tab| tab.key.uuid()).collect();
+        assert_eq!(ids, vec![Uuid::from_u128(3), Uuid::from_u128(2)]);
+        assert_eq!(state.other_spaces_tabs(1).len(), 1);
     }
 
     #[test]
