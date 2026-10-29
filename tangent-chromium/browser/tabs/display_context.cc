@@ -8,7 +8,6 @@
 #include <variant>
 
 #include "base/check.h"
-#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"

@@ -471,26 +471,6 @@ std::optional<HostTabMoveAttempt> MoveTabModelBetweenHosts(
   return attempt;
 }
 
-workspace::HostTabMoveReceipt
-PhysicalReceiptForFavoriteMove(Browser *source, Browser *target,
-                               const FavoriteLiveMoveReceipt &receipt) {
-  return receipt.host_move.value_or(workspace::HostTabMoveReceipt{
-      receipt.profile_key, receipt.tab_id,
-      source ? source->GetSessionID().id() : -1,
-      target ? target->GetSessionID().id() : -1, receipt.source_index,
-      receipt.target_index, receipt.source_selection,
-      receipt.target_selection});
-}
-
-bool UndoTabModelBetweenFavoriteHosts(Browser *original_source,
-                                      Browser *original_target,
-                                      const FavoriteLiveMoveReceipt &receipt) {
-  return UndoTabModelBetweenHosts(
-      original_source, original_target,
-      PhysicalReceiptForFavoriteMove(original_source, original_target,
-                                     receipt));
-}
-
 bool DiscardTabFromHost(Browser *host, const TabId &tab_id) {
   content::WebContents *contents = ResolveTabInHost(host, tab_id);
   if (!contents) {
@@ -524,17 +504,8 @@ std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
     }
     return std::nullopt;
   }
-  FavoriteLiveMoveReceipt receipt{space_id,
-                                  profile_key,
-                                  tab_id,
-                                  favorite,
-                                  attempt->receipt.source_index,
-                                  attempt->receipt.target_index,
-                                  attempt->receipt.source_selection,
-                                  attempt->receipt.target_selection,
-                                  prepared_space_host,
-                                  attempt->receipt};
-  return receipt;
+  return FavoriteLiveMoveReceipt{space_id, profile_key, tab_id, favorite,
+                                 prepared_space_host, attempt->receipt};
 }
 
 std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
@@ -555,15 +526,8 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
     }
     return std::nullopt;
   }
-  return SavedSpaceLiveMoveReceipt{source_space_id,
-                                   target_space_id,
-                                   profile_key,
-                                   tab_id,
-                                   attempt->receipt.source_index,
-                                   attempt->receipt.target_index,
-                                   attempt->receipt.source_selection,
-                                   attempt->receipt.target_selection,
-                                   attempt->receipt};
+  return SavedSpaceLiveMoveReceipt{source_space_id, target_space_id,
+                                   profile_key, tab_id};
 }
 
 // A loaded profile is usable by the workspace once its saved-tab authority
@@ -1239,8 +1203,8 @@ public:
         receipt.moved_to_favorite ? space_host : favorites_host;
     Browser *original_target =
         receipt.moved_to_favorite ? favorites_host : space_host;
-    return UndoTabModelBetweenFavoriteHosts(original_source, original_target,
-                                            receipt);
+    return UndoTabModelBetweenHosts(original_source, original_target,
+                                    receipt.host_move);
   }
 
   bool RecoverLiveInstanceToDurableState(
@@ -4196,15 +4160,6 @@ TangentWorkspaceService::Resolve(const SavedTarget &target) const {
                                     .bridge = bridge,
                                     .node = node}
               : ResolvedSavedTarget{};
-}
-
-bool TangentWorkspaceService::IsCommittedPresentation(
-    const std::string &viewport_id, const std::string &space_id,
-    Browser *space_browser) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return !viewport_id.empty() && !space_id.empty() && space_browser &&
-         CommittedSpaceId(viewport_id) == space_id &&
-         CommittedSpaceBrowser(viewport_id) == space_browser;
 }
 
 std::string
