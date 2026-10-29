@@ -14,7 +14,7 @@
 use super::*;
 use crate::commands::Command;
 use crate::host_event::HostEvent;
-use gpui_component::input::{Input, InputEvent, InputState, SelectAll};
+use gpui_component::input::{InputEvent, InputState, SelectAll};
 
 /// Events the palette emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -65,6 +65,21 @@ pub(super) struct PaletteView {
     /// reimplemented by Tangent's chrome.
     palette_input: Entity<InputState>,
     _input_subscription: gpui::Subscription,
+}
+
+/// One 34px palette row: an open-tab match, a suggestion or a command.
+fn palette_row(theme: &Theme, id: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .gap(theme.space.sm)
+        .h(px(34.0))
+        .mx(theme.space.xs)
+        .px(px(10.0))
+        .rounded(theme.radius.sm)
+        .cursor_pointer()
+        .text_size(theme.text.sidebar_row)
 }
 
 impl BrowserFrame {
@@ -387,17 +402,7 @@ impl PaletteView {
                     };
                     let url = sug.url.clone();
                     let is_armed = selection == tab_count + ix + 1;
-                    let mut row = div()
-                        .id(ElementId::Name(format!("palette-sug-{ix}").into()))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .h(px(34.0))
-                        .mx(theme.space.xs)
-                        .px(px(10.0))
-                        .rounded(theme.radius.sm)
-                        .cursor_pointer()
-                        .text_size(theme.text.sidebar_row)
+                    let mut row = palette_row(theme, format!("palette-sug-{ix}"))
                         .text_color(theme.text_secondary)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -524,17 +529,7 @@ impl PaletteView {
                     // match), so Enter's target is always visible.
                     let armed = selection == arm_base + ix + 1
                         || (selection == 0 && strong == Some(command));
-                    div()
-                        .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .h(px(34.0))
-                        .mx(theme.space.xs)
-                        .px(px(10.0))
-                        .rounded(theme.radius.sm)
-                        .cursor_pointer()
-                        .text_size(theme.text.sidebar_row)
+                    palette_row(theme, format!("palette-cmd-{ix}"))
                         .text_color(if armed {
                             theme.text_primary
                         } else {
@@ -582,23 +577,6 @@ impl PaletteView {
     /// A tab's leading favicon slot for the suggestion rows — thin adapter
     /// over [`components::FaviconSlot`], resolving the host-pushed PNG through
     /// this view's own decode cache.
-    fn render_favicon_slot(&self, tab: &crate::state::Tab, theme: &Theme) -> gpui::AnyElement {
-        let image = if tab.is_loading {
-            // Loading wins over a cached favicon; skip the cache lookup.
-            None
-        } else {
-            tab.favicon_png.as_ref().map(|png| png.clone())
-        };
-        components::FaviconSlot::new(
-            theme,
-            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
-        )
-        .image(image)
-        .loading(tab.is_loading)
-        .gutter(true)
-        .into_any_element()
-    }
-
     fn render_command_palette(
         &self,
         mode: PaletteMode,
@@ -651,7 +629,11 @@ impl PaletteView {
                     overlay_glass::OverlayGlassSurface::Palette,
                     theme.radius.lg,
                 ))
-                .child(self.render_palette_input_row(theme))
+                .child(components::search_field(
+                    theme,
+                    "palette-production-input",
+                    &self.palette_input,
+                ))
                 .when(!suggestions.is_empty(), |palette| {
                     let selection = self.selection;
                     palette.child(
@@ -664,52 +646,43 @@ impl PaletteView {
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let is_armed = selection == ix + 1;
                                 let target = tab.key.clone();
-                                let mut row = div()
-                                    .id(ElementId::Name(format!("palette-suggestion-{ix}").into()))
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.space.sm)
-                                    .h(px(34.0))
-                                    .mx(theme.space.xs)
-                                    .px(px(10.0))
-                                    .rounded(theme.radius.sm)
-                                    .cursor_pointer()
-                                    .text_size(theme.text.sidebar_row)
-                                    .text_color(theme.text_secondary)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.bridge.emit(HostEvent::TabSelected {
-                                                target: target.clone(),
-                                            });
-                                            this.close(cx);
-                                        }),
-                                    )
-                                    .child(self.render_favicon_slot(tab, theme))
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .flex_none()
-                                            .max_w(px(260.0))
-                                            .child(tab.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_size(theme.text.section_header)
-                                            .text_color(theme.text_muted)
-                                            .child(format_url(&tab.url)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(theme.text.section_header)
-                                            .text_color(theme.text_muted)
-                                            .child("Switch to Tab"),
-                                    );
+                                let mut row =
+                                    palette_row(theme, format!("palette-suggestion-{ix}"))
+                                        .text_color(theme.text_secondary)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.bridge.emit(HostEvent::TabSelected {
+                                                    target: target.clone(),
+                                                });
+                                                this.close(cx);
+                                            }),
+                                        )
+                                        .child(components::FaviconSlot::for_tab(theme, tab))
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .flex_none()
+                                                .max_w(px(260.0))
+                                                .child(tab.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child(format_url(&tab.url)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child("Switch to Tab"),
+                                        );
                                 if is_armed {
                                     row =
                                         row.bg(theme.surface_active).text_color(theme.text_primary);
@@ -786,46 +759,6 @@ impl PaletteView {
                 ),
         );
         overlay
-    }
-
-    /// The palette's location field. Its editing surface is the reusable GPUI
-    /// component; this wrapper only supplies Tangent's search affordance and
-    /// chrome sizing.
-    fn render_palette_input_row(&self, theme: &Theme) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .items_center()
-            .h(px(48.0))
-            .px(px(14.0))
-            .text_size(theme.text.palette_input)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.0))
-                    .mr(theme.space.md)
-                    .child(crate::icons::icon(
-                        crate::icons::SEARCH,
-                        px(15.0),
-                        theme.text_muted,
-                    )),
-            )
-            .child(
-                div()
-                    .id("palette-production-input")
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(theme.text_primary)
-                    .child(crate::components::caret_follows_text())
-                    .child(
-                        Input::new(&self.palette_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
-            )
     }
 }
 

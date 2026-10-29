@@ -443,7 +443,7 @@ impl SidebarView {
         // The selected row fill is sufficient. The former colored leading
         // rail competed with favicons and looked like a stray drag marker.
 
-        tab_element = tab_element.child(self.render_favicon_slot(tab, true));
+        tab_element = tab_element.child(components::FaviconSlot::for_tab(&theme, tab));
         // Title, or an inline editable field + caret when this tab is being
         // renamed (mirrors the space-header rename editor).
         let renaming_tab = self

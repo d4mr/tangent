@@ -344,28 +344,21 @@ impl HistoryPanelView {
                         .invisible()
                         .group_hover("hist-row", |s| s.visible())
                         .child(
-                            div()
-                                .id("hist-del")
-                                .size(px(18.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme.radius.sm)
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .child(crate::icons::icon(
-                                    crate::icons::X,
-                                    px(13.0),
-                                    theme.text_muted,
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.bridge.emit(HostEvent::HistoryDelete {
-                                            url: url_del.clone(),
-                                        });
-                                    }),
-                                ),
+                            components::row_control(
+                                theme,
+                                "hist-del",
+                                crate::icons::X,
+                                theme.text_muted,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.bridge.emit(HostEvent::HistoryDelete {
+                                        url: url_del.clone(),
+                                    });
+                                }),
+                            ),
                         ),
                 );
             if armed {

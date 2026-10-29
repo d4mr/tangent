@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::host_event::HostEvent;
-use gpui_component::input::Input;
 
 pub(super) enum LandingInputEvent {
     Changed,
@@ -128,42 +127,11 @@ impl Render for LandingInputView {
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(48.0))
-                    .px(px(14.0))
-                    .text_size(theme.text.palette_input)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.0))
-                            .mr(theme.space.md)
-                            .child(crate::icons::icon(
-                                crate::icons::SEARCH,
-                                px(15.0),
-                                theme.text_muted,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("landing-production-input")
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(theme.text_primary)
-                            .child(crate::components::caret_follows_text())
-                            .child(
-                                Input::new(&self.input_state)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .w_full(),
-                            ),
-                    ),
-            )
+            .child(components::search_field(
+                &theme,
+                "landing-production-input",
+                &self.input_state,
+            ))
             .child(
                 div()
                     .flex()

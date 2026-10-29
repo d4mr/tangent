@@ -834,32 +834,6 @@ impl SidebarView {
             .child("New Tab")
     }
 
-    /// A tab's leading favicon slot — thin adapter over
-    /// [`components::FaviconSlot`]: resolves the host-pushed PNG through the
-    /// shared decode cache and derives the per-tab loader-animation id; the
-    /// component owns the rendering.
-    pub(super) fn render_favicon_slot(
-        &self,
-        tab: &crate::state::Tab,
-        gutter: bool,
-    ) -> gpui::AnyElement {
-        let image = if tab.is_loading {
-            // Loading wins over a cached favicon; skip the cache lookup.
-            None
-        } else {
-            tab.favicon_png.as_ref().map(|png| png.clone())
-        };
-        let theme = self.theme_tokens();
-        components::FaviconSlot::new(
-            &theme,
-            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
-        )
-        .image(image)
-        .loading(tab.is_loading)
-        .gutter(gutter)
-        .into_any_element()
-    }
-
     /// The leading slot shows the SPACE'S ICON, becoming a chevron only while
     /// the row is hovered — except when the saved section is collapsed WITH
     /// saved tabs in it, where the chevron affordance stays put.
@@ -1822,7 +1796,7 @@ impl SidebarView {
                                 .px(theme.space.md)
                                 .text_size(theme.text.sidebar_row)
                                 .text_color(theme.ink(InkRole::RowTitleInactive))
-                                .child(self.render_favicon_slot(tab, true))
+                                .child(components::FaviconSlot::for_tab(&theme, tab))
                                 .child(
                                     div()
                                         .flex_1()
