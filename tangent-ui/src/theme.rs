@@ -1254,14 +1254,26 @@ impl Theme {
         }]
     }
 
+    /// Elevation for the Peek card over its scrim: a tight centred edge, gone
+    /// by ~8pt, under a soft, deep, low-opacity drop, so the card reads as
+    /// lifted off the receded window rather than cut out of it.
     pub fn peek_card_shadow(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: black().alpha(0.32),
-            offset: point(Pixels::default(), Pixels::default()),
-            blur_radius: px(10.0),
-            spread_radius: Pixels::default(),
-            inset: false,
-        }]
+        vec![
+            BoxShadow {
+                color: black().alpha(0.26),
+                offset: point(px(0.0), px(28.0)),
+                blur_radius: px(72.0),
+                spread_radius: px(-10.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: black().alpha(0.24),
+                offset: point(Pixels::default(), Pixels::default()),
+                blur_radius: px(8.0),
+                spread_radius: Pixels::default(),
+                inset: false,
+            },
+        ]
     }
 
     /// The visible boundary between the sidebar and the page card: the frame's
