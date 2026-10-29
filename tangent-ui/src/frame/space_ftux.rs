@@ -39,9 +39,19 @@ fn default_draft_theme() -> crate::theme::SpaceTheme {
 pub(crate) struct SpaceDraft {
     pub name: String,
     pub icon: String,
+    /// The profile's key only: its name is the host's profile catalog's to
+    /// present, so a rename while the draft is open shows.
     pub profile_key: String,
-    pub profile_name: String,
     pub theme: crate::theme::SpaceTheme,
+}
+
+/// The name the draft's profile picker shows: the catalog's current name,
+/// or the key if the profile has left the catalog.
+pub(crate) fn draft_profile_name(profiles: &[crate::state::ProfileOption], key: &str) -> String {
+    profiles
+        .iter()
+        .find(|profile| profile.key == key)
+        .map_or_else(|| key.to_string(), |profile| profile.name.clone())
 }
 
 #[derive(Clone, Debug)]
@@ -268,7 +278,6 @@ impl SpaceDraftController {
                 name: String::new(),
                 icon,
                 profile_key: profile.key,
-                profile_name: profile.name,
                 theme: default_draft_theme(),
             },
             error: None,
@@ -821,6 +830,7 @@ impl SidebarView {
                                     .min_w_0()
                                     .ml(resolved.space.md)
                                     .text_color(resolved.text_primary)
+                                    .child(crate::components::caret_follows_text())
                                     .child(
                                         Input::new(&self.space_name_input)
                                             .appearance(false)
@@ -887,7 +897,10 @@ impl SidebarView {
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .text_size(resolved.text.section_header)
-                                                    .child(draft.profile_name.clone()),
+                                                    .child(draft_profile_name(
+                                                        &profiles,
+                                                        &draft.profile_key,
+                                                    )),
                                             )
                                             .child(crate::icons::icon(
                                                 crate::icons::CHEVRON_DOWN,
@@ -931,8 +944,6 @@ impl SidebarView {
                                                                 |draft| {
                                                                     draft.profile_key =
                                                                         chosen.key.clone();
-                                                                    draft.profile_name =
-                                                                        chosen.name.clone();
                                                                 },
                                                             );
                                                             this.draft_profile_menu_open = false;
@@ -1185,14 +1196,11 @@ impl BrowserFrame {
         };
         if error.is_none() {
             match (target, profile_key, profile_name) {
-                (
-                    ProfileCreationTarget::Draft { draft_generation },
-                    Some(profile_key),
-                    Some(profile_name),
-                ) if self.space_draft.borrow().generation() == Some(draft_generation) => {
+                (ProfileCreationTarget::Draft { draft_generation }, Some(profile_key), Some(_))
+                    if self.space_draft.borrow().generation() == Some(draft_generation) =>
+                {
                     self.space_draft.borrow_mut().edit(|draft| {
                         draft.profile_key = profile_key;
-                        draft.profile_name = profile_name;
                     });
                 }
                 (ProfileCreationTarget::Rebind { .. }, _, notice) => {
@@ -1301,6 +1309,7 @@ impl BrowserFrame {
                                     .cursor_text()
                                     .hover(|style| style.bg(theme.surface_hover))
                             })
+                            .child(crate::components::caret_follows_text())
                             .child(
                                 Input::new(&self.profile_name_input)
                                     .appearance(false)
@@ -1442,7 +1451,7 @@ impl BrowserFrame {
     fn close_space_draft_children(&mut self, cx: &mut Context<Self>) {
         // Child overlays are part of the draft lifecycle and cannot survive
         // the command they edit.
-        self.state.borrow_mut().icon_picker_target = None;
+        self.state.borrow_mut().take_icon_picker();
         self.theme_picker
             .update(cx, |picker, cx| picker.close_for_draft(cx));
         if self.profile_creation.borrow().targets_draft() {
@@ -1507,7 +1516,7 @@ impl BrowserFrame {
             if closes_profile_sheet && self.profile_creation.borrow_mut().close() {
                 self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
             }
-            self.state.borrow_mut().icon_picker_target = None;
+            self.state.borrow_mut().take_icon_picker();
             self.begin_space_draft_exit(!selects_current);
         }
         if selects_current {
@@ -1614,6 +1623,7 @@ impl BrowserFrame {
         outcome: SpaceSelectionRequestOutcome,
         cx: &mut Context<Self>,
     ) {
+        self.swipe_selection_receipt(target, outcome);
         let resolution = self
             .space_draft
             .borrow_mut()
@@ -1666,6 +1676,21 @@ mod tests {
             key: "Default".into(),
             name: "Person 1".into(),
         }
+    }
+
+    /// A profile renamed in another window shows its new name in a draft that
+    /// is already open.
+    #[test]
+    fn the_draft_shows_the_catalogs_current_profile_name() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:house".into());
+        let draft = controller.presentation().unwrap().draft;
+        let renamed = [crate::state::ProfileOption {
+            key: "Default".into(),
+            name: "Work".into(),
+        }];
+        assert_eq!(draft_profile_name(&renamed, &draft.profile_key), "Work");
+        assert_eq!(draft_profile_name(&[], &draft.profile_key), "Default");
     }
 
     #[test]

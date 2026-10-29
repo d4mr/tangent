@@ -26,7 +26,7 @@
  *     {"type":"tab_selected","tab_id":"<uuid>"}      user clicked a tab
  *     {"type":"space_selected","space_id":"<uuid>"}  user clicked a space
  *     {"type":"navigate","target":"active"|"new_tab","input":"<text>"}
- *     {"type":"palette_opened"} / {"type":"palette_closed"}
+ *     {"type":"keyboard_claim_changed","claimed":true|false}
  *                                        start/stop forwarding key events
  *   Field names are part of the contract; adding a message means adding a
  *   HostEvent variant in Rust and a handler in the C++ dispatch table.
@@ -585,9 +585,9 @@ void tangent_gpui_destroy_window(void* window);
 
 /* ===== Window events from the host ===== */
 
-/* Drive one GPUI frame; call at display cadence (e.g. 120Hz timer).
- * Returns false once the window is dead (a draw panicked and GPUI dropped
- * it) — stop the frame timer for this window. */
+/* Drive one chrome frame; call at display cadence (e.g. 120Hz timer).
+ * Returns false once the window is dead (a panic unwound through any
+ * update of it) — stop the frame timer for this window. */
 bool tangent_gpui_window_on_frame(void* window);
 
 /* Host window resized (logical points). */
@@ -703,13 +703,13 @@ void tangent_gpui_window_set_reading_list(
 
 /* Replace ONE window's History result set (host-pushed newest-first for the
  * current query). midnight_unix_sec = start of today in local time (unix
- * seconds); today_ymd = today's civil date packed yyyymmdd. The two anchors
- * let GPUI bucket by day without any timezone logic (host owns local time). */
+ * seconds); it lets the chrome bucket by day without any timezone logic (host owns
+ * local time). */
 void tangent_gpui_window_set_history(void* window,
                                      const TangentHistoryEntryInfo* entries,
                                      size_t count,
                                      int64_t midnight_unix_sec,
-                                     uint32_t today_ymd);
+                                     uint64_t generation);
 
 /* Replace ONE window's Downloads-library rows (host-pushed, newest-first,
  * already filtered by the current query). */
@@ -730,12 +730,15 @@ void tangent_gpui_window_set_surfaces(void* window,
                                       const TangentSurfaceInfo* surfaces,
                                       size_t count);
 
-/* Omnibox autocomplete rows for the open palette (count 0 clears them).
+/* Omnibox autocomplete rows for the open palette (count 0 clears them),
+ * answering the palette_query whose `generation` they echo; any other
+ * generation is stale and dropped. History pushes echo theirs the same way.
  * Pushed by the host on each `palette_query` event. */
 void tangent_gpui_window_set_palette_suggestions(
     void* window,
     const TangentPaletteSuggestion* items,
-    size_t count);
+    size_t count,
+    uint64_t generation);
 
 /* Replace the global visible-profile projection and validated default key. */
 void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
@@ -909,8 +912,8 @@ void tangent_gpui_window_close_transient_ui(void* window);
 
 /* Start the inline space-rename editor for space_id (a UUID string; from
  * the space context menu's Rename command). The chrome seeds the buffer with the
- * space's current name and routes keys until it emits space_renamed /
- * rename_ended. */
+ * space's current name; keys follow keyboard_claim_changed. It emits
+ * space_renamed on commit. */
 void tangent_gpui_window_begin_space_rename(void* window,
                                             const char* space_id);
 
@@ -939,15 +942,14 @@ void tangent_gpui_window_open_theme_picker(void* window,
 
 /* Start the inline tab-rename editor for tab_id (a UUID string; in response
  * to the tab menu's Rename). The chrome seeds the buffer with the tab's
- * current title and routes keys until it emits tab_renamed / rename_ended. */
+ * current title; it emits tab_renamed on commit. */
 void tangent_gpui_window_begin_tab_rename(void* window,
                                           const char* tab_id,
                                           const char* profile_key);
 
 /* Start the inline saved-folder rename editor for folder_id (a UUID string;
  * host-driven right after a "New Folder" create). The chrome seeds the buffer with
- * the folder row's current title and routes keys until it emits
- * saved_folder_renamed / rename_ended. */
+ * the folder row's current title; it emits saved_folder_renamed on commit. */
 void tangent_gpui_window_begin_saved_folder_rename(void* window,
                                                    const char* folder_id,
                                                    const char* profile_key,

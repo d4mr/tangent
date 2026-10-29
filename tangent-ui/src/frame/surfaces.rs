@@ -137,7 +137,7 @@ pub(super) struct SurfacesUi {
     auth_fields: HashMap<SurfaceId, AuthFields>,
     /// Each live find card's field, created on its first render.
     find_fields: HashMap<SurfaceId, FindField>,
-    /// Whether this layer holds the host's keyboard claim (an auth or find
+    /// Whether the cards hold the keyboard (an auth or find
     /// field is focused, or the keyboard cursor is set). Only
     /// [`BrowserFrame::sync_surface_keyboard`] writes it.
     keys_claimed: bool,
@@ -818,7 +818,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let icon: gpui::AnyElement = match &prompt.icon_png {
-            Some(png) => img(self.cached_image(png))
+            Some(png) => img(png.clone())
                 .size(px(EXTENSION_ICON))
                 .flex_none()
                 .into_any_element(),
@@ -1380,11 +1380,11 @@ impl BrowserFrame {
         self.release_surface_keyboard(window, cx);
     }
 
-    /// Re-derives the keyboard claim from which auth field is focused, after
-    /// the current focus change has fully run (a blur here and a focus in the
-    /// Landing field arrive as separate events, in either order). The claim
-    /// rides the palette's claim events, which the palette and Landing field
-    /// share: releasing never takes the keyboard from either of them.
+    /// Re-derives whether the cards hold the keyboard from which field is
+    /// focused, after the current focus change has fully run (a blur here and
+    /// a focus in the Landing field arrive as separate events, in either
+    /// order). The host claim is the root's, so releasing never takes the keyboard from the palette or the
+    /// Landing field.
     fn sync_surface_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.defer_in(window, |this, window, cx| {
             let focused = {
@@ -1397,13 +1397,7 @@ impl BrowserFrame {
                 return;
             }
             this.surfaces_ui.borrow_mut().keys_claimed = focused;
-            if focused {
-                this.emit(HostEvent::PaletteOpened);
-            } else if !this.palette.read(cx).is_open()
-                && !this.landing_input.read(cx).is_focused()
-            {
-                this.emit(HostEvent::PaletteClosed);
-            }
+            cx.notify();
         });
     }
 

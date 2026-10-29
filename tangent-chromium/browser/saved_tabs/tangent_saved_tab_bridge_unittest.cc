@@ -212,9 +212,9 @@ TEST_F(TangentSavedTabBridgeTest, AddRowAndRemoveRow) {
   const base::Uuid tab_b = NewUuid();
   std::optional<base::Uuid> saved_a = AddRow(tab_a, "https://a.example/");
   ASSERT_TRUE(saved_a.has_value());
-  // Position 0 inserts before the existing row.
+  // Anchored by identity: before the existing row.
   std::optional<base::Uuid> saved_b =
-      AddRow(tab_b, "https://b.example/", /*position=*/0);
+      AddRow(tab_b, "https://b.example/", Before(*saved_a));
   ASSERT_TRUE(saved_b.has_value());
 
   std::vector<TangentSavedTabBridge::Row> rows =
@@ -1375,9 +1375,6 @@ TEST_F(TangentSavedTabBridgeTest,
   bridge()->RemoveObserver(&observer);
 }
 
-}  // namespace
-}  // namespace tangent
-
 // A profile rebind moves the space's folder into the rebound profile's
 // BookmarkModel. Two profiles, one bridge each.
 class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
@@ -1484,3 +1481,6 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
   EXPECT_EQ(counts->copied_nodes, 0u);
   EXPECT_EQ(target_model()->other_node()->children().size(), target_nodes);
 }
+
+}  // namespace
+}  // namespace tangent

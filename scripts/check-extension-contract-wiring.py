@@ -58,9 +58,18 @@ CONTRACTS = {
             "running->embedder_refusal_ = std::move(error);": 1,
         },
     ),
+    # In the one response sink. RespondNow() binds SendResponseImpl directly,
+    # so an override in Respond() alone misses every synchronous answer.
     "refusal reaches the extension (respond)": (
         "extensions/browser/extension_function.cc",
-        {"  if (embedder_refusal_) {": 1},
+        {
+            "void ExtensionFunction::SendResponseImpl(bool success) {\n"
+            "  DCHECK(!response_callback_.is_null());\n"
+            "  DCHECK(!did_respond()) << name_;\n"
+            "\n"
+            "  // Tangent: an embedder refusal replaces the function's own response.\n"
+            "  if (embedder_refusal_) {\n": 1,
+        },
     ),
     "tabs.create background insert and presentation": (
         "chrome/browser/extensions/open_tab_helper.cc",

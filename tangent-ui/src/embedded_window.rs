@@ -127,11 +127,14 @@ pub struct EmbeddedWindowInner {
     /// dirty, so a skipped present would blank the window forever. Force
     /// render+present on subsequent ticks until one sticks.
     present_failed: Cell<bool>,
-    /// Set when a panic unwound through a frame draw. gpui's `update_window`
+    /// Set once this surface's gpui window is dead. gpui's `update_window`
     /// takes the window out of its slot and only puts it back on the normal
-    /// return path, so a panicking draw permanently kills the gpui window —
-    /// there is nothing useful left for this surface to do. `fire_frame`
-    /// reports it so the host can stop its frame timer.
+    /// return path, so a panic inside ANY update of it (a draw, an input
+    /// handler, a host push) permanently kills the gpui window — there is
+    /// nothing useful left for this surface to do. Set by [`Self::poison`]
+    /// from the draw firewall and from the per-tick liveness probe
+    /// (`frame::prepare_window_frame`); `fire_frame` reports it so the host
+    /// stops its frame clock.
     poisoned: Cell<bool>,
     surface: Surface,
     /// VoiceOver's view of the chrome: AccessKit dynamically subclasses the
@@ -196,11 +199,7 @@ impl EmbeddedWindowInner {
                     self.callbacks.borrow_mut().request_frame = Some(callback);
                 }
                 Err(_) => {
-                    self.poisoned.set(true);
-                    log::error!(
-                        "fire_frame #{tick}: draw panicked; window poisoned, \
-                         telling host to stop its frame timer"
-                    );
+                    self.poison(&format!("fire_frame #{tick}: draw panicked"));
                     return false;
                 }
             }
@@ -253,6 +252,17 @@ impl EmbeddedWindowInner {
         } else {
             false
         }
+    }
+
+    /// Mark this surface dead (see `poisoned`). Idempotent; logs once.
+    pub fn poison(&self, reason: &str) {
+        if !self.poisoned.replace(true) {
+            log::error!("{reason}; gpui window is dead, telling host to stop its frame clock");
+        }
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.get()
     }
 
     pub fn scale_factor(&self) -> f32 {
