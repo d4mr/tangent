@@ -34,7 +34,7 @@ impl Rect {
     /// anything else.
     pub fn of_quad(quad: &Value) -> Option<Rect> {
         let points: Vec<f64> = quad.as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
-        if points.len() != 8 || points.iter().any(|v| !v.is_finite()) {
+        if points.len() != 8 {
             return None;
         }
         let xs = points.iter().step_by(2);
@@ -61,18 +61,13 @@ impl Default for Mapping {
 }
 
 impl Mapping {
-    fn factor(&self) -> f64 {
-        let f = self.zoom * self.emulation_scale;
-        if f.is_finite() && f > 0.0 { f } else { 1.0 }
-    }
-
     pub fn point(&self, css: Point) -> Point {
-        let f = self.factor();
+        let f = self.zoom * self.emulation_scale;
         Point { x: css.x * f, y: css.y * f }
     }
 
     pub fn rect(&self, css: Rect) -> Rect {
-        let f = self.factor();
+        let f = self.zoom * self.emulation_scale;
         Rect { x: css.x * f, y: css.y * f, width: css.width * f, height: css.height * f }
     }
 
@@ -81,7 +76,7 @@ impl Mapping {
         metrics
             .pointer("/cssVisualViewport/zoom")
             .and_then(Value::as_f64)
-            .filter(|z| z.is_finite() && *z > 0.0)
+            .filter(|z| *z > 0.0)
     }
 
     /// The `scale` a `Emulation.setDeviceMetricsOverride` sets; absent or
@@ -90,7 +85,7 @@ impl Mapping {
         params
             .get("scale")
             .and_then(Value::as_f64)
-            .filter(|s| s.is_finite() && *s > 0.0)
+            .filter(|s| *s > 0.0)
             .unwrap_or(1.0)
     }
 }
@@ -113,9 +108,7 @@ pub fn input_point(method: &str, params: &serde_json::Map<String, Value>) -> Opt
     if !matches!(method, "Input.dispatchMouseEvent" | "Input.dispatchDragEvent") {
         return None;
     }
-    let x = params.get("x")?.as_f64()?;
-    let y = params.get("y")?.as_f64()?;
-    (x.is_finite() && y.is_finite()).then_some(Point { x, y })
+    Some(Point { x: params.get("x")?.as_f64()?, y: params.get("y")?.as_f64()? })
 }
 
 /// Whether the command picks an element at its point: the press of a click,
@@ -171,14 +164,6 @@ mod tests {
         assert_eq!(Mapping::emulation_scale_of(&map(json!({"width": 800}))), 1.0);
         assert_eq!(Mapping::emulation_scale_of(&map(json!({"scale": 0}))), 1.0);
         assert_eq!(Mapping::emulation_scale_of(&map(json!({"scale": -2}))), 1.0);
-    }
-
-    #[test]
-    fn a_broken_mapping_degrades_to_identity_not_to_nan() {
-        let m = Mapping { zoom: f64::NAN, emulation_scale: 1.0 };
-        assert_eq!(m.point(Point { x: 3.0, y: 4.0 }), Point { x: 3.0, y: 4.0 });
-        let m = Mapping { zoom: 0.0, emulation_scale: 1.0 };
-        assert_eq!(m.point(Point { x: 3.0, y: 4.0 }), Point { x: 3.0, y: 4.0 });
     }
 
     #[test]

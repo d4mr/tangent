@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use super::endpoint::{Config, Effect, Input, OpenedTab, PairingPrompt};
 use super::indicators::{Rect, TabIndicators};
 use super::pairing::HostIdentity;
-use super::server::{self, Host, Paths, Server};
+use super::server::{self, Host, Paths, Server, UiState};
 use super::targets::TabFact;
 
 pub type AttachFn = unsafe extern "C" fn(attach: u64, target_id: *const c_char);
@@ -188,32 +188,31 @@ pub fn selection(target_id: String, rect: Option<Rect>) {
     input(Input::Selection { target_id, rect });
 }
 
+/// Reads what the chrome draws from the endpoint; the default while no
+/// endpoint runs.
+fn read_ui<T: Default>(read: impl FnOnce(&UiState) -> T) -> T {
+    SERVER.get().map(|server| read(&server.ui().lock().unwrap_or_else(|p| p.into_inner()))).unwrap_or_default()
+}
+
 /// What the overlay draws for the tab whose contents is `target_id`, as
 /// JSON; `None` while no agent drives it.
 pub fn indicators_json(target_id: &str) -> Option<String> {
-    let server = SERVER.get()?;
-    let ui = server.ui();
-    let ui = ui.lock().unwrap_or_else(|p| p.into_inner());
-    let (tab_id, shown) = ui.indicators.iter().find(|(_, i)| i.target_id == target_id)?;
-    let mut value = serde_json::to_value(shown).ok()?;
-    value["tab_id"] = serde_json::Value::String(tab_id.clone());
-    Some(value.to_string())
+    read_ui(|ui| {
+        let (tab_id, shown) = ui.indicators.iter().find(|(_, i)| i.target_id == target_id)?;
+        let mut value = serde_json::to_value(shown).ok()?;
+        value["tab_id"] = tab_id.clone().into();
+        Some(value.to_string())
+    })
 }
 
 /// Every agent-driven tab and what its indicators show, keyed by tab id.
 pub fn indicators() -> std::collections::BTreeMap<String, TabIndicators> {
-    SERVER
-        .get()
-        .map(|server| server.ui().lock().unwrap_or_else(|p| p.into_inner()).indicators.clone())
-        .unwrap_or_default()
+    read_ui(|ui| ui.indicators.clone())
 }
 
 /// The prompts waiting for the user, oldest first.
 pub fn prompts() -> Vec<PairingPrompt> {
-    SERVER
-        .get()
-        .map(|server| server.ui().lock().unwrap_or_else(|p| p.into_inner()).prompts.clone())
-        .unwrap_or_default()
+    read_ui(|ui| ui.prompts.clone())
 }
 
 /// Moves whenever anything the chrome draws from the endpoint changed.
@@ -223,14 +222,7 @@ pub fn ui_generation() -> u64 {
 
 /// The oldest prompt waiting for the user, or 0.
 pub fn pending_prompt() -> u64 {
-    SERVER
-        .get()
-        .and_then(|server| {
-            let ui = server.ui();
-            let ui = ui.lock().unwrap_or_else(|p| p.into_inner());
-            ui.prompts.first().map(|p| p.prompt)
-        })
-        .unwrap_or(0)
+    read_ui(|ui| ui.prompts.first().map_or(0, |p| p.prompt))
 }
 
 #[cfg(test)]

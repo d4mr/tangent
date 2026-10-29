@@ -71,17 +71,14 @@ enum Step {
     Keep,
     /// The prompt on screen was answered elsewhere or its client left.
     Withdraw,
-    /// The sheet's window went, and the sheet with it.
-    Forget,
     Present(PromptId),
 }
 
-/// One step toward showing the oldest pending prompt. `showing` is the
-/// prompt on screen and whether its window is still there.
-fn step(showing: Option<(PromptId, bool)>, pending: &[PromptId]) -> Step {
+/// One step toward showing the oldest pending prompt, given the prompt on
+/// screen.
+fn step(showing: Option<PromptId>, pending: &[PromptId]) -> Step {
     match showing {
-        Some((prompt, _)) if !pending.contains(&prompt) => Step::Withdraw,
-        Some((_, false)) => Step::Forget,
+        Some(prompt) if !pending.contains(&prompt) => Step::Withdraw,
         Some(_) => Step::Keep,
         None => pending.first().map_or(Step::Keep, |&prompt| Step::Present(prompt)),
     }
@@ -89,11 +86,10 @@ fn step(showing: Option<(PromptId, bool)>, pending: &[PromptId]) -> Step {
 
 /// Called once per host frame on the UI thread, after the agent overlay
 /// compared the endpoint's generation (`moved`). Looks at the prompts only
-/// when they may have changed, a sheet is up (its window may have closed) or
-/// one is waiting for a window.
+/// when they may have changed or one is waiting for a window; a sheet's
+/// window going is [`window_destroyed`]'s.
 pub(crate) fn follow(moved: bool) {
-    let watching = WAITING.get() || SHOWING.with(|showing| showing.borrow().is_some());
-    if moved || watching {
+    if moved || WAITING.get() {
         sync_now();
     }
 }
@@ -125,12 +121,7 @@ fn sync() {
     let pending = crate::agent::bridge::prompts();
     let ids: Vec<PromptId> = pending.iter().map(|p| p.prompt).collect();
     loop {
-        let showing = SHOWING.with(|showing| {
-            showing
-                .borrow()
-                .as_ref()
-                .map(|s| (s.prompt, super::window_entry(s.window).is_some()))
-        });
+        let showing = SHOWING.with(|showing| showing.borrow().as_ref().map(|s| s.prompt));
         match step(showing, &ids) {
             Step::Keep => {
                 WAITING.set(false);
@@ -142,9 +133,6 @@ fn sync() {
                 if let Some(gone) = SHOWING.with(|showing| showing.borrow_mut().take()) {
                     gone.sheet.end();
                 }
-            }
-            Step::Forget => {
-                SHOWING.with(|showing| showing.borrow_mut().take());
             }
             Step::Present(prompt) => {
                 let prompt = pending.iter().find(|p| p.prompt == prompt).expect("listed above");
@@ -215,19 +203,13 @@ mod tests {
     fn the_oldest_prompt_shows_and_stays_until_it_is_settled() {
         assert_eq!(step(None, &[]), Step::Keep);
         assert_eq!(step(None, &[4, 7]), Step::Present(4));
-        assert_eq!(step(Some((4, true)), &[4, 7]), Step::Keep);
+        assert_eq!(step(Some(4), &[4, 7]), Step::Keep);
     }
 
     #[test]
-    fn a_prompt_settled_elsewhere_is_withdrawn_even_from_a_closed_window() {
-        assert_eq!(step(Some((4, true)), &[7]), Step::Withdraw);
-        assert_eq!(step(Some((4, false)), &[]), Step::Withdraw);
-    }
-
-    #[test]
-    fn a_prompt_whose_window_closed_is_asked_again() {
-        assert_eq!(step(Some((4, false)), &[4, 7]), Step::Forget);
-        assert_eq!(step(None, &[4, 7]), Step::Present(4));
+    fn a_prompt_settled_elsewhere_is_withdrawn() {
+        assert_eq!(step(Some(4), &[7]), Step::Withdraw);
+        assert_eq!(step(Some(4), &[]), Step::Withdraw);
     }
 
     #[test]

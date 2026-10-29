@@ -180,17 +180,9 @@ impl Endpoint {
             return;
         };
         let latest = observer.seq;
-        let Some(result) = message.remove("result") else {
-            // A press on nothing, or a node gone by the time it is asked
-            // about: the element is no longer known.
-            if let Query::NodeAt { seq } | Query::BoxModel { seq } = query
-                && seq == latest
-                && let Some(f) = self.facts.get_mut(&tab)
-            {
-                f.element = None;
-            }
-            return;
-        };
+        // An error (a press on nothing, a node gone by the time it is asked
+        // about) answers no zoom, node or box: the element is no longer known.
+        let result = message.remove("result").unwrap_or(Value::Null);
         match query {
             Query::LayoutMetrics => {
                 if let (Some(zoom), Some(f)) = (Mapping::zoom_of(&result), self.facts.get_mut(&tab)) {
@@ -262,10 +254,9 @@ impl Endpoint {
                 json!({ "x": p.x.round() as i64, "y": p.y.round() as i64,
                         "includeUserAgentShadowDOM": true }),
             ),
-            (None, Some(node)) => {
+            (None, node) => {
                 self.ask(tab, Query::BoxModel { seq }, "DOM.getBoxModel", json!({ "backendNodeId": node }))
             }
-            (None, None) => {}
         }
     }
 

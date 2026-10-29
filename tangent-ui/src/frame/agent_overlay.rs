@@ -41,7 +41,7 @@ pub(crate) fn is_driven(key: &TabKey) -> bool {
 
 const CURSOR_DIAMETER: f32 = 12.0;
 
-/// One shape of the overlay, in window points.
+/// One shape of the overlay, in the page's view DIPs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Shape {
     Element(Rect),
@@ -49,22 +49,19 @@ pub(crate) enum Shape {
     Cursor(Point),
 }
 
-/// The overlay's shapes for a page at `page` (window points: x, y, width,
-/// height) showing `shown` (view DIPs). Shapes wholly outside the page are
-/// dropped; the layer clips the rest.
-pub(crate) fn shapes(page: (i32, i32, i32, i32), shown: &TabIndicators) -> Vec<Shape> {
-    let (px0, py0, w, h) = (page.0 as f64, page.1 as f64, page.2 as f64, page.3 as f64);
+/// The overlay's shapes for a page `size` (width, height) showing `shown`.
+/// Shapes wholly outside the page are dropped; the layer clips the rest.
+pub(crate) fn shapes((w, h): (f64, f64), shown: &TabIndicators) -> Vec<Shape> {
     let inside_rect = |r: &Rect| r.x < w && r.y < h && r.x + r.width > 0.0 && r.y + r.height > 0.0;
-    let place = |r: Rect| Rect { x: px0 + r.x, y: py0 + r.y, ..r };
     let mut out = Vec::new();
     if let Some(r) = shown.element.filter(inside_rect) {
-        out.push(Shape::Element(place(r)));
+        out.push(Shape::Element(r));
     }
     if let Some(r) = shown.selection.filter(inside_rect) {
-        out.push(Shape::Selection(place(r)));
+        out.push(Shape::Selection(r));
     }
     if let Some(p) = shown.cursor.filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w && p.y <= h) {
-        out.push(Shape::Cursor(Point { x: px0 + p.x, y: py0 + p.y }));
+        out.push(Shape::Cursor(p));
     }
     out
 }
@@ -84,7 +81,7 @@ fn outline(r: Rect, ink: Hsla, fill: Hsla, width: f32) -> Div {
 
 /// The layer for one window: empty unless the tab it displays is driven.
 pub(crate) fn layer(state: &WindowState, theme: &Theme) -> Div {
-    let mut layer = div().absolute().inset_0();
+    let layer = div().absolute().inset_0();
     let Some(key) = state.active_tab_id.as_ref() else {
         return layer;
     };
@@ -102,18 +99,16 @@ pub(crate) fn layer(state: &WindowState, theme: &Theme) -> Div {
         .w(px(page.2 as f32))
         .h(px(page.3 as f32))
         .overflow_hidden();
-    let origin = Point { x: page.0 as f64, y: page.1 as f64 };
-    let local = |r: Rect| Rect { x: r.x - origin.x, y: r.y - origin.y, ..r };
-    for shape in shapes(page, shown) {
+    for shape in shapes((page.2 as f64, page.3 as f64), shown) {
         clip = clip.child(match shape {
-            Shape::Element(r) => outline(local(r), theme.accent, theme.accent.opacity(0.08), 2.0),
-            Shape::Selection(r) => outline(local(r), theme.accent_soft, theme.accent_soft.opacity(0.18), 1.5),
+            Shape::Element(r) => outline(r, theme.accent, theme.accent.opacity(0.08), 2.0),
+            Shape::Selection(r) => outline(r, theme.accent_soft, theme.accent_soft.opacity(0.18), 1.5),
             Shape::Cursor(p) => {
                 let half = CURSOR_DIAMETER as f64 / 2.0;
                 div()
                     .absolute()
-                    .left(px((p.x - origin.x - half) as f32))
-                    .top(px((p.y - origin.y - half) as f32))
+                    .left(px((p.x - half) as f32))
+                    .top(px((p.y - half) as f32))
                     .size(px(CURSOR_DIAMETER))
                     .rounded_full()
                     .bg(theme.accent)
@@ -122,8 +117,7 @@ pub(crate) fn layer(state: &WindowState, theme: &Theme) -> Div {
             }
         });
     }
-    layer = layer.child(clip);
-    layer
+    layer.child(clip)
 }
 
 #[cfg(test)]
@@ -135,27 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn view_dips_are_placed_at_the_pages_origin() {
-        let page = (248, 44, 1000, 800);
-        let out = shapes(
-            page,
-            &shown(
-                Some(Point { x: 10.0, y: 20.0 }),
-                Some(Rect { x: 1.0, y: 2.0, width: 30.0, height: 40.0 }),
-                None,
-            ),
-        );
-        assert_eq!(out, vec![
-            Shape::Element(Rect { x: 249.0, y: 46.0, width: 30.0, height: 40.0 }),
-            Shape::Cursor(Point { x: 258.0, y: 64.0 }),
-        ]);
-    }
-
-    #[test]
     fn what_lies_outside_the_page_is_not_drawn() {
-        let page = (0, 0, 100, 100);
         let out = shapes(
-            page,
+            (100.0, 100.0),
             &shown(
                 Some(Point { x: 150.0, y: 10.0 }),
                 Some(Rect { x: 0.0, y: -50.0, width: 10.0, height: 20.0 }),
@@ -169,6 +145,6 @@ mod tests {
 
     #[test]
     fn nothing_known_draws_nothing() {
-        assert!(shapes((0, 0, 100, 100), &shown(None, None, None)).is_empty());
+        assert!(shapes((100.0, 100.0), &shown(None, None, None)).is_empty());
     }
 }
