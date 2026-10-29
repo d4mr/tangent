@@ -753,6 +753,31 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
 void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
+/* Tangent refused an extension call. The host carries the fact: which
+ * refusal, which extension, which API, and its arguments as JSON with every
+ * URL reduced to its origin, plus the Tangent version and the user data dir a
+ * saved report goes under. The chrome decides whether the user hears about it (on
+ * macOS a native alert, once per extension per API per session). An unknown
+ * kind or a NULL/empty extension id or API is dropped. */
+#define TANGENT_EXTENSION_REFUSED_NEW_WINDOW 1u
+#define TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW 2u
+#define TANGENT_EXTENSION_REFUSED_POPUP_TAKES_TAB 3u
+#define TANGENT_EXTENSION_REFUSED_SPLIT 4u
+#define TANGENT_EXTENSION_REFUSED_MULTI_SELECTION 5u
+#define TANGENT_EXTENSION_REFUSED_GROUPS 6u
+#define TANGENT_EXTENSION_REFUSED_INSERTION 7u
+#define TANGENT_EXTENSION_REFUSED_DISPLAYED_DISCARD 8u
+#define TANGENT_EXTENSION_REFUSED_FAVORITE_OR_PEEK 9u
+#define TANGENT_EXTENSION_REFUSED_MOVE 10u
+#define TANGENT_EXTENSION_REFUSED_UNRESOLVED 11u
+void tangent_gpui_extension_refused(uint8_t kind,
+                                    const char* extension_id,
+                                    const char* extension_name,
+                                    const char* extension_version,
+                                    const char* api,
+                                    const char* arguments_json,
+                                    const char* tangent_version,
+                                    const char* user_data_dir);
 /* The saved Spaces catalog could not be read this launch
  * (TANGENT-CATALOG-UNREADABLE): nothing creates or saves Spaces until a
  * restart. One-way for the process; the host may repeat it. GPUI owns the
@@ -887,22 +912,85 @@ void tangent_gpui_window_set_remote_active(void* window,
 /* Hide the ghost viewport (a tab is active in this window again). */
 void tangent_gpui_window_clear_ghost(void* window);
 
+/* ===== Commands =====
+ * Rust's command table (tangent-ui/src/commands.rs) is the one list of
+ * Tangent commands: the palette, the menu bar and the key equivalents all
+ * read it. The host installs its bindings into the main menu once, and hands
+ * every command id it executes to tangent_gpui_window_run_command first.
+ *
+ * Chromium command ids the table names. The host static_asserts each against
+ * chrome_command_ids.h; abi_drift holds each equal to commands.rs. */
+#define TANGENT_COMMAND_IDC_RELOAD 33002
+#define TANGENT_COMMAND_IDC_NEW_WINDOW 34000
+#define TANGENT_COMMAND_IDC_NEW_TAB 34014
+#define TANGENT_COMMAND_IDC_CLOSE_TAB 34015
+#define TANGENT_COMMAND_IDC_SELECT_NEXT_TAB 34016
+#define TANGENT_COMMAND_IDC_SELECT_PREVIOUS_TAB 34017
+#define TANGENT_COMMAND_IDC_SELECT_TAB_0 34018
+#define TANGENT_COMMAND_IDC_SELECT_LAST_TAB 34026
+#define TANGENT_COMMAND_IDC_RESTORE_TAB 34028
+#define TANGENT_COMMAND_IDC_CYCLE_TO_NEXT_TAB 34062
+#define TANGENT_COMMAND_IDC_CYCLE_TO_PREV_TAB 34063
+#define TANGENT_COMMAND_IDC_BOOKMARK_THIS_TAB 35000
+#define TANGENT_COMMAND_IDC_PRINT 35003
+#define TANGENT_COMMAND_IDC_FIND 37000
+#define TANGENT_COMMAND_IDC_ZOOM_PLUS 38001
+#define TANGENT_COMMAND_IDC_ZOOM_NORMAL 38002
+#define TANGENT_COMMAND_IDC_ZOOM_MINUS 38003
+#define TANGENT_COMMAND_IDC_FOCUS_LOCATION 39001
+#define TANGENT_COMMAND_IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY 39007
+#define TANGENT_COMMAND_IDC_DEV_TOOLS 40004
+#define TANGENT_COMMAND_IDC_SHOW_HISTORY 40010
+#define TANGENT_COMMAND_IDC_SHOW_DOWNLOADS 40012
+/* Tangent's own command ids: one block between Chromium's bounded commands
+ * and its menu placeholders (static_asserted host-side). */
+#define TANGENT_COMMAND_TANGENT_FIRST 56000
+#define TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR 56000
+#define TANGENT_COMMAND_TANGENT_DOWNLOADS 56001
+#define TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 56002 /* Ctrl+1; +N is Ctrl+N+1 */
+#define TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE 56010 /* Ctrl+9 */
+#define TANGENT_COMMAND_TANGENT_LAST 56010
+/* TangentCommandBindingInfo.modifiers bits. */
+#define TANGENT_COMMAND_MODIFIER_COMMAND 1
+#define TANGENT_COMMAND_MODIFIER_SHIFT 2
+#define TANGENT_COMMAND_MODIFIER_CONTROL 4
+#define TANGENT_COMMAND_MODIFIER_OPTION 8
+/* TangentCommandBindingInfo.menu: where the menu bar shows a NEW item. NONE
+ * installs the key on a hidden item. An item the menu already has for the
+ * command keeps its place. */
+#define TANGENT_COMMAND_MENU_NONE 0
+#define TANGENT_COMMAND_MENU_VIEW 1
+#define TANGENT_COMMAND_MENU_WINDOW 2
+
+/* One binding of the command table (Rust: CommandBindingInfo).
+ * Layout (64-bit): size 16, align 8. Fields are append-only. */
+typedef struct {
+    int32_t command;    /* the id the host dispatches */
+    uint16_t key_code;  /* ui::KeyboardCode; 0 = no key: retitle the menu's
+                         * own item for `command`, if it has one, and no more */
+    uint8_t modifiers;  /* TANGENT_COMMAND_MODIFIER_* bits */
+    uint8_t menu;       /* TANGENT_COMMAND_MENU_* */
+    const char* title;  /* static NUL-terminated UTF-8; null keeps the menu
+                         * item's own title */
+} TangentCommandBindingInfo;
+
+/* The table's bindings: one per id it claims. Static data; no window needed.
+ * Install each: strip its key from every other main-menu item, then give it
+ * to the menu's own item for `command` or, failing that, a new item. */
+uint32_t tangent_gpui_command_binding_count(void);
+bool tangent_gpui_command_binding_at(uint32_t index,
+                                     TangentCommandBindingInfo* out);
+
+/* Run `command` in this window if the table claims it. Returns false for an
+ * id it does not claim (the host keeps Chromium's behaviour) and for an
+ * unknown window. The work itself is deferred to the chrome's next turn. */
+bool tangent_gpui_window_run_command(void* window, int32_t command);
+
 /* ===== Host-driven UI (palette, editors, pickers) ===== */
 
 /* Command palette. mode: 0=navigate, 1=new tab. */
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
-
-/* "Focus inactive dialog" (Cmd+Opt+Shift+A): the window's prompt cards take
- * the keyboard, on the first card's first control. A card never takes it by
- * itself; with no card that takes it, a no-op. */
-void tangent_gpui_window_focus_surfaces(void* window);
-
-/* Cmd+1..9: select the window's `index`th visible tab as the sidebar lays it
- * out (0-based; negative = the last). GPUI resolves the ordinal and answers
- * with the same event a click on that entry sends; the host never indexes a
- * model. Past the end is a no-op. */
-void tangent_gpui_window_select_visible_tab(void* window, int32_t index);
 
 /* Close any GPUI-owned transient surface. Extension popups use this only
  * after Chromium's native popup has actually become visible, preserving the
@@ -951,9 +1039,6 @@ void tangent_gpui_window_begin_saved_tab_rename(void* window,
                                                 const char* saved_id,
                                                 const char* profile_key,
                                                 const char* space_id);
-
-
-void tangent_gpui_window_toggle_sidebar(void* window);
 
 /* ===== Agent endpoint =====
  * One process-global block, appended last. The endpoint runs on its own

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import importlib.util
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,13 @@ CHECKER = Path(__file__).with_name("check-extension-contract-wiring.py")
 WIRING = Path(__file__).resolve().parents[1] / (
     "tangent-chromium/patches/apply-wiring.py"
 )
+_spec = importlib.util.spec_from_file_location("checker", CHECKER)
+checker = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(checker)
+# A stock TabListInterface with exactly the methods the checker knows.
+INTERFACE = "class TabListInterface {\n" + "".join(
+    f"  virtual void {name}() = 0;\n" for name in checker.TAB_LIST_METHODS
+) + "};\n"
 
 
 class ExtensionContractWiringTest(unittest.TestCase):
@@ -20,10 +28,12 @@ class ExtensionContractWiringTest(unittest.TestCase):
         return root
 
     def fake_chromium(self, files: dict[str, str]) -> Path:
-        """A git checkout whose HEAD holds `files` (the stock sources)."""
+        """A git checkout whose HEAD holds `files` (the stock sources) and,
+        unless `files` replaces it, the known TabListInterface."""
         src = self.scratch() / "src"
         (src / "chrome").mkdir(parents=True)
-        for path, text in files.items():
+        for path, text in {checker.TAB_LIST_INTERFACE: INTERFACE,
+                           **files}.items():
             (src / path).parent.mkdir(parents=True, exist_ok=True)
             (src / path).write_text(text)
         for command in (
@@ -96,6 +106,27 @@ class ExtensionContractWiringTest(unittest.TestCase):
             result.stdout,
         )
         self.assertNotIn("new_apitest.cc", result.stdout)
+
+    def test_new_tab_list_method_fails(self) -> None:
+        # An upstream TabListInterface method with a default body compiles
+        # without the gateway overriding it, so the bridge's stock body would
+        # mutate the hidden host unclassified.
+        grown = INTERFACE.replace(
+            "};", "  virtual void ReorderEverything(int to) {}\n};")
+        result = self.check("--chromium-src", str(self.fake_chromium(
+            {checker.TAB_LIST_INTERFACE: grown})))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TabListInterface::ReorderEverything is new",
+                      result.stdout)
+
+    def test_missing_tab_list_interface_fails(self) -> None:
+        src = self.fake_chromium({})
+        (src / checker.TAB_LIST_INTERFACE).unlink()
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-qam", "drop"], cwd=src, check=True)
+        result = self.check("--chromium-src", str(src))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read", result.stdout)
 
 
 if __name__ == "__main__":

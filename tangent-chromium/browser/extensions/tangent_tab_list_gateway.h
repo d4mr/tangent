@@ -50,10 +50,10 @@ class TangentTabListGateway final : public TabListInterface,
   ~TangentTabListGateway() override;
 
   // Records `refusal` as the error of the extension function whose Run() is
-  // on the stack. With no function running (a Chromium feature mutating a
-  // hidden host outside any extension call) the refusal is logged; nothing
-  // was mutated either way.
-  static void Refuse(std::string_view refusal);
+  // on the stack and reports it as `kind` (ReportExtensionRefusal). With no
+  // function running (a Chromium feature mutating a hidden host outside any
+  // extension call) the refusal is logged; nothing was mutated either way.
+  static void Refuse(ExtensionRefusalKind kind, std::string_view refusal);
   // TabListBridge's cross-window moves downcast the destination's tab list
   // to TabListBridge; a Tangent destination is refused before that cast.
   static void RefuseForeignInsertion();

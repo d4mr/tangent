@@ -77,7 +77,7 @@ TANGENT_GPUI_EVENT_HANDLER(kTabContextRequested, OnEventTabContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabMuteToggled, OnEventTabMuteToggled)
 TANGENT_GPUI_EVENT_HANDLER(kSplitCreate, OnEventSplitCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSplitClose, OnEventSplitClose)
-TANGENT_GPUI_EVENT_HANDLER(kGeneralCommand, OnEventGeneralCommand)
+TANGENT_GPUI_EVENT_HANDLER(kBrowserCommand, OnEventBrowserCommand)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionsManage, OnEventExtensionsManage)
 TANGENT_GPUI_EVENT_HANDLER(kSiteSettingsRequested, OnEventSiteSettingsRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,

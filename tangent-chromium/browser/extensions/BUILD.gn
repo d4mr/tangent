@@ -4,7 +4,11 @@
 source_set("unit_tests") {
   testonly = true
 
-  sources = [ "extension_topology_unittest.cc" ]
+  sources = [
+    "extension_refusal_unittest.cc",
+    "extension_topology_unittest.cc",
+    "space_proxy_metadata_cache_unittest.cc",
+  ]
 
   deps = [
     "//base",

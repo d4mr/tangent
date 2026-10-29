@@ -8,6 +8,7 @@
 // DisplayContext attachment-agreement lookup end to end.
 
 #import <AppKit/AppKit.h>
+#include <Carbon/Carbon.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -40,8 +41,10 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/window_controller_list.h"
@@ -104,16 +107,20 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/test_utils.h"
 #include "extensions/browser/api_test_utils.h"
+#include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -127,16 +134,20 @@
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
+#include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "tangent_gpui.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "testing/gtest_mac.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
+#include "ui/events/test/cocoa_test_event_utils.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -5638,8 +5649,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 // password-manager pop-outs and wallet prompts open popup windows.
-// A popup is a stock popup Browser (its own small window), never a space; a
-// normal window or a tab moved out of its space is refused.
+// A popup is a stock popup Browser (its own small window), never a space. A
+// normal window (a new space), a tab moved out of its space and an Incognito
+// window are refused with an error that says what to do, and nothing is
+// created.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        ExtensionWindowsCreateOpensPopupsAndRefusesSpaces) {
   const std::string space_id =
@@ -5666,26 +5679,264 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NE(type, nullptr);
   EXPECT_EQ(*type, "popup");
 
-  scoped_refptr<extensions::WindowsCreateFunction> normal =
-      base::MakeRefCounted<extensions::WindowsCreateFunction>();
-  normal->set_extension(extension);
-  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
-                   normal.get(), "[{\"url\":\"about:blank\"}]",
-                   browser()->GetProfile())
-                   .empty());
-
+  const auto refusal = [&](const std::string &args) {
+    scoped_refptr<extensions::WindowsCreateFunction> function =
+        base::MakeRefCounted<extensions::WindowsCreateFunction>();
+    function->set_extension(extension);
+    function->SetName("windows.create");
+    return extensions::api_test_utils::RunFunctionAndReturnError(
+        function.get(), args, browser()->GetProfile());
+  };
   const int host_count = host->tab_strip_model()->count();
-  scoped_refptr<extensions::WindowsCreateFunction> move =
-      base::MakeRefCounted<extensions::WindowsCreateFunction>();
-  move->set_extension(extension);
-  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
-                   move.get(),
-                   base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
-                                      LogicalIdOfHostTab(host, tab)),
-                   browser()->GetProfile())
-                   .empty());
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  const std::string spaces =
+      "Tangent windows are spaces, created from the Tangent window; nothing "
+      "was changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\"}]"), spaces);
+  EXPECT_EQ(refusal("[]"), spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            "Tangent tabs stay in their space; a popup window cannot take one; "
+            "nothing was changed.");
+  const std::string incognito =
+      "Tangent opens Incognito windows from the Tangent window; nothing was "
+      "changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\",\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"type\":\"popup\",\"url\":\"about:blank\","
+                    "\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"url\":\"https://example.com/private/path?q=1\"}]"),
+            spaces);
+  EXPECT_FALSE(browser()->GetProfile()->HasPrimaryOTRProfile());
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // Each refusal is reported once, in order, with its kind, for GPUI to
+  // decide whether the user hears about it. A URL reaches the report as its
+  // origin only.
+  base::RunLoop().RunUntilIdle();
+  std::vector<ExtensionRefusalKind> kinds;
+  for (const ExtensionRefusalFact& fact : extension_refusals()) {
+    kinds.push_back(fact.kind);
+  }
+  EXPECT_EQ(kinds, (std::vector<ExtensionRefusalKind>{
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kPopupTakesTab,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                   }));
+  ASSERT_FALSE(extension_refusals().empty());
+  const ExtensionRefusalFact& last = extension_refusals().back();
+  EXPECT_EQ(last.extension_id, extension->id());
+  EXPECT_EQ(last.api, "windows.create");
+  EXPECT_EQ(last.arguments_json, R"([{"url":"https://example.com"}])");
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// a real unpacked MV3 extension pops its vault out the way a password
+// manager does: its service worker calls chrome.windows.create({type:
+// "popup"}). As in Chrome, the popup is its own window holding the
+// extension page, the extension lists it as a "popup" window and can close
+// it, and no space changes. The same extension asking for a normal window
+// gets Tangent's refusal, and nothing changes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionFixtureOpensPopupAndNormalWindows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  const int host_count = host->tab_strip_model()->count();
+
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Vault pop-out",
+    "version": "1",
+    "manifest_version": 3,
+    "background": {"service_worker": "worker.js"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "");
+  dir.WriteFile(FILE_PATH_LITERAL("vault.html"), "<title>vault</title>");
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ChromeTestExtensionLoader(browser()->GetProfile())
+          .LoadExtension(dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  const GURL vault = extension->GetResourceURL("vault.html");
+
+  base::Value created = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({type: "popup", url: "vault.html",
+                                width: 360, height: 600})
+           .then(w => chrome.test.sendScriptResult(
+                     {id: w.id, type: w.type}))
+           .catch(e => chrome.test.sendScriptResult({error: e.message}));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(created.is_dict()) << created;
+  ASSERT_EQ(created.GetDict().FindString("error"), nullptr) << created;
+  const std::optional<int> popup_id = created.GetDict().FindInt("id");
+  ASSERT_TRUE(popup_id);
+  EXPECT_EQ(*created.GetDict().FindString("type"), "popup");
+
+  // The popup is the stock extension popup Browser (an app popup named for
+  // the extension) showing the extension page.
+  BrowserWindowInterface *popup = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (BrowserWindowInterface *candidate : GetAllBrowserWindowInterfaces()) {
+      tabs::TabInterface *active = candidate->GetActiveTabInterface();
+      if (candidate->GetType() == BrowserWindowInterface::TYPE_APP_POPUP &&
+          active && active->GetContents()->GetVisibleURL() == vault) {
+        popup = candidate;
+      }
+    }
+    return popup != nullptr;
+  }));
+  content::WebContents *popup_contents =
+      popup->GetActiveTabInterface()->GetContents();
+  ASSERT_TRUE(content::WaitForLoadStop(popup_contents));
+
+  // The extension sees it among its windows, as a popup.
+  base::Value listed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.getAll({windowTypes: ["popup"]})
+               .then(ws => chrome.test.sendScriptResult(
+                         ws.filter(w => w.id == %d).map(w => w.type))))",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(listed.is_list()) << listed;
+  ASSERT_EQ(listed.GetList().size(), 1u) << listed;
+  EXPECT_EQ(listed.GetList()[0], base::Value("popup"));
   EXPECT_EQ(host->tab_strip_model()->count(), host_count);
   ExpectSingle(space_id, tab, host);
+
+  // And closes it with windows.remove, as a pop-out's "dock" button does.
+  content::WebContentsDestroyedWatcher popup_closed(popup_contents);
+  base::Value removed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.remove(%d)
+               .then(() => chrome.test.sendScriptResult("removed"))
+               .catch(e => chrome.test.sendScriptResult(e.message));)",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(removed, base::Value("removed"));
+  popup_closed.Wait();
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSingle(space_id, tab, host);
+
+  // A normal window would be a new space: refused, nothing created.
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  base::Value normal = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({url: "vault.html"})
+           .then(w => chrome.test.sendScriptResult("created"))
+           .catch(e => chrome.test.sendScriptResult(e.message));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(normal, base::Value("Tangent windows are spaces, created from the "
+                                "Tangent window; nothing was changed."));
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // The popup, its listing and its removal were not refusals; the normal
+  // window is reported once, as the extension's own call.
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(extension_refusals().size(), 1u);
+  const ExtensionRefusalFact& fact = extension_refusals()[0];
+  EXPECT_EQ(fact.kind, ExtensionRefusalKind::kNewWindow);
+  EXPECT_EQ(fact.extension_id, extension->id());
+  EXPECT_EQ(fact.extension_name, "Vault pop-out");
+  EXPECT_EQ(fact.extension_version, "1");
+  EXPECT_EQ(fact.api, "windows.create");
+  EXPECT_EQ(fact.arguments_json, R"([{"url":"vault.html"}])");
+  EXPECT_FALSE(fact.tangent_version.empty());
+  EXPECT_FALSE(fact.user_data_dir.empty());
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// tabs.create with no windowId targets the current window. While the
+// focused viewport's space has no host yet, that is still a real logical
+// window, so the tab waits for the host (the same materialization a
+// windowId gets) instead of failing with "no current window".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateMaterializesTheCurrentHostlessSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/75, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"url\":\"%s\"}]", url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  ExpectSystemInvariants();
+}
+
+// The first tab of a hostless space a viewport shows is created and then
+// activated in that viewport, a coordinator transaction of its own. The
+// host's materialization receipt arrives from inside the coordinator's
+// reducer; if tabs.create continued there, the activation would find the
+// coordinator dispatching and fail as "busy". The receipt is posted, so the
+// call succeeds with the tab active. An explicit windowId, so this pins the
+// receipt's ordering apart from resolving the current window.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateActivatesTheFirstTabOfAShownSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/76, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"url\":\"%s\"}]", space_window,
+                             url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  EXPECT_EQ(tab->GetDict().FindBool("active"), true);
+  ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
   ExpectSystemInvariants();
 }
 
@@ -5814,6 +6065,305 @@ IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
       security_state::MALICIOUS_CONTENT_STATUS_MALWARE);
   displayed->DidChangeVisibleSecurityState();
   ExpectPagePush(https, security_state::DANGEROUS);
+}
+
+// one command table (Rust, tangent-ui/src/commands.rs) is what the menu
+// bar shows, what keys resolve to and what runs. These tests read the real
+// main menu and Chromium's own key lookup, and execute through Chromium's
+// command funnel, so they hold the installed result, not the table.
+class TangentCommandTableBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct Run {
+    int command = 0;
+    bool claimed = false;
+  };
+  // A Browser a command entered Chromium's command funnel with.
+  struct Entry {
+    raw_ptr<Browser> browser;
+    int command = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    SetRunCommandCallbackForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, uintptr_t, int command,
+           bool claimed) { test->runs_.push_back({command, claimed}); },
+        base::Unretained(this)));
+    SetBrowserCommandEntryObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, Browser *browser,
+           int command) { test->entries_.push_back({browser, command}); },
+        base::Unretained(this)));
+    TangentBrowserView::SetGpuiEventObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, std::string_view type) {
+          test->events_.emplace_back(type);
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetRunCommandCallbackForTesting({});
+    SetBrowserCommandEntryObserverForTesting({});
+    TangentBrowserView::SetGpuiEventObserverForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // The Browser `command` first entered the funnel with since `entries_` was
+  // last cleared.
+  Browser *FirstEntry(int command) const {
+    for (const Entry &entry : entries_) {
+      if (entry.command == command) {
+        return entry.browser;
+      }
+    }
+    return nullptr;
+  }
+
+  bool SawEvent(std::string_view type) const {
+    return std::ranges::find(events_, type) != events_.end();
+  }
+
+  static NSMenuItem *ItemWithTag(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        if (NSMenuItem *found = ItemWithTag(item.submenu, tag)) {
+          return found;
+        }
+      } else if (item.tag == tag) {
+        return item;
+      }
+    }
+    return nil;
+  }
+
+  // Every main-menu item carrying this key equivalent.
+  static void ItemsWithKey(NSMenu *menu, NSString *key,
+                           NSEventModifierFlags mask,
+                           std::vector<NSMenuItem *> *out) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        ItemsWithKey(item.submenu, key, mask, out);
+      } else if ([item.keyEquivalent isEqualToString:key] &&
+                 item.keyEquivalentModifierMask == mask) {
+        out->push_back(item);
+      }
+    }
+  }
+
+  static int CommandForKey(unsigned short key_code, unichar character,
+                           NSEventModifierFlags modifiers) {
+    return CommandForKeyEvent(cocoa_test_event_utils::KeyEventWithKeyCode(
+                                  key_code, character, NSEventTypeKeyDown,
+                                  modifiers))
+        .chrome_command;
+  }
+
+  // Runs `command` through Chromium's funnel and returns what the command
+  // table answered for it.
+  std::optional<Run> Execute(int command) {
+    runs_.clear();
+    chrome::ExecuteCommand(browser(), command);
+    for (const Run &run : runs_) {
+      if (run.command == command) {
+        return run;
+      }
+    }
+    return std::nullopt;
+  }
+
+  static size_t TabsShowing(std::string_view url_prefix) {
+    size_t count = 0;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface *window) {
+          TabStripModel *strip = window->GetTabStripModel();
+          for (int i = 0; strip && i < strip->count(); ++i) {
+            if (strip->GetWebContentsAt(i)->GetVisibleURL().spec().starts_with(
+                    url_prefix)) {
+              ++count;
+            }
+          }
+          return true;
+        });
+    return count;
+  }
+
+  std::vector<Run> runs_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> events_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CmdSIsTheSidebarInTheMenuBarAndSavePageGivesItUp) {
+  NSMenu *main_menu = NSApp.mainMenu;
+  ASSERT_NE(main_menu, nil);
+  std::vector<NSMenuItem *> cmd_s;
+  ItemsWithKey(main_menu, @"s", NSEventModifierFlagCommand, &cmd_s);
+  ASSERT_EQ(cmd_s.size(), 1u) << "Cmd+S must belong to exactly one item";
+  EXPECT_EQ(cmd_s[0].tag, TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_NSEQ(cmd_s[0].title, @"Toggle Sidebar");
+  EXPECT_FALSE(cmd_s[0].hidden);
+
+  // Save Page As is Chromium's real save again, with no Cmd+S on it.
+  NSMenuItem *save_page = ItemWithTag(main_menu, IDC_SAVE_PAGE);
+  ASSERT_NE(save_page, nil);
+  EXPECT_NSEQ(save_page.keyEquivalent, @"");
+
+  // Downloads has an item of Tangent's own; History keeps Chromium's.
+  NSMenuItem *downloads =
+      ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  ASSERT_NE(downloads, nil);
+  EXPECT_NSEQ(downloads.title, @"Downloads");
+  NSMenuItem *history = ItemWithTag(main_menu, IDC_SHOW_HISTORY);
+  ASSERT_NE(history, nil);
+  EXPECT_NSEQ(history.title, @"Show History");
+  EXPECT_NSEQ(history.keyEquivalent, @"y");
+
+  // Ctrl+1..9 are keyboard-only items.
+  for (int n = 0; n <= 8; ++n) {
+    NSMenuItem *space =
+        ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 + n);
+    ASSERT_NE(space, nil) << "Ctrl+" << n + 1;
+    EXPECT_TRUE(space.hidden);
+    EXPECT_EQ(space.keyEquivalentModifierMask, NSEventModifierFlagControl);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       KeysResolveToTheTablesCommands) {
+  EXPECT_EQ(CommandForKey(kVK_ANSI_S, 's', NSEventModifierFlagCommand),
+            TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_Y, 'y', NSEventModifierFlagCommand),
+            IDC_SHOW_HISTORY);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_J, 'J',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_SPACE_0);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_9, '9', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  EXPECT_EQ(CommandForKey(kVK_Tab, '\t', NSEventModifierFlagControl),
+            IDC_CYCLE_TO_NEXT_TAB);
+  // Chromium's tab keys are untouched: Cmd+1 is still the first tab.
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagCommand),
+            IDC_SELECT_TAB_0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
+  const size_t history_before = TabsShowing("chrome://history");
+  const size_t downloads_before = TabsShowing("chrome://downloads");
+  // Each surface announces itself as it opens: the history panel asks for
+  // its first page of results, the Library for its downloads.
+  for (const auto &[command, opened] :
+       {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},
+        std::pair{TANGENT_COMMAND_TANGENT_DOWNLOADS, events::kDownloadsOpened},
+        std::pair{IDC_SHOW_DOWNLOADS, events::kDownloadsOpened}}) {
+    events_.clear();
+    std::optional<Run> run = Execute(command);
+    ASSERT_TRUE(run) << command << " never reached the command table";
+    EXPECT_TRUE(run->claimed) << command;
+    EXPECT_TRUE(base::test::RunUntil([&] { return SawEvent(opened); }))
+        << command << " did not open its surface (" << opened << ")";
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(TabsShowing("chrome://history"), history_before);
+  EXPECT_EQ(TabsShowing("chrome://downloads"), downloads_before);
+
+  // Save Page As is not the table's; Chromium keeps it.
+  std::optional<Run> save = Execute(IDC_SAVE_PAGE);
+  ASSERT_TRUE(save);
+  EXPECT_FALSE(save->claimed);
+}
+
+// Review of aef975a: palette and general-menu commands entered Chromium at the
+// displayed page's host while keys entered at the window's Browser, so the
+// two could disagree (before a presentation commits the palette's owner is
+// null, and its New Window did nothing while Cmd+N worked).
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       PaletteChromiumCommandsEnterTheFunnelWhereKeysDo) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  AddTab(host, /*foreground=*/true);
+  base::RunLoop().RunUntilIdle();
+
+  entries_.clear();
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_NORMAL);
+  Browser *key_entry = FirstEntry(IDC_ZOOM_NORMAL);
+  ASSERT_EQ(key_entry, BrowserForInterface(browser()));
+
+  entries_.clear();
+  base::DictValue palette;
+  palette.Set("type", "browser_command");
+  palette.Set("command", IDC_ZOOM_NORMAL);
+  view_->OnGpuiEvent(EventJson(std::move(palette)));
+  EXPECT_EQ(FirstEntry(IDC_ZOOM_NORMAL), key_entry)
+      << "the palette entered at the space host, not where a key enters";
+}
+
+// Review of aef975a: Tangent's ids were supported and enabled in every
+// Browser, so in a popup or an undocked DevTools window Cmd+S, Cmd+Shift+J
+// and Ctrl+1 showed enabled and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       TangentCommandsAreDisabledWhereNoTangentChromeRunsThem) {
+  Browser *popup =
+      BrowserForInterface(CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  for (int command :
+       {TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR,
+        TANGENT_COMMAND_TANGENT_DOWNLOADS,
+        TANGENT_COMMAND_TANGENT_SELECT_SPACE_0}) {
+    EXPECT_TRUE(chrome::SupportsCommand(browser(), command)) << command;
+    EXPECT_TRUE(chrome::IsCommandEnabled(browser(), command)) << command;
+    EXPECT_FALSE(chrome::SupportsCommand(popup, command)) << command;
+    EXPECT_FALSE(chrome::IsCommandEnabled(popup, command)) << command;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlNineSwitchesToTheLastSpaceInRailOrder) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string last = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(last), nullptr);
+  SelectSpace(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->CommittedSpaceId(view_->viewport_id()) == last;
+  })) << "committed: " << service_->CommittedSpaceId(view_->viewport_id());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlTabSelectsTheNextTabTheSidebarShows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectTab(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(IDC_CYCLE_TO_NEXT_TAB);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  content::WebContents *expected = nullptr;
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    content::WebContents *contents = host->tab_strip_model()->GetWebContentsAt(i);
+    if (TangentTabId::GetOrCreate(contents).AsLowercaseString() == second) {
+      expected = contents;
+    }
+  }
+  ASSERT_NE(expected, nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == expected;
+  }));
 }
 
 } // namespace tangent

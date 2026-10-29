@@ -20,6 +20,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "tangent_gpui.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -59,10 +60,18 @@ base::RepeatingCallback<void(Profile *)> &AppMenuProfileFollower() {
 
 } // namespace
 
-bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
-  VLOG(1) << "Tangent: MaybeHandleBrowserCommand id=" << command_id;
+namespace {
+
+base::RepeatingCallback<void(Browser *, int)> &BrowserCommandEntryObserver() {
+  static base::NoDestructor<base::RepeatingCallback<void(Browser *, int)>>
+      observer;
+  return *observer;
+}
+
+// The TangentBrowserView that fields `browser`'s commands: its viewport's.
+TangentBrowserView *CommandViewFor(Browser *browser) {
   if (!browser) {
-    return false;
+    return nullptr;
   }
   DisplayContext context =
       DisplayContextRegistry::GetInstance()->ForViewport(browser);
@@ -72,15 +81,33 @@ bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
   Browser *viewport_browser =
       context.viewport_browser ? context.viewport_browser.get() : browser;
   BrowserView *view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
-  if (!view) {
-    return false;
+  return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+}
+
+} // namespace
+
+bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
+  VLOG(1) << "Tangent: MaybeHandleBrowserCommand id=" << command_id;
+  if (BrowserCommandEntryObserver()) {
+    BrowserCommandEntryObserver().Run(browser, command_id);
   }
-  TangentBrowserView *tangent_view =
-      views::AsViewClass<TangentBrowserView>(view);
-  if (!tangent_view) {
-    return false;
-  }
-  return tangent_view->HandleBrowserCommand(command_id);
+  TangentBrowserView *tangent_view = CommandViewFor(browser);
+  return tangent_view && tangent_view->HandleBrowserCommand(command_id);
+}
+
+bool RunsTangentCommands(Browser *browser) {
+  TangentBrowserView *tangent_view = CommandViewFor(browser);
+  return tangent_view && tangent_view->RunsTangentCommands();
+}
+
+void SetBrowserCommandEntryObserverForTesting(
+    base::RepeatingCallback<void(Browser *, int)> observer) {
+  BrowserCommandEntryObserver() = std::move(observer);
+}
+
+bool IsTangentOwnCommand(int command_id) {
+  return command_id >= TANGENT_COMMAND_TANGENT_FIRST &&
+         command_id <= TANGENT_COMMAND_TANGENT_LAST;
 }
 
 Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {

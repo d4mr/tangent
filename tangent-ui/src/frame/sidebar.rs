@@ -65,7 +65,6 @@ pub(super) enum SidebarEvent {
     OpenNewProfile,
     RequestSpaceSwitch {
         space_id: uuid::Uuid,
-        source: space_ftux::SpaceSwitchSource,
     },
 }
 
