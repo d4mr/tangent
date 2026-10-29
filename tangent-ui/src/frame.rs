@@ -63,6 +63,8 @@ mod page_identity;
 mod palette;
 #[cfg(test)]
 mod render_cost_tests;
+#[cfg(feature = "render-harness")]
+pub mod render_harness;
 mod sections;
 mod sidebar;
 mod space_ftux;
