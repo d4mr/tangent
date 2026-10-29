@@ -500,6 +500,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
+  TANGENT_GPUI_API_MEMBER(catalog_unreadable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -598,6 +599,8 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
 base::NoDestructor<
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
     g_profile_deletion_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingClosure>
+    g_catalog_unreadable_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
 base::NoDestructor<
@@ -764,6 +767,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
+      TANGENT_GPUI_SYMBOL(catalog_unreadable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -871,7 +875,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0xc5a99c53b225ae95ull, 0xa6d147bf95e5b864ull,
+        0x75a4bd13380b117eull, 0xc6175b31c88918ecull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2096,6 +2100,12 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
   *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
 }
 
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback) {
+  CHECK_IS_TEST();
+  *g_catalog_unreadable_push_callback_for_testing = std::move(callback);
+}
+
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
   CHECK_IS_TEST();
@@ -2233,6 +2243,16 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
   if (*g_profile_deletion_refused_push_callback_for_testing) {
     g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
                                                              reason);
+  }
+}
+
+void CatalogUnreadableGpuiMac() {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.catalog_unreadable();
+  if (*g_catalog_unreadable_push_callback_for_testing) {
+    g_catalog_unreadable_push_callback_for_testing->Run();
   }
 }
 

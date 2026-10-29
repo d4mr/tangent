@@ -59,12 +59,16 @@ mod menus;
 mod overlay_glass;
 mod page_identity;
 mod palette;
+#[cfg(test)]
+mod render_cost_tests;
 mod sections;
 mod sidebar;
 mod space_ftux;
 mod spaces;
 mod surfaces;
 mod swipe;
+#[cfg(test)]
+mod test_window;
 mod theme_picker;
 mod top_bar;
 mod underlay;
@@ -871,6 +875,49 @@ mod keyboard_claim_tests {
             palette_closed,
             Some(HostEvent::KeyboardClaimChanged { claimed: false })
         ));
+    }
+
+    /// The claims the host was sent, in order.
+    fn claims_sent() -> Vec<bool> {
+        test_window::take_events()
+            .iter()
+            .filter_map(|json| {
+                let event: serde_json::Value = serde_json::from_str(json).ok()?;
+                (event["type"] == "keyboard_claim_changed").then(|| event["claimed"].as_bool())?
+            })
+            .collect()
+    }
+
+    /// RS-11 on the mounted chrome: Landing's field has the keys, then Cmd+L
+    /// opens the palette, which takes focus and blurs Landing. The host must
+    /// keep routing keys to GPUI the whole time and release them only when
+    /// the palette closes.
+    #[gpui::test]
+    fn landing_then_cmd_l_never_releases_the_keys(cx: &mut gpui::TestAppContext) {
+        let (cx, _state) = test_window::mount(cx, |state| state.empty_state = true);
+        claims_sent();
+
+        // Cmd+T on Landing focuses its inline field.
+        test_window::with_frame(cx, |frame, window, cx| {
+            frame.open_palette(PaletteMode::NewTab, window, cx)
+        });
+        test_window::with_frame(cx, |frame, _, cx| {
+            assert!(frame.landing_input.read(cx).is_focused());
+        });
+        assert_eq!(claims_sent(), [true]);
+
+        // Cmd+L.
+        test_window::with_frame(cx, |frame, window, cx| {
+            frame.open_palette(PaletteMode::Navigate, window, cx)
+        });
+        test_window::with_frame(cx, |frame, _, cx| {
+            assert!(frame.palette.read(cx).is_open());
+            assert!(!frame.landing_input.read(cx).is_focused());
+        });
+        assert_eq!(claims_sent(), Vec::<bool>::new());
+
+        test_window::with_frame(cx, |frame, _, cx| frame.close_palette(cx));
+        assert_eq!(claims_sent(), [false]);
     }
 }
 
