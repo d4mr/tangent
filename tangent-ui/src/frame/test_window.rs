@@ -33,7 +33,6 @@ pub(super) fn tab(n: usize) -> Tab {
         title: format!("Tab {n}"),
         url: format!("https://site-{n}.example/"),
         favicon_png: None,
-        is_pinned: false,
         is_loading: false,
         is_audible: false,
         is_muted: false,
@@ -55,7 +54,6 @@ pub(super) fn mount(
             id: SPACE,
             name: "Work".into(),
             icon: String::new(),
-            profile_id: "Default".into(),
             theme: SpaceTheme::default_dark(),
         }];
     });

@@ -23,8 +23,8 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xf65a_af18_cf88_f87e;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8134_a170_71dd_31a5;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8b1a_d3ed_3a31_5297;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x1534_b93c_bee8_64b5;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbb28_8f04_2bfc_bb28;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x1165_e8c5_bd26_cbe6;
 
@@ -633,17 +633,17 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 88, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
-            is_pinned: 48, is_loading: 49, is_audible: 50, is_muted: 51,
+            is_loading: 48, is_audible: 49, is_muted: 50,
             split_group: 52, is_reader: 56, space_id: 57, profile_key: 80,
         }
     });
 
     // header: TangentSpaceInfo
     assert_layout!(SpaceInfo {
-        size: 72, align: 8,
+        size: 56, align: 8,
         offsets: {
-            id: 0, name: 16, icon: 24, profile_id: 32, profile_name: 40,
-            seed_colors: 48, grain: 60, appearance: 64, translucency: 68,
+            id: 0, name: 16, icon: 24,
+            seed_colors: 32, grain: 44, appearance: 48, translucency: 52,
         }
     });
 
@@ -684,8 +684,8 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentReadingListEntryInfo
     assert_layout!(ReadingListEntryInfo {
-        size: 32, align: 8,
-        offsets: { url: 0, title: 8, is_read: 16, added_time_unix_sec: 24 }
+        size: 24, align: 8,
+        offsets: { url: 0, title: 8, is_read: 16 }
     });
 
     // header: TangentHistoryEntryInfo
@@ -696,10 +696,10 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentDownloadRowInfo
     assert_layout!(DownloadRowInfo {
-        size: 64, align: 8,
+        size: 56, align: 8,
         offsets: {
-            filename: 0, kind: 8, host: 16, path: 24, time_unix_sec: 32,
-            id: 40, icon_png: 48, icon_png_len: 56,
+            filename: 0, kind: 8, host: 16, time_unix_sec: 24,
+            id: 32, icon_png: 40, icon_png_len: 48,
         }
     });
 
@@ -708,7 +708,7 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 48, align: 8,
         offsets: {
             id: 0, title: 8, icon_png: 16, icon_png_len: 24, badge: 32,
-            has_popup: 40, pinned: 41,
+            pinned: 40,
         }
     });
 

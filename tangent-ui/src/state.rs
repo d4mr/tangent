@@ -84,11 +84,11 @@ impl ProfileKey {
 
 /// The only key by which a live tab may be indexed or compared.
 ///
-/// The profile is a primitive fact of the live Chromium tab instance.
-/// Chromium's identity authority is `(Profile, TangentTabId)`, and a tab in the
-/// per-profile FAVORITES host has no space at all. `Space.profile_id` is a
-/// separate WorkspaceState binding; using it to reconstruct a live tab's
-/// profile would both infer across authorities and fail for those favorites.
+/// Choice (a): profile is a primitive fact of the live Chromium tab instance.
+/// Chromium's identity authority is `(Profile, TangentTabId)`, and a tab in
+/// the per-profile FAVORITES host has no space at all. A space's profile is a
+/// separate WorkspaceState binding; reconstructing a live tab's profile from
+/// it would both infer across authorities and fail for those favorites.
 /// Consequently the host pushes the primitive profile fact on `TabInfo`, and
 /// this field is Rust's sole path to a live tab's profile.
 ///
@@ -322,7 +322,6 @@ pub struct Tab {
     /// Favicon PNG bytes, pushed as a bitmap over FFI: the chrome never fetches
     /// one itself. None when the host has no favicon yet.
     pub favicon_png: Option<Png>,
-    pub is_pinned: bool,
     /// True while the tab's WebContents is loading (host `contents->IsLoading()`).
     pub is_loading: bool,
     /// True while the tab is producing audible sound
@@ -346,10 +345,6 @@ pub struct Space {
     pub id: Uuid,
     pub name: String,
     pub icon: String,
-    /// The Chrome profile this space's tabs live in. Profiles are fully
-    /// isolated (storage, cookies, extensions, sync) at the Chrome layer;
-    /// a space is pinned to exactly one profile at a time.
-    pub profile_id: String,
     /// The space's look: 1-3 seed colors + grain + appearance. The window
     /// chrome re-derives its whole [`crate::theme::Theme`] from the ACTIVE
     /// space's `theme` at render time, so switching spaces retints the frame.
@@ -531,14 +526,13 @@ impl From<FavoriteTile> for VisibleTab {
 
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
-/// `badge`/`has_popup` reflect the active tab.
+/// `badge` reflects the active tab.
 #[derive(Clone, Debug)]
 pub struct ExtensionAction {
     pub id: String,
     pub title: String,
     pub icon_png: Option<Png>,
     pub badge: String,
-    pub has_popup: bool,
     /// Chromium ToolbarActionsModel pin state. Pinned actions also render in
     /// the URL strip; the extensions menu remains the complete action list.
     pub pinned: bool,
@@ -551,7 +545,6 @@ pub struct ReadingListEntry {
     pub url: String,
     pub title: String,
     pub is_read: bool,
-    pub added_time_unix_sec: i64,
 }
 
 /// One entry in the History browse panel (Chromium's per-profile HistoryService,
@@ -582,7 +575,6 @@ pub struct DownloadRow {
     pub filename: String,
     pub kind: String,
     pub host: String,
-    pub path: String,
     pub time_unix_sec: i64,
     pub id: u32,
     /// The file's rendered type icon (32px PNG from NSWorkspace), None until
@@ -1285,7 +1277,6 @@ impl WindowState {
             id,
             name: "Incognito".to_string(),
             icon: "phosphor:detective".to_string(),
-            profile_id: String::new(),
             theme: INCOGNITO_PRESET.space_theme(),
         });
         self.active_space_id = Some(id);
@@ -2002,7 +1993,6 @@ mod sealed_window_tests {
             title: "foreign live tab".into(),
             url: "https://foreign.test".into(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,
@@ -2034,7 +2024,6 @@ mod sealed_window_tests {
             url: "https://example.test".into(),
             title: "durable".into(),
             is_read: false,
-            added_time_unix_sec: 1,
         });
         state.library = Some(LibraryState {
             section: LibrarySection::Spaces,
@@ -2705,7 +2694,6 @@ mod today_section_tests {
             title: String::new(),
             url: String::new(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,
@@ -2750,28 +2738,24 @@ mod today_section_tests {
                     id: space(),
                     name: "A".into(),
                     icon: String::new(),
-                    profile_id: "Profile A".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: third_space(),
                     name: "C".into(),
                     icon: String::new(),
-                    profile_id: "Profile C".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: other_space(),
                     name: "B".into(),
                     icon: String::new(),
-                    profile_id: "Profile B".into(),
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
                     id: same_profile_space(),
                     name: "A2".into(),
                     icon: String::new(),
-                    profile_id: "Profile A".into(),
                     theme: SpaceTheme::default_dark(),
                 },
             ];
@@ -2810,29 +2794,16 @@ mod today_section_tests {
     }
 
     #[test]
-    fn a_host_pinned_tab_is_a_today_row_never_a_favourite_tile() {
-        // a pin in the host model made a Live favourite tile, a second
-        // favourite authority beside the durable rows.
-        let mut pinned = tab(2, space());
-        pinned.is_pinned = true;
-        let state = window(vec![tab(1, space()), pinned], Vec::new());
-        assert!(state.favorite_tiles(space()).is_empty());
-        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
-        assert_eq!(state.visible_tabs(space()), vec![live(1), live(2)]);
-    }
-
-    #[test]
     fn visible_order_is_the_sidebars_never_the_hosts_raw_model_order() {
         // Cmd+N follows the displayed order, not the space host's raw
         // TabStripModel.
         //
         // Host model order here is 1, 2, 3, 4. Tab 1 is bound to a Saved row,
-        // so it shows in the Saved section and not in Today; tab 2 is
-        // host-pinned, which is only a Today row; two unloaded
-        // favourites hold grid slots 0 and 1. Displayed order is therefore SIX
-        // entries that share no ordinal with the model's four.
-        let mut pinned = tab(2, space());
-        pinned.is_pinned = true;
+        // so it shows in the Saved section and not in Today; tab 2 is a plain
+        // Today row; two unloaded favourites hold grid slots 0 and 1. Displayed
+        // order is therefore SIX entries that share no ordinal with the model's
+        // four.
+        let pinned = tab(2, space());
         let bound_row = row(10, space(), Some(1), false);
         let mut first_favorite = row(11, space(), None, true);
         first_favorite.favorite_index = 0;
@@ -3317,15 +3288,6 @@ mod today_section_tests {
             ],
             vec![row_in_profile(9, space(), Some(1), false, profile_a())],
         );
-        BROWSER.with(|browser| {
-            browser
-                .borrow_mut()
-                .spaces
-                .iter_mut()
-                .find(|candidate| candidate.id == space())
-                .unwrap()
-                .profile_id = "Profile B".into();
-        });
         assert!(state.saved_is_loaded(&state.saved_tabs[0]));
         state.tabs.remove(0);
         assert!(!state.saved_is_loaded(&state.saved_tabs[0]));
@@ -3393,7 +3355,6 @@ mod incognito_seal_tests {
                 gpui::ImageFormat::Png,
                 vec![1, 2, 3],
             ))),
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,
@@ -3711,7 +3672,6 @@ mod space_theme_preview_tests {
             id: Uuid::from_u128(id),
             name: format!("space {id}"),
             icon: String::new(),
-            profile_id: "Default".into(),
             theme,
         }
     }

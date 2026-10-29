@@ -343,7 +343,7 @@ class TangentBrowserView : public BrowserView,
   void SyncReadingListToGpui();
 
   // Push the DISPLAYED SPACE profile's extension toolbar actions
-  // (id/title/icon/badge/has_popup) to GPUI, keyed to the effective active
+  // (id/title/icon/badge/pinned) to GPUI, keyed to the effective active
   // tab (the transplanted foreign tab when a cross-profile space is shown).
   // Called at InitGpuiBridge, on active-tab change (OnTabStripModelChanged),
   // on ToolbarActionsModel observer changes, and on space switch (via

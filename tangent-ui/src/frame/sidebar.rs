@@ -2613,7 +2613,6 @@ mod row_title_role_tests {
             title: "Anchor".into(),
             url: "https://anchor.example".into(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: false,
             is_audible: false,
             is_muted: false,

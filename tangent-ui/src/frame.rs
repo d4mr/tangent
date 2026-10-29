@@ -4560,7 +4560,6 @@ mod draft_presentation_tests {
             id: uuid::Uuid::new_v4(),
             name: "Committed".into(),
             icon: "phosphor:house".into(),
-            profile_id: "Default".into(),
             theme,
         }
     }

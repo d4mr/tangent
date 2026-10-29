@@ -63,7 +63,6 @@ typedef struct {
                                  * the host only for the duration of the
                                  * call — Rust copies before returning */
     size_t favicon_png_len;     /* 0 when favicon_png is NULL */
-    bool is_pinned;             /* tab is pinned */
     bool is_loading;            /* WebContents is currently loading */
     bool is_audible;            /* tab is producing audible sound */
     bool is_muted;              /* tab audio is muted */
@@ -92,14 +91,12 @@ typedef struct {
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation
  * that re-pushes the space list.
- * Layout (64-bit): size 72, align 8. */
+ * Layout (64-bit): size 56, align 8. */
 typedef struct {
     uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
     const char* icon;          /* null-terminated UTF-8: emoji or namespaced
                                 * vector id, e.g. "phosphor:house" */
-    const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
-    const char* profile_name;  /* ABI-reserved; names use set_profiles */
     uint32_t seed_colors[3];   /* per-space theme: up to 3 seed colors packed
                                 * 0xRRGGBBAA; 0 = unset (all-unset falls back
                                 * to the default dark theme) */
@@ -213,12 +210,11 @@ typedef struct {
 } TangentPeekInfo;
 
 /* A Reading List entry (Rust: ReadingListEntryInfo). Strings are only valid
- * for the duration of the call. Layout (64-bit): size 32, align 8. */
+ * for the duration of the call. Layout (64-bit): size 24, align 8. */
 typedef struct {
     const char* url;            /* null-terminated UTF-8 */
     const char* title;          /* null-terminated UTF-8 */
     bool is_read;               /* entry has been marked read */
-    int64_t added_time_unix_sec;/* when the entry was added (unix seconds) */
 } TangentReadingListEntryInfo;
 
 /* A History entry (Rust: HistoryEntryInfo). Layout: size 32, align 8. */
@@ -232,12 +228,11 @@ typedef struct {
 /* One Downloads-library row (Rust: DownloadRowInfo) — the plural list push,
  * NOT the singular download pill (tangent_gpui_window_set_download). Strings
  * and icon bytes are only valid during the call — Rust copies.
- * Layout (64-bit): size 64, align 8. */
+ * Layout (64-bit): size 56, align 8. */
 typedef struct {
     const char* filename;       /* null-terminated UTF-8 */
     const char* kind;           /* file-kind label, null-terminated UTF-8 */
     const char* host;           /* originating host, null-terminated UTF-8 */
-    const char* path;           /* local file path, null-terminated UTF-8 */
     int64_t time_unix_sec;      /* download time (unix seconds) */
     uint32_t id;                /* host-side download id */
     const uint8_t* icon_png;    /* 32px PNG of the file-type icon (NULL when
@@ -255,7 +250,6 @@ typedef struct {
                                  * copied during the call */
     size_t icon_png_len;        /* 0 when NULL */
     const char* badge;          /* badge text, null-terminated UTF-8 */
-    bool has_popup;             /* action opens a popup when clicked */
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 

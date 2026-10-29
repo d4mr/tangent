@@ -1501,7 +1501,6 @@ mod tests {
             title: "Previous page".into(),
             url: "https://tangent.place/private/path".into(),
             favicon_png: None,
-            is_pinned: false,
             is_loading: true,
             is_audible: true,
             is_muted: false,
@@ -1522,7 +1521,6 @@ mod tests {
             title: "Previous page action".into(),
             icon_png: None,
             badge: "1".into(),
-            has_popup: true,
             pinned: true,
         });
 

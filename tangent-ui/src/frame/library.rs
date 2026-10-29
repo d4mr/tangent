@@ -1291,7 +1291,6 @@ mod visible_download_tests {
             filename: format!("f{id}"),
             kind: kind.into(),
             host: String::new(),
-            path: String::new(),
             time_unix_sec: 0,
             id,
             icon_png: None,

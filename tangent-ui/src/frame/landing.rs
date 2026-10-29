@@ -328,9 +328,7 @@ impl BrowserFrame {
         // Favorites are the host's single ordered saved-rows projection
         // (SyncSavedTabsToGpui): rows whose favorite bit is set — the live
         // pin when materialized, else the durable unloaded-favorite bit —
-        // ordered by the walk ordinal `favorite_index`. Live `is_pinned` on
-        // Today tabs is a visual bit only; it never feeds favorites
-        // membership or order.
+        // ordered by the walk ordinal `favorite_index`.
         struct Fav {
             event: HostEvent,
             url: String,

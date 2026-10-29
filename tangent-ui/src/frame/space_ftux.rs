@@ -2042,7 +2042,6 @@ mod tests {
             id: uuid::Uuid::new_v4(),
             name: String::new(),
             icon: icon.into(),
-            profile_id: String::new(),
             theme: crate::theme::SpaceTheme::default(),
         };
         assert_eq!(next_unused_preset_icon(&[]), "phosphor:house");

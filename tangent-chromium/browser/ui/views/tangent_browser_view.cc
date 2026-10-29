@@ -5185,7 +5185,6 @@ void TangentBrowserView::SyncGlobalSpacesToGpui() {
     info.id = UuidBytesFromString(space.id.value());
     info.name = space.name;
     info.icon = space.icon;
-    info.profile_id = space.profile_key.value();
     for (size_t i = 0; i < info.seed_colors.size(); i++) {
       info.seed_colors[i] = i < space.theme_colors.size()
                                 ? PackRgbaHex(space.theme_colors[i])
@@ -5448,7 +5447,6 @@ void TangentBrowserView::SyncTabsToGpui() {
     if (tab.url == "about:blank") {
       tab.url.clear();
     }
-    tab.is_pinned = model->IsTabPinned(model_index);
     // Split grouping is projected directly from Chromium's TabInterface.
     // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
     if (std::optional<split_tabs::SplitTabId> split =
@@ -5987,7 +5985,6 @@ void TangentBrowserView::SyncExtensionActionsToGpui() {
       info.title = base::UTF16ToUTF8(model->GetExtensionName(action_id));
     }
     info.badge = action->GetDisplayBadgeText(tab_id);
-    info.has_popup = action->HasPopup(tab_id);
     info.pinned = model->IsActionPinned(action_id);
     // Icon precedence mirrors ExtensionActionIconFactory::GetIcon: an
     // explicitly set per-tab icon, then a declarative icon, then the manifest
