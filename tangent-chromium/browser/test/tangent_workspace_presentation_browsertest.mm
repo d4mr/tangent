@@ -6719,8 +6719,10 @@ content::WebContents *TabShowing(Browser *host, const GURL &url) {
 
 // A profile no window shows: a new window
 // opens on the profile's last-used space, not its first, and displays the
-// open. The window the user is in keeps its space, and no shell or other
-// space's host gains a tab.
+// open. The space's host outlives the windows that showed it, so the tab is
+// in it when Navigate() returns, as CDP Target.createTarget needs. The
+// window the user is in keeps its space, and no shell or other space's host
+// gains a tab.
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,
     WindowlessOpenForAnUnshownProfileOpensAWindowOnItsLastUsedSpace) {
@@ -6751,17 +6753,14 @@ IN_PROC_BROWSER_TEST_F(
   params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
-  EXPECT_EQ(params.navigated_or_inserted_contents, nullptr);
+  content::WebContents *opened = params.navigated_or_inserted_contents;
+  ASSERT_NE(opened, nullptr);
+  EXPECT_EQ(TabShowing(last_host, url), opened);
 
   std::string opened_viewport;
   ASSERT_TRUE(base::test::RunUntil([&] {
     opened_viewport = OtherViewportShowing(last_space, view_->viewport_id());
     return !opened_viewport.empty();
-  }));
-  content::WebContents *opened = nullptr;
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    opened = TabShowing(last_host, url);
-    return opened != nullptr;
   }));
   EXPECT_TRUE(base::test::RunUntil([&] {
     return service_->DisplayedContents(opened_viewport) == opened;

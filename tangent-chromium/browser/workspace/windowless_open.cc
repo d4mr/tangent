@@ -11,6 +11,7 @@
 
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/ref_counted.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
@@ -120,12 +121,36 @@ bool IsTabDisposition(WindowOpenDisposition disposition) {
   }
 }
 
+// Opens waiting for a window to show their space: a window opened for them,
+// or a window that was still committing its first space when an open named
+// it. Later opens of the same profile join the same wait, so a burst of links
+// opens one window. Each open is already in the space's host; the window
+// displays the last foreground one once it commits.
+struct WaitingWindow {
+  std::string viewport_id;
+  std::string profile_key;
+  std::string space_id;
+  std::string present_tab_id;
+  bool show_window = false;
+};
+
+std::vector<WaitingWindow>& WaitingWindows() {
+  static base::NoDestructor<std::vector<WaitingWindow>> waiting;
+  return *waiting;
+}
+
+WaitingWindow* WaitingFor(const std::string& viewport_id) {
+  std::vector<WaitingWindow>& waiting = WaitingWindows();
+  const auto it =
+      std::ranges::find(waiting, viewport_id, &WaitingWindow::viewport_id);
+  return it == waiting.end() ? nullptr : &*it;
+}
+
 void PresentInViewport(const OpenTarget& target,
-                       content::WebContents* contents,
+                       const std::string& tab_id,
                        bool show_window) {
-  workspace::TabTarget tab{
-      workspace::ProfileKey(target.profile_key),
-      workspace::TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString())};
+  workspace::TabTarget tab{workspace::ProfileKey(target.profile_key),
+                           workspace::TabId(tab_id)};
   TangentWorkspaceService::GetInstance()->SelectTab(
       target.viewport_id, std::move(tab),
       base::BindOnce(
@@ -146,6 +171,21 @@ void PresentInViewport(const OpenTarget& target,
             }
           },
           target.viewport_id, show_window));
+}
+
+// Displays a tab the open put in the target space's host: now when the
+// window shows that space, or once it commits it when the window waits to.
+// A window that moved on keeps its space, and the tab stays in its own.
+void PresentWhenShown(const OpenTarget& target,
+                      const std::string& tab_id,
+                      bool show_window) {
+  if (TangentWorkspaceService::GetInstance()->CommittedSpaceId(
+          target.viewport_id) == target.space_id) {
+    PresentInViewport(target, tab_id, show_window);
+  } else if (WaitingWindow* window = WaitingFor(target.viewport_id)) {
+    window->present_tab_id = tab_id;
+    window->show_window = show_window;
+  }
 }
 
 // Inserts into `host` (the target space's) in the background and presents.
@@ -171,22 +211,24 @@ base::WeakPtr<content::NavigationHandle> OpenInHost(NavigateParams* params,
   base::WeakPtr<content::NavigationHandle> handle = Navigate(params);
   content::WebContents* contents = params->navigated_or_inserted_contents;
   if (contents && foreground) {
-    PresentInViewport(target, contents, show_window);
+    PresentWhenShown(
+        target, TangentTabId::GetOrCreate(contents).AsLowercaseString(),
+        show_window);
   }
   return handle;
 }
 
-// The open's space had no host: its host is prepared, and this runs on the
-// task after the coordinator's receipt (never inside its reducer). The
-// target is re-checked; anything that moved on drops the open.
+// The open's space host was prepared on a later task, after the
+// coordinator's receipt (never inside its reducer). The target is
+// re-checked: a window that neither shows nor awaits the space drops it.
 void OpenAfterHostPrepared(std::unique_ptr<NavigateParams> params,
                            OpenTarget target,
                            workspace::Status status) {
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   Browser* host = status == workspace::Status::kOk ? LiveHostFor(target)
                                                    : nullptr;
-  if (!host || service->CommittedSpaceId(target.viewport_id) !=
-                   target.space_id) {
+  if (!host || (TangentWorkspaceService::GetInstance()->CommittedSpaceId(
+                    target.viewport_id) != target.space_id &&
+                !WaitingFor(target.viewport_id))) {
     LOG(WARNING) << "tangent-diag: windowless open dropped; space "
                  << target.space_id << " has no live host or left its window";
     return;
@@ -194,7 +236,66 @@ void OpenAfterHostPrepared(std::unique_ptr<NavigateParams> params,
   // Raw pointers captured before the host was prepared are not trusted
   // across tasks.
   params->source_contents = nullptr;
+  params->opener = nullptr;
   OpenInHost(params.get(), target, host);
+}
+
+// An open whose space host EnsureSpaceHost prepares. `answered_now` is the
+// receipt when it came before EnsureSpaceHost returned.
+struct HostPreparation : base::RefCounted<HostPreparation> {
+  OpenTarget target;
+  bool returned = false;
+  std::optional<workspace::Status> answered_now;
+  std::unique_ptr<NavigateParams> params;
+
+ private:
+  friend class base::RefCounted<HostPreparation>;
+  ~HostPreparation() = default;
+};
+
+// Lands the open in the target space's host, preparing the host when the
+// space has none. For a loaded profile whose session restore has run, the
+// coordinator prepares it on this task, so the open lands now and a caller
+// that reads the new contents (CDP Target.createTarget, an extension's
+// tabs.create) gets it. Otherwise it lands on a later task and this
+// returns null.
+base::WeakPtr<content::NavigationHandle> OpenInSpace(NavigateParams* params,
+                                                     const OpenTarget& target) {
+  if (Browser* host = LiveHostFor(target)) {
+    return OpenInHost(params, target, host);
+  }
+  auto preparation = base::MakeRefCounted<HostPreparation>();
+  preparation->target = target;
+  TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
+      target.space_id,
+      base::BindOnce(
+          [](scoped_refptr<HostPreparation> preparation,
+             workspace::Status status) {
+            if (!preparation->returned) {
+              preparation->answered_now = status;
+              return;
+            }
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(&OpenAfterHostPrepared,
+                               std::move(preparation->params),
+                               preparation->target, status));
+          },
+          preparation));
+  preparation->returned = true;
+  if (!preparation->answered_now) {
+    preparation->params = std::make_unique<NavigateParams>(std::move(*params));
+    return nullptr;
+  }
+  Browser* host = *preparation->answered_now == workspace::Status::kOk
+                      ? LiveHostFor(target)
+                      : nullptr;
+  if (!host) {
+    LOG(WARNING) << "tangent-diag: windowless open dropped; space "
+                 << target.space_id << " has no live host";
+    return nullptr;
+  }
+  return OpenInHost(params, target, host);
 }
 
 // The viewport `browser` is, registered or still committing its first
@@ -209,48 +310,29 @@ std::string ViewportIdOf(const BrowserWindowInterface* browser) {
   return std::string();
 }
 
-// Opens waiting for a window to commit a profile's space: a window opened
-// for them, or a window that was still committing its first space when an
-// open named it. Later opens of the same profile join the same wait, so a
-// burst of links opens one window.
-struct WaitingWindow {
-  std::string viewport_id;
-  std::string profile_key;
-  std::string space_id;
-  std::vector<std::unique_ptr<NavigateParams>> opens;
-};
-
-std::vector<WaitingWindow>& WaitingWindows() {
-  static base::NoDestructor<std::vector<WaitingWindow>> waiting;
-  return *waiting;
-}
-
-// The window committed (or failed to commit) its space. Each open re-enters
-// Navigate() naming the window, so it lands through this same gateway.
-void OpenInShownWindow(std::string viewport_id,
-                       workspace::SelectionOutcome outcome) {
+// The waiting window committed (or failed to commit) its space, and displays
+// the open it waited for.
+void ShowInWaitingWindow(std::string viewport_id,
+                         workspace::SelectionOutcome outcome) {
   std::vector<WaitingWindow>& waiting = WaitingWindows();
-  const auto it = std::ranges::find(waiting, viewport_id,
-                                    &WaitingWindow::viewport_id);
+  const auto it =
+      std::ranges::find(waiting, viewport_id, &WaitingWindow::viewport_id);
   if (it == waiting.end()) {
     return;
   }
   WaitingWindow window = std::move(*it);
   waiting.erase(it);
-  Browser* viewport =
-      DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
-  if (outcome != workspace::SelectionOutcome::kCommitted || !viewport ||
+  if (outcome != workspace::SelectionOutcome::kCommitted ||
       TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id) !=
           window.space_id) {
-    LOG(WARNING) << "tangent-diag: " << window.opens.size()
-                 << " windowless opens dropped; their window did not show "
-                 << "space " << window.space_id << " outcome="
-                 << static_cast<int>(outcome);
+    LOG(WARNING) << "tangent-diag: windowless opens stay in space "
+                 << window.space_id << "; their window did not show it "
+                 << "outcome=" << static_cast<int>(outcome);
     return;
   }
-  for (std::unique_ptr<NavigateParams>& params : window.opens) {
-    params->browser = viewport;
-    Navigate(params.get());
+  if (!window.present_tab_id.empty()) {
+    PresentInViewport({viewport_id, window.space_id, window.profile_key},
+                      window.present_tab_id, window.show_window);
   }
 }
 
@@ -272,16 +354,12 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
     return Navigate(params);
   }
   const std::string profile_key = ProfileRuntimeKey(profile);
-  auto owned = std::make_unique<NavigateParams>(std::move(*params));
-  // Raw pointers are not trusted across tasks.
-  owned->source_contents = nullptr;
-  owned->opener = nullptr;
   std::vector<WaitingWindow>& waiting = WaitingWindows();
-  const auto joined = std::ranges::find(waiting, profile_key,
-                                        &WaitingWindow::profile_key);
+  const auto joined =
+      std::ranges::find(waiting, profile_key, &WaitingWindow::profile_key);
   if (joined != waiting.end()) {
-    joined->opens.push_back(std::move(owned));
-    return nullptr;
+    return OpenInSpace(params,
+                       {joined->viewport_id, joined->space_id, profile_key});
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const std::string space_id = service->LastUsedSpaceId(profile_key);
@@ -297,18 +375,17 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
                << profile_key << " has no space, or no window could open";
     return nullptr;
   }
-  waiting.push_back({viewport_id, profile_key, space_id, {}});
-  waiting.back().opens.push_back(std::move(owned));
+  waiting.push_back({viewport_id, profile_key, space_id});
   service->SelectSpace(
       viewport_id, space_id,
       base::BindOnce(
           [](std::string viewport_id, workspace::SelectionOutcome outcome) {
             base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-                FROM_HERE, base::BindOnce(&OpenInShownWindow,
+                FROM_HERE, base::BindOnce(&ShowInWaitingWindow,
                                           std::move(viewport_id), outcome));
           },
           viewport_id));
-  return nullptr;
+  return OpenInSpace(params, {viewport_id, space_id, profile_key});
 }
 
 }  // namespace
@@ -347,23 +424,7 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
   if (!target) {
     return OpenWhenAWindowShows(params, named);
   }
-  if (Browser* host = LiveHostFor(*target)) {
-    return OpenInHost(params, *target, host);
-  }
-  // A shown space with no host yet: prepare it, then open.
-  auto owned = std::make_unique<NavigateParams>(std::move(*params));
-  TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
-      target->space_id,
-      base::BindOnce(
-          [](std::unique_ptr<NavigateParams> params, OpenTarget target,
-             workspace::Status status) {
-            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-                FROM_HERE,
-                base::BindOnce(&OpenAfterHostPrepared, std::move(params),
-                               std::move(target), status));
-          },
-          std::move(owned), *target));
-  return nullptr;
+  return OpenInSpace(params, *target);
 }
 
 bool IsWindowlessTabOpen(const NavigateParams& params,

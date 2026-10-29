@@ -165,10 +165,8 @@ class TangentAgentFoundationTest : public TangentBrowserTestBase {
     TangentBrowserTestBase::TearDownOnMainThread();
   }
 
-  // A tab in a fresh hidden space host that no viewport displays.
-  content::WebContents* OpenHiddenTab() {
-    const std::string space_id =
-        base::Uuid::GenerateRandomV4().AsLowercaseString();
+  // A fresh space of the test profile with a bound hidden host.
+  Browser* AddBoundSpace(const std::string& space_id) {
     Profile* profile = browser()->GetProfile();
     const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
     base::test::TestFuture<Status> added;
@@ -186,7 +184,16 @@ class TangentAgentFoundationTest : public TangentBrowserTestBase {
     service_->BindHost(space_id, profile_key, registered->handle,
                        bound.GetCallback());
     EXPECT_EQ(bound.Get(), Status::kOk);
-    Browser* host = registered->browser.get();
+    return registered->browser.get();
+  }
+
+  // A tab in a fresh hidden space host that no viewport displays.
+  content::WebContents* OpenHiddenTab() {
+    Browser* host =
+        AddBoundSpace(base::Uuid::GenerateRandomV4().AsLowercaseString());
+    if (!host) {
+      return nullptr;
+    }
     content::WebContents* contents = chrome::AddAndReturnTabAt(
         host, embedded_test_server()->GetURL("a.test", "/page.html"), -1,
         /*foreground=*/true);
@@ -409,6 +416,18 @@ IN_PROC_BROWSER_TEST_F(TangentAgentFoundationTest, InputLandsInHeldHiddenTab) {
 // through a browser-level session Tangent does not mediate. Recorded, not
 // asserted: this is the defect the endpoint removes.
 IN_PROC_BROWSER_TEST_F(TangentAgentFoundationTest, Finding4StockTargetLanding) {
+  // The window shows a space of the profile, as every window does once its
+  // startup space commits; a target the agent creates lands in that space.
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_NE(view, nullptr);
+  base::test::TestFuture<workspace::SelectionOutcome> selected;
+  service_->SelectSpace(view->viewport_id(), space_id, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), workspace::SelectionOutcome::kCommitted);
+
   RawClient browser_session(content::DevToolsAgentHost::CreateForBrowser(
       nullptr, content::DevToolsAgentHost::CreateServerSocketCallback()));
   ASSERT_TRUE(browser_session.Attach());

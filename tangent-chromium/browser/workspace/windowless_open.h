@@ -59,13 +59,16 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
 // window that shows `params->initiating_profile`: inserted in the background
 // into that space's host, prepared first when the space has none, then
 // presented in that window through the workspace's tab-selection gateway.
-// With no such window, a new window opens on the profile's last-used space
-// and the open re-enters Navigate() naming it once that space commits; a new
-// Incognito window is its own space's host and takes the open directly.
+// With no such window, a new window opens on the profile's last-used space;
+// the open lands in that space's host now and the window displays it once
+// the space commits. A new Incognito window is its own space's host and takes
+// the open directly.
 //
-// Returns the navigation stock Navigate() started, or null when the open
-// continues on a later task (then `params->navigated_or_inserted_contents`
-// is null too).
+// Returns the navigation stock Navigate() started, with
+// `params->navigated_or_inserted_contents` set, whenever the space's host is
+// live or is prepared on this task (a loaded profile whose session restore
+// has run). Null, with no contents, when the host is prepared on a later task
+// and the open continues there.
 base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
     NavigateParams* params);
 
