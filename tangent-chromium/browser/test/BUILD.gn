@@ -18,6 +18,8 @@ source_set("browser_tests") {
     "agent_endpoint_browsertest.cc",
     "agent_foundation_browsertest.cc",
     "agent_test_util.h",
+    "sheet_test_util.h",
+    "sheet_test_util.mm",
     "tangent_browser_test_base.mm",
     "tangent_browser_test_base.h",
     "tangent_discard_identity_browsertest.mm",

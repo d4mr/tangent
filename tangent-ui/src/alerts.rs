@@ -53,18 +53,48 @@ pub unsafe fn present_sheet(
     alert: &Alert,
     on_answer: impl FnOnce(usize) + 'static,
 ) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { begin_sheet(ns_view, alert, on_answer) }.is_some()
+}
+
+/// A sheet [`begin_sheet`] put up, for an owner that may have to take it
+/// down before the user answers. Main thread only, like the sheet.
+#[cfg(target_os = "macos")]
+pub struct Sheet {
+    alert: objc2::rc::Retained<objc2_app_kit::NSAlert>,
+    window: objc2::rc::Retained<objc2_app_kit::NSWindow>,
+}
+
+#[cfg(target_os = "macos")]
+impl Sheet {
+    /// Takes the sheet down unanswered. Its `on_answer` still runs, with the
+    /// first button's index, possibly before this returns: an owner that
+    /// withdraws forgets the sheet first and ignores that answer.
+    pub fn end(&self) {
+        self.window
+            .endSheet_returnCode(&self.alert.window(), objc2_app_kit::NSModalResponseAbort);
+    }
+}
+
+/// [`present_sheet`], keeping the sheet so its owner can [`Sheet::end`] it.
+/// `None` where `present_sheet` is false.
+///
+/// # Safety
+/// `ns_view` must be a live NSView.
+#[cfg(target_os = "macos")]
+pub unsafe fn begin_sheet(
+    ns_view: std::ptr::NonNull<std::ffi::c_void>,
+    alert: &Alert,
+    on_answer: impl FnOnce(usize) + 'static,
+) -> Option<Sheet> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponse, NSView};
     use objc2_foundation::NSString;
 
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
+    let mtm = MainThreadMarker::new()?;
     // SAFETY: the caller guarantees a live NSView.
     let view: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
-    let Some(window) = view.window() else {
-        return false;
-    };
+    let window = view.window()?;
     let ns_alert = NSAlert::new(mtm);
     ns_alert.setAlertStyle(match alert.style {
         AlertStyle::Informational => NSAlertStyle::Informational,
@@ -83,7 +113,7 @@ pub unsafe fn present_sheet(
         }
     });
     ns_alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
-    true
+    Some(Sheet { alert: ns_alert, window })
 }
 
 #[cfg(test)]

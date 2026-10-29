@@ -47,6 +47,7 @@
 #include "tangent/browser/agent/tangent_agent_sessions.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/agent_test_util.h"
+#include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -102,6 +103,37 @@ class SocketClient {
   base::DictValue Call(const std::string& method,
                        base::DictValue params = {},
                        const std::string& session_id = {}) {
+    const int id = Send(method, std::move(params), session_id);
+    std::optional<base::DictValue> reply;
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      Drain();
+      reply = Take(id);
+      return reply.has_value();
+    })) << method << " got no reply";
+    return reply ? std::move(*reply) : base::DictValue();
+  }
+
+  // Waits for a message that answers no command: a connection-level error.
+  base::DictValue Unsolicited() {
+    std::optional<base::DictValue> found;
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      Drain();
+      for (auto it = messages_.begin(); it != messages_.end(); ++it) {
+        if (!it->FindInt("id")) {
+          found = std::move(*it);
+          messages_.erase(it);
+          return true;
+        }
+      }
+      return false;
+    })) << "no connection-level message";
+    return found ? std::move(*found) : base::DictValue();
+  }
+
+  // Sends one command without waiting: its id.
+  int Send(const std::string& method,
+           base::DictValue params = {},
+           const std::string& session_id = {}) {
     const int id = next_id_++;
     base::DictValue command;
     command.Set("id", id);
@@ -114,13 +146,7 @@ class SocketClient {
     frame.push_back('\0');
     EXPECT_EQ(write(fd_.get(), frame.data(), frame.size()),
               static_cast<ssize_t>(frame.size()));
-    std::optional<base::DictValue> reply;
-    EXPECT_TRUE(base::test::RunUntil([&] {
-      Drain();
-      reply = Take(id);
-      return reply.has_value();
-    })) << method << " got no reply";
-    return reply ? std::move(*reply) : base::DictValue();
+    return id;
   }
 
  private:
@@ -216,13 +242,17 @@ class TangentAgentEndpointTest : public TangentBrowserTestBase {
       answer.Start(FROM_HERE, base::Milliseconds(20),
                    base::BindLambdaForTesting([&] {
                      if (const uint64_t prompt = AgentPendingPromptGpuiMac();
-                         prompt && !answered) {
+                         prompt && !answered && sheet_test::SheetText()) {
                        AgentAnswerPairingGpuiMac(prompt, profile_key_,
                                                  /*sealed=*/false);
                        answered = true;
                      }
                    }));
       created = client.Call("Target.createTarget", std::move(create));
+      EXPECT_TRUE(answered);
+      // Answered elsewhere: the sheet is withdrawn.
+      EXPECT_TRUE(
+          base::test::RunUntil([] { return !sheet_test::SheetText(); }));
     }
     const std::string* target_id =
         created->FindStringByDottedPath("result.targetId");
@@ -384,6 +414,28 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, ClosingAHeldTabReportsTheDetach
   EXPECT_EQ(sessions->client_count_for_testing(), 0u);
 }
 
+// The pairing prompt is a native sheet on the window, in GPUI's words. Don't
+// Allow declines and closes the client, and the sheet goes.
+IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, PairingSheetDeclines) {
+  SocketClient client;
+  ASSERT_TRUE(client.Connect());
+  client.Send("Target.getTargets");
+  ASSERT_TRUE(base::test::RunUntil(
+      [] { return AgentPendingPromptGpuiMac() && sheet_test::SheetText(); }));
+  EXPECT_NE(sheet_test::SheetText()->find("to control Tangent?"),
+            std::string::npos)
+      << *sheet_test::SheetText();
+  ASSERT_TRUE(sheet_test::PressSheetButton("Don\u2019t Allow"));
+  base::DictValue declined = client.Unsolicited();
+  const std::string* message =
+      declined.FindStringByDottedPath("error.message");
+  ASSERT_TRUE(message) << declined;
+  EXPECT_NE(message->find("declined"), std::string::npos) << *message;
+  EXPECT_TRUE(base::test::RunUntil([] {
+    return !sheet_test::SheetText() && !AgentPendingPromptGpuiMac();
+  }));
+}
+
 // The background drive, end to end over the socket: pairing, a tab created
 // in the client's own space, a held session on it, the user's view never
 // moving, and a close through the user-close path.
@@ -393,8 +445,9 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, ClientDrivesABackgroundTab) {
   SocketClient client;
   ASSERT_TRUE(client.Connect());
 
-  // An unpaired client's first command waits for the user; this answers the
-  // prompt the way the pairing UI does.
+  // An unpaired client's first command waits for the user; this presses
+  // Allow on the window's native sheet, which grants the profile of the
+  // space the window shows.
   base::DictValue create;
   create.Set("url", embedded_test_server()->GetURL("a.test", "/title1.html")
                         .spec());
@@ -405,11 +458,9 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, ClientDrivesABackgroundTab) {
     base::RepeatingTimer answer;
     answer.Start(FROM_HERE, base::Milliseconds(20),
                  base::BindLambdaForTesting([&] {
-                   if (const uint64_t prompt = AgentPendingPromptGpuiMac();
-                       prompt && !answered) {
-                     AgentAnswerPairingGpuiMac(prompt, profile_key_,
-                                               /*sealed=*/false);
-                     answered = true;
+                   if (!answered && AgentPendingPromptGpuiMac() &&
+                       sheet_test::SheetText()) {
+                     answered = sheet_test::PressSheetButton("Allow");
                    }
                  }));
     created = client.Call("Target.createTarget", std::move(create));

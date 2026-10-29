@@ -48,6 +48,7 @@ use gpui_component::input::{InputEvent, InputState};
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_pairing;
 pub(crate) mod agent_overlay;
 mod anim;
 mod drag;

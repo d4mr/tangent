@@ -22,13 +22,16 @@ thread_local! {
     static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Called once per host frame on the UI thread: repaint every window when
-/// the endpoint published something new. One atomic load when nothing did.
+/// Called once per host frame on the UI thread: repaint every window, and
+/// bring the pairing sheet up to date, when the endpoint published something
+/// new. One atomic load when nothing did.
 pub(crate) fn follow_endpoint() {
     let generation = crate::agent::bridge::ui_generation();
-    if SEEN_GENERATION.with(|seen| seen.replace(generation)) != generation {
+    let moved = SEEN_GENERATION.with(|seen| seen.replace(generation)) != generation;
+    if moved {
         super::notify_all_windows();
     }
+    super::agent_pairing::follow(moved);
 }
 
 /// Whether an agent drives this tab: the tab row's mark.
