@@ -5590,22 +5590,35 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(selected->GetDict().FindInt("id"), favorite_id);
 
   // tabs.reload with no tabId reloads the favorite. Aimed at the host tab, the
-  // favorite never navigates and the wait times out.
+  // host gets the pending reload and the favorite's wait times out.
+  ASSERT_TRUE(content::WaitForLoadStop(host_contents));
   content::TestNavigationObserver favorite_reload(favorite_contents);
   ASSERT_TRUE(extensions::api_test_utils::RunFunction(
       base::MakeRefCounted<extensions::TabsReloadFunction>(), "[]",
       browser()->GetProfile()));
+  EXPECT_EQ(host_contents->GetController().GetPendingEntry(), nullptr);
   favorite_reload.Wait();
-  EXPECT_FALSE(host_contents->IsLoading());
 
+  // tabs.update navigates as its extension (initiator origin, URL checks).
+  // tabs.update(tabId?, updateProperties): the harness does not fill the
+  // optional leading tabId the way renderer bindings do.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL target = embedded_test_server()->GetURL("/title1.html");
+  content::TestNavigationObserver favorite_update(favorite_contents);
   scoped_refptr<extensions::TabsUpdateFunction> update =
       base::MakeRefCounted<extensions::TabsUpdateFunction>();
+  update->set_extension(
+      extensions::ExtensionBuilder("No-tabId updater").Build());
   std::optional<base::Value> updated =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
-          update.get(), "[{\"url\":\"about:blank#ex2\"}]",
+          update.get(),
+          base::StringPrintf("[null,{\"url\":\"%s\"}]",
+                             target.spec().c_str()),
           browser()->GetProfile());
   ASSERT_TRUE(updated && updated->is_dict());
   EXPECT_EQ(updated->GetDict().FindInt("id"), favorite_id);
+  favorite_update.Wait();
+  EXPECT_EQ(favorite_contents->GetLastCommittedURL(), target);
   EXPECT_EQ(host_contents->GetVisibleURL(), host_url);
   ExpectSystemInvariants();
 }

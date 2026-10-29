@@ -3493,22 +3493,25 @@ EDITS = [
         "bool ExtensionFunction::ShouldSkipQuotaLimiting() const {\n",
         "      &RunningFunctionForEmbedderRefusal(), this);\n",
     ),
+    # SendResponseImpl is the one sink: RespondNow() binds it directly and
+    # the asynchronous Respond() calls it, so the refusal is applied here and
+    # neither path can answer past it.
     (
         "extensions/browser/extension_function.cc",
-        "void ExtensionFunction::Respond(ResponseValue result) {\n"
-        "  SendResponseImpl(result.success());\n"
-        "}\n",
-        "void ExtensionFunction::Respond(ResponseValue result) {\n"
+        "void ExtensionFunction::SendResponseImpl(bool success) {\n"
+        "  DCHECK(!response_callback_.is_null());\n"
+        "  DCHECK(!did_respond()) << name_;\n",
+        "void ExtensionFunction::SendResponseImpl(bool success) {\n"
+        "  DCHECK(!response_callback_.is_null());\n"
+        "  DCHECK(!did_respond()) << name_;\n"
+        "\n"
         "  // Tangent: an embedder refusal replaces the function's own response.\n"
         "  if (embedder_refusal_) {\n"
         "    results_.reset();\n"
         "    error_ = std::move(*embedder_refusal_);\n"
         "    embedder_refusal_.reset();\n"
-        "    SendResponseImpl(false);\n"
-        "    return;\n"
-        "  }\n"
-        "  SendResponseImpl(result.success());\n"
-        "}\n",
+        "    success = false;\n"
+        "  }\n",
         "  // Tangent: an embedder refusal replaces the function's own response.\n",
     ),
     # tabs.create does not reach TabListInterface: OpenTabHelper calls
