@@ -25,6 +25,7 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -2885,13 +2886,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       content::NavigateToURL(old_contents, GURL("data:text/html,second")));
   SelectSpace(space_id);
 
-  base::test::TestFuture<Profile *> deleted;
+  // Wait on the deletion itself, not its callback: deleting a profile that
+  // is not the last used one never runs the ProfileLoadedCallback (Chromium
+  // 156 DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion).
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
       .MaybeScheduleProfileForDeletion(
-          doomed_path, deleted.GetCallback(),
+          doomed_path, base::DoNothing(),
           ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
-  ASSERT_TRUE(deleted.Wait());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed_path); }));
 
   const std::optional<workspace::SpaceRecord> space =
       service_->FindSpace(space_id);
@@ -2937,11 +2941,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       },
       &refusals));
   service_->FailNextRebindTabCarryForTesting();
-  base::test::TestFuture<Profile *> deleted;
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
       .MaybeScheduleProfileForDeletion(
-          doomed_path, deleted.GetCallback(),
+          doomed_path, base::DoNothing(),
           ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
   ASSERT_TRUE(base::test::RunUntil([&] { return !refusals.empty(); }));
   SetProfileDeletionRefusedPushCallbackForTesting({});
@@ -2949,8 +2952,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_EQ(refusals.size(), 1u);
   EXPECT_EQ(refusals[0].first, doomed_key);
   EXPECT_EQ(refusals[0].second, ProfileDeletionRefusal::kSpaceCouldNotMove);
-  EXPECT_FALSE(deleted.IsReady())
-      << "a cancelled deletion never reports a deleted profile";
   EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(doomed_path));
   EXPECT_EQ(g_browser_process->profile_manager()->GetProfileByPath(doomed_path),
             doomed);
