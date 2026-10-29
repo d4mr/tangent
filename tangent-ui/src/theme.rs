@@ -75,8 +75,8 @@ impl Default for SpaceTheme {
 }
 
 impl SpaceTheme {
-    /// The default space look: **Midnight** — velvet indigo, seed `#12092e`,
-    /// no grain, dark ink.
+    /// The default space look: **Midnight**, indigo-black lacquer, seed
+    /// `#0f0f21`, no grain, dark ink.
     pub fn default_dark() -> Self {
         PRESETS[0].space_theme()
     }
@@ -214,13 +214,14 @@ impl ThemePreset {
 /// keeps them out of mud.
 pub const PRESETS: [ThemePreset; 12] = [
     // Midnight is the default, so its depth sets the impression of the whole
-    // product. It used to sit at L 0.22 taking only 70% of its chroma budget,
-    // which is a mid-dark violet reading closer to slate than to velvet.
+    // product: L 0.18, deep. It carries about half the chroma budget there and
+    // turns from violet toward indigo ink: black lacquer with colour in it, not
+    // a violet panel.
     ThemePreset {
         name: "Midnight",
         l: 0.18,
-        s: 1.00,
-        h_deg: 288.0,
+        s: 0.52,
+        h_deg: 280.0,
         grain: 0.00,
         appearance: Appearance::Dark,
     },
@@ -2044,17 +2045,16 @@ mod tests {
         }
     }
 
-    /// §4 (corrected model): the default theme is Midnight — ONE seed, so the
-    /// frame is FLAT `#12092e` everywhere (no derived top/bottom stops),
-    /// accent `#a199e7`.
+    /// The default theme is Midnight: ONE seed, so the frame is FLAT `#0f0f21`
+    /// everywhere, accent `#989ee2`.
     #[test]
     fn default_dark_is_flat_midnight() {
         let theme = Theme::default_dark();
-        assert_hexish(theme.frame_base, "#12092e");
+        assert_hexish(theme.frame_base, "#0f0f21");
         assert_eq!(theme.frame_stops.len(), 1);
-        assert_hexish(theme.frame_stops[0], "#12092e");
+        assert_hexish(theme.frame_stops[0], "#0f0f21");
         assert_eq!(theme.frame_offsets, vec![0.0]);
-        assert_hexish(theme.accent, "#a199e7");
+        assert_hexish(theme.accent, "#989ee2");
         assert_eq!(theme.grain, 0.0);
         // Interaction overlays are CONSTRAINED, not neutral: a white plate
         // desaturates a saturated frame toward grey, and with the sidebar
@@ -2132,7 +2132,7 @@ mod tests {
     #[test]
     fn presets_keep_their_hexes() {
         let expected: [(&str, &str); 12] = [
-            ("Midnight", "#12092e"),
+            ("Midnight", "#0f0f21"),
             ("Deep Sea", "#082a3b"),
             ("Pine", "#0c3119"),
             ("Merlot", "#3f1319"),
@@ -2260,7 +2260,7 @@ mod tests {
         let mut midnight = SpaceTheme::default_dark();
         midnight.appearance = Appearance::Light;
         let theme = Theme::resolve(&midnight);
-        assert_hexish(theme.frame_base, "#e4e2fd");
+        assert_hexish(theme.frame_base, "#e2e4f2");
         assert_eq!(theme.frame_stops.len(), 1, "still flat under Light");
         assert!(relative_luminance(theme.frame_base) > 0.5);
         // Overlays flip to the dark end of the manifold; text ink darkens.
