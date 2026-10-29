@@ -2361,6 +2361,30 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
+/// The "focus inactive dialog" command (Cmd+Opt+Shift+A): the window's
+/// prompt cards take the keyboard, on the first card's first control. A card
+/// never takes it by itself; with no card that takes it, a no-op.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_focus_surfaces(handle: *mut c_void) {
+    ffi_guard(
+        "tangent_gpui_window_focus_surfaces",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| frame.focus_surfaces(window, cx))
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
 /// Cmd+1..9: select the window's `index`th visible tab (0-based; negative =
 /// the last). The host forwards the bare ordinal; Rust resolves it against the
 /// sidebar's own order and answers with the same event a click on that entry
@@ -2772,8 +2796,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xc1e6_0dcf_1aa8_9760,
     0x4530_2f2b_f088_9a4d,
-    0xe4a9_b23d_2f21_e176,
-    0xb0ad_122d_0426_6c0a,
+    0x746d_50e8_49e9_453e,
+    0x44a0_f8ea_3064_8557,
 ];
 
 #[cfg(test)]

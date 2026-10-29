@@ -1939,8 +1939,11 @@ impl BrowserFrame {
         // An auth or find card's field owns keys while focused (text editing
         // is the input's); Escape gives the keyboard back to the page, and
         // ends a find.
+        // The keyboard cursor (Cmd+Opt+Shift+A) moves between card controls.
         if self.surface_keyboard_claimed() {
-            if event.keystroke.key.as_str() == "escape" {
+            if self.surface_cursor_active(window, cx) {
+                self.surface_cursor_key(event, window, cx);
+            } else if event.keystroke.key.as_str() == "escape" {
                 self.surface_escape(window, cx);
             }
             return;

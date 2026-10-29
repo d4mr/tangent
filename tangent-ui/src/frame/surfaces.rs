@@ -13,10 +13,15 @@
 //! [`HostEvent::InputClaims`] on change ([`publish_claims`]).
 //!
 //! Keys: a card never takes the keyboard by itself (no autofocus, no
-//! keyboard default). Only clicking into an auth card's field does, and the
-//! find card's field when Chromium asks for it (only ever on the user's own
-//! Cmd+F); the claim is derived from whether such a field is focused, and
-//! released by Escape, an outside click, or the card going away.
+//! keyboard default). Clicking into an auth card's field does, the find
+//! card's field when Chromium asks for it (only ever on the user's own
+//! Cmd+F), and the user's "focus inactive dialog" command (Cmd+Opt+Shift+A),
+//! which puts a keyboard cursor on the first card's first control. Tab and
+//! the arrows move it between controls and cards, Enter or Space uses the
+//! control under it (held by the same arming delay as a click), and Escape
+//! dismisses the card when it can be dismissed. The claim is derived from
+//! whether such a field is focused or the cursor is set, and released by
+//! Escape, an outside click, or the card going away.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -133,9 +138,12 @@ pub(super) struct SurfacesUi {
     /// Each live find card's field, created on its first render.
     find_fields: HashMap<SurfaceId, FindField>,
     /// Whether this layer holds the host's keyboard claim (an auth or find
-    /// field is focused). Only [`BrowserFrame::sync_surface_keyboard`] writes
-    /// it.
+    /// field is focused, or the keyboard cursor is set). Only
+    /// [`BrowserFrame::sync_surface_keyboard`] writes it.
     keys_claimed: bool,
+    /// The control the keyboard is on, while the cards hold it through the
+    /// "focus inactive dialog" command.
+    key_cursor: Option<KeyCursor>,
 }
 
 impl SurfacesUi {
@@ -167,7 +175,60 @@ impl SurfacesUi {
         for surface in live {
             self.shown_at.entry(surface.id).or_insert(now);
         }
-        self.auth_fields.len() + self.find_fields.len() != fields_before
+        let cursor_lost = self.revalidate_cursor(live);
+        self.auth_fields.len() + self.find_fields.len() != fields_before || cursor_lost
+    }
+
+    /// Keeps the keyboard cursor on a live control: a control that went away
+    /// (a quiet card opened, a device left the list) moves it to its card's
+    /// first control; a card that went away releases the keyboard, so an
+    /// Enter meant for it never lands on another. Returns whether the cursor
+    /// was released.
+    fn revalidate_cursor(&mut self, live: &[Surface]) -> bool {
+        let Some(cursor) = self.key_cursor.clone() else {
+            return false;
+        };
+        let stops = live
+            .iter()
+            .find(|s| s.id == cursor.id)
+            .map(|s| key_stops(s, self))
+            .unwrap_or_default();
+        self.key_cursor = if stops.contains(&cursor.stop) {
+            Some(cursor)
+        } else {
+            stops.into_iter().next().map(|stop| KeyCursor { id: cursor.id, stop })
+        };
+        self.key_cursor.is_none()
+    }
+
+    /// Puts the keyboard cursor on the first card's first control. Returns
+    /// false, and sets nothing, when no card takes the keyboard.
+    fn focus_first(&mut self, live: &[Surface]) -> bool {
+        self.key_cursor = key_order(live, self).into_iter().next();
+        self.key_cursor.is_some()
+    }
+
+    /// Moves the keyboard cursor one control forward or back, across cards,
+    /// wrapping at the ends.
+    fn step(&mut self, live: &[Surface], forward: bool) {
+        let order = key_order(live, self);
+        if order.is_empty() {
+            self.key_cursor = None;
+            return;
+        }
+        let len = order.len();
+        let at = self.key_cursor.as_ref().and_then(|c| order.iter().position(|o| o == c));
+        let next = match at {
+            Some(i) if forward => (i + 1) % len,
+            Some(i) => (i + len - 1) % len,
+            None => 0,
+        };
+        self.key_cursor = Some(order[next].clone());
+    }
+
+    /// Whether the keyboard cursor is on this control.
+    fn key_on(&self, id: SurfaceId, stop: &KeyStop) -> bool {
+        self.key_cursor.as_ref().is_some_and(|c| c.id == id && c.stop == *stop)
     }
 
     /// A click on an option: toggles it in a multi-choice, replaces the
@@ -276,6 +337,109 @@ fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceA
     } else {
         None
     }
+}
+
+/// One keyboard stop on a card: what Enter or Space does there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KeyStop {
+    /// The button that sends this answer.
+    Answer(SurfaceAction, Vec<u64>),
+    /// A quiet permission card opens into the full card.
+    Expand,
+    /// A device in a chooser's list is selected or cleared.
+    Toggle(u64),
+    /// The keyboard moves into an auth card's field: 0 username, 1 password.
+    AuthField(usize),
+    /// The auth card sends what its fields hold.
+    SignIn,
+}
+
+/// Where the keyboard cursor is: one stop of one card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyCursor {
+    id: SurfaceId,
+    stop: KeyStop,
+}
+
+/// A card's keyboard stops, in the order its controls render, the corner X
+/// last. Empty for a find card: its field is its keyboard path (Cmd+F).
+fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
+    let answer = |action| KeyStop::Answer(action, Vec::new());
+    let choose = |key| KeyStop::Answer(SurfaceAction::Choose, vec![key]);
+    let dismiss = answer(SurfaceAction::Dismiss);
+    match &surface.facts {
+        SurfaceFacts::Permission(prompt) if prompt.quiet && !ui.expanded.contains(&surface.id) => {
+            vec![KeyStop::Expand]
+        }
+        SurfaceFacts::Permission(prompt) => {
+            prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
+        }
+        SurfaceFacts::ExtensionInstall(prompt) => {
+            prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
+        }
+        SurfaceFacts::DeviceChooser(chooser) => {
+            let mut stops = Vec::new();
+            match &chooser.adapter {
+                ChooserAdapter::Off(note) | ChooserAdapter::Unauthorized(note) => {
+                    if !note.link.is_empty() {
+                        stops.push(answer(SurfaceAction::OpenSettings));
+                    }
+                }
+                ChooserAdapter::Ready if chooser.can_choose() => {
+                    stops.extend(chooser.options.iter().map(|o| KeyStop::Toggle(o.key)));
+                }
+                ChooserAdapter::Ready => {}
+            }
+            if let Some((action, choices)) = chooser_answer(chooser, ui.selection(surface.id)) {
+                stops.push(KeyStop::Answer(action, choices));
+            }
+            stops.push(answer(SurfaceAction::Deny));
+            if chooser.rescan && chooser.can_rescan() {
+                stops.push(answer(SurfaceAction::Rescan));
+            }
+            stops.push(dismiss);
+            stops
+        }
+        SurfaceFacts::HttpAuth(auth) => {
+            let mut stops: Vec<KeyStop> = auth.saved.iter().map(|saved| choose(saved.key)).collect();
+            if ui.auth_fields.contains_key(&surface.id) {
+                stops.extend([KeyStop::AuthField(0), KeyStop::AuthField(1)]);
+            }
+            stops.extend([KeyStop::SignIn, answer(SurfaceAction::Deny), dismiss]);
+            stops
+        }
+        // A held download has no "decide later": no corner X to reach.
+        SurfaceFacts::DownloadWarning(warning) => {
+            warning.actions.iter().map(|action| choose(action.key)).collect()
+        }
+        SurfaceFacts::InfoBar(infobar) => {
+            let mut stops = Vec::new();
+            if infobar.link.is_some() {
+                stops.push(answer(SurfaceAction::FollowLink));
+            }
+            stops.extend(infobar.buttons().into_iter().map(|(action, _)| answer(action)));
+            if infobar.closeable {
+                stops.push(dismiss);
+            }
+            stops
+        }
+        SurfaceFacts::PasswordSave(prompt) => {
+            prompt.actions.iter().map(|action| choose(action.key)).chain([dismiss]).collect()
+        }
+        SurfaceFacts::Find(_) => Vec::new(),
+    }
+}
+
+/// Every keyboard stop of the window's cards, in the order they render: the
+/// leading pane's column, then the trailing pane's.
+fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
+    [Pane::Leading, Pane::Trailing]
+        .into_iter()
+        .flat_map(|pane| live.iter().filter(move |s| s.pane == pane))
+        .flat_map(|surface| {
+            key_stops(surface, ui).into_iter().map(|stop| KeyCursor { id: surface.id, stop })
+        })
+        .collect()
 }
 
 fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
@@ -416,6 +580,15 @@ impl BrowserFrame {
             SurfaceFacts::PasswordSave(prompt) => {
                 self.render_password_save_card(surface.id, prompt, cx)
             }
+        }
+    }
+
+    /// Rings the control the keyboard cursor is on.
+    fn key_ring<E: Styled>(&self, id: SurfaceId, stop: &KeyStop, element: E) -> E {
+        if self.surfaces_ui.borrow().key_on(id, stop) {
+            element.border_2().border_color(self.theme.accent)
+        } else {
+            element
         }
     }
 
@@ -562,6 +735,7 @@ impl BrowserFrame {
             } else {
                 secondary_button(button_id, theme)
             };
+            let button = self.key_ring(id, &KeyStop::Answer(action, Vec::new()), button);
             buttons = buttons.child(
                 button.h(px(BUTTON_H)).child(label(action)).on_mouse_down(
                     MouseButton::Left,
@@ -580,11 +754,16 @@ impl BrowserFrame {
     /// closeable (no decision recorded).
     fn surface_dismiss(&self, id: SurfaceId, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
+        let dismiss = KeyStop::Answer(SurfaceAction::Dismiss, Vec::new());
         div().absolute().top(theme.space.sm).right(theme.space.sm).child(
-            components::icon_button_small(
-                ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
-                crate::icons::X,
-                theme,
+            self.key_ring(
+                id,
+                &dismiss,
+                components::icon_button_small(
+                    ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
+                    crate::icons::X,
+                    theme,
+                ),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -692,8 +871,9 @@ impl BrowserFrame {
                     .text_color(theme.text_secondary)
                     .child(note.message.clone());
                 if !note.link.is_empty() {
+                    let settings = KeyStop::Answer(SurfaceAction::OpenSettings, Vec::new());
                     body = body.child(
-                        div()
+                        self.key_ring(id, &settings, div())
                             .id(ElementId::Name(format!("surface-{}-settings", id.0).into()))
                             .text_color(theme.accent)
                             .cursor_pointer()
@@ -748,7 +928,13 @@ impl BrowserFrame {
             ElementId::Name(format!("surface-{}-choose", id.0).into()),
             theme,
             answer.is_some(),
-        )
+        );
+        let primary = match &answer {
+            Some((action, choices)) => {
+                self.key_ring(id, &KeyStop::Answer(*action, choices.clone()), primary)
+            }
+            None => primary,
+        }
         .h(px(BUTTON_H))
         .child(chooser.ok_label.clone())
         .on_mouse_down(
@@ -772,8 +958,9 @@ impl BrowserFrame {
             }, cx).pt(px(0.0)));
         if chooser.rescan {
             let enabled = chooser.can_rescan();
+            let rescan = KeyStop::Answer(SurfaceAction::Rescan, Vec::new());
             buttons = buttons.child(
-                div()
+                self.key_ring(id, &rescan, div())
                     .id(ElementId::Name(format!("surface-{}-rescan", id.0).into()))
                     .h(px(BUTTON_H))
                     .flex()
@@ -831,6 +1018,7 @@ impl BrowserFrame {
                 row.hover(|style| style.bg(theme.surface_hover))
             })
             .when(!choosable, |row| row.text_color(theme.text_muted));
+        row = self.key_ring(id, &KeyStop::Toggle(key), row);
         if let Some(level) = option.signal {
             row = row.child(signal_bars(level, theme));
         }
@@ -1036,11 +1224,110 @@ impl BrowserFrame {
         self.surfaces_ui.borrow().keys_claimed
     }
 
-    /// Moves focus off an auth or find card's field (Escape, an outside
-    /// click); the blur releases the keyboard claim.
+    /// Gives the keyboard back to the page (Escape, an outside click): moves
+    /// focus off an auth or find card's field and clears the keyboard
+    /// cursor; the claim follows.
     pub(super) fn release_surface_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.surfaces_ui.borrow_mut().key_cursor = None;
         let root = self.focus_handle.clone();
         window.defer(cx, move |window, cx| root.focus(window, cx));
+        self.sync_surface_keyboard(window, cx);
+    }
+
+    /// The host's "focus inactive dialog" command (Cmd+Opt+Shift+A): the
+    /// keyboard goes to the first card's first control. With no card that
+    /// takes it, nothing happens.
+    pub fn focus_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self.state.borrow().surfaces.clone();
+        if !self.surfaces_ui.borrow_mut().focus_first(&live) {
+            return;
+        }
+        self.focus_handle.clone().focus(window, cx);
+        self.sync_surface_keyboard(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the cards hold the keyboard through the cursor (no card field
+    /// is focused; a field's keys are its own).
+    pub(super) fn surface_cursor_active(&self, window: &Window, cx: &App) -> bool {
+        let ui = self.surfaces_ui.borrow();
+        ui.key_cursor.is_some()
+            && !ui.auth_fields.values().any(|f| f.focused(window, cx))
+            && !ui.find_fields.values().any(|f| f.focused(window, cx))
+    }
+
+    /// A key while the cards hold the keyboard through the cursor.
+    pub(super) fn surface_cursor_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.state.borrow().surfaces.clone();
+        match event.keystroke.key.as_str() {
+            "tab" => {
+                let forward = !event.keystroke.modifiers.shift;
+                self.surfaces_ui.borrow_mut().step(&live, forward);
+            }
+            "down" | "right" => self.surfaces_ui.borrow_mut().step(&live, true),
+            "up" | "left" => self.surfaces_ui.borrow_mut().step(&live, false),
+            "enter" | "space" => self.use_key_stop(&live, window, cx),
+            "escape" => {
+                let dismissable = {
+                    let ui = self.surfaces_ui.borrow();
+                    ui.key_cursor.as_ref().and_then(|cursor| {
+                        let surface = live.iter().find(|s| s.id == cursor.id)?;
+                        key_stops(surface, &ui)
+                            .contains(&KeyStop::Answer(SurfaceAction::Dismiss, Vec::new()))
+                            .then_some(cursor.id)
+                    })
+                };
+                if let Some(id) = dismissable {
+                    self.answer_surface(id, SurfaceAction::Dismiss, Vec::new(), window);
+                }
+                self.release_surface_keyboard(window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Enter or Space on the control under the keyboard cursor: what a click
+    /// on it does.
+    fn use_key_stop(&mut self, live: &[Surface], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(KeyCursor { id, stop }) = self.surfaces_ui.borrow().key_cursor.clone() else {
+            return;
+        };
+        match stop {
+            KeyStop::Answer(action, choices) => self.answer_surface(id, action, choices, window),
+            KeyStop::Expand => {
+                let mut ui = self.surfaces_ui.borrow_mut();
+                if ui.expanded.insert(id) {
+                    ui.shown_at.insert(id, Instant::now());
+                }
+            }
+            KeyStop::Toggle(key) => {
+                let multiple = live.iter().any(|s| {
+                    s.id == id
+                        && matches!(&s.facts, SurfaceFacts::DeviceChooser(c) if c.multiple)
+                });
+                self.surfaces_ui.borrow_mut().toggle_option(id, key, multiple);
+            }
+            KeyStop::AuthField(index) => {
+                let input = {
+                    let mut ui = self.surfaces_ui.borrow_mut();
+                    ui.key_cursor = None;
+                    ui.auth_fields.get(&id).map(|fields| {
+                        if index == 0 { fields.username.clone() } else { fields.password.clone() }
+                    })
+                };
+                if let Some(input) = input {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                self.sync_surface_keyboard(window, cx);
+            }
+            KeyStop::SignIn => self.submit_credentials(id, window, cx),
+        }
     }
 
     /// Escape while a card field holds the keyboard. In a find field it ends
@@ -1069,7 +1356,8 @@ impl BrowserFrame {
         cx.defer_in(window, |this, window, cx| {
             let focused = {
                 let ui = this.surfaces_ui.borrow();
-                ui.auth_fields.values().any(|f| f.focused(window, cx))
+                ui.key_cursor.is_some()
+                    || ui.auth_fields.values().any(|f| f.focused(window, cx))
                     || ui.find_fields.values().any(|f| f.focused(window, cx))
             };
             if focused == this.surfaces_ui.borrow().keys_claimed {
@@ -1135,11 +1423,16 @@ impl BrowserFrame {
         let saved = auth.saved.clone();
         if let Some(saved) = &saved {
             let key = saved.key;
+            let stop = KeyStop::Answer(SurfaceAction::Choose, vec![key]);
             card = card.child(
-                components::primary_button(
-                    ElementId::Name(format!("surface-{}-saved-{key}", id.0).into()),
-                    theme,
-                    true,
+                self.key_ring(
+                    id,
+                    &stop,
+                    components::primary_button(
+                        ElementId::Name(format!("surface-{}-saved-{key}", id.0).into()),
+                        theme,
+                        true,
+                    ),
                 )
                 .h(px(BUTTON_H))
                 .child(format!("Sign in as {}", saved.username))
@@ -1172,7 +1465,9 @@ impl BrowserFrame {
                             .w_full(),
                     )
             };
-            card = card.child(field(username)).child(field(password));
+            card = card
+                .child(self.key_ring(id, &KeyStop::AuthField(0), field(username)))
+                .child(self.key_ring(id, &KeyStop::AuthField(1), field(password)));
         }
         let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
         // With a saved credential, its button is the primary answer.
@@ -1181,6 +1476,7 @@ impl BrowserFrame {
         } else {
             components::primary_button(sign_in_id, theme, true)
         };
+        let sign_in = self.key_ring(id, &KeyStop::SignIn, sign_in);
         card.child(
             div()
                 .pt(theme.space.xs)
@@ -1247,6 +1543,8 @@ impl BrowserFrame {
             } else {
                 secondary_button(button_id, theme)
             };
+            let button =
+                self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), button);
             buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -1312,6 +1610,8 @@ impl BrowserFrame {
             } else {
                 secondary_button(button_id, theme)
             };
+            let button =
+                self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), button);
             buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -1350,8 +1650,9 @@ impl BrowserFrame {
         }
         text = text.child(infobar.message.clone());
         if let Some(link) = &infobar.link {
+            let follow = KeyStop::Answer(SurfaceAction::FollowLink, Vec::new());
             text = text.child(
-                div()
+                self.key_ring(id, &follow, div())
                     .id(ElementId::Name(format!("surface-{}-link", id.0).into()))
                     .text_color(theme.accent)
                     .cursor_pointer()
@@ -1398,7 +1699,7 @@ impl BrowserFrame {
             .first()
             .map(request_line)
             .unwrap_or((crate::icons::SHIELD, String::from("Use a permission")));
-        self.surface_card_shell(id, "quiet-permission")
+        self.key_ring(id, &KeyStop::Expand, self.surface_card_shell(id, "quiet-permission"))
             .cursor_pointer()
             .child(
                 div()
@@ -1625,5 +1926,128 @@ mod tests {
             chromium_name: "ignored".into(),
         };
         assert_eq!(request_line(&camera).1, "Use your camera");
+    }
+
+    fn prompt_surface(id: u64, pane: Pane, quiet: bool) -> Surface {
+        Surface {
+            id: SurfaceId(id),
+            pane,
+            facts: SurfaceFacts::Permission(PermissionPrompt {
+                origin: "meet.example.com".into(),
+                embedding_origin: None,
+                requests: vec![],
+                allow_once_available: false,
+                quiet,
+            }),
+        }
+    }
+
+    fn stop(action: SurfaceAction) -> KeyStop {
+        KeyStop::Answer(action, Vec::new())
+    }
+
+    #[test]
+    fn a_card_takes_the_keyboard_only_when_asked() {
+        let mut ui = SurfacesUi::default();
+        let live = [prompt_surface(1, Pane::Leading, false)];
+        ui.reconcile(&live, Instant::now());
+        assert_eq!(ui.key_cursor, None, "no card takes the keyboard by itself");
+        assert!(ui.focus_first(&live));
+        assert_eq!(
+            ui.key_cursor,
+            Some(KeyCursor { id: SurfaceId(1), stop: stop(SurfaceAction::Allow) })
+        );
+    }
+
+    #[test]
+    fn nothing_takes_the_keyboard_without_a_card_that_has_controls() {
+        let mut ui = SurfacesUi::default();
+        assert!(!ui.focus_first(&[]));
+        let find = Surface {
+            id: SurfaceId(2),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::Find(find("", 0, 0)),
+        };
+        assert!(!ui.focus_first(&[find]), "a find card's keyboard path is its field");
+        assert_eq!(ui.key_cursor, None);
+    }
+
+    #[test]
+    fn a_cards_stops_follow_its_controls_and_end_at_the_corner_x() {
+        let ui = SurfacesUi::default();
+        assert_eq!(
+            key_stops(&prompt_surface(1, Pane::Leading, false), &ui),
+            vec![stop(SurfaceAction::Allow), stop(SurfaceAction::Deny), stop(SurfaceAction::Dismiss)]
+        );
+        assert_eq!(key_stops(&prompt_surface(1, Pane::Leading, true), &ui), vec![KeyStop::Expand]);
+    }
+
+    #[test]
+    fn tab_crosses_cards_in_render_order_and_wraps() {
+        let mut ui = SurfacesUi::default();
+        // The trailing card is listed first; the leading pane's column still
+        // comes first, as the cards render.
+        let live = [prompt_surface(2, Pane::Trailing, true), prompt_surface(1, Pane::Leading, true)];
+        ui.reconcile(&live, Instant::now());
+        assert!(ui.focus_first(&live));
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(1)));
+        ui.step(&live, true);
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(2)));
+        ui.step(&live, true);
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(1)), "wraps");
+        ui.step(&live, false);
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(2)), "back wraps");
+    }
+
+    #[test]
+    fn an_opened_quiet_card_keeps_the_keyboard_on_its_first_answer() {
+        let mut ui = SurfacesUi::default();
+        let live = [prompt_surface(1, Pane::Leading, true)];
+        let t0 = Instant::now();
+        ui.reconcile(&live, t0);
+        assert!(ui.focus_first(&live));
+        ui.expanded.insert(SurfaceId(1));
+        assert!(!ui.reconcile(&live, t0));
+        assert_eq!(
+            ui.key_cursor,
+            Some(KeyCursor { id: SurfaceId(1), stop: stop(SurfaceAction::Allow) })
+        );
+    }
+
+    #[test]
+    fn a_card_that_goes_away_releases_the_keyboard() {
+        let mut ui = SurfacesUi::default();
+        let both = [prompt_surface(1, Pane::Leading, false), prompt_surface(2, Pane::Leading, false)];
+        let t0 = Instant::now();
+        ui.reconcile(&both, t0);
+        assert!(ui.focus_first(&both));
+        // The card under the cursor is answered; the next one must not
+        // inherit an Enter meant for it.
+        assert!(ui.reconcile(&both[1..], t0), "the claim must be re-derived");
+        assert_eq!(ui.key_cursor, None);
+    }
+
+    #[test]
+    fn a_held_download_offers_no_corner_x_to_the_keyboard() {
+        let ui = SurfacesUi::default();
+        let warning = Surface {
+            id: SurfaceId(3),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::DownloadWarning(crate::surfaces::DownloadWarning {
+                file_name: "x.sh".into(),
+                summary: "dangerous".into(),
+                detail: None,
+                actions: vec![crate::surfaces::DownloadAction {
+                    key: 4,
+                    label: "Delete".into(),
+                    prominent: true,
+                }],
+                scanning: false,
+            }),
+        };
+        assert_eq!(
+            key_stops(&warning, &ui),
+            vec![KeyStop::Answer(SurfaceAction::Choose, vec![4])]
+        );
     }
 }

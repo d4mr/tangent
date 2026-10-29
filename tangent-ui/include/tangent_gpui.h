@@ -827,6 +827,11 @@ void tangent_gpui_window_clear_ghost(void* window);
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
 
+/* "Focus inactive dialog" (Cmd+Opt+Shift+A): the window's prompt cards take
+ * the keyboard, on the first card's first control. A card never takes it by
+ * itself; with no card that takes it, a no-op. */
+void tangent_gpui_window_focus_surfaces(void* window);
+
 /* Cmd+1..9: select the window's `index`th visible tab as the sidebar lays it
  * out (0-based; negative = the last). GPUI resolves the ordinal and answers
  * with the same event a click on that entry sends; the host never indexes a

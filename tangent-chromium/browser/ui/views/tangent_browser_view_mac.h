@@ -613,6 +613,9 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
+// The "focus inactive dialog" command: the window's prompt cards take the
+// keyboard (a card never takes it by itself).
+void WindowFocusSurfacesGpuiMac(uintptr_t handle);
 // Cmd+1..9: forwards the bare ordinal (negative = last); GPUI resolves it.
 void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);

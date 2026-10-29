@@ -2229,6 +2229,11 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
     case IDC_FOCUS_LOCATION:
       WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/0);
       return true;
+    case IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY:
+      // Cmd+Opt+Shift+A: the keyboard path to a prompt card. The stock
+      // command would focus a stock bubble on a hidden host.
+      WindowFocusSurfacesGpuiMac(gpui_handle_);
+      return true;
     case IDC_SAVE_PAGE:
       WindowToggleSidebarGpuiMac(gpui_handle_);
       return true;

@@ -534,6 +534,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_open_palette);
   TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(window_focus_surfaces);
   TANGENT_GPUI_API_MEMBER(window_select_visible_tab);
   TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
@@ -783,6 +784,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename),
       TANGENT_GPUI_SYMBOL(window_open_palette),
       TANGENT_GPUI_SYMBOL(window_close_palette),
+      TANGENT_GPUI_SYMBOL(window_focus_surfaces),
       TANGENT_GPUI_SYMBOL(window_select_visible_tab),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
@@ -840,7 +842,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
+        0x746d50e849e9453eull, 0x44a0f8ea30648557ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2518,6 +2520,12 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
   if (handle) {
     g_api.window_open_palette(reinterpret_cast<void*>(handle),
                               static_cast<uint8_t>(mode));
+  }
+}
+
+void WindowFocusSurfacesGpuiMac(uintptr_t handle) {
+  if (handle) {
+    g_api.window_focus_surfaces(reinterpret_cast<void*>(handle));
   }
 }
 
