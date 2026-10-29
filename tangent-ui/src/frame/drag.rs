@@ -42,6 +42,37 @@ pub(super) struct DragUi {
     /// Renders read this fact instead of hit-testing again; haptics fire on
     /// its transitions.
     pub(super) drag_hover_zone: DropZone,
+    /// How far below the grabbed row's centre the pointer took hold, fixed
+    /// when the drag arms: the ghost keeps it, so the row lifts from where
+    /// it was held instead of re-centring under the cursor.
+    pub(super) grab_offset: gpui::Pixels,
+    /// A Today reorder dropped and not yet applied by the host: the room
+    /// and the folded seat hold, and the ghost waits where it was let go,
+    /// until the pushed order shows the move (or [`LANDING_PATIENCE`]
+    /// passes). Then the row springs from the ghost into its slot.
+    pub(super) landing: Option<TodayLanding>,
+}
+
+/// How long a dropped reorder waits for the host before the list lets go
+/// of the room it held (a refused move reopens the seat).
+pub(super) const LANDING_PATIENCE: std::time::Duration = std::time::Duration::from_millis(400);
+
+#[derive(Clone, Debug)]
+pub(super) struct TodayLanding {
+    /// The drag as it was let go: the ghost the hold keeps on screen.
+    pub(super) drag: crate::state::TabDrag,
+    pub(super) key: crate::state::TabKey,
+    /// The row's index in the host's Today order at the drop; any other
+    /// index means the move has been applied.
+    pub(super) from: usize,
+    /// The rest slot whose room the hold keeps open.
+    pub(super) slot: usize,
+    /// The ghost's top less the room's, at the drop: where the landed row
+    /// starts its settle from.
+    pub(super) offset: gpui::Pixels,
+    /// The host's order shows the move: the root stops drawing the ghost
+    /// and the sidebar takes the row over.
+    pub(super) applied: bool,
 }
 
 /// A region a sidebar `canvas` probe records each paint.
@@ -55,6 +86,8 @@ pub(super) enum ZoneProbe {
     SavedHeader,
     /// The Today tab list (scroll content).
     Today,
+    /// The room a drag has opened in the Today list (for the drop settle).
+    TodayRoom,
     /// The sidebar's scroll viewport, which clips the scroll-content zones.
     ScrollViewport,
 }
@@ -64,7 +97,7 @@ impl ZoneProbe {
     fn is_durable(self) -> bool {
         match self {
             ZoneProbe::Favorites | ZoneProbe::SavedRows | ZoneProbe::SavedHeader => true,
-            ZoneProbe::Today | ZoneProbe::ScrollViewport => false,
+            ZoneProbe::Today | ZoneProbe::TodayRoom | ZoneProbe::ScrollViewport => false,
         }
     }
 }
@@ -88,6 +121,7 @@ pub(super) struct PaintedZones {
     saved_rows: Option<Bounds<gpui::Pixels>>,
     saved_header: Option<Bounds<gpui::Pixels>>,
     today: Option<Bounds<gpui::Pixels>>,
+    today_room: Option<Bounds<gpui::Pixels>>,
     scroll_viewport: Option<Bounds<gpui::Pixels>>,
     /// (row index, bounds) in paint order; a split pair records both of its
     /// indices with the pair's bounds, so no slot falls between them.
@@ -137,6 +171,7 @@ impl PaintedZones {
             ZoneProbe::SavedRows => &mut self.saved_rows,
             ZoneProbe::SavedHeader => &mut self.saved_header,
             ZoneProbe::Today => &mut self.today,
+            ZoneProbe::TodayRoom => &mut self.today_room,
             ZoneProbe::ScrollViewport => &mut self.scroll_viewport,
         };
         *slot = Some(bounds);
@@ -204,6 +239,23 @@ impl PaintedZones {
     pub(super) fn favorites_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
         self.favorites
     }
+
+    pub(super) fn saved_header_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.saved_header
+    }
+
+    fn today_room_top(&self) -> Option<gpui::Pixels> {
+        self.today_room.map(|room| room.top())
+    }
+
+    /// The painted row (either list) under `y`, if any.
+    fn row_at(&self, y: gpui::Pixels) -> Option<Bounds<gpui::Pixels>> {
+        self.today_rows
+            .iter()
+            .chain(&self.saved_row_bounds)
+            .map(|(_, bounds)| *bounds)
+            .find(|bounds| y >= bounds.top() && y < bounds.bottom())
+    }
 }
 
 fn slot_among(rows: &[(usize, Bounds<gpui::Pixels>)], y: gpui::Pixels) -> usize {
@@ -234,6 +286,8 @@ impl BrowserFrame {
         ui.saved_folder_target = None;
         ui.favorite_insert_slot = None;
         ui.drag_hover_zone = DropZone::None;
+        ui.grab_offset = px(0.0);
+        ui.landing = None;
         drop(ui);
         // A favorite tile picked up inside its own zone starts as a TILE
         // ghost (no row→tile morph on pickup); the cross-zone morph machinery
@@ -302,6 +356,11 @@ impl BrowserFrame {
                 if dx * dx + dy * dy > 36.0 {
                     // 6px threshold: clicks stay clicks.
                     drag.active = true;
+                    let grabbed_at = drag.started_at.y;
+                    ui.grab_offset = ui
+                        .zones
+                        .row_at(grabbed_at)
+                        .map_or(px(0.0), |row| grabbed_at - row.center().y);
                     haptic = Some(HapticPattern::Generic);
                 }
             }
@@ -709,6 +768,46 @@ impl BrowserFrame {
                         pattern: HapticPattern::LevelChange,
                     });
                 }
+                // A reorder within Today lands: hold the room until the host
+                // applies it, so the row never flashes back to its old seat.
+                if drag.source == DragSource::List
+                    && let (Some(slot), Some(from), crate::state::DragIdentity::Live(key)) =
+                        (slot, cur, &drag.identity)
+                    && events
+                        .iter()
+                        .any(|event| matches!(event, HostEvent::TabReordered { .. }))
+                {
+                    let mut ui = self.drag_ui.borrow_mut();
+                    let ghost_top = position.y
+                        - ui.grab_offset
+                        - self.theme.metrics.sidebar_row_height / 2.0;
+                    // The landed row sits one list gap below the room's top.
+                    let offset = ui
+                        .zones
+                        .today_room_top()
+                        .map_or(px(0.0), |room| ghost_top - (room + px(1.0)));
+                    ui.landing = Some(TodayLanding {
+                        drag: drag.clone(),
+                        key: key.clone(),
+                        from,
+                        slot,
+                        offset,
+                        applied: false,
+                    });
+                    drop(ui);
+                    self.landing_patience = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(LANDING_PATIENCE).await;
+                        let _guard = crate::frame::DispatchGuard::enter();
+                        let _ = this.update(cx, |frame, cx| {
+                            let mut ui = frame.drag_ui.borrow_mut();
+                            if ui.landing.as_ref().is_some_and(|landing| !landing.applied) {
+                                ui.landing = None;
+                                drop(ui);
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             }
         }
         for event in events {
@@ -742,12 +841,11 @@ impl BrowserFrame {
         tile_ness: f32,
     ) -> gpui::AnyElement {
         let favicon = drag.favicon_png.as_ref().map(|png| png.clone());
-        components::DragGhost::new(
-            &self.theme,
-            drag.title.clone(),
-            drag.position,
-            sidebar_width,
-        )
+        // The row form rides where it was held; the tile form centres on the
+        // cursor, so the hold lets go as the ghost tiles.
+        let grab = self.drag_ui.borrow().grab_offset * (1.0 - tile_ness);
+        let position = gpui::point(drag.position.x, drag.position.y - grab);
+        components::DragGhost::new(&self.theme, drag.title.clone(), position, sidebar_width)
         .favicon(favicon)
         .tile_ness(tile_ness)
         .into_any_element()

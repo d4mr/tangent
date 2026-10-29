@@ -314,6 +314,18 @@ pub(super) struct SidebarView {
     /// The empty Favorites zone's height (px) while it springs open for a
     /// drag and shut after it; 0 at rest.
     favorites_reveal: Spring,
+    /// The room each Today insertion slot has opened (px), one spring per
+    /// slot (`len` = after the last row): the slot a drag hovers springs
+    /// open to a row's pitch and the others close, so neighbours make way
+    /// and follow the pointer mid-flight instead of a line jumping.
+    today_gaps: Vec<Spring>,
+    /// The Today row a drag lifted, and how far its seat has closed (px of
+    /// pitch): the row folds into the ghost when it is picked up and opens
+    /// again if the drag is cancelled.
+    today_lift: (Option<crate::state::TabKey>, Spring),
+    /// A dropped row settling from where its ghost was let go into its
+    /// slot: the row's offset (px) from its place, springing to 0.
+    today_settle: Option<(crate::state::TabKey, Spring)>,
     /// Frame pump for the sidebar's springs ([`Self::pump_springs`]).
     motion_clock: AnimClock,
     /// Scroll state of the ACTIVE column's mid region — everything between
@@ -546,6 +558,9 @@ impl SidebarView {
             illustration_card: None,
             draft_profile_info_hovered: false,
             favorites_reveal: Spring::at(0.0),
+            today_gaps: Vec::new(),
+            today_lift: (None, Spring::at(0.0)),
+            today_settle: None,
             motion_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
@@ -750,23 +765,31 @@ impl SidebarView {
         .inset_0()
     }
 
-    /// Wrap one list row with a paint probe recording its real bounds, the
-    /// only geometry the drag's insertion slots are computed from. `indices`
-    /// are the list positions the element shows (two for a split pair).
+    /// Wrap one list row with a paint probe recording its bounds, the only
+    /// geometry the drag's insertion slots are computed from. `indices` are
+    /// the list positions the element shows (two for a split pair).
+    /// `displaced` takes back what drag motion moved: the probe records
+    /// where the row sits with every gap shut and the lifted row in its
+    /// seat, so the room a slot opens can never move the slot.
     fn probed_row(
         &self,
         list: super::drag::RowList,
         indices: std::ops::Range<usize>,
+        displaced: f32,
         row: gpui::AnyElement,
     ) -> gpui::AnyElement {
         let drag_ui = self.drag_ui.clone();
+        let first = indices.start;
         div()
             .relative()
+            .debug_selector(move || format!("{list:?}-row-{first}"))
             .child(row)
             .child(
                 gpui::canvas(
                     move |bounds, _window, _cx| match drag_ui.try_borrow_mut() {
                         Ok(mut ui) => {
+                            let mut bounds = bounds;
+                            bounds.origin.y -= px(displaced);
                             for ix in indices.clone() {
                                 ui.zones.record_row(list, ix, bounds);
                             }
@@ -1079,6 +1102,9 @@ impl SidebarView {
 
     fn springs_moving(&self) -> bool {
         !self.favorites_reveal.is_at_rest()
+            || !self.today_lift.1.is_at_rest()
+            || self.today_settle.is_some()
+            || self.today_gaps.iter().any(|gap| !gap.is_at_rest())
     }
 
     /// The Favorites zone while it is empty: nothing at rest (an empty
@@ -1477,12 +1503,22 @@ impl SidebarView {
             palettes
         };
         // Favorites zone: the grid when there are favourites; otherwise
-        // nothing, until a tab drag is live — then empty slots spring open
-        // as the drop target (the Active column's spring; a display column
-        // never drags).
+        // nothing, until a tab drag heads for it — then empty slots spring
+        // open as the drop target (the Active column's spring; a display
+        // column never drags). Only once the pointer is up at the space
+        // header or the zone itself: opening for every drag would push the
+        // list down under a pointer that is reordering it.
         let slots_reveal = if interactive {
             let full = self.favorite_slots_height();
-            let wanted = !sealed && favorites.is_empty() && dragging_regular;
+            let heading_for_favorites = drag_over_favorites || {
+                let ui = self.drag_ui.borrow();
+                ui.tab_drag
+                    .as_ref()
+                    .zip(ui.zones.saved_header_bounds())
+                    .is_some_and(|(drag, header)| drag.position.y <= header.bottom())
+            };
+            let wanted =
+                !sealed && favorites.is_empty() && dragging_regular && heading_for_favorites;
             self.favorites_reveal
                 .set_target(if wanted { full } else { 0.0 });
             self.favorites_reveal.step(
@@ -1658,6 +1694,7 @@ impl SidebarView {
                                 rows.push(self.probed_row(
                                     super::drag::RowList::Saved,
                                     ix..ix + 1,
+                                    0.0,
                                     row,
                                 ));
                             }
@@ -1762,10 +1799,11 @@ impl SidebarView {
     }
 
     /// The Today (ephemeral) tab list: the regular rows with split pairs
-    /// fused, arrival/departure row animation, and the drag insertion line.
-    /// Lives at the bottom of the scroll region.
+    /// fused, arrival/departure row animation, and the drag's motion (the
+    /// hovered slot opening, the lifted row's seat folding). Lives at the
+    /// bottom of the scroll region.
     fn render_today_list(
-        &self,
+        &mut self,
         regular: &[&crate::state::Tab],
         active_tab_id: Option<&crate::state::TabKey>,
         other_active_tabs: &[crate::state::TabKey],
@@ -1776,9 +1814,7 @@ impl SidebarView {
         let theme = self.theme_tokens();
         let reduce_motion = cx.reduce_motion();
         {
-            // Today list. While a List drag hovers it, a
-            // thin line marks the insertion slot.
-            // Split members render ADJACENT (registry
+            // Today list. Split members render ADJACENT (registry
             // order doesn't track the native tab-strip
             // reorder): the group's second member is
             // pulled up under the first.
@@ -1805,6 +1841,108 @@ impl SidebarView {
                 }
                 ordered
             };
+            let row_h = f32::from(theme.metrics.sidebar_row_height);
+            // A row and the list's 1px gap: the room a slot opens is exactly
+            // one row, so the drop lands without the list moving again.
+            let pitch = row_h + 1.0;
+            let lifted = if interactive {
+                self.drag_ui
+                    .borrow()
+                    .tab_drag
+                    .as_ref()
+                    .filter(|drag| drag.active && drag.source == crate::state::DragSource::List)
+                    .and_then(|drag| match &drag.identity {
+                        crate::state::DragIdentity::Live(key) => Some(key.clone()),
+                        crate::state::DragIdentity::Saved(_) => None,
+                    })
+                    // A split member stays in its pair; only a lone row folds.
+                    .filter(|key| {
+                        regular
+                            .iter()
+                            .any(|tab| &tab.key == key && tab.split_group == 0)
+                    })
+            } else {
+                None
+            };
+            // A dropped reorder (drag.rs `TodayLanding`): while the host has
+            // not applied it, its room and seat hold; once the order shows
+            // the move, the list (now in its new order) needs neither, so
+            // both let go in the same frame and the row takes over from the
+            // ghost, settling from where it was let go.
+            let landing = if interactive {
+                self.drag_ui.borrow().landing.clone()
+            } else {
+                None
+            };
+            let mut held: Option<(usize, crate::state::TabKey)> = None;
+            match landing {
+                Some(landing) if landing.applied => {
+                    for gap in &mut self.today_gaps {
+                        gap.jump(0.0);
+                    }
+                    self.today_lift = (None, Spring::at(0.0));
+                    let mut settle = Spring::at(f32::from(landing.offset));
+                    settle.set_target(0.0);
+                    self.today_settle = Some((landing.key, settle));
+                    self.drag_ui.borrow_mut().landing = None;
+                }
+                Some(landing) => held = Some((landing.slot, landing.key)),
+                None => {}
+            }
+            let lifted = lifted.or_else(|| held.as_ref().map(|(_, key)| key.clone()));
+            let room_slot = drag_insert_slot.or(held.as_ref().map(|(slot, _)| *slot));
+            let now = std::time::Instant::now();
+            self.today_gaps.resize(regular.len() + 1, Spring::at(0.0));
+            for (slot, gap) in self.today_gaps.iter_mut().enumerate() {
+                gap.set_target(if room_slot == Some(slot) { pitch } else { 0.0 });
+                gap.step(now, LAYOUT_SPRING, reduce_motion);
+            }
+            if let Some((_, settle)) = self.today_settle.as_mut()
+                && !settle.step(now, LAYOUT_SPRING, reduce_motion)
+            {
+                self.today_settle = None;
+            }
+            // The seat keeps folding (or reopening) for the row it belongs
+            // to after the drag ends, until it is back at rest.
+            if lifted.is_some() {
+                self.today_lift.0 = lifted.clone();
+            }
+            self.today_lift
+                .1
+                .set_target(if lifted.is_some() { pitch } else { 0.0 });
+            self.today_lift.1.step(now, LAYOUT_SPRING, reduce_motion);
+            if self.today_lift.1.is_at_rest() && lifted.is_none() {
+                self.today_lift.0 = None;
+            }
+            self.pump_springs(cx);
+            let gaps: Vec<f32> = self.today_gaps.iter().map(Spring::value).collect();
+            let (lifted, fold) = (self.today_lift.0.clone(), self.today_lift.1.value());
+            let settle = self
+                .today_settle
+                .as_ref()
+                .map(|(key, spring)| (key.clone(), spring.value()));
+            // How far drag motion has displaced the next row from its rest
+            // place: the room opened above it, less the seat folded above it.
+            let mut displaced = 0.0;
+            let gap_room = |slot: usize, displaced: &mut f32| {
+                let room = gaps.get(slot).copied().unwrap_or(0.0);
+                *displaced += room;
+                // The list's own 1px gap already sits on either side of the
+                // room; the spacer's -1px margin takes one back, so it adds
+                // exactly `room`.
+                (room > 0.0).then(|| {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h(px(room))
+                        .mt(px(-1.0))
+                        // The room the drag hovers: where a drop lands.
+                        .when(drag_insert_slot == Some(slot), |room| {
+                            room.child(self.drop_zone_probe(super::drag::ZoneProbe::TodayRoom))
+                        })
+                        .into_any_element()
+                })
+            };
             let mut rows: Vec<gpui::AnyElement> = Vec::new();
             // §3.1 departures: rows that just closed
             // collapse shut at their former index — the
@@ -1819,7 +1957,6 @@ impl SidebarView {
                 })
                 .collect();
             dying.sort_by_key(|(ix, _, _)| *ix);
-            let row_h = f32::from(theme.metrics.sidebar_row_height);
             let push_ghost = |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
                 let e = t * t * t;
                 let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
@@ -1862,9 +1999,7 @@ impl SidebarView {
                     skip_next = false;
                     continue;
                 }
-                if drag_insert_slot == Some(ix) {
-                    rows.push(self.render_insert_line().into_any_element());
-                }
+                rows.extend(gap_room(ix, &mut displaced));
                 let viewed_elsewhere = other_active_tabs.contains(&tab.key);
                 // Split pair: two contiguous same-group
                 // rows fuse into one plate+rail object; the
@@ -1884,7 +2019,12 @@ impl SidebarView {
                         .into_any_element();
                     let pair =
                         self.render_split_pair(tab.split_group, tab.key.clone(), top, bottom, cx);
-                    rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 2, pair));
+                    rows.push(self.probed_row(
+                        super::drag::RowList::Today,
+                        ix..ix + 2,
+                        displaced,
+                        pair,
+                    ));
                     skip_next = true;
                     continue;
                 }
@@ -1898,10 +2038,34 @@ impl SidebarView {
                     .row_born
                     .get(&tab.key)
                     .map(|born| super::motion_progress(*born, 140.0, reduce_motion));
-                match born {
-                    Some(t) if t < 1.0 => {
+                let folded = (lifted.as_ref() == Some(&tab.key) && fold > 0.0).then_some(fold);
+                match (folded, born) {
+                    // The lifted row's seat: it folds shut as the row rises
+                    // into the ghost (contributing `pitch - fold`, the -k
+                    // margin taking back the list gap with it), and reopens
+                    // the same way when a drag is cancelled.
+                    (Some(fold), _) => {
+                        let k = fold / pitch;
+                        let row = self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced - k,
+                            row,
+                        );
+                        rows.push(
+                            div()
+                                .flex_none()
+                                .h(px(row_h * (1.0 - k)))
+                                .mt(px(-k))
+                                .overflow_hidden()
+                                .opacity(1.0 - k)
+                                .child(row)
+                                .into_any_element(),
+                        );
+                        displaced -= fold;
+                    }
+                    (None, Some(t)) if t < 1.0 => {
                         let e = eased_out_cubic(t);
-                        let row_h = f32::from(theme.metrics.sidebar_row_height);
                         let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
                         let row = div()
                             .h(px(row_h * e))
@@ -1909,17 +2073,41 @@ impl SidebarView {
                             .opacity(op)
                             .child(row)
                             .into_any_element();
-                        rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row));
+                        rows.push(self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced,
+                            row,
+                        ));
                     }
-                    _ => rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row)),
+                    _ => match settle.as_ref().filter(|(key, _)| key == &tab.key) {
+                        // The landed row rides its settle offset; layout
+                        // (and so every other row) is already final.
+                        Some((_, offset)) => rows.push(
+                            div()
+                                .relative()
+                                .top(px(*offset))
+                                .child(self.probed_row(
+                                    super::drag::RowList::Today,
+                                    ix..ix + 1,
+                                    displaced + offset,
+                                    row,
+                                ))
+                                .into_any_element(),
+                        ),
+                        None => rows.push(self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced,
+                            row,
+                        )),
+                    },
                 }
             }
             for (_, t, dead) in dying {
                 push_ghost(&mut rows, t, &dead);
             }
-            if drag_insert_slot == Some(regular.len()) {
-                rows.push(self.render_insert_line().into_any_element());
-            }
+            rows.extend(gap_room(regular.len(), &mut displaced));
             // Content-sized inside the scroll region (flex_none: scroll
             // children must never compress to fit the viewport). Drops in
             // the empty run beneath the last row still append — drag.rs
@@ -2817,5 +3005,190 @@ mod row_title_role_tests {
         );
         favorite.has_peek = false;
         assert_eq!(peek_badge_visual(&favorite), PeekBadgeVisual::Hidden);
+    }
+}
+
+#[cfg(test)]
+mod drag_motion_tests {
+    use super::super::drag::RowList;
+    use super::super::test_window::{mount, tab, tick, with_frame};
+    use crate::state::{DragIdentity, DragSource, TabKey};
+    use gpui::{Bounds, Pixels, Point, TestAppContext, VisualTestContext, px};
+
+    const ROWS: usize = 5;
+
+    fn row(cx: &mut VisualTestContext, ix: usize) -> Bounds<Pixels> {
+        cx.debug_bounds(Box::leak(format!("{:?}-row-{ix}", RowList::Today).into_boxed_str()))
+            .unwrap_or_else(|| panic!("Today row {ix} was not painted"))
+    }
+
+    fn rows(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        (0..ROWS).map(|ix| row(cx, ix)).collect()
+    }
+
+    /// The slot each rest row centre answers, from the frame's drag cell.
+    fn slots(cx: &mut VisualTestContext, at: &[Bounds<Pixels>]) -> Vec<usize> {
+        let ys: Vec<Pixels> = at.iter().map(|b| b.center().y + px(1.0)).collect();
+        let mut out = Vec::new();
+        with_frame(cx, |frame, _, _| {
+            let ui = frame.drag_ui.borrow();
+            out = ys.iter().map(|y| ui.zones.today_slot(*y, ROWS)).collect();
+        });
+        out
+    }
+
+    fn key(n: usize) -> TabKey {
+        tab(n).key
+    }
+
+    /// Pick up Today row `n` at its centre and carry it to `to`.
+    fn drag(cx: &mut VisualTestContext, n: usize, from: Point<Pixels>, to: Point<Pixels>) {
+        with_frame(cx, move |frame, _, cx| {
+            frame.begin_tab_drag(
+                DragIdentity::Live(key(n)),
+                &format!("Tab {n}"),
+                None,
+                DragSource::List,
+                from,
+            );
+            frame.update_tab_drag(to, cx);
+        });
+    }
+
+    fn mounted(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (cx, _) = mount(cx, |state| {
+            state.tabs = (0..ROWS).map(tab).collect();
+            state.active_tab_id = Some(key(0));
+        });
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        tick(cx);
+        cx
+    }
+
+    #[gpui::test]
+    fn rows_make_room_where_the_drag_will_land(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        let rest = rows(cx);
+        let rest_slots = slots(cx, &rest);
+        let pitch = rest[1].top() - rest[0].top();
+
+        // Row 3 carried above row 1: rows 1 and 2 step down a row to open
+        // the slot, row 3's seat folds shut, row 4 is where it was.
+        let above_row_1 = Point::new(rest[1].center().x, rest[1].top() + px(2.0));
+        drag(cx, 3, rest[3].center(), above_row_1);
+        let carried = rows(cx);
+        assert_eq!(carried[0].top(), rest[0].top());
+        assert_eq!(carried[1].top(), rest[1].top() + pitch);
+        assert_eq!(carried[2].top(), rest[2].top() + pitch);
+        // Row 4 is where it was: the room opened above row 1 is exactly the
+        // seat row 3 folded.
+        assert_eq!(carried[4].top(), rest[4].top());
+        // The room the slot opened never moves the slots themselves.
+        assert_eq!(slots(cx, &rest), rest_slots);
+
+        // Released there, the move names the row it lands in front of.
+        with_frame(cx, move |frame, _, cx| frame.end_tab_drag(above_row_1, cx));
+        let events = super::super::test_window::take_events();
+        let reorder = events
+            .iter()
+            .find(|json| json.contains("tab_reordered"))
+            .expect("the drop asks for a reorder");
+        assert!(reorder.contains(&key(1).uuid().to_string()), "{reorder}");
+
+        // Until the host applies it, the room and the folded seat hold: the
+        // row never flashes back to where it was.
+        tick(cx);
+        assert_eq!(rows(cx), carried);
+
+        // The host's order shows the move: the list lets go of both in the
+        // same frame and the row is simply in its new place.
+        host_moves(cx, 3, 1);
+        assert_eq!(rows(cx), rest);
+        with_frame(cx, |frame, _, _| assert!(frame.drag_ui.borrow().landing.is_none()));
+    }
+
+    /// The host applying a reorder: tab `n` moves in front of row `before`.
+    fn host_moves(cx: &mut VisualTestContext, n: usize, before: usize) {
+        with_frame(cx, move |frame, _, _| {
+            let mut state = frame.state.borrow_mut();
+            let moved = state.tabs.remove(n);
+            state.tabs.insert(before, moved);
+        });
+    }
+
+    #[gpui::test]
+    fn the_dropped_row_settles_from_where_its_ghost_was_let_go(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let rest = rows(cx);
+        // Let go 2px into row 1, holding row 3 by its centre: the ghost's
+        // top is 12px above row 1's.
+        let let_go = Point::new(rest[1].center().x, rest[1].top() + px(2.0));
+        drag(cx, 3, rest[3].center(), let_go);
+        // Let the room open fully before the drop.
+        for _ in 0..40 {
+            tick(cx);
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        with_frame(cx, move |frame, _, cx| frame.end_tab_drag(let_go, cx));
+        host_moves(cx, 3, 1);
+        let landed = row(cx, 1).top();
+        assert!(
+            landed < rest[1].top() && landed > rest[1].top() - px(12.0),
+            "the landed row starts at {landed:?}, not between the ghost and its slot"
+        );
+    }
+
+    #[gpui::test]
+    fn a_reorder_the_host_never_applies_lets_go(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        let rest = rows(cx);
+        let let_go = Point::new(rest[1].center().x, rest[1].top() + px(2.0));
+        drag(cx, 3, rest[3].center(), let_go);
+        with_frame(cx, move |frame, _, cx| frame.end_tab_drag(let_go, cx));
+        assert_ne!(rows(cx), rest);
+        cx.executor()
+            .advance_clock(super::super::drag::LANDING_PATIENCE * 2);
+        cx.run_until_parked();
+        tick(cx);
+        assert_eq!(rows(cx), rest);
+    }
+
+    #[gpui::test]
+    fn a_cancelled_drag_puts_every_row_back(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        let rest = rows(cx);
+        let below_row_4 = Point::new(rest[4].center().x, rest[4].bottom() - px(2.0));
+        drag(cx, 0, rest[0].center(), below_row_4);
+        // Row 0's seat folded: row 1 has risen into it.
+        assert_eq!(rows(cx)[1].top(), rest[0].top());
+        with_frame(cx, |frame, _, cx| frame.cancel_tab_drag(cx));
+        assert_eq!(rows(cx), rest);
+    }
+
+    #[gpui::test]
+    fn the_room_follows_the_pointer_mid_flight(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let rest = rows(cx);
+        let pitch = f32::from(rest[1].top() - rest[0].top());
+        drag(cx, 4, rest[4].center(), Point::new(rest[1].center().x, rest[1].top() + px(2.0)));
+        let gap = |cx: &mut VisualTestContext, slot: usize| {
+            let mut value = 0.0;
+            with_frame(cx, |frame, _, cx| {
+                value = frame.sidebar.read(cx).today_gaps[slot].value();
+            });
+            value
+        };
+        let opening = gap(cx, 1);
+        assert!(opening > 0.0 && opening < pitch, "slot 1 is {opening}px open");
+        // Retarget before it lands: slot 1 closes from where it is (no
+        // snap) while slot 3 opens.
+        with_frame(cx, move |frame, _, cx| {
+            frame.update_tab_drag(Point::new(rest[3].center().x, rest[3].top() + px(2.0)), cx)
+        });
+        let (closing, next) = (gap(cx, 1), gap(cx, 3));
+        assert!(closing > 0.0, "slot 1 snapped shut");
+        assert!(next > 0.0, "slot 3 did not start opening");
     }
 }

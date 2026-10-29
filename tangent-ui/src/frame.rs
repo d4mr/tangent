@@ -1536,6 +1536,7 @@ impl BrowserFrame {
             prev_empty_state: false,
             ghost_morph: None,
             prev_as_tile: false,
+            landing_patience: None,
             site_menu_open: false,
             extension_pending_id: None,
         };
@@ -2209,6 +2210,9 @@ pub struct BrowserFrame {
     ghost_morph: Option<(std::time::Instant, bool)>,
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
+    /// Ends a dropped reorder's hold if the host never applies it
+    /// ([`drag::LANDING_PATIENCE`]).
+    landing_patience: Option<gpui::Task<()>>,
     site_menu_open: bool,
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
@@ -4154,6 +4158,37 @@ impl BrowserFrame {
         } else {
             self.ghost_morph = None;
             self.prev_as_tile = false;
+            // A dropped reorder waiting on the host: its ghost stays where it
+            // was let go until the pushed order shows the move, and then
+            // hands over to the row (the sidebar settles it) in this frame.
+            let waiting = {
+                let mut ui = self.drag_ui.borrow_mut();
+                let state = self.state.borrow();
+                let now_at = ui.landing.as_ref().map(|landing| {
+                    state.active_space_id.and_then(|id| {
+                        state.today_tabs(id).position(|tab| tab.key == landing.key)
+                    })
+                });
+                match now_at {
+                    // The row is gone (closed meanwhile): nothing to land.
+                    Some(None) => ui.landing = None,
+                    Some(Some(ix)) => {
+                        if let Some(landing) = ui.landing.as_mut()
+                            && ix != landing.from
+                        {
+                            landing.applied = true;
+                        }
+                    }
+                    None => {}
+                }
+                ui.landing
+                    .as_ref()
+                    .filter(|landing| !landing.applied)
+                    .map(|landing| landing.drag.clone())
+            };
+            if let Some(drag) = waiting {
+                root = root.child(self.render_drag_ghost(&drag, sidebar_width, 0.0));
+            }
         }
 
         // Window-drag dead zones: keep the assembler after every drag probe so
