@@ -301,9 +301,30 @@ pub(super) struct SidebarView {
     /// Draft-only profile dropdown; selecting a row edits the root-owned
     /// command buffer and never touches a catalog projection.
     pub(super) draft_profile_menu_open: bool,
-    pub(super) illustration_hovered: bool,
-    pub(super) illustration_hover_started: std::time::Instant,
-    pub(super) illustration_clock: AnimClock,
+    /// The draft's profile-info glyph is under the pointer (its explanation
+    /// shows, row-wide, above the profile row).
+    pub(super) draft_profile_info_hovered: bool,
+    /// The empty Favorites zone's height (px) while it springs open for a
+    /// drag and shut after it; 0 at rest.
+    favorites_reveal: Spring,
+    /// The room each Today insertion slot has opened (px), one spring per
+    /// slot (`len` = after the last row): the slot a drag hovers springs
+    /// open to a row's pitch and the others close, so neighbours make way
+    /// and follow the pointer mid-flight instead of a line jumping.
+    today_gaps: Vec<Spring>,
+    /// The Today row a drag lifted, and how far its seat has closed (px of
+    /// pitch): the row folds into the ghost when it is picked up and opens
+    /// again if the drag is cancelled.
+    today_lift: (Option<crate::state::TabKey>, Spring),
+    /// A dropped row settling from where its ghost was let go into its
+    /// slot: the row's offset (px) from its place, springing to 0.
+    today_settle: Option<(crate::state::TabKey, Spring)>,
+    /// How open each saved folder is (0..=100), springing toward this
+    /// window's collapse state so a folder's rows unfold and fold rather
+    /// than pop, and its chevron turns with them.
+    folder_open: std::collections::HashMap<crate::state::SavedKey, Spring>,
+    /// Frame pump for the sidebar's springs ([`Self::pump_springs`]).
+    motion_clock: AnimClock,
     /// Scroll state of the ACTIVE column's mid region — everything between
     /// the fixed space-header row and the fixed spaces rail (saved rows,
     /// reading list, divider, New Tab, the Today list) scrolls as ONE
@@ -352,8 +373,9 @@ pub(super) struct SidebarView {
     column_theme: Option<Theme>,
 }
 
-/// Hairline scroll-indicator fade duration.
-const HAIRLINE_FADE_MS: f32 = 120.0;
+/// How many empty slots the Favorites zone offers a drag (fewer where the
+/// sidebar is too narrow to fit them in one row).
+const EMPTY_FAVORITE_SLOTS: usize = 4;
 
 impl BrowserFrame {
     pub(super) fn toggle_sidebar_animated(&mut self, cx: &mut Context<Self>) {
@@ -375,7 +397,7 @@ impl BrowserFrame {
         WindowState::report_viewport_geometry(&self.state);
 
         self.sidebar_clock.start(cx, move |frame| {
-            let t = frame.sidebar_clock.progress(190.0);
+            let t = frame.sidebar_clock.progress(super::anim::LAYOUT_MS);
             let eased = eased_out_cubic(t);
             let width = from + (to - from) * eased;
             {
@@ -521,13 +543,13 @@ impl SidebarView {
             rename_loaded: None,
             _rename_subscription: rename_subscription,
             draft_profile_menu_open: false,
-            illustration_hovered: false,
-            // The first render is the settled, partially fanned rest state.
-            // Hover transitions stamp `now`; seeding the clock in the past
-            // prevents a cold draft from flashing the fully open pose.
-            illustration_hover_started: std::time::Instant::now()
-                - std::time::Duration::from_millis(220),
-            illustration_clock: AnimClock::new(),
+            draft_profile_info_hovered: false,
+            favorites_reveal: Spring::at(0.0),
+            today_gaps: Vec::new(),
+            today_lift: (None, Spring::at(0.0)),
+            today_settle: None,
+            folder_open: std::collections::HashMap::new(),
+            motion_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
@@ -662,6 +684,7 @@ impl SidebarView {
             return self.rename_editor(editor_ink);
         }
         div()
+            .debug_selector(|| "sidebar-row-title".into())
             .flex_1()
             .truncate()
             .text_color(title_ink)
@@ -732,23 +755,31 @@ impl SidebarView {
         .inset_0()
     }
 
-    /// Wrap one list row with a paint probe recording its real bounds, the
-    /// only geometry the drag's insertion slots are computed from. `indices`
-    /// are the list positions the element shows (two for a split pair).
+    /// Wrap one list row with a paint probe recording its bounds, the only
+    /// geometry the drag's insertion slots are computed from. `indices` are
+    /// the list positions the element shows (two for a split pair).
+    /// `displaced` takes back what drag motion moved: the probe records
+    /// where the row sits with every gap shut and the lifted row in its
+    /// seat, so the room a slot opens can never move the slot.
     fn probed_row(
         &self,
         list: super::drag::RowList,
         indices: std::ops::Range<usize>,
+        displaced: f32,
         row: gpui::AnyElement,
     ) -> gpui::AnyElement {
         let drag_ui = self.drag_ui.clone();
+        let first = indices.start;
         div()
             .relative()
+            .debug_selector(move || format!("{list:?}-row-{first}"))
             .child(row)
             .child(
                 gpui::canvas(
                     move |bounds, _window, _cx| match drag_ui.try_borrow_mut() {
                         Ok(mut ui) => {
+                            let mut bounds = bounds;
+                            bounds.origin.y -= px(displaced);
                             for ix in indices.clone() {
                                 ui.zones.record_row(list, ix, bounds);
                             }
@@ -1041,99 +1072,83 @@ impl SidebarView {
             })
     }
 
-    pub(super) fn render_favorites_card(
+    /// The empty Favorites zone's full height (one row of slots plus the
+    /// grid's padding), the reveal spring's target.
+    fn favorite_slots_height(&self) -> f32 {
+        let theme = self.theme_tokens();
+        components::FAVORITE_TILE_HEIGHT
+            + 2.0 * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH)
+            + 2.0 * f32::from(components::sidebar_gutter_inset(&theme))
+    }
+
+    /// Keep frames coming while any sidebar spring is moving; the springs
+    /// step in render, so the pump only has to notify.
+    fn pump_springs(&mut self, cx: &mut Context<Self>) {
+        if self.springs_moving() {
+            self.motion_clock
+                .ensure_running(cx, |view| view.springs_moving());
+        }
+    }
+
+    fn springs_moving(&self) -> bool {
+        !self.favorites_reveal.is_at_rest()
+            || !self.today_lift.1.is_at_rest()
+            || self.today_settle.is_some()
+            || self.folder_open.values().any(|open| !open.is_at_rest())
+            || self.today_gaps.iter().any(|gap| !gap.is_at_rest())
+    }
+
+    /// The Favorites zone while it is empty: nothing at rest (an empty
+    /// grid is onboarding filler, the heaviest object a sidebar could carry
+    /// for no information). While a tab drag is live it grows in as one row
+    /// of faint tile-shaped slots, the shape the dragged tab is about to
+    /// take, and lights when the drag is over it. `reveal` (0..1) is the
+    /// zone's spring; it is clipped to its height so the rows below slide
+    /// instead of jumping.
+    pub(super) fn render_favorite_slots(
         &self,
         hovered: bool,
-        cx: &mut Context<Self>,
+        reveal: f32,
+        sidebar_width: gpui::Pixels,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
-        let mut card = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .pt(px(18.0))
-            .pb(px(16.0))
-            .px(theme.space.md)
-            .rounded(theme.radius.md)
-            .border_1()
-            // Star badge: a quiet filled circle, the card's one bright note.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded_full()
-                    .mb(px(8.0))
-                    .bg(theme.surface_active)
-                    .child(crate::icons::icon(
-                        crate::icons::STAR,
-                        px(14.0),
-                        if hovered {
-                            theme.text_muted
-                        } else {
-                            theme.text_primary
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(if hovered {
-                        theme.text_muted
-                    } else {
-                        theme.text_primary
-                    })
-                    .child("Drag to add Favorites"),
-            )
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .text_size(theme.text.section_header)
-                    .text_color(theme.text_muted)
-                    .max_w(px(160.0))
-                    .child("Favorites keep your most used sites and apps close"),
-            )
-            // Dismiss ✕, top-right: the row-control grammar (18px box, 13px
-            // glyph). Sets the process-level hint flag — after this, the card
-            // only materializes mid-drag as the live drop target.
-            .child(
-                div()
-                    .id("favorites-card-dismiss")
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.0))
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            BROWSER.with(|browser| {
-                                browser.borrow_mut().favorites_hint_dismissed = true;
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(crate::icons::icon(
-                        crate::icons::X,
-                        px(13.0),
-                        theme.text_muted,
-                    )),
-            );
-        if hovered {
-            // Armed drop target: solid border, copy recedes, plate lights.
-            card = card.bg(theme.surface_hover).border_color(theme.text_muted);
+        let gap = f32::from(theme.space.xs);
+        let inset = components::sidebar_gutter_inset(&theme);
+        let available = f32::from(sidebar_width)
+            - 2.0 * f32::from(theme.space.md)
+            - 2.0 * f32::from(inset);
+        let columns = components::favorites_grid_rows(EMPTY_FAVORITE_SLOTS, available, gap)
+            .first()
+            .copied()
+            .unwrap_or(1);
+        let radius = px(components::FAVORITE_TILE_RADIUS);
+        let fill = if hovered {
+            theme.surface_active
         } else {
-            card = card.border_dashed().border_color(theme.border);
-        }
-        card
+            theme.surface_hover
+        };
+        div()
+            .h(px(self.favorite_slots_height() * reveal))
+            .overflow_hidden()
+            .opacity(reveal)
+            .child(
+                div()
+                    .flex()
+                    .gap(theme.space.xs)
+                    .p(inset)
+                    .children((0..columns).map(|_| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .p(px(components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH))
+                            .child(
+                                div()
+                                    .relative()
+                                    .h(px(components::FAVORITE_TILE_HEIGHT))
+                                    .child(crate::squircle::plate(radius, Some(fill), None)),
+                            )
+                    })),
+            )
     }
 }
 
@@ -1214,6 +1229,52 @@ impl SidebarView {
                 state.sidebar_width,
             )
         };
+        // Folder motion (Active column only): each visible folder's spring
+        // follows its collapse; one that has just closed keeps the run it is
+        // folding away, read from the same walk with that folder open.
+        let mut folding: std::collections::HashMap<
+            crate::state::SavedKey,
+            Vec<(crate::state::VisibleSavedRow, crate::state::SavedTab)>,
+        > = std::collections::HashMap::new();
+        if interactive {
+            let now = std::time::Instant::now();
+            for (fact, folder) in visible_saved.iter().filter(|(fact, _)| fact.is_folder) {
+                let open = if fact.collapsed { 0.0 } else { 100.0 };
+                let spring = self
+                    .folder_open
+                    .entry(folder.key())
+                    .or_insert_with(|| Spring::at(open));
+                spring.set_target(open);
+                spring.step(now, LAYOUT_SPRING, cx.reduce_motion());
+                if fact.collapsed && spring.value() > 0.0 {
+                    let state = self.state.borrow();
+                    let run = space_id
+                        .map(|id| {
+                            state
+                                .saved_folder_run(id, &folder.key())
+                                .into_iter()
+                                .map(|row| (row, state.saved_tabs[row.index].clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    folding.insert(folder.key(), run);
+                }
+            }
+            self.pump_springs(cx);
+        }
+        // 0..=1 per folder; a display column (no springs) shows each at rest.
+        let openness: std::collections::HashMap<crate::state::SavedKey, f32> = self
+            .folder_open
+            .iter()
+            .map(|(key, open)| (key.clone(), open.value() / 100.0))
+            .collect();
+        let openness = |fact: &crate::state::VisibleSavedRow, folder: &crate::state::SavedTab| {
+            openness
+                .get(&folder.key())
+                .copied()
+                .filter(|_| interactive)
+                .unwrap_or(if fact.collapsed { 0.0 } else { 1.0 })
+        };
         // Root-mirrored palette mode (the New Tab button's active state)
         // belongs to the window's REAL column; a display column is at rest.
         let palette_mode = if interactive {
@@ -1221,8 +1282,6 @@ impl SidebarView {
         } else {
             PaletteMode::Closed
         };
-        let favorites_hint_dismissed =
-            BROWSER.with(|browser| browser.borrow().favorites_hint_dismissed);
 
         // Hairline scroll indicators (Active column only): targets are the
         // paint probe's derived facts (content above / below the viewport);
@@ -1242,14 +1301,14 @@ impl SidebarView {
             let fade = |(visible, since): (bool, std::time::Instant)| {
                 let t = eased_out_cubic(super::motion_progress(
                     since,
-                    HAIRLINE_FADE_MS,
+                    super::anim::FADE_MS,
                     reduce_motion,
                 ));
                 if visible { t } else { 1.0 - t }
             };
             let fading = |view: &SidebarView| {
-                view.hairline_top.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
-                    || view.hairline_bottom.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
+                view.hairline_top.1.elapsed().as_millis() < super::anim::FADE_MS as u128 + 20
+                    || view.hairline_bottom.1.elapsed().as_millis() < super::anim::FADE_MS as u128 + 20
             };
             if fading(self) {
                 self.hairline_clock
@@ -1480,9 +1539,36 @@ impl SidebarView {
             }
             palettes
         };
-        let favorites_card =
-            !sealed && favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
-        let show_favorites = !favorites.is_empty() || favorites_card;
+        // Favorites zone: the grid when there are favourites; otherwise
+        // nothing, until a tab drag heads for it — then empty slots spring
+        // open as the drop target (the Active column's spring; a display
+        // column never drags). Only once the pointer is up at the space
+        // header or the zone itself: opening for every drag would push the
+        // list down under a pointer that is reordering it.
+        let slots_reveal = if interactive {
+            let full = self.favorite_slots_height();
+            let heading_for_favorites = drag_over_favorites || {
+                let ui = self.drag_ui.borrow();
+                ui.tab_drag
+                    .as_ref()
+                    .zip(ui.zones.saved_header_bounds())
+                    .is_some_and(|(drag, header)| drag.position.y <= header.bottom())
+            };
+            let wanted =
+                !sealed && favorites.is_empty() && dragging_regular && heading_for_favorites;
+            self.favorites_reveal
+                .set_target(if wanted { full } else { 0.0 });
+            self.favorites_reveal.step(
+                std::time::Instant::now(),
+                LAYOUT_SPRING,
+                cx.reduce_motion(),
+            );
+            self.pump_springs(cx);
+            (self.favorites_reveal.value() / full).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let show_favorites = !favorites.is_empty() || slots_reveal > 0.0;
 
         let column = div()
             .size_full()
@@ -1504,13 +1590,21 @@ impl SidebarView {
                 let hovered = drag_over_favorites && dragging_regular;
                 let mut zone = div()
                     .relative()
-                    .mb(theme.space.md)
+                    .mb(if favorites.is_empty() {
+                        theme.space.md * slots_reveal
+                    } else {
+                        theme.space.md
+                    })
                     .rounded(theme.radius.md)
                     .when(interactive, |zone| {
                         zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites))
                     });
                 if favorites.is_empty() {
-                    zone = zone.child(self.render_favorites_card(hovered, cx));
+                    zone = zone.child(self.render_favorite_slots(
+                        hovered,
+                        slots_reveal,
+                        sidebar_width,
+                    ));
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);
@@ -1520,12 +1614,15 @@ impl SidebarView {
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
                     let mut tiles = favorites.iter().zip(tile_palettes.iter()).enumerate();
+                    // A margin, not padding: the lit grid's edge is the
+                    // tiles' own edge, on the same gutter line as the row
+                    // plates, so its corners are the tiles' ring radius.
                     let mut grid = div()
                         .flex()
                         .flex_col()
                         .gap(theme.space.xs)
-                        .p(inset)
-                        .rounded(theme.radius.md)
+                        .m(inset)
+                        .rounded(px(components::FAVORITE_RING_RADIUS))
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.xs).children(
                                 tiles
@@ -1608,14 +1705,16 @@ impl SidebarView {
                             // shift right whole, keeping the shared gutter line
                             // per level.
                             let indent_step = f32::from(theme.space.md);
-                            for (ix, (fact, saved_tab)) in visible_saved.iter().enumerate() {
-                                if saved_insert_slot == Some(ix) {
-                                    rows.push(self.render_insert_line().into_any_element());
-                                }
+                            let row_h = f32::from(theme.metrics.sidebar_row_height);
+                            let entry = |this: &Self,
+                                         fact: &crate::state::VisibleSavedRow,
+                                         saved_tab: &crate::state::SavedTab,
+                                         cx: &mut Context<Self>|
+                             -> gpui::AnyElement {
                                 let row: gpui::AnyElement = if fact.is_folder {
-                                    self.render_saved_folder_row(
+                                    this.render_saved_folder_row(
                                         saved_tab,
-                                        fact.collapsed,
+                                        openness(fact, saved_tab),
                                         fact.child_count,
                                         saved_folder_target.as_ref().is_some_and(|target| {
                                             target.matches_key(&saved_tab.key())
@@ -1624,21 +1723,80 @@ impl SidebarView {
                                     )
                                     .into_any_element()
                                 } else {
-                                    self.render_saved_tab_row(saved_tab, cx).into_any_element()
+                                    this.render_saved_tab_row(saved_tab, cx).into_any_element()
                                 };
-                                let row = if fact.depth > 0 {
+                                if fact.depth > 0 {
                                     div()
                                         .pl(px(fact.depth as f32 * indent_step))
                                         .child(row)
                                         .into_any_element()
                                 } else {
                                     row
-                                };
+                                }
+                            };
+                            // A folder's run mid-motion, clipped to how open
+                            // the folder is so the rows below glide with it.
+                            let unfolding = |run: Vec<gpui::AnyElement>, count: usize, open: f32| {
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .h(px(count as f32 * row_h * open))
+                                    .overflow_hidden()
+                                    .opacity((open * 1.5).min(1.0))
+                                    .children(run)
+                                    .into_any_element()
+                            };
+                            let mut ix = 0;
+                            while let Some((fact, saved_tab)) = visible_saved.get(ix) {
+                                if saved_insert_slot == Some(ix) {
+                                    rows.push(self.render_insert_line().into_any_element());
+                                }
+                                let row = entry(self, fact, saved_tab, cx);
                                 rows.push(self.probed_row(
                                     super::drag::RowList::Saved,
                                     ix..ix + 1,
+                                    0.0,
                                     row,
                                 ));
+                                ix += 1;
+                                if !fact.is_folder {
+                                    continue;
+                                }
+                                let open = openness(fact, saved_tab);
+                                if !fact.collapsed && open < 1.0 {
+                                    // Unfolding: its visible run follows it.
+                                    let end = ix
+                                        + visible_saved[ix..]
+                                            .iter()
+                                            .take_while(|(row, _)| row.depth > fact.depth)
+                                            .count();
+                                    let mut run = Vec::new();
+                                    for (jx, (fact, saved_tab)) in
+                                        visible_saved.iter().enumerate().take(end).skip(ix)
+                                    {
+                                        let row = entry(self, fact, saved_tab, cx);
+                                        run.push(self.probed_row(
+                                            super::drag::RowList::Saved,
+                                            jx..jx + 1,
+                                            0.0,
+                                            row,
+                                        ));
+                                    }
+                                    rows.push(unfolding(run, end - ix, open));
+                                    ix = end;
+                                } else if let Some(run) =
+                                    folding.get(&saved_tab.key()).filter(|_| open > 0.0)
+                                {
+                                    // Folding: the run it hid, display-only
+                                    // (no probes, so nothing drops on it).
+                                    let count = run.len();
+                                    let run = run
+                                        .iter()
+                                        .map(|(fact, saved_tab)| entry(self, fact, saved_tab, cx))
+                                        .collect();
+                                    rows.push(unfolding(run, count, open));
+                                }
                             }
                             if saved_insert_slot == Some(visible_saved.len()) {
                                 rows.push(self.render_insert_line().into_any_element());
@@ -1666,10 +1824,17 @@ impl SidebarView {
                                         saved_visibility
                                     };
                                     let row_height = f32::from(theme.metrics.sidebar_row_height);
+                                    // Content-sized at rest, so a folder's
+                                    // run can unfold inside it; the header's
+                                    // collapse clips it to its share.
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .h(px(row_height * visible_saved.len() as f32 * visibility))
+                                        .when(visibility < 1.0, |rows| {
+                                            rows.h(px(row_height
+                                                * visible_saved.len() as f32
+                                                * visibility))
+                                        })
                                         .opacity(visibility)
                                         .overflow_hidden()
                                         .children(rows)
@@ -1741,10 +1906,11 @@ impl SidebarView {
     }
 
     /// The Today (ephemeral) tab list: the regular rows with split pairs
-    /// fused, arrival/departure row animation, and the drag insertion line.
-    /// Lives at the bottom of the scroll region.
+    /// fused, arrival/departure row animation, and the drag's motion (the
+    /// hovered slot opening, the lifted row's seat folding). Lives at the
+    /// bottom of the scroll region.
     fn render_today_list(
-        &self,
+        &mut self,
         regular: &[&crate::state::Tab],
         active_tab_id: Option<&crate::state::TabKey>,
         other_active_tabs: &[crate::state::TabKey],
@@ -1755,9 +1921,7 @@ impl SidebarView {
         let theme = self.theme_tokens();
         let reduce_motion = cx.reduce_motion();
         {
-            // Today list. While a List drag hovers it, a
-            // thin line marks the insertion slot.
-            // Split members render ADJACENT (registry
+            // Today list. Split members render ADJACENT (registry
             // order doesn't track the native tab-strip
             // reorder): the group's second member is
             // pulled up under the first.
@@ -1784,11 +1948,113 @@ impl SidebarView {
                 }
                 ordered
             };
+            let row_h = f32::from(theme.metrics.sidebar_row_height);
+            // A row and the list's 1px gap: the room a slot opens is exactly
+            // one row, so the drop lands without the list moving again.
+            let pitch = row_h + 1.0;
+            let lifted = if interactive {
+                self.drag_ui
+                    .borrow()
+                    .tab_drag
+                    .as_ref()
+                    .filter(|drag| drag.active && drag.source == crate::state::DragSource::List)
+                    .and_then(|drag| match &drag.identity {
+                        crate::state::DragIdentity::Live(key) => Some(key.clone()),
+                        crate::state::DragIdentity::Saved(_) => None,
+                    })
+                    // A split member stays in its pair; only a lone row folds.
+                    .filter(|key| {
+                        regular
+                            .iter()
+                            .any(|tab| &tab.key == key && tab.split_group == 0)
+                    })
+            } else {
+                None
+            };
+            // A dropped reorder (drag.rs `TodayLanding`): while the host has
+            // not applied it, its room and seat hold; once the order shows
+            // the move, the list (now in its new order) needs neither, so
+            // both let go in the same frame and the row takes over from the
+            // ghost, settling from where it was let go.
+            let landing = if interactive {
+                self.drag_ui.borrow().landing.clone()
+            } else {
+                None
+            };
+            let mut held: Option<(usize, crate::state::TabKey)> = None;
+            match landing {
+                Some(landing) if landing.applied => {
+                    for gap in &mut self.today_gaps {
+                        gap.jump(0.0);
+                    }
+                    self.today_lift = (None, Spring::at(0.0));
+                    let mut settle = Spring::at(f32::from(landing.offset));
+                    settle.set_target(0.0);
+                    self.today_settle = Some((landing.key, settle));
+                    self.drag_ui.borrow_mut().landing = None;
+                }
+                Some(landing) => held = Some((landing.slot, landing.key)),
+                None => {}
+            }
+            let lifted = lifted.or_else(|| held.as_ref().map(|(_, key)| key.clone()));
+            let room_slot = drag_insert_slot.or(held.as_ref().map(|(slot, _)| *slot));
+            let now = std::time::Instant::now();
+            self.today_gaps.resize(regular.len() + 1, Spring::at(0.0));
+            for (slot, gap) in self.today_gaps.iter_mut().enumerate() {
+                gap.set_target(if room_slot == Some(slot) { pitch } else { 0.0 });
+                gap.step(now, LAYOUT_SPRING, reduce_motion);
+            }
+            if let Some((_, settle)) = self.today_settle.as_mut()
+                && !settle.step(now, LAYOUT_SPRING, reduce_motion)
+            {
+                self.today_settle = None;
+            }
+            // The seat keeps folding (or reopening) for the row it belongs
+            // to after the drag ends, until it is back at rest.
+            if lifted.is_some() {
+                self.today_lift.0 = lifted.clone();
+            }
+            self.today_lift
+                .1
+                .set_target(if lifted.is_some() { pitch } else { 0.0 });
+            self.today_lift.1.step(now, LAYOUT_SPRING, reduce_motion);
+            if self.today_lift.1.is_at_rest() && lifted.is_none() {
+                self.today_lift.0 = None;
+            }
+            self.pump_springs(cx);
+            let gaps: Vec<f32> = self.today_gaps.iter().map(Spring::value).collect();
+            let (lifted, fold) = (self.today_lift.0.clone(), self.today_lift.1.value());
+            let settle = self
+                .today_settle
+                .as_ref()
+                .map(|(key, spring)| (key.clone(), spring.value()));
+            // How far drag motion has displaced the next row from its rest
+            // place: the room opened above it, less the seat folded above it.
+            let mut displaced = 0.0;
+            let gap_room = |slot: usize, displaced: &mut f32| {
+                let room = gaps.get(slot).copied().unwrap_or(0.0);
+                *displaced += room;
+                // The list's own 1px gap already sits on either side of the
+                // room; the spacer's -1px margin takes one back, so it adds
+                // exactly `room`.
+                (room > 0.0).then(|| {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h(px(room))
+                        .mt(px(-1.0))
+                        // The room the drag hovers: where a drop lands.
+                        .when(drag_insert_slot == Some(slot), |room| {
+                            room.child(self.drop_zone_probe(super::drag::ZoneProbe::TodayRoom))
+                        })
+                        .into_any_element()
+                })
+            };
             let mut rows: Vec<gpui::AnyElement> = Vec::new();
             // §3.1 departures: rows that just closed
             // collapse shut at their former index — the
             // reverse of the arrival breathe (100ms
-            // EASE_IN_CUBIC, ink leads out).
+            // cubic out, ink leads out).
             let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
                 .row_dying
                 .values()
@@ -1798,9 +2064,8 @@ impl SidebarView {
                 })
                 .collect();
             dying.sort_by_key(|(ix, _, _)| *ix);
-            let row_h = f32::from(theme.metrics.sidebar_row_height);
             let push_ghost = |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
-                let e = t * t * t;
+                let e = eased_out_cubic(t);
                 let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
                 rows.push(
                     div()
@@ -1823,8 +2088,8 @@ impl SidebarView {
                                 .child(
                                     div()
                                         .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
+                                        .min_w_0()
+                                        .truncate()
                                         .child(tab.title.clone()),
                                 ),
                         )
@@ -1841,9 +2106,7 @@ impl SidebarView {
                     skip_next = false;
                     continue;
                 }
-                if drag_insert_slot == Some(ix) {
-                    rows.push(self.render_insert_line().into_any_element());
-                }
+                rows.extend(gap_room(ix, &mut displaced));
                 let viewed_elsewhere = other_active_tabs.contains(&tab.key);
                 // Split pair: two contiguous same-group
                 // rows fuse into one plate+rail object; the
@@ -1863,7 +2126,12 @@ impl SidebarView {
                         .into_any_element();
                     let pair =
                         self.render_split_pair(tab.split_group, tab.key.clone(), top, bottom, cx);
-                    rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 2, pair));
+                    rows.push(self.probed_row(
+                        super::drag::RowList::Today,
+                        ix..ix + 2,
+                        displaced,
+                        pair,
+                    ));
                     skip_next = true;
                     continue;
                 }
@@ -1877,10 +2145,34 @@ impl SidebarView {
                     .row_born
                     .get(&tab.key)
                     .map(|born| super::motion_progress(*born, 140.0, reduce_motion));
-                match born {
-                    Some(t) if t < 1.0 => {
+                let folded = (lifted.as_ref() == Some(&tab.key) && fold > 0.0).then_some(fold);
+                match (folded, born) {
+                    // The lifted row's seat: it folds shut as the row rises
+                    // into the ghost (contributing `pitch - fold`, the -k
+                    // margin taking back the list gap with it), and reopens
+                    // the same way when a drag is cancelled.
+                    (Some(fold), _) => {
+                        let k = fold / pitch;
+                        let row = self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced - k,
+                            row,
+                        );
+                        rows.push(
+                            div()
+                                .flex_none()
+                                .h(px(row_h * (1.0 - k)))
+                                .mt(px(-k))
+                                .overflow_hidden()
+                                .opacity(1.0 - k)
+                                .child(row)
+                                .into_any_element(),
+                        );
+                        displaced -= fold;
+                    }
+                    (None, Some(t)) if t < 1.0 => {
                         let e = eased_out_cubic(t);
-                        let row_h = f32::from(theme.metrics.sidebar_row_height);
                         let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
                         let row = div()
                             .h(px(row_h * e))
@@ -1888,17 +2180,41 @@ impl SidebarView {
                             .opacity(op)
                             .child(row)
                             .into_any_element();
-                        rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row));
+                        rows.push(self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced,
+                            row,
+                        ));
                     }
-                    _ => rows.push(self.probed_row(super::drag::RowList::Today, ix..ix + 1, row)),
+                    _ => match settle.as_ref().filter(|(key, _)| key == &tab.key) {
+                        // The landed row rides its settle offset; layout
+                        // (and so every other row) is already final.
+                        Some((_, offset)) => rows.push(
+                            div()
+                                .relative()
+                                .top(px(*offset))
+                                .child(self.probed_row(
+                                    super::drag::RowList::Today,
+                                    ix..ix + 1,
+                                    displaced + offset,
+                                    row,
+                                ))
+                                .into_any_element(),
+                        ),
+                        None => rows.push(self.probed_row(
+                            super::drag::RowList::Today,
+                            ix..ix + 1,
+                            displaced,
+                            row,
+                        )),
+                    },
                 }
             }
             for (_, t, dead) in dying {
                 push_ghost(&mut rows, t, &dead);
             }
-            if drag_insert_slot == Some(regular.len()) {
-                rows.push(self.render_insert_line().into_any_element());
-            }
+            rows.extend(gap_room(regular.len(), &mut displaced));
             // Content-sized inside the scroll region (flex_none: scroll
             // children must never compress to fit the viewport). Drops in
             // the empty run beneath the last row still append — drag.rs
@@ -2033,7 +2349,7 @@ impl Render for SidebarView {
             self.scroll_handle.set_offset(gpui::Point::default());
             self.hairline_targets.set((false, false));
             let settled = std::time::Instant::now()
-                - std::time::Duration::from_millis(HAIRLINE_FADE_MS as u64 + 30);
+                - std::time::Duration::from_millis(super::anim::FADE_MS as u64 + 30);
             self.hairline_top = (false, settled);
             self.hairline_bottom = (false, settled);
         }
@@ -2333,6 +2649,7 @@ impl Render for SidebarView {
                                 .child(self.render_space_draft(
                                     presentation,
                                     draft_command_open,
+                                    window,
                                     cx,
                                 )),
                             );
@@ -2344,7 +2661,7 @@ impl Render for SidebarView {
                         ) => {
                             sheet = sheet.child(
                                 draft_column_slot(sidebar_width, -slide.direction * eased * w)
-                                    .child(self.render_space_draft(presentation, false, cx))
+                                    .child(self.render_space_draft(presentation, false, window, cx))
                                     .child(
                                         div()
                                             .absolute()
@@ -2375,7 +2692,7 @@ impl Render for SidebarView {
                     }
                 } else if let Some(presentation) = draft_presentation.clone() {
                     sheet =
-                        sheet.child(self.render_space_draft(presentation, draft_command_open, cx));
+                        sheet.child(self.render_space_draft(presentation, draft_command_open, window, cx));
                 } else {
                     let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
                         let pos = spaces.iter().position(|space| space.id == anchor_id)?;
@@ -2797,3 +3114,12 @@ mod row_title_role_tests {
         assert_eq!(peek_badge_visual(&favorite), PeekBadgeVisual::Hidden);
     }
 }
+
+#[cfg(test)]
+mod drag_motion_tests;
+
+#[cfg(test)]
+mod folder_motion_tests;
+
+#[cfg(test)]
+mod row_layout_tests;

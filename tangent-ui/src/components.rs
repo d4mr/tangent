@@ -891,26 +891,32 @@ pub fn menu_row(
 // Rows, buttons, headers
 // =============================================================================
 
-fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla) {
+/// (fill, edge, ink). A disabled primary is not a grey slab: it is the
+/// quiet field language, a hairline and muted ink, and fills in with the
+/// accent once it can act. The edge exists in both states, so enabling it
+/// never moves layout.
+fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla, Hsla) {
     if enabled {
-        (theme.accent, theme.on_accent)
+        (theme.accent, theme.accent, theme.on_accent)
     } else {
-        (theme.surface_active, theme.text_disabled)
+        (gpui::transparent_black(), theme.border, theme.text_disabled)
     }
 }
 
-/// The app-wide filled primary-button treatment. Disabled primaries are
-/// neutral, muted, cursor-default, and carry no hover/pressed state; enabled
+/// The app-wide primary-button treatment. Disabled primaries are an outline
+/// with muted ink, cursor-default, and carry no hover/pressed state; enabled
 /// primaries keep the space accent and its resolved contrast ink.
 ///
 /// Geometry stays composable so full-width FTUX buttons and compact dialog
 /// buttons cannot fork the state treatment just to use different padding.
 pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) -> Stateful<Div> {
-    let (fill, ink) = primary_button_colors(theme, enabled);
+    let (fill, edge, ink) = primary_button_colors(theme, enabled);
     let button = div()
         .id(id)
         .rounded(theme.radius.sm)
         .bg(fill)
+        .border_1()
+        .border_color(edge)
         .text_color(ink)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .flex()
@@ -919,7 +925,7 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
     if enabled {
         button
             .cursor_pointer()
-            .hover(|style| style.bg(theme.accent_hover))
+            .hover(|style| style.bg(theme.accent_hover).border_color(theme.accent_hover))
     } else {
         button
     }
@@ -1225,9 +1231,13 @@ pub struct DragGhost {
     title: SharedString,
     favicon: Option<Arc<Image>>,
     tile_ness: f32,
+    lift: f32,
     position: Point<Pixels>,
     sidebar_width: Pixels,
 }
+
+/// How much larger a fully lifted ghost is than the row it lifted off.
+const DRAG_LIFT_SCALE: f32 = 0.02;
 
 impl DragGhost {
     pub fn new(
@@ -1241,6 +1251,7 @@ impl DragGhost {
             title: title.into(),
             favicon: None,
             tile_ness: 0.0,
+            lift: 1.0,
             position,
             sidebar_width,
         }
@@ -1257,6 +1268,14 @@ impl DragGhost {
         self.tile_ness = tile_ness;
         self
     }
+
+    /// 0 = lying exactly on the row it came from, 1 (the default) = picked
+    /// up: [`DRAG_LIFT_SCALE`] larger about its own centre, with the page
+    /// card's elevation.
+    pub fn lift(mut self, lift: f32) -> Self {
+        self.lift = lift;
+        self
+    }
 }
 
 impl RenderOnce for DragGhost {
@@ -1266,6 +1285,7 @@ impl RenderOnce for DragGhost {
             title,
             favicon,
             tile_ness,
+            lift,
             position,
             sidebar_width,
         } = self;
@@ -1281,20 +1301,29 @@ impl RenderOnce for DragGhost {
         // the tile's face size and radius, centred on the cursor. The
         // favicon is the shared element carrying continuity.
         let (tile_w, tile_h) = (FAVORITE_TILE_MIN_WIDTH, FAVORITE_TILE_HEIGHT);
-        let w = lerp(row_w, tile_w);
-        let h = lerp(row_h, tile_h);
+        let lift = lift.clamp(0.0, 1.0);
+        let scale = 1.0 + DRAG_LIFT_SCALE * lift;
+        let (rest_w, rest_h) = (lerp(row_w, tile_w), lerp(row_h, tile_h));
+        let (w, h) = (rest_w * scale, rest_h * scale);
         let px_x = f32::from(position.x);
         let px_y = f32::from(position.y);
-        let left = lerp(inset, px_x - tile_w / 2.0);
-        let top = lerp(px_y - row_h / 2.0, px_y - tile_h / 2.0);
+        let left = lerp(inset, px_x - tile_w / 2.0) - (w - rest_w) / 2.0;
+        let top = lerp(px_y - row_h / 2.0, px_y - tile_h / 2.0) - (h - rest_h) / 2.0;
         let radius = lerp(f32::from(theme.radius.sm), FAVORITE_TILE_RADIUS);
         // Title fades out over the first 40% of the morph (tile has no label).
         let title_op = (1.0 - k / 0.4).clamp(0.0, 1.0);
+        // The plate grows about its centre while its content stays put.
+        let edge_pad = pad + (w - rest_w) / 2.0;
         // Favicon leaves its row seat and travels to dead center as it tiles.
-        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - pad);
+        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - edge_pad);
 
-        // A lifted object: the floating panels' opaque plate and elevation,
-        // so the rows it passes over never show through it.
+        // A lifted object: the floating panels' opaque plate, so the rows it
+        // passes over never show through it, and the page card's elevation,
+        // arriving as it lifts.
+        let mut shadow = theme.island_shadow();
+        for layer in &mut shadow {
+            layer.color = layer.color.alpha(layer.color.a * lift);
+        }
         let mut ghost = div()
             .absolute()
             .left(px(left))
@@ -1303,12 +1332,12 @@ impl RenderOnce for DragGhost {
             .h(px(h))
             .flex()
             .items_center()
-            .px(px(pad))
+            .px(px(edge_pad))
             .rounded(px(radius))
             .bg(theme.palette_bg)
             .border_1()
             .border_color(theme.border)
-            .shadow(theme.panel_shadow())
+            .shadow(shadow)
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
             .overflow_hidden();
@@ -1580,68 +1609,23 @@ fn palette_from_bgra(bytes: &[u8], width: usize, height: usize) -> Vec<Hsla> {
     palette.into_iter().map(|color| color.to_hsla()).collect()
 }
 
-
-/// A single emoji painted GRAYSCALE — color emoji ignore `text_color`, so an
-/// inactive state icon can't be muted the way glyph icons are. This routes the
-/// glyph through gpui's grayscale sprite path (the one `img().grayscale(true)`
-/// uses; fork delta: `ShapedLine::paint_emoji_grayscale`). `alpha` dims the
-/// silhouette on top of the desaturation; the wrapper is sized `box_size`
-/// square with the glyph centered.
-pub fn mono_emoji(
-    text: SharedString,
-    font_size: gpui::Pixels,
-    box_size: gpui::Pixels,
-    alpha: f32,
-) -> impl IntoElement {
-    gpui::canvas(
-        {
-            let text = text.clone();
-            move |_bounds, window, _cx| {
-                let run = gpui::TextRun {
-                    len: text.len(),
-                    font: window.text_style().font(),
-                    color: gpui::hsla(0.0, 0.0, 1.0, 1.0),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(text.clone(), font_size, &[run], None)
-            }
-        },
-        move |bounds, line, window, cx| {
-            let origin = gpui::point(
-                bounds.origin.x + (bounds.size.width - line.width) / 2.0,
-                bounds.origin.y + (bounds.size.height - font_size) / 2.0,
-            );
-            // Best-effort: a glyph the font can't rasterize paints nothing.
-            let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
-        },
-    )
-    .w(box_size)
-    .h(box_size)
-    // Dim rides the element-opacity plumbing paint_emoji already reads.
-    .opacity(alpha)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn disabled_primary_button_has_one_neutral_token_treatment() {
+    fn disabled_primary_button_is_an_outline_not_a_slab() {
         for theme in [
             Theme::default_dark(),
             Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
         ] {
             assert_eq!(
                 primary_button_colors(&theme, false),
-                (theme.surface_active, theme.text_disabled)
+                (gpui::transparent_black(), theme.border, theme.text_disabled)
             );
             assert_eq!(
                 primary_button_colors(&theme, true),
-                (theme.accent, theme.on_accent)
+                (theme.accent, theme.accent, theme.on_accent)
             );
         }
     }

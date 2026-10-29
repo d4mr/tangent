@@ -85,6 +85,7 @@ impl SidebarView {
         Some(
             div()
                 .id("downloads-zone")
+                .group("downloads-zone")
                 .relative()
                 .flex()
                 .items_center()
@@ -110,11 +111,16 @@ impl SidebarView {
                     div()
                         .relative()
                         .top(px(-icon_lift))
-                        .child(crate::icons::icon(
-                            crate::icons::SQUARE_LIBRARY,
-                            px(16.0),
-                            theme.text_secondary,
-                        )),
+                        .child(
+                            crate::icons::icon(
+                                crate::icons::SQUARE_LIBRARY,
+                                px(16.0),
+                                theme.text_secondary,
+                            )
+                            .group_hover("downloads-zone", |s| {
+                                s.text_color(theme.text_primary)
+                            }),
+                        ),
                 )
                 .into_any_element(),
         )
