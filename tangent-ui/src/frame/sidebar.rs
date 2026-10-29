@@ -311,6 +311,11 @@ pub(super) struct SidebarView {
     /// The draft's profile-info glyph is under the pointer (its explanation
     /// shows, row-wide, above the profile row).
     pub(super) draft_profile_info_hovered: bool,
+    /// The empty Favorites zone's height (px) while it springs open for a
+    /// drag and shut after it; 0 at rest.
+    favorites_reveal: Spring,
+    /// Frame pump for the sidebar's springs ([`Self::pump_springs`]).
+    motion_clock: AnimClock,
     /// Scroll state of the ACTIVE column's mid region — everything between
     /// the fixed space-header row and the fixed spaces rail (saved rows,
     /// reading list, divider, New Tab, the Today list) scrolls as ONE
@@ -357,6 +362,10 @@ pub(super) struct SidebarView {
     /// theme for the chrome outside the sheet (backdrop, rail, root strips).
     column_theme: Option<Theme>,
 }
+
+/// How many empty slots the Favorites zone offers a drag (fewer where the
+/// sidebar is too narrow to fit them in one row).
+const EMPTY_FAVORITE_SLOTS: usize = 4;
 
 /// Hairline scroll-indicator fade duration.
 const HAIRLINE_FADE_MS: f32 = 120.0;
@@ -536,6 +545,8 @@ impl SidebarView {
             illustration_pop: Spring::at(1.0),
             illustration_card: None,
             draft_profile_info_hovered: false,
+            favorites_reveal: Spring::at(0.0),
+            motion_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
@@ -1048,99 +1059,79 @@ impl SidebarView {
             })
     }
 
-    pub(super) fn render_favorites_card(
+    /// The empty Favorites zone's full height (one row of slots plus the
+    /// grid's padding), the reveal spring's target.
+    fn favorite_slots_height(&self) -> f32 {
+        let theme = self.theme_tokens();
+        components::FAVORITE_TILE_HEIGHT
+            + 2.0 * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH)
+            + 2.0 * f32::from(components::sidebar_gutter_inset(&theme))
+    }
+
+    /// Keep frames coming while any sidebar spring is moving; the springs
+    /// step in render, so the pump only has to notify.
+    fn pump_springs(&mut self, cx: &mut Context<Self>) {
+        if self.springs_moving() {
+            self.motion_clock
+                .ensure_running(cx, |view| view.springs_moving());
+        }
+    }
+
+    fn springs_moving(&self) -> bool {
+        !self.favorites_reveal.is_at_rest()
+    }
+
+    /// The Favorites zone while it is empty: nothing at rest (an empty
+    /// grid is onboarding filler, the heaviest object a sidebar could carry
+    /// for no information). While a tab drag is live it grows in as one row
+    /// of faint tile-shaped slots, the shape the dragged tab is about to
+    /// take, and lights when the drag is over it. `reveal` (0..1) is the
+    /// zone's spring; it is clipped to its height so the rows below slide
+    /// instead of jumping.
+    pub(super) fn render_favorite_slots(
         &self,
         hovered: bool,
-        cx: &mut Context<Self>,
+        reveal: f32,
+        sidebar_width: gpui::Pixels,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
-        let mut card = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .pt(px(18.0))
-            .pb(px(16.0))
-            .px(theme.space.md)
-            .rounded(theme.radius.md)
-            .border_1()
-            // Star badge: a quiet filled circle, the card's one bright note.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded_full()
-                    .mb(px(8.0))
-                    .bg(theme.surface_active)
-                    .child(crate::icons::icon(
-                        crate::icons::STAR,
-                        px(14.0),
-                        if hovered {
-                            theme.text_muted
-                        } else {
-                            theme.text_primary
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(if hovered {
-                        theme.text_muted
-                    } else {
-                        theme.text_primary
-                    })
-                    .child("Drag to add Favorites"),
-            )
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .text_size(theme.text.section_header)
-                    .text_color(theme.text_muted)
-                    .max_w(px(160.0))
-                    .child("Favorites keep your most used sites and apps close"),
-            )
-            // Dismiss ✕, top-right: the row-control grammar (18px box, 13px
-            // glyph). Sets the process-level hint flag — after this, the card
-            // only materializes mid-drag as the live drop target.
-            .child(
-                div()
-                    .id("favorites-card-dismiss")
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.0))
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            BROWSER.with(|browser| {
-                                browser.borrow_mut().favorites_hint_dismissed = true;
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(crate::icons::icon(
-                        crate::icons::X,
-                        px(13.0),
-                        theme.text_muted,
-                    )),
-            );
-        if hovered {
-            // Armed drop target: solid border, copy recedes, plate lights.
-            card = card.bg(theme.surface_hover).border_color(theme.text_muted);
+        let gap = f32::from(theme.space.xs);
+        let inset = components::sidebar_gutter_inset(&theme);
+        let available = f32::from(sidebar_width)
+            - 2.0 * f32::from(theme.space.md)
+            - 2.0 * f32::from(inset);
+        let columns = components::favorites_grid_rows(EMPTY_FAVORITE_SLOTS, available, gap)
+            .first()
+            .copied()
+            .unwrap_or(1);
+        let radius = px(components::FAVORITE_TILE_RADIUS);
+        let fill = if hovered {
+            theme.surface_active
         } else {
-            card = card.border_dashed().border_color(theme.border);
-        }
-        card
+            theme.surface_hover
+        };
+        div()
+            .h(px(self.favorite_slots_height() * reveal))
+            .overflow_hidden()
+            .opacity(reveal)
+            .child(
+                div()
+                    .flex()
+                    .gap(theme.space.xs)
+                    .p(inset)
+                    .children((0..columns).map(|_| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .p(px(components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH))
+                            .child(
+                                div()
+                                    .relative()
+                                    .h(px(components::FAVORITE_TILE_HEIGHT))
+                                    .child(crate::squircle::plate(radius, Some(fill), None)),
+                            )
+                    })),
+            )
     }
 }
 
@@ -1228,8 +1219,6 @@ impl SidebarView {
         } else {
             PaletteMode::Closed
         };
-        let favorites_hint_dismissed =
-            BROWSER.with(|browser| browser.borrow().favorites_hint_dismissed);
 
         // Hairline scroll indicators (Active column only): targets are the
         // paint probe's derived facts (content above / below the viewport);
@@ -1487,9 +1476,26 @@ impl SidebarView {
             }
             palettes
         };
-        let favorites_card =
-            !sealed && favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
-        let show_favorites = !favorites.is_empty() || favorites_card;
+        // Favorites zone: the grid when there are favourites; otherwise
+        // nothing, until a tab drag is live — then empty slots spring open
+        // as the drop target (the Active column's spring; a display column
+        // never drags).
+        let slots_reveal = if interactive {
+            let full = self.favorite_slots_height();
+            let wanted = !sealed && favorites.is_empty() && dragging_regular;
+            self.favorites_reveal
+                .set_target(if wanted { full } else { 0.0 });
+            self.favorites_reveal.step(
+                std::time::Instant::now(),
+                LAYOUT_SPRING,
+                cx.reduce_motion(),
+            );
+            self.pump_springs(cx);
+            (self.favorites_reveal.value() / full).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let show_favorites = !favorites.is_empty() || slots_reveal > 0.0;
 
         let column = div()
             .size_full()
@@ -1511,13 +1517,21 @@ impl SidebarView {
                 let hovered = drag_over_favorites && dragging_regular;
                 let mut zone = div()
                     .relative()
-                    .mb(theme.space.md)
+                    .mb(if favorites.is_empty() {
+                        theme.space.md * slots_reveal
+                    } else {
+                        theme.space.md
+                    })
                     .rounded(theme.radius.md)
                     .when(interactive, |zone| {
                         zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites))
                     });
                 if favorites.is_empty() {
-                    zone = zone.child(self.render_favorites_card(hovered, cx));
+                    zone = zone.child(self.render_favorite_slots(
+                        hovered,
+                        slots_reveal,
+                        sidebar_width,
+                    ));
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);

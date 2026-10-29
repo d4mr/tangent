@@ -18,6 +18,10 @@ const RAIL_GLYPH_TIGHT: f32 = 12.0;
 const RAIL_DOT_SIZE: f32 = 5.0;
 const RAIL_MORPH_MS: f32 = 150.0;
 const RAIL_EMOJI_WASH_ALPHA: f32 = 0.07;
+/// The active space's dot under its icon.
+const RAIL_ACTIVE_DOT: f32 = 3.0;
+/// Half-width of the lane the hover tip centres in, wider than any name.
+const RAIL_TIP_LANE: f32 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RailTier {
@@ -832,6 +836,10 @@ impl SidebarView {
                                 } else {
                                     space.icon.clone()
                                 };
+                                // Identity hue on the hovered entry and on the
+                                // active one: one coloured mark at rest, which
+                                // names where you are without a smear of every
+                                // space's colour.
                                 rail_entry_visual(
                                     &icon,
                                     layout,
@@ -840,27 +848,57 @@ impl SidebarView {
                                         &space.theme,
                                         theme,
                                         activity,
-                                        rail_hovered == Some(space.id),
+                                        rail_hovered == Some(space.id) || activity > 0.0,
                                     ),
                                     activity,
                                     theme.radius.full,
                                 )
                             })
-                            // Hover tip: the space's name floating above the rail.
+                            // The active space's calm second channel: a dot
+                            // in its own colour under its icon, riding the
+                            // swipe's activity blend like the icon does. The
+                            // cramped tier's entries are dots already.
+                            .when(layout.tier != RailTier::Cramped && activity > 0.0, |entry| {
+                                entry.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .flex()
+                                        .justify_center()
+                                        .opacity(activity)
+                                        .child(
+                                            div()
+                                                .size(px(RAIL_ACTIVE_DOT))
+                                                .rounded(theme.radius.full)
+                                                .bg(rail_entry_mark(&space.theme, theme, 1.0, true)),
+                                        ),
+                                )
+                            })
+                            // Hover tip: the space's name floating above the
+                            // rail, centred on its own icon (a wide lane over
+                            // the entry, the tip centred in it).
                             .child(
-                                components::menu_surface(theme)
+                                div()
                                     .absolute()
-                                    .bottom(px(32.0))
-                                    .left(px(-4.0))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(theme.radius.sm)
-                                    .whitespace_nowrap()
-                                    .text_size(theme.text.section_header)
-                                    .text_color(theme.text_secondary)
+                                    .bottom(px(RAIL_ITEM_FULL + 4.0))
+                                    .left(px(-RAIL_TIP_LANE))
+                                    .right(px(-RAIL_TIP_LANE))
+                                    .flex()
+                                    .justify_center()
                                     .invisible()
                                     .group_hover(space_group.clone(), |s| s.visible())
-                                    .child(space.name.clone()),
+                                    .child(
+                                        components::menu_surface(theme)
+                                            .px(theme.space.md)
+                                            .py(px(3.0))
+                                            .rounded(theme.radius.sm)
+                                            .whitespace_nowrap()
+                                            .text_size(theme.text.section_header)
+                                            .text_color(theme.text_secondary)
+                                            .child(space.name.clone()),
+                                    ),
                             );
 
                         space_element = space_element.hover(|s| s.bg(theme.surface_hover));
