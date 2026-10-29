@@ -105,9 +105,6 @@ public:
 
   PeekAttachmentReceipt Attach(const PeekAttachmentTarget &target,
                                const gfx::Rect &bounds, int corner_radius);
-  bool Prepare(const PeekAttachmentTarget &target);
-  PeekAttachmentReceipt AttachPrepared();
-  void CancelPrepared(const PeekAttachmentTarget &target);
   PeekAttachmentReceipt Park(const PeekAttachmentTarget &target);
   PeekAttachmentReceipt SetBounds(const PeekAttachmentTarget &target,
                                   const gfx::Rect &bounds, int corner_radius);
@@ -197,15 +194,6 @@ public:
   TransplantController(const TransplantController &) = delete;
   TransplantController &operator=(const TransplantController &) = delete;
   ~TransplantController();
-
-  // Transplant `contents` (a tab of hidden `home_browser`) into the host
-  // window's island as a SINGLE presentation. Detaches any current transplant
-  // (all panes) first. `focus` makes the contents first responder after the
-  // reparent; the workspace presentation backend attaches WITHOUT focus
-  // and focuses separately after commit (step
-  // 8).
-  void Attach(content::WebContents *contents, Browser *home_browser,
-              bool focus);
 
   // Checked presentation replace to a SINGLE pane (docs/tab-model.md,
   // "Operations"): detach the current transplant (all panes — a displayed split

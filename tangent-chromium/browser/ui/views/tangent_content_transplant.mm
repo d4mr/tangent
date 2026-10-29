@@ -253,19 +253,6 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
       !tangent_view_ || !tangent_view_->GetWidget() || bounds.IsEmpty()) {
     return {};
   }
-  if (!Prepare(target)) {
-    return Receipt();
-  }
-  bounds_ = bounds;
-  corner_radius_ = std::max(0, corner_radius);
-  return AttachPrepared();
-}
-
-bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
-  if (!target.generation || !target.contents || !target.home || !layer_ ||
-      !tangent_view_ || !tangent_view_->GetWidget()) {
-    return false;
-  }
   const InternalBrowserInfo *info =
       GetInternalBrowserInfo(target.home->GetSessionID().id());
   const base::Uuid *peek_id = TangentTabId::Get(target.contents);
@@ -276,28 +263,22 @@ bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
       !peek_id || TangentTabId::ToBytes(*peek_id) != target.peek_tab_id ||
       target.home->tab_strip_model()->count() != 1 ||
       target.home->tab_strip_model()->GetWebContentsAt(0) != target.contents) {
-    return false;
+    return Receipt();
   }
 
   if (target_.contents) {
     if (!Matches(target)) {
-      return false;
+      return Receipt();
     }
   } else {
     if (!target.contents->GetNativeView()) {
-      return false;
+      return Receipt();
     }
     target_ = target;
     observer_->Observe(target.contents);
   }
-  return true;
-}
-
-PeekAttachmentReceipt PeekOverlayPresenter::AttachPrepared() {
-  if (!target_.contents || !layer_ || bounds_.IsEmpty() || !tangent_view_ ||
-      !tangent_view_->GetWidget()) {
-    return Receipt();
-  }
+  bounds_ = bounds;
+  corner_radius_ = std::max(0, corner_radius);
   if (!attached_) {
     // The page is unbound from its home (and the window's dialog routing
     // follows it) exactly as for a views-hosted attach — but it is hosted BARE:
@@ -326,16 +307,6 @@ PeekAttachmentReceipt PeekOverlayPresenter::AttachPrepared() {
   tangent_view_->OnPeekAttachmentChanged();
   tangent_view_->InvalidateLayout();
   return Receipt();
-}
-
-void PeekOverlayPresenter::CancelPrepared(const PeekAttachmentTarget &target) {
-  if (!Matches(target) || attached_) {
-    return;
-  }
-  observer_->Observe(nullptr);
-  target_ = {};
-  bounds_ = {};
-  corner_radius_ = 0;
 }
 
 void PeekOverlayPresenter::DetachWithoutReceipt() {
@@ -702,43 +673,6 @@ bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
     }
   }
   return false;
-}
-
-void TransplantController::Attach(content::WebContents *contents,
-                                  Browser *home_browser, bool focus) {
-  if (!contents || !home_browser || !panes_[0].host) {
-    return;
-  }
-  if (!is_split() && panes_[0].contents == contents) {
-    // Retained pointers are not a refresh receipt. Verify the NativeViewHost
-    // binding and actual AppKit parentage before reporting success. (A SPLIT
-    // presenting this contents does NOT take this path: a Single request
-    // against a Split must collapse.)
-    const AttachmentReceipt receipt = ReassertAttached();
-    if (!receipt.verified || receipt.pane_count != 1) {
-      return;
-    }
-    if (focus) {
-      contents->Focus();
-    }
-    return;
-  }
-  // Restore any previous transplant (every pane) to its own home first.
-  Detach();
-  if (!AttachPane(0, contents, home_browser)) {
-    return;
-  }
-  active_pane_ = 0;
-
-  // First responder in the now-visible NSWindow — only when the caller is
-  // a user-initiated attach. The workspace presentation backend attaches
-  // without focus and focuses after logical commit.
-  if (focus) {
-    contents->Focus();
-  }
-
-  // Size to the island rect (the layout keeps it synced from here on).
-  host_view_->InvalidateLayout();
 }
 
 bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
