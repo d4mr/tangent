@@ -33,6 +33,27 @@ PATCHES = []
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
 TRANSITIONS = [
+    # the viewport key is read for every restored record, not only
+    # the tabless ones.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      // Tangent: a viewport shell record restores its window and the\n"
+        "      // space it showed; it never holds tabs, so the tab steps below do\n"
+        "      // not apply (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                      tangent::BrowserForInterface(browser));\n"
+        "        if (browser != browser_) {\n",
+        "      // Tangent: every record's viewport key is read, whether or not it\n"
+        "      // holds tabs, so a shell that held a tab keeps its space.\n"
+        "      tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                    tangent::BrowserForInterface(browser));\n"
+        "      // A viewport shell record restores its window and the space it\n"
+        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
+        "      // (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        if (browser != browser_) {\n",
+    ),
     # restored identities pass the admission rule, not a bare attach.
     (
         "chrome/browser/ui/browser_tabrestore.cc",
@@ -4982,19 +5003,21 @@ EDITS = [
         "        browser_to_activate = browser;\n"
         "      }\n"
         "\n"
-        "      // Tangent: a viewport shell record restores its window and the\n"
-        "      // space it showed; it never holds tabs, so the tab steps below do\n"
-        "      // not apply (the load kept it only for its viewport key).\n"
+        "      // Tangent: every record's viewport key is read, whether or not it\n"
+        "      // holds tabs, so a shell that held a tab keeps its space.\n"
+        "      tangent::RestoreViewportShell(window->extra_data,\n"
+        "                                    tangent::BrowserForInterface(browser));\n"
+        "      // A viewport shell record restores its window and the space it\n"
+        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
+        "      // (the load kept it only for its viewport key).\n"
         "      if (window->tabs.empty()) {\n"
-        "        tangent::RestoreViewportShell(window->extra_data,\n"
-        "                                      tangent::BrowserForInterface(browser));\n"
         "        if (browser != browser_) {\n"
         "          browser->GetWindow()->Show();\n"
         "          BrowserInitState::From(browser)->set_is_session_restore(false);\n"
         "        }\n"
         "        continue;\n"
         "      }\n",
-        "tangent::RestoreViewportShell(window->extra_data,",
+        "a shell that held a tab keeps its space",
     ),
     # Quit runs beforeunload for every tab that has one, hidden spaces
     # included, through one gateway. The shutdown scan admits hidden
