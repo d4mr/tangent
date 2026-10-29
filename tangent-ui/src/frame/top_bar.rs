@@ -223,7 +223,8 @@ impl Nudge {
 /// nothing at all: an indicator that blinks for a fast page is noise.
 const GLINT_DELAY_S: f32 = 0.15;
 const GLINT_FADE_IN_S: f32 = 0.2;
-const GLINT_FADE_OUT_S: f32 = 0.28;
+/// The page is done: the light goes faster than it came.
+const GLINT_FADE_OUT_S: f32 = anim::FADE_MS / 1000.0;
 /// One pass of the glint across its track.
 const GLINT_PASS_S: f32 = 1.25;
 /// The glint's length, as a fraction of its track.
@@ -255,18 +256,19 @@ fn glint_frame(since_start_s: f32, since_end_s: Option<f32>, reduced: bool) -> (
     (opacity, Some(head))
 }
 
-/// The pill's "Copied" turn: 140ms in, held long enough to read, 220ms back.
-const COPIED_IN_S: f32 = 0.14;
+/// A transient's enter and exit: the "Copied" turn and the host notice.
+const TRANSIENT_IN_S: f32 = anim::PANEL_ENTER_MS / 1000.0;
+const TRANSIENT_OUT_S: f32 = anim::PANEL_EXIT_MS / 1000.0;
+/// The "Copied" turn holds long enough to read; the notice, a sentence.
 const COPIED_HOLD_S: f32 = 1.1;
-const COPIED_OUT_S: f32 = 0.22;
-const COPIED_TOTAL_S: f32 = COPIED_HOLD_S + COPIED_OUT_S;
+const NOTICE_HOLD_S: f32 = 5.9;
 
-/// How far the pill has turned to "Copied" at `t` seconds after the copy.
-fn copied_morph(t: f32) -> f32 {
-    if t < COPIED_HOLD_S {
-        eased_out_cubic(t / COPIED_IN_S)
+/// How far a transient has arrived `t` seconds in, leaving after `hold_s`.
+fn transient_turn(t: f32, hold_s: f32) -> f32 {
+    if t < hold_s {
+        eased_out_cubic(t / TRANSIENT_IN_S)
     } else {
-        1.0 - eased_out_cubic((t - COPIED_HOLD_S) / COPIED_OUT_S)
+        1.0 - eased_out_cubic((t - hold_s) / TRANSIENT_OUT_S)
     }
 }
 
@@ -614,7 +616,7 @@ impl TopBar {
     /// has turned back. Clears `copied_at` when done.
     fn copy_frame(&mut self, cx: &mut Context<Self>) -> Option<f32> {
         if let Some(at) = self.copied_at
-            && at.elapsed().as_secs_f32() >= COPIED_TOTAL_S
+            && at.elapsed().as_secs_f32() >= COPIED_HOLD_S + TRANSIENT_OUT_S
         {
             self.copied_at = None;
         }
@@ -628,16 +630,14 @@ impl TopBar {
         Some(if cx.reduce_motion() {
             1.0
         } else {
-            copied_morph(at.elapsed().as_secs_f32())
+            transient_turn(at.elapsed().as_secs_f32(), COPIED_HOLD_S)
         })
     }
 
     /// Host-notice state machine: takes a new refusal generation, then
-    /// returns `(text, opacity, rise_px)` for the pill until it fades. Long
-    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out. With no
-    /// transient notice, an unreadable catalog holds its standing notice.
+    /// returns `(text, opacity, rise_px)` for the pill until it fades. With
+    /// no transient notice, an unreadable catalog holds its standing notice.
     fn notice_frame(&mut self, cx: &mut Context<Self>) -> Option<(String, f32, f32)> {
-        const TOTAL_S: f32 = 6.0;
         if self.source == TopBarSource::Window {
             let fresh = crate::state::BROWSER.with(|browser| {
                 let browser = browser.borrow();
@@ -663,7 +663,7 @@ impl TopBar {
         if self
             .notice
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= TOTAL_S)
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= NOTICE_HOLD_S + TRANSIENT_OUT_S)
         {
             self.notice = None;
         }
@@ -674,13 +674,8 @@ impl TopBar {
         let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
         self.notice_clock
             .ensure_running(cx, |view| view.notice.is_some());
-        let opacity = if t < 5.75 {
-            eased_out_cubic(t / 0.15)
-        } else {
-            1.0 - eased_out_cubic((t - 5.75) / 0.25)
-        };
-        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
-        Some((text, opacity, rise))
+        let rise = anim::PANEL_RISE * (1.0 - eased_out_cubic(t / TRANSIENT_IN_S));
+        Some((text, transient_turn(t, NOTICE_HOLD_S), rise))
     }
 
     fn held_angle(pressed: std::time::Instant) -> f32 {
@@ -1998,12 +1993,13 @@ mod tests {
 
     #[test]
     fn the_pill_turns_to_copied_and_back_to_exactly_the_address() {
-        use super::{COPIED_HOLD_S, COPIED_IN_S, COPIED_TOTAL_S, copied_morph};
-        assert!(copied_morph(0.0).abs() < 1e-4);
-        assert!((copied_morph(COPIED_IN_S) - 1.0).abs() < 1e-4);
-        assert!((copied_morph(COPIED_HOLD_S - 0.01) - 1.0).abs() < 1e-4);
+        use super::{COPIED_HOLD_S, TRANSIENT_IN_S, TRANSIENT_OUT_S, transient_turn};
+        let turn = |t| transient_turn(t, COPIED_HOLD_S);
+        assert!(turn(0.0).abs() < 1e-4);
+        assert!((turn(TRANSIENT_IN_S) - 1.0).abs() < 1e-4);
+        assert!((turn(COPIED_HOLD_S - 0.01) - 1.0).abs() < 1e-4);
         assert!(
-            copied_morph(COPIED_TOTAL_S).abs() < 1e-4,
+            turn(COPIED_HOLD_S + TRANSIENT_OUT_S).abs() < 1e-4,
             "a turn that stops short leaves the address half-faded"
         );
     }
