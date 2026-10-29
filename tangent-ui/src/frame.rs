@@ -68,6 +68,8 @@ mod sections;
 mod sidebar;
 mod space_ftux;
 mod spaces;
+#[cfg(test)]
+mod spring_tests;
 mod surfaces;
 mod swipe;
 #[cfg(test)]

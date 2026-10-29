@@ -52,6 +52,121 @@ pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion:
     (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0)
 }
 
+/// How a [`Spring`] moves: stiffness and damping for a unit mass, and the
+/// distance from its target (in the value's own units) under which it is at
+/// rest. Build one with [`SpringConfig::new`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpringConfig {
+    pub stiffness: f32,
+    pub damping: f32,
+    pub rest: f32,
+}
+
+impl SpringConfig {
+    /// Apple's parameters: `response` is the undamped period in seconds and
+    /// `damping_ratio` 1.0 is critical (no overshoot); below it the spring
+    /// gives a little. At rest within a quarter unit, right for pixels;
+    /// [`Self::rest`] sets another threshold for other units.
+    pub(crate) const fn new(response: f32, damping_ratio: f32) -> Self {
+        let omega = std::f32::consts::TAU / response;
+        SpringConfig {
+            stiffness: omega * omega,
+            damping: 2.0 * damping_ratio * omega,
+            rest: 0.25,
+        }
+    }
+
+    pub(crate) const fn rest(self, rest: f32) -> Self {
+        SpringConfig { rest, ..self }
+    }
+}
+
+/// Layout motion in pixels (rows making room, a dropped row settling): just
+/// under critical, so it lands in ~200ms with the faintest give and no
+/// visible bounce.
+pub(crate) const LAYOUT_SPRING: SpringConfig = SpringConfig::new(0.265, 0.91);
+
+/// A damped spring toward a target, integrated against wall time.
+///
+/// The value carries its velocity, so moving the target mid-flight bends the
+/// motion instead of restarting it: a reversed motion turns around from
+/// where it is at the speed it had. A spring at rest costs nothing and asks
+/// for no frames.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spring {
+    value: f32,
+    velocity: f32,
+    target: f32,
+    last: Option<Instant>,
+}
+
+impl Spring {
+    /// A spring at rest on `value`.
+    pub(crate) fn at(value: f32) -> Self {
+        Spring {
+            value,
+            velocity: 0.0,
+            target: value,
+            last: None,
+        }
+    }
+
+    pub(crate) fn value(&self) -> f32 {
+        self.value
+    }
+
+    /// Aim at `target`, keeping the current value and velocity.
+    pub(crate) fn set_target(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Give the spring a push of `velocity` (units per second): an
+    /// acknowledgement that overshoots its rest and settles back.
+    pub(crate) fn kick(&mut self, velocity: f32) {
+        self.velocity += velocity;
+    }
+
+    /// Put the spring at rest on `value` at once.
+    pub(crate) fn jump(&mut self, value: f32) {
+        *self = Spring::at(value);
+    }
+
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.velocity == 0.0 && self.value == self.target
+    }
+
+    /// Advance to `now`. Reduce Motion lands the spring on its target in one
+    /// step. Returns whether it is still moving.
+    pub(crate) fn step(&mut self, now: Instant, config: SpringConfig, reduce_motion: bool) -> bool {
+        if reduce_motion || self.is_at_rest() {
+            self.jump(self.target);
+            return false;
+        }
+        // A stalled frame must not fling the spring: integrate at most 64ms,
+        // in fixed 4ms substeps (semi-implicit Euler is stable there for any
+        // response above ~20ms).
+        let elapsed = self
+            .last
+            .map(|last| now.saturating_duration_since(last).as_secs_f32())
+            .unwrap_or(1.0 / 120.0)
+            .min(0.064);
+        self.last = Some(now);
+        let mut remaining = elapsed;
+        while remaining > 0.0 {
+            let dt = remaining.min(0.004);
+            remaining -= dt;
+            let force = -config.stiffness * (self.value - self.target) - config.damping * self.velocity;
+            self.velocity += force * dt;
+            self.value += self.velocity * dt;
+        }
+        if (self.value - self.target).abs() < config.rest && self.velocity.abs() < config.rest * 8.0 {
+            self.jump(self.target);
+            return false;
+        }
+        true
+    }
+}
+
 /// Tick interval for animation frame pumps.
 const FRAME_MS: u64 = 16;
 
