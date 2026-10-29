@@ -13,7 +13,6 @@
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
-#include "build/build_config.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -23,9 +22,7 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
-#if BUILDFLAG(IS_MAC)
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
-#endif
 
 namespace tangent {
 
@@ -93,11 +90,9 @@ void TangentDownloadsController::RebindProfile(Profile* profile) {
   profile_key_ = profile_key;
   PushDownloadNone();
   if (!profile) {
-#if BUILDFLAG(IS_MAC)
     if (view_->gpui_handle()) {
       SetDownloadsListGpuiMac(view_->gpui_handle(), {});
     }
-#endif
     return;
   }
   // Observe this profile's DownloadManager for new downloads. Adoption is
@@ -141,7 +136,6 @@ Profile* TangentDownloadsController::profile() {
 
 void TangentDownloadsController::HandleDownloadsQuery(
     const std::string& query) {
-#if BUILDFLAG(IS_MAC)
   if (!view_->gpui_handle()) {
     return;
   }
@@ -205,7 +199,6 @@ void TangentDownloadsController::HandleDownloadsQuery(
     rows.resize(kMaxDownloadRows);
   }
   SetDownloadsListGpuiMac(view_->gpui_handle(), rows);
-#endif
 }
 
 void TangentDownloadsController::HandleDownloadsOpen(uint32_t id) {
@@ -316,7 +309,6 @@ void TangentDownloadsController::AdoptDownload(download::DownloadItem* item) {
 
 void TangentDownloadsController::PushDownloadToGpui(
     download::DownloadItem* item) {
-#if BUILDFLAG(IS_MAC)
   if (!view_->gpui_handle() || !item) {
     return;
   }
@@ -342,16 +334,13 @@ void TangentDownloadsController::PushDownloadToGpui(
     }
   }
   WindowSetDownloadGpuiMac(view_->gpui_handle(), filename, progress, state);
-#endif
 }
 
 void TangentDownloadsController::PushDownloadNone() {
-#if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
     WindowSetDownloadGpuiMac(view_->gpui_handle(), std::string(), -1.0f,
                              /*state=*/3);
   }
-#endif
 }
 
 void TangentDownloadsController::ScheduleDownloadAutoHide(
@@ -375,7 +364,6 @@ void TangentDownloadsController::ClearDownloadIfCurrent(uint32_t download_id) {
 }
 
 void TangentDownloadsController::ScheduleDownloadsListRefresh() {
-#if BUILDFLAG(IS_MAC)
   if (downloads_refresh_pending_) {
     return;
   }
@@ -387,14 +375,11 @@ void TangentDownloadsController::ScheduleDownloadsListRefresh() {
       base::BindOnce(&TangentDownloadsController::RefreshDownloadsList,
                      weak_factory_.GetWeakPtr()),
       base::Milliseconds(400));
-#endif
 }
 
 void TangentDownloadsController::RefreshDownloadsList() {
   downloads_refresh_pending_ = false;
-#if BUILDFLAG(IS_MAC)
   HandleDownloadsQuery(downloads_query_text_);
-#endif
 }
 
 }  // namespace tangent

@@ -22,10 +22,7 @@
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
-#include "build/build_config.h"
-#if BUILDFLAG(IS_MAC)
 #include "ui/display/mac/display_link_mac.h"
-#endif
 #include "ui/display/display.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -41,9 +38,7 @@
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/view_tracker.h"
 
-#if BUILDFLAG(IS_MAC)
 #include <IOSurface/IOSurfaceRef.h>
-#endif
 
 class Browser;
 class BrowserWindowInterface;
@@ -87,9 +82,7 @@ class TangentPaletteAutocompleteController;
 class TangentPeekScrimView;
 class TransplantController;
 class ReadingListBridge;
-#if BUILDFLAG(IS_MAC)
 class TangentContentFrameCapturer;
-#endif
 
 // Extends BrowserView with GPUI browser chrome.
 //
@@ -992,7 +985,6 @@ class TangentBrowserView : public BrowserView,
   // over the web-content island too so the first outside click can dismiss it.
   bool gpui_transient_ui_open_ = false;
 
-#if BUILDFLAG(IS_MAC)
   // Streams the active tab's composited frames (IOSurfaces) into GPUI while
   // the site menu's glass surface is visible, so its backdrop blur samples
   // live page pixels. Created lazily on first open; Stop()ed on close.
@@ -1001,7 +993,6 @@ class TangentBrowserView : public BrowserView,
   void StartContentFrameCapture();
   void StopContentFrameCapture();
   void OnContentFrameCaptured(IOSurfaceRef io_surface);
-#endif
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's
@@ -1058,7 +1049,6 @@ class TangentBrowserView : public BrowserView,
   // none to the next. The timer remains only as the fallback when no display
   // link can be had for the window's display.
   base::RepeatingTimer frame_timer_;
-#if BUILDFLAG(IS_MAC)
   scoped_refptr<ui::DisplayLinkMac> display_link_;
   std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
   int64_t display_link_display_id_ = display::kInvalidDisplayId;
@@ -1070,7 +1060,6 @@ class TangentBrowserView : public BrowserView,
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();
-#endif
   // Last CONFIDENT URL-strip color pushed (packed RGBA) and the tab it was
   // sampled from. Mid-load — between navigation start and the new document's
   // first paint — neither the document background nor a theme-color is
