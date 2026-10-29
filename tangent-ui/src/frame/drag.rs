@@ -46,6 +46,8 @@ pub(super) struct DragUi {
     /// when the drag arms: the ghost keeps it, so the row lifts from where
     /// it was held instead of re-centring under the cursor.
     pub(super) grab_offset: gpui::Pixels,
+    /// When the drag armed: the ghost lifts off its row from here.
+    pub(super) lifted_at: Option<std::time::Instant>,
     /// A Today reorder dropped and not yet applied by the host: the room
     /// and the folded seat hold, and the ghost waits where it was let go,
     /// until the pushed order shows the move (or [`LANDING_PATIENCE`]
@@ -287,6 +289,7 @@ impl BrowserFrame {
         ui.favorite_insert_slot = None;
         ui.drag_hover_zone = DropZone::None;
         ui.grab_offset = px(0.0);
+        ui.lifted_at = None;
         ui.landing = None;
         drop(ui);
         // A favorite tile picked up inside its own zone starts as a TILE
@@ -361,6 +364,7 @@ impl BrowserFrame {
                         .zones
                         .row_at(grabbed_at)
                         .map_or(px(0.0), |row| grabbed_at - row.center().y);
+                    ui.lifted_at = Some(std::time::Instant::now());
                     haptic = Some(HapticPattern::Generic);
                 }
             }
@@ -839,15 +843,23 @@ impl BrowserFrame {
         drag: &crate::state::TabDrag,
         sidebar_width: gpui::Pixels,
         tile_ness: f32,
+        reduce_motion: bool,
     ) -> gpui::AnyElement {
         let favicon = drag.favicon_png.as_ref().map(|png| png.clone());
         // The row form rides where it was held; the tile form centres on the
         // cursor, so the hold lets go as the ghost tiles.
-        let grab = self.drag_ui.borrow().grab_offset * (1.0 - tile_ness);
+        let (grab, lifted_at) = {
+            let ui = self.drag_ui.borrow();
+            (ui.grab_offset * (1.0 - tile_ness), ui.lifted_at)
+        };
         let position = gpui::point(drag.position.x, drag.position.y - grab);
+        let lift = lifted_at.map_or(1.0, |at| {
+            eased_out_cubic(super::motion_progress(at, super::anim::FADE_MS, reduce_motion))
+        });
         components::DragGhost::new(&self.theme, drag.title.clone(), position, sidebar_width)
         .favicon(favicon)
         .tile_ness(tile_ness)
+        .lift(lift)
         .into_any_element()
     }
 }

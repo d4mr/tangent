@@ -4156,7 +4156,12 @@ impl BrowserFrame {
                     }
                 }
             };
-            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
+            root = root.child(self.render_drag_ghost(
+                drag,
+                sidebar_width,
+                tile_ness,
+                cx.reduce_motion(),
+            ));
         } else {
             self.ghost_morph = None;
             self.prev_as_tile = false;
@@ -4189,7 +4194,12 @@ impl BrowserFrame {
                     .map(|landing| landing.drag.clone())
             };
             if let Some(drag) = waiting {
-                root = root.child(self.render_drag_ghost(&drag, sidebar_width, 0.0));
+                root = root.child(self.render_drag_ghost(
+                    &drag,
+                    sidebar_width,
+                    0.0,
+                    cx.reduce_motion(),
+                ));
             }
         }
 

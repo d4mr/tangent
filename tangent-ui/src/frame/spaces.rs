@@ -18,6 +18,10 @@ const RAIL_GLYPH_TIGHT: f32 = 12.0;
 const RAIL_DOT_SIZE: f32 = 5.0;
 const RAIL_MORPH_MS: f32 = 150.0;
 const RAIL_EMOJI_WASH_ALPHA: f32 = 0.07;
+/// An inactive space's emoji opacity; it rises to 1 as the space activates.
+const RAIL_EMOJI_REST_OPACITY: f32 = 0.55;
+/// The icon picker's padding: its fields sit this far inside its edge.
+const PICKER_PAD: f32 = 14.0;
 /// The active space's dot under its icon.
 const RAIL_ACTIVE_DOT: f32 = 3.0;
 /// Half-width of the lane the hover tip centres in, wider than any name.
@@ -215,12 +219,13 @@ fn rail_icon(
 ) -> gpui::AnyElement {
     let extent = extent.max(0.0);
     let emoji_text = extent * (14.0 / RAIL_GLYPH_FULL);
-    let emoji_sprite = extent * (11.0 / RAIL_GLYPH_FULL);
     match crate::space_icon::parse(icon) {
         crate::space_icon::SpaceIconValue::Phosphor(glyph) => {
             crate::icons::space_icon(glyph, px(extent), color).into_any_element()
         }
-        crate::space_icon::SpaceIconValue::Emoji(emoji) if activity >= 1.0 => div()
+        // An inactive space keeps its own colours, only quieter: dimmed,
+        // never desaturated into a grey blob.
+        crate::space_icon::SpaceIconValue::Emoji(emoji) => div()
             .size(px(extent))
             .rounded(radius)
             .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
@@ -228,52 +233,8 @@ fn rail_icon(
             .items_center()
             .justify_center()
             .text_size(px(emoji_text))
+            .opacity(RAIL_EMOJI_REST_OPACITY + (1.0 - RAIL_EMOJI_REST_OPACITY) * activity)
             .child(emoji.to_string())
-            .into_any_element(),
-        crate::space_icon::SpaceIconValue::Emoji(emoji) if activity <= 0.0 => div()
-            .size(px(extent))
-            .rounded(radius)
-            .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(components::mono_emoji(
-                emoji.to_string().into(),
-                px(emoji_sprite),
-                px(emoji_text),
-                0.55,
-            ))
-            .into_any_element(),
-        crate::space_icon::SpaceIconValue::Emoji(emoji) => div()
-            .relative()
-            .size(px(extent))
-            .rounded(radius)
-            .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(components::mono_emoji(
-                        emoji.to_string().into(),
-                        px(emoji_sprite),
-                        px(emoji_text),
-                        0.55 * (1.0 - activity),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(emoji_text))
-                    .opacity(activity)
-                    .child(emoji.to_string()),
-            )
             .into_any_element(),
         crate::space_icon::SpaceIconValue::Empty => div().size(px(extent)).into_any_element(),
     }
@@ -638,8 +599,7 @@ impl SidebarView {
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_secondary)
                             .child(if media.title.is_empty() {
@@ -904,7 +864,8 @@ impl SidebarView {
                                             .px(theme.space.md)
                                             .py(px(3.0))
                                             .rounded(theme.radius.sm)
-                                            .whitespace_nowrap()
+                                            .max_w(px(RAIL_TIP_LANE))
+                                            .truncate()
                                             .text_size(theme.text.section_header)
                                             .text_color(theme.text_secondary)
                                             .child(space.name.clone()),
@@ -1284,11 +1245,13 @@ impl BrowserFrame {
                     } else {
                         px(418.0)
                     })
-                    .p(px(14.0))
+                    .p(px(PICKER_PAD))
                     .flex()
                     .flex_col()
                     .gap(px(9.0))
-                    .rounded(px(20.0))
+                    // Concentric with the fields inside it: their radius
+                    // plus the padding between.
+                    .rounded(theme.radius.lg + px(PICKER_PAD))
                     // Flex children with large wrap content must never paint
                     // past the rounded callout; the scroll viewport below is
                     // the only overflow owner.
@@ -1328,7 +1291,9 @@ impl BrowserFrame {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .rounded(px(7.0))
+                                                    // Inside the segment's
+                                                    // md plate, 3pt in.
+                                                    .rounded(theme.radius.xs)
                                                     .cursor_pointer()
                                                     .text_size(theme.text.sidebar_row)
                                                     .text_color(if active {
@@ -1390,7 +1355,7 @@ impl BrowserFrame {
                             .flex()
                             .items_center()
                             .gap(theme.space.sm)
-                            .rounded(px(11.0))
+                            .rounded(theme.radius.lg)
                             .bg(theme.input_bg)
                             .child(crate::icons::icon(
                                 crate::icons::SEARCH,

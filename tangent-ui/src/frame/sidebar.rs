@@ -681,6 +681,7 @@ impl SidebarView {
             return self.rename_editor(editor_ink);
         }
         div()
+            .debug_selector(|| "sidebar-row-title".into())
             .flex_1()
             .truncate()
             .text_color(title_ink)
@@ -1610,12 +1611,15 @@ impl SidebarView {
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
                     let mut tiles = favorites.iter().zip(tile_palettes.iter()).enumerate();
+                    // A margin, not padding: the lit grid's edge is the
+                    // tiles' own edge, on the same gutter line as the row
+                    // plates, so its corners are the tiles' ring radius.
                     let mut grid = div()
                         .flex()
                         .flex_col()
                         .gap(theme.space.xs)
-                        .p(inset)
-                        .rounded(theme.radius.md)
+                        .m(inset)
+                        .rounded(px(components::FAVORITE_RING_RADIUS))
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.xs).children(
                                 tiles
@@ -2081,8 +2085,8 @@ impl SidebarView {
                                 .child(
                                     div()
                                         .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
+                                        .min_w_0()
+                                        .truncate()
                                         .child(tab.title.clone()),
                                 ),
                         )
@@ -3114,3 +3118,6 @@ mod drag_motion_tests;
 
 #[cfg(test)]
 mod folder_motion_tests;
+
+#[cfg(test)]
+mod row_layout_tests;
