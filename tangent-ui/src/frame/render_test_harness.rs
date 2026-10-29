@@ -75,6 +75,11 @@ pub struct Fixture {
     pub sidebar_width: Option<f32>,
     /// No tabs: Landing.
     pub empty: bool,
+    /// The active space's favorites, in order (Landing's tiles and the
+    /// sidebar grid). None by default: a first run has none.
+    pub favorites: Vec<FixtureTab>,
+    /// The host-pushed local hour Landing's greeting reads (255 = unset).
+    pub local_hour: u8,
     /// Downloads Library rows, newest first.
     pub downloads: Vec<FixtureDownload>,
     /// Now playing (the Media Library and the sidebar media card): the tab
@@ -169,6 +174,8 @@ impl Default for Fixture {
             })
             .collect(),
             media_tab: Some(6),
+            favorites: Vec::new(),
+            local_hour: 19,
             sidebar_width: None,
             empty: false,
             page_color: "#fbfbfa".into(),
@@ -381,6 +388,28 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
         state.url_text = active.url.clone();
     }
     state.active_space_id = Some(space_id(0));
+    state.local_hour = fixture.local_hour;
+    state.saved_tabs = fixture
+        .favorites
+        .iter()
+        .enumerate()
+        .map(|(n, favorite)| crate::state::SavedTab {
+            target: crate::state::SavedTarget::parse(profile.clone(), space_id(0), Uuid::from_u128(n as u128 + 100))
+                .expect("non-nil saved ids"),
+            title: favorite.title.clone(),
+            url: favorite.url.clone(),
+            favicon_png: Some(favicon(n + 40)),
+            tab_key: None,
+            is_favorite: true,
+            favorite_index: n as u32,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        })
+        .collect();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
