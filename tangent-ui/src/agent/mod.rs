@@ -11,6 +11,7 @@
 //! them by path without building the browser chrome.
 
 pub mod classify;
+pub mod scrub;
 
 #[cfg(test)]
 pub(crate) mod protocol;
