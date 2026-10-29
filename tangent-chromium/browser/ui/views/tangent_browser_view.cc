@@ -262,11 +262,6 @@ std::optional<TangentSavedTabBridge::InsertBefore> SavedInsertBefore(
 // Thin local alias over the shared resolver (tangent_tab_id.h): identity
 // resolves only inside an already-chosen authoritative model. The workspace
 // presentation backend uses the shared helper directly.
-content::WebContents* FindTabByUuidInModel(TabStripModel* model,
-                                           const base::Uuid& uuid) {
-  return TangentTabId::FindInModel(model, uuid);
-}
-
 // The command naming `peek` as shown in `viewport_id`.
 workspace::PeekCommandTarget PeekCommandTargetIn(
     const std::string& viewport_id, const workspace::PeekTarget& peek) {
@@ -473,18 +468,13 @@ std::map<std::string, Profile*> LoadedSpaceProfiles(
     auto [it, inserted] =
         profiles.try_emplace(space.profile_key.value(), nullptr);
     if (inserted) {
-      if (sealed) {
+      if (sealed || space.lifetime == workspace::SpaceLifetime::kEphemeral) {
+        // An ephemeral profile is never path-addressable and must never be
+        // discovered process-wide. Only its owning viewport may resolve it.
         it->second =
             ProfileOwnsRuntimeKey(viewport_profile, space.profile_key.value())
                 ? viewport_profile
                 : nullptr;
-      } else if (space.lifetime == workspace::SpaceLifetime::kEphemeral) {
-        // An ephemeral profile is never path-addressable and must never be
-        // discovered process-wide. Only its owning viewport may resolve it.
-      it->second =
-          ProfileOwnsRuntimeKey(viewport_profile, space.profile_key.value())
-              ? viewport_profile
-              : nullptr;
       } else {
         const std::optional<workspace::DurableProfileKey> durable_profile =
             workspace::DurableProfileKey::CreateExact(
@@ -1419,8 +1409,6 @@ void TangentBrowserView::AddedToWidget() {
   // suite and must never be called in production, which makes this branch a
   // guaranteed production no-op. Real windows always take the bring-up path.
   if (base::internal::get_is_test_impl()) {
-    // Assert (via the canonical macro) that this early-out is truly test-only.
-    CHECK_IS_TEST();
     return;
   }
 
@@ -1438,7 +1426,6 @@ void TangentBrowserView::AddedToWidget() {
 
 void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
   CHECK_IS_TEST();
-  CHECK(base::internal::get_is_test_impl());
   CHECK(!headless_home_browser_);
   CHECK(viewport_id_.empty());
   CHECK(GetWidget());
@@ -6217,7 +6204,7 @@ void TangentBrowserView::HandleSavedTabActivated(
   // ActiveSpaceIdString() comparison above only authorizes the command; it
   // is never where the tab is looked up or born.
   Browser* host = service->SpaceHostBrowser(target.space_id.value());
-  if (host && FindTabByUuidInModel(host->tab_strip_model(), tab_id)) {
+  if (host && TangentTabId::FindInModel(host->tab_strip_model(), tab_id)) {
     HandleTabSelected(workspace::TabTarget{target.profile_key,
                                            workspace::TabId(
                                                tab_id.AsLowercaseString())});
@@ -6290,7 +6277,7 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
   // ONLY in the favorites host. Pre-user space-host adoption and duplicate
   // reaping were deleted outright; no migration path remains.
   content::WebContents* instance =
-      FindTabByUuidInModel(favorites_model, tab_id);
+      TangentTabId::FindInModel(favorites_model, tab_id);
   if (!instance) {
     // Not live anywhere: materialize into the FAVORITES host from the row's
     // durable identity + URL (the row is the sole URL authority). Mirrors
@@ -6370,7 +6357,7 @@ void TangentBrowserView::HandleSavedTabUnloaded(
     TabStripModel* favorites_model =
         favorites_host ? favorites_host->tab_strip_model() : nullptr;
     content::WebContents* instance =
-        favorites_model ? FindTabByUuidInModel(favorites_model, tab_id)
+        favorites_model ? TangentTabId::FindInModel(favorites_model, tab_id)
                         : nullptr;
     const int index = favorites_model
                           ? favorites_model->GetIndexOfWebContents(instance)
@@ -6392,7 +6379,7 @@ void TangentBrowserView::HandleSavedTabUnloaded(
     }
   }
   content::WebContents* contents =
-      host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
+      host ? TangentTabId::FindInModel(host->tab_strip_model(), tab_id) : nullptr;
   if (!host || !contents ||
       host->tab_strip_model()->GetIndexOfWebContents(contents) ==
           TabStripModel::kNoTab) {
@@ -7277,11 +7264,6 @@ void TangentBrowserView::OnVSync(ui::VSyncParamsMac params) {
 }
 
 void TangentBrowserView::OnFrameTick() {
-  // Internal space-host browsers never create a bridge or start the frame
-  // clock; belt-and-braces so a stray tick can never drive GPUI for one.
-  if (headless_home_browser_) {
-    return;
-  }
   // Follow the window's display: re-resolve it about once a second (cheap;
   // a display change mid-animation costs at most that long of the old
   // cadence) and re-arm the clock when it moved.
@@ -7478,11 +7460,11 @@ void TangentBrowserView::PollTestInput() {
                                          : std::string());
             content::WebContents* space_instance =
                 saved_row.tab_id.is_valid()
-                    ? FindTabByUuidInModel(space_model, saved_row.tab_id)
+                    ? TangentTabId::FindInModel(space_model, saved_row.tab_id)
                     : nullptr;
             content::WebContents* favorite_instance =
                 saved_row.tab_id.is_valid()
-                    ? FindTabByUuidInModel(favorites_model, saved_row.tab_id)
+                    ? TangentTabId::FindInModel(favorites_model, saved_row.tab_id)
                     : nullptr;
             const char* instance_host =
                 space_instance && favorite_instance
@@ -7718,12 +7700,6 @@ void TangentBrowserView::PollTestInput() {
 #endif
 
 bool TangentBrowserView::InitGpuiBridge() {
-  // Internal space-host browsers never run a GPUI instance; the role is
-  // creation-time identity, so AddedToWidget never reaches this init for
-  // them. Belt-and-braces guard.
-  if (headless_home_browser_) {
-    return false;
-  }
   gpui_handle_ = InitGpuiBridgeMac(this, gpui_host_);
   if (gpui_handle_) {
     // The menu bar's Tangent commands come from Rust's table; the first
