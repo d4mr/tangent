@@ -351,9 +351,10 @@ IN_PROC_BROWSER_TEST_F(TangentAgentFoundationTest, InputLandsInHeldHiddenTab) {
 
   base::DictValue shot_params;
   shot_params.Set("format", "png");
-  const std::string before =
-      *Call(attach, "Page.captureScreenshot", shot_params.Clone())
-           .FindStringByDottedPath("result.data");
+  const base::DictValue first =
+      Call(attach, "Page.captureScreenshot", shot_params.Clone());
+  const std::string* before = first.FindStringByDottedPath("result.data");
+  ASSERT_TRUE(before) << first.DebugString();
 
   const auto click = [&](int x, int y) {
     for (const char* type : {"mousePressed", "mouseReleased"}) {
@@ -387,11 +388,12 @@ IN_PROC_BROWSER_TEST_F(TangentAgentFoundationTest, InputLandsInHeldHiddenTab) {
   }
   EXPECT_EQ(content::EvalJs(contents, "i.value"), "x");
 
-  const std::string after =
-      *Call(attach, "Page.captureScreenshot", std::move(shot_params))
-           .FindStringByDottedPath("result.data");
-  EXPECT_FALSE(before.empty());
-  EXPECT_NE(before, after) << "the click repainted the button";
+  const base::DictValue second =
+      Call(attach, "Page.captureScreenshot", std::move(shot_params));
+  const std::string* after = second.FindStringByDottedPath("result.data");
+  ASSERT_TRUE(after) << second.DebugString();
+  EXPECT_FALSE(before->empty());
+  EXPECT_NE(*before, *after) << "the click repainted the button";
 }
 
 // Finding 4: where stock Target.createTarget and activateTarget land today,

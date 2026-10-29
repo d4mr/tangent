@@ -41,6 +41,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/url_constants.h"
 #include "v8/include/v8-version-string.h"
@@ -257,6 +258,12 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
     gfx::Size floor = contents->GetContainerBounds().size();
     if (floor.IsEmpty()) {
       floor = gfx::Size(kDefaultFloorWidth, kDefaultFloorHeight);
+      // A contents that has never been displayed has never been in a window,
+      // so its view is 0x0. Its own compositor then has an empty surface that
+      // the display never draws, and every copy of it (Page.captureScreenshot)
+      // waits forever. Give the view the floor. Nothing else sizes a detached
+      // view; the viewport's presentation sizes it when it claims the tab.
+      contents->Resize(gfx::Rect(floor));
     }
     // stay_hidden=false makes the page visible and painting while
     // GetVisibility() stays HIDDEN; stay_awake=false takes no display wake
