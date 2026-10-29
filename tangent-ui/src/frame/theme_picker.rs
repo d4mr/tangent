@@ -34,22 +34,26 @@ impl gpui::EventEmitter<ThemePickerEvent> for ThemePickerView {}
 // --- Geometry / motion constants --------------------------------------------
 
 /// Diameter of the circular manifold field.
-const FIELD_SIZE: f32 = 260.0;
-/// Diameter of a seed puck in the manifold field.
-const FIELD_PUCK: f32 = 38.0;
+const FIELD_SIZE: f32 = 256.0;
+/// Diameter of the ACTIVE seed's puck; the others sit at three quarters.
+const FIELD_PUCK: f32 = 30.0;
+/// The disc's paint grain: dots 3.5 pt apart on concentric rings, wide
+/// enough to overlap into one continuous surface.
+const FIELD_STEP: f32 = 3.5;
+const FIELD_DOT: f32 = 6.0;
 /// Inset of the puck's travel radius from the field edge (keeps the large
 /// puck from clipping against the circular boundary).
 const FIELD_INSET: f32 = 24.0;
 /// Hue snap half-band around preset hues, degrees.
 const HUE_SNAP_DEG: f32 = 7.0;
 
-/// Saturation dial track size and vertically stable pill-thumb geometry.
-const DIAL_W: f32 = 224.0;
+/// Saturation dial height (it spans the panel) and vertically stable
+/// pill-thumb geometry.
 const DIAL_H: f32 = 28.0;
 const DIAL_THUMB_W: f32 = 8.0;
 const DIAL_THUMB_H: f32 = 20.0;
 /// Whole-frame glass slider geometry (kept aligned with the saturation dial).
-const GLASS_W: f32 = DIAL_W;
+const GLASS_W: f32 = 136.0;
 const GLASS_H: f32 = 20.0;
 const GLASS_THUMB: f32 = 16.0;
 /// Wave amplitude at s = 1 (`A(s) = 6px·s`).
@@ -75,9 +79,6 @@ const KNOB_DEG_PER_PX: f32 = 1.0 / 1.2;
 /// Pointer distance from the knob center at which a grab counts as "on the
 /// ring" and drives the angle directly instead of vertical-drag-to-rotate.
 const KNOB_RING_GRAB: f32 = 13.0;
-
-/// Live preview strip height.
-const PREVIEW_H: f32 = 44.0;
 
 /// Product cap shared by the picker, catalog, and FFI.
 const UI_MAX_SEEDS: usize = SpaceTheme::MAX_SEEDS;
@@ -274,27 +275,29 @@ impl FieldDots {
         cached.as_ref().expect("filled above")
     }
 
+    /// Concentric rings rather than a square lattice: every ring's dots
+    /// are evenly spaced around it, so the outermost ring draws a true
+    /// circle (a lattice leaves a stair-stepped rim), and the dots overlap
+    /// into one continuous surface of colour.
     fn compute(side: f32, saturation: f32) -> FieldDots {
         let radius = side * 0.5;
         let travel_radius = (radius - FIELD_INSET).max(1.0);
-        let step = 10.0_f32;
-        let dots_each_side = (radius / step).ceil() as i32;
-        let mut dots = Vec::new();
-        for row in -dots_each_side..=dots_each_side {
-            for col in -dots_each_side..=dots_each_side {
-                let dx = col as f32 * step;
-                let dy = row as f32 * step;
-                let distance = dx.hypot(dy);
-                if distance > radius - 5.0 {
-                    continue;
-                }
-                let fade = (1.0 - distance / radius).powf(0.55);
-                let rho = (distance / travel_radius).clamp(0.0, 1.0);
-                let theta = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-                let tint = oklch::constrain(oklch::puck_lightness(rho), saturation, theta)
-                    .to_hsla()
-                    .alpha(0.10 + 0.25 * fade);
-                dots.push((dx, dy, tint));
+        let outer = (radius - FIELD_DOT * 0.5).max(0.0);
+        let rings = (outer / FIELD_STEP).ceil().max(1.0) as usize;
+        let tint = |distance: f32, theta: f32| {
+            let rho = (distance / travel_radius).clamp(0.0, 1.0);
+            oklch::constrain(oklch::puck_lightness(rho), saturation, theta.to_degrees())
+                .to_hsla()
+        };
+        let mut dots = vec![(0.0, 0.0, tint(0.0, 0.0))];
+        for ring in 1..=rings {
+            let distance = outer * ring as f32 / rings as f32;
+            // The rim ring is set tighter so its scallop vanishes.
+            let spacing = if ring == rings { FIELD_STEP * 0.5 } else { FIELD_STEP };
+            let count = ((std::f32::consts::TAU * distance) / spacing).ceil() as usize;
+            for n in 0..count {
+                let theta = std::f32::consts::TAU * n as f32 / count as f32;
+                dots.push((distance * theta.cos(), distance * theta.sin(), tint(distance, theta)));
             }
         }
         FieldDots {
@@ -1063,9 +1066,12 @@ impl ThemePickerView {
             )
     }
 
-    /// The popover, top to bottom: header, appearance, seed relationship row,
-    /// the manifold field, the saturation dial, the live preview strip,
-    /// presets, texture. Field and dial edit the ACTIVE swatch.
+    /// The popover is a palette, not a form: the mix you are making sits on
+    /// top as a paint chip, the colour disc below it is the paint itself,
+    /// and everything else is a gesture on those two. No header, no section
+    /// titles, no percentages: the chip, the disc and the wave show the
+    /// values. Only the two finishes whose effect is not visible on the
+    /// chip (Texture, Glass) carry a word.
     fn render_picker(
         &self,
         space_theme: &SpaceTheme,
@@ -1084,69 +1090,24 @@ impl ThemePickerView {
                     .absolute()
                     .left(theme.space.md)
                     .bottom(px(48.0))
-                    .w(px(288.0))
-                    .p(theme.space.lg)
+                    .w(px(FIELD_SIZE) + theme.space.xl * 2.0)
+                    .p(theme.space.xl)
                     .flex()
                     .flex_col()
-                    .gap(theme.space.lg)
-                    .rounded(theme.radius.lg)
-                    .border_color(theme.border)
+                    .gap(theme.space.xl)
+                    .rounded(theme.radius.lg * 1.5)
                     // Clicks inside the popover must not reach the catcher.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(overlay_glass::panel_probe(
                         self.overlay_glass.clone(),
                         overlay_glass::OverlayGlassSurface::ThemePicker,
-                        theme.radius.lg,
+                        theme.radius.lg * 1.5,
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(24.0))
-                            .child(
-                                div()
-                                    .text_size(theme.text.sidebar_row)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary)
-                                    .child("Space theme"),
-                            )
-                            .child(
-                                div()
-                                    .id("theme-picker-close")
-                                    .group("icon-btn")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(theme.radius.sm)
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .active(|style| style.bg(theme.surface_active))
-                                    .child(
-                                        crate::icons::icon(
-                                            crate::icons::X,
-                                            px(16.0),
-                                            theme.text_secondary,
-                                        )
-                                        .group_hover("icon-btn", |style| {
-                                            style.text_color(theme.text_primary)
-                                        }),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| this.close(cx)),
-                                    ),
-                            ),
-                    )
-                    .child(self.render_picker_appearance(space_theme, theme, cx))
-                    .child(self.render_picker_seed_controls(working, theme, cx))
+                    .child(self.render_picker_chip(space_theme, working, theme, cx))
                     .child(self.render_picker_field(working, theme, cx))
                     .child(self.render_picker_dial(working.active_pos(), theme, cx))
-                    .child(self.render_picker_preview(space_theme, theme))
                     .child(self.render_picker_presets(space_theme, theme, cx))
-                    .child(self.render_picker_texture(working.g, theme, cx))
-                    .child(self.render_picker_materials(working, theme, cx))
+                    .child(self.render_picker_finish(working, theme, cx))
                     .with_animation(
                         "theme-picker-enter",
                         Animation::new(Duration::from_millis(170))
@@ -1156,190 +1117,120 @@ impl ThemePickerView {
             )
     }
 
-    fn render_picker_appearance(
+    /// The paint chip: the resolved frame exactly as the space will wear it
+    /// (the seed gradient at its even offsets, grain at its detent), with
+    /// the theme's name set in the chip's own ink, so contrast is judged on
+    /// real type rather than skeleton bars. Its corner holds the two
+    /// appearances as swatches of this same colour mixed dark and mixed
+    /// light: choosing one is choosing a paint, not flipping a mode.
+    fn render_picker_chip(
         &self,
         space_theme: &SpaceTheme,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let is_dark = space_theme.appearance.is_dark();
-        div()
-            .flex()
-            .gap(theme.space.xs)
-            .p(px(3.0))
-            .rounded(theme.radius.md)
-            .bg(theme.input_bg)
-            .border_1()
-            .border_color(theme.border)
-            .child(self.render_appearance_segment(
-                "picker-appearance-dark",
-                "Dark",
-                Appearance::Dark,
-                is_dark,
-                theme,
-                cx,
-            ))
-            .child(self.render_appearance_segment(
-                "picker-appearance-light",
-                "Light",
-                Appearance::Light,
-                !is_dark,
-                theme,
-                cx,
-            ))
-    }
-
-    fn render_appearance_segment(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        appearance: Appearance,
-        active: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let mut segment = div()
-            .id(id)
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(28.0))
-            .rounded(theme.radius.sm)
-            .cursor_pointer()
-            .text_size(theme.text.section_header)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.set_picker_appearance(appearance, cx)),
-            )
-            .child(label);
-        if active {
-            segment = segment
-                .bg(theme.surface_active)
-                .text_color(theme.text_primary)
-                .border_1()
-                .border_color(theme.border);
-        } else {
-            segment = segment
-                .text_color(theme.text_secondary)
-                .hover(|style| style.bg(theme.surface_hover).text_color(theme.text_primary));
-        }
-        segment
-    }
-
-    /// Compact seed controls. The colors themselves live directly in the
-    /// field; this row only exposes the relationship mode and count.
-    fn render_picker_seed_controls(
-        &self,
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = working.seeds.len();
-        let control = |id: &'static str, glyph: &'static str, enabled: bool| {
-            let mut button = div()
+        let preview = Theme::resolve(space_theme);
+        let name = PRESETS
+            .iter()
+            .find(|preset| space_theme.approx_eq(&preset.space_theme()))
+            .map(|preset| preset.name)
+            .unwrap_or("Custom");
+        let is_dark = space_theme.appearance.is_dark();
+        let lead = working.seeds[0];
+        let swatch = |appearance: Appearance| {
+            let active = appearance.is_dark() == is_dark;
+            let paint = oklch::seed_for_appearance(lead.color(), lead.s, appearance).to_hsla();
+            let id = if appearance.is_dark() {
+                "picker-appearance-dark"
+            } else {
+                "picker-appearance-light"
+            };
+            div()
                 .id(id)
-                .size(px(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.radius.sm)
+                .size(theme.space.xl * 1.5)
+                .p(theme.space.xs)
+                .rounded_full()
                 .border_1()
-                .border_color(theme.border)
-                .text_color(if enabled {
-                    theme.text_secondary
+                .border_color(if active {
+                    preview.text_primary
                 } else {
-                    theme.text_muted.alpha(0.45)
+                    gpui::transparent_black()
                 })
-                .child(crate::icons::icon(
-                    glyph,
-                    px(12.0),
-                    if enabled {
-                        theme.text_secondary
-                    } else {
-                        theme.text_muted.alpha(0.45)
-                    },
-                ));
-            if enabled {
-                button = button.cursor_pointer().hover(|style| {
-                    style
-                        .bg(theme.surface_hover)
-                        .border_color(theme.border_strong)
-                });
-            }
-            button
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(paint)
+                        .border_1()
+                        .border_color(preview.border_strong),
+                )
+                .when(!active, |swatch| {
+                    swatch
+                        .hover(|style| style.border_color(preview.border_strong))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_picker_appearance(appearance, cx)
+                            }),
+                        )
+                })
         };
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut chip = div()
+            .w_full()
+            .h(theme.space.xl * 4.0)
+            .relative()
+            .rounded(theme.radius.lg)
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .child(picker_label(theme, "Colors"))
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child(if working.linked { "Linked" } else { "Unlinked" }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.xs)
-                    .child(
-                        control("picker-colors-link", crate::icons::LINK, true)
-                            .bg(if working.linked {
-                                theme.surface_active
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .border_color(if working.linked {
-                                theme.border_strong
-                            } else {
-                                theme.border
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.toggle_seed_link(cx)),
-                            ),
-                    )
-                    .child(
-                        control("picker-seed-remove", crate::icons::MINUS, count > 1).when(
-                            count > 1,
-                            |button| {
-                                button.on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.remove_last_seed(cx)),
-                                )
-                            },
-                        ),
-                    )
-                    .child(
-                        control("picker-seed-add", crate::icons::PLUS, count < UI_MAX_SEEDS).when(
-                            count < UI_MAX_SEEDS,
-                            |button| {
-                                button.on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.add_seed(cx)),
-                                )
-                            },
-                        ),
-                    ),
-            )
+                div().absolute().inset_0().flex().flex_col().children(
+                    preview
+                        .sidebar_segments()
+                        .into_iter()
+                        .map(|(segment, weight)| {
+                            div()
+                                .w_full()
+                                .flex_grow(weight)
+                                .flex_shrink(1.0)
+                                .flex_basis(px(0.0))
+                                .bg(segment)
+                        }),
+                ),
+            );
+        if preview.grain > 0.0 {
+            chip = chip.child(components::grain_overlay(&preview));
+        }
+        chip.child(
+            div()
+                .absolute()
+                .inset_0()
+                .p(theme.space.lg)
+                .flex()
+                .items_end()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(theme.text.space_title * 1.25)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(preview.text_primary)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(theme.space.xs)
+                        .child(swatch(Appearance::Dark))
+                        .child(swatch(Appearance::Light)),
+                ),
+        )
     }
 
-    /// The manifold field: the dotted canvas is a literal map of the reachable
-    /// colors — each dot at (angle θ, radius ρ) is tinted with the constrained
-    /// color `OKLCH(L(ρ), s·C_max, θ)` at the ACTIVE seed's `s`, so moving the
-    /// saturation dial visibly re-tints the whole field, and the field always
-    /// shows exactly and only what is reachable. Every visible seed is a
-    /// draggable puck; the active one carries the stronger ring.
+    /// The colour disc and, in the square's empty corners, the three
+    /// relationship controls (link, fewer, more) that used to be a labelled
+    /// row of their own.
     fn render_picker_field(
         &self,
         working: &Working,
@@ -1349,7 +1240,7 @@ impl ThemePickerView {
         let active = working.active_pos();
         let s = active.s;
         let field_dots = self.field_dots.clone();
-        let dots = gpui::canvas(
+        let paint = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let side = bounds.size.width.min(bounds.size.height);
@@ -1357,11 +1248,12 @@ impl ThemePickerView {
                     gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
                 let mut cached = field_dots.borrow_mut();
                 let dots = FieldDots::for_field(&mut cached, side.into(), s);
+                let r = FIELD_DOT * 0.5;
                 for &(dx, dy, tint) in &dots.dots {
-                    let origin = gpui::point(centre.x + px(dx - 0.8), centre.y + px(dy - 0.8));
+                    let origin = gpui::point(centre.x + px(dx - r), centre.y + px(dy - r));
                     window.paint_quad(gpui::quad(
-                        gpui::Bounds::new(origin, gpui::size(px(1.6), px(1.6))),
-                        px(0.8),
+                        gpui::Bounds::new(origin, gpui::size(px(FIELD_DOT), px(FIELD_DOT))),
+                        px(r),
                         tint,
                         0.0,
                         gpui::transparent_black(),
@@ -1385,82 +1277,130 @@ impl ThemePickerView {
             let angle = seed.h_deg.to_radians();
             let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
             let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
-            let mut puck = div()
+            // A drop of the paint itself, lifted off the disc: a white rim
+            // (heavier on the active drop) and a soft contact shadow.
+            let size = if selected { FIELD_PUCK } else { FIELD_PUCK * 0.75 };
+            div()
                 .id(ElementId::Name(format!("picker-puck-{ix}").into()))
                 .absolute()
-                .left(px(x - FIELD_PUCK * 0.5))
-                .top(px(y - FIELD_PUCK * 0.5))
-                .size(px(FIELD_PUCK))
+                .left(px(x - size * 0.5))
+                .top(px(y - size * 0.5))
+                .size(px(size))
                 .rounded_full()
                 .bg(seed.color().to_hsla())
-                .border_2()
-                .border_color(if selected {
-                    gpui::white().alpha(0.94)
-                } else {
-                    gpui::white().alpha(0.58)
-                })
-                .cursor_crosshair()
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(2.0))
-                        .right(px(2.0))
-                        .bottom(px(2.0))
-                        .left(px(2.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(gpui::black().alpha(0.12)),
-                )
+                .border(if selected { px(3.0) } else { px(2.0) })
+                .border_color(gpui::white().alpha(if selected { 0.96 } else { 0.7 }))
+                .shadow(theme.panel_shadow())
+                .cursor_grab()
+                .hover(|style| style.border_color(gpui::white()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.begin_color_field_drag(Some(ix), event.position, cx);
                     }),
-                );
-            if selected {
-                puck = puck
-                    .shadow(theme.island_shadow())
-                    .hover(|style| style.border_color(gpui::white()));
-            } else {
-                puck = puck.hover(|style| style.border_color(gpui::white().alpha(0.82)));
-            }
-            puck
+                )
         });
 
-        div().flex().justify_center().child(
+        let count = working.seeds.len();
+        let corner = |id: &'static str, glyph: &'static str, on: bool| {
             div()
-                .id("picker-color-field")
-                .relative()
-                .size(px(FIELD_SIZE))
+                .id(id)
+                .size(theme.space.xl * 1.75)
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded_full()
-                .overflow_hidden()
-                .cursor_crosshair()
-                .bg(theme.input_bg.alpha(0.48))
-                .border_1()
-                .border_color(theme.border)
-                .child(dots)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(1.0))
-                        .right(px(1.0))
-                        .bottom(px(1.0))
-                        .left(px(1.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(gpui::white().alpha(0.08)),
+                .cursor_pointer()
+                .when(on, |button| button.bg(theme.surface_active))
+                .hover(|style| style.bg(theme.surface_hover))
+                .child(crate::icons::icon(
+                    glyph,
+                    theme.text.sidebar_row,
+                    if on {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                ))
+        };
+
+        div()
+            .relative()
+            .size(px(FIELD_SIZE))
+            .child(
+                div()
+                    .id("picker-color-field")
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .cursor_crosshair()
+                    .child(paint)
+                    // The disc's rim: a hairline that catches light, so
+                    // the paint reads as a surface rather than a cut-out.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                    .child(self.picker_bounds_probe(PickerDrag::ColorField))
+                    .children(pucks)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.begin_color_field_drag(None, event.position, cx);
+                        }),
+                    ),
+            )
+            // Link and fewer mean nothing for one colour, so they are not
+            // drawn until there is a second.
+            .when(count > 1, |square| {
+                square.child(
+                    div().absolute().left_0().bottom_0().child(
+                        corner("picker-colors-link", crate::icons::LINK, working.linked)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_seed_link(cx)
+                                }),
+                            ),
+                    ),
                 )
-                .child(self.picker_bounds_probe(PickerDrag::ColorField))
-                .children(pucks)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.begin_color_field_drag(None, event.position, cx);
+            })
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .when(count > 1, |corners| {
+                        corners.child(
+                            corner("picker-seed-remove", crate::icons::MINUS, false).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_last_seed(cx)
+                                }),
+                            ),
+                        )
+                    })
+                    .when(count < UI_MAX_SEEDS, |corners| {
+                        corners.child(
+                            corner("picker-seed-add", crate::icons::PLUS, false).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.add_seed(cx)
+                                }),
+                            ),
+                        )
                     }),
-                ),
-        )
+            )
     }
 
     fn render_picker_dial(
@@ -1546,175 +1486,112 @@ impl ThemePickerView {
         )
         .size_full();
 
+        // The wave's amplitude IS the value: no label, no percentage.
         div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.xs)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(picker_label(theme, "Saturation"))
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_secondary)
-                            .child(format!("{}%", (s * 100.0).round() as i32)),
-                    ),
-            )
-            .child(
-                div().flex().justify_center().child(
-                    div()
-                        .id("picker-saturation-dial")
-                        .relative()
-                        .w(px(DIAL_W))
-                        .h(px(DIAL_H))
-                        .cursor_pointer()
-                        .child(self.picker_bounds_probe(PickerDrag::Saturation))
-                        .child(wave)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.begin_saturation_drag(event.position, cx);
-                            }),
-                        ),
-                ),
-            )
-    }
-
-    /// The live preview strip (replaces the old gradient stop bar): the
-    /// resolved frame surface — flat for one seed, the even-offset seed
-    /// gradient otherwise — plus grain at the current settings, with a
-    /// miniature sidebar skeleton so ink contrast is visible, not just paint.
-    /// Non-interactive.
-    fn render_picker_preview(
-        &self,
-        space_theme: &SpaceTheme,
-        theme: &Theme,
-    ) -> impl IntoElement + use<> {
-        let preview = Theme::resolve(space_theme);
-        let pill = |width: f32| {
-            div()
-                .h(px(6.0))
-                .w(px(width))
-                .rounded_full()
-                .bg(preview.text_muted.alpha(0.55))
-        };
-        let mut strip = div()
-            .w_full()
-            .h(px(PREVIEW_H))
+            .id("picker-saturation-dial")
             .relative()
-            .rounded(theme.radius.lg)
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                div().absolute().inset_0().flex().flex_col().children(
-                    preview
-                        .sidebar_segments()
-                        .into_iter()
-                        .map(|(segment, weight)| {
-                            div()
-                                .w_full()
-                                .flex_grow(weight)
-                                .flex_shrink(1.0)
-                                .flex_basis(px(0.0))
-                                .bg(segment)
-                        }),
-                ),
-            );
-        if preview.grain > 0.0 {
-            strip = strip.child(components::grain_overlay(&preview));
-        }
-        strip.child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(5.0))
-                .pl(px(10.0))
-                .child(pill(92.0))
-                .child(pill(64.0))
-                .child(pill(78.0)),
-        )
+            .w_full()
+            .h(px(DIAL_H))
+            .cursor_pointer()
+            .child(self.picker_bounds_probe(PickerDrag::Saturation))
+            .child(wave)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_saturation_drag(event.position, cx);
+                }),
+            )
     }
 
-    /// The 12 presets as a 6×2 grid of flat color chips — a preset
-    /// is a single-seed FLAT theme now, so its chip is exactly the frame it
-    /// applies.
+    /// The twelve presets as two rows of paint pots. A preset is a single
+    /// flat seed, so each pot is exactly the frame it applies; the chosen
+    /// one stands in a ring of the panel's ink, held off it by a hair of
+    /// the panel itself.
     fn render_picker_presets(
         &self,
         space_theme: &SpaceTheme,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let active_name = PRESETS
-            .iter()
-            .find(|preset| space_theme.approx_eq(&preset.space_theme()))
-            .map(|preset| preset.name)
-            .unwrap_or("Custom");
+        let pot = theme.space.xl * 2.0;
+        let pot_of = |preset: ThemePreset| {
+            let active = space_theme.approx_eq(&preset.space_theme());
+            div()
+                .id(ElementId::Name(format!("picker-preset-{}", preset.name).into()))
+                .size(pot)
+                .p(px(2.0))
+                .rounded_full()
+                .border_2()
+                .border_color(if active {
+                    theme.text_primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .when(!active, |ring| {
+                    ring.hover(|style| style.border_color(theme.border_strong))
+                })
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(preset.seed().to_hsla())
+                        .border_1()
+                        .border_color(theme.border),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.apply_preset(preset, cx)),
+                )
+        };
         div()
             .flex()
             .flex_col()
-            .gap(theme.space.sm)
-            .child(
+            .gap(theme.space.md)
+            .children(PRESETS.chunks(PRESETS.len().div_ceil(2)).map(|row| {
                 div()
                     .flex()
-                    .items_center()
                     .justify_between()
-                    .child(picker_label(theme, "Presets"))
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child(active_name),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .children(PRESETS.iter().map(|preset| {
-                        let preset = *preset;
-                        let active = space_theme.approx_eq(&preset.space_theme());
-                        // Chip = the preset's flat frame color (a preset IS a
-                        // single flat seed).
-                        let chip_bg = preset.seed().to_hsla();
-                        let mut chip = div()
-                            .id(ElementId::Name(
-                                format!("picker-preset-{}", preset.name).into(),
-                            ))
-                            .w(px(36.0))
-                            .h(px(24.0))
-                            .rounded(theme.radius.md)
-                            .cursor_pointer()
-                            .bg(chip_bg)
-                            .border_2();
-                        if active {
-                            chip = chip.border_color(theme.text_primary).shadow_sm();
-                        } else {
-                            chip = chip
-                                .border_color(theme.border)
-                                .hover(|style| style.border_color(theme.text_secondary));
-                        }
-                        chip.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.apply_preset(preset, cx);
-                            }),
-                        )
-                    })),
-            )
+                    .children(row.iter().map(|preset| pot_of(*preset)))
+            }))
+    }
+
+    /// The two finishes, side by side under one rule: Texture (the grain
+    /// knob) and Glass (the material slider).
+    fn render_picker_finish(
+        &self,
+        working: &Working,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let column = |label: &'static str, control: gpui::AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme.space.sm)
+                .child(picker_label(theme, label))
+                .child(div().h(px(KNOB_SIZE)).flex().items_center().child(control))
+        };
+        div()
+            .flex()
+            .gap(theme.space.xl * 2.0)
+            .pt(theme.space.lg)
+            .border_t_1()
+            .border_color(theme.border)
+            .child(column(
+                "Texture",
+                self.render_picker_texture(working.g, theme, cx).into_any_element(),
+            ))
+            .child(column(
+                "Glass",
+                self.render_glass_slider(working.translucency, theme, cx)
+                    .into_any_element(),
+            ))
     }
 
     /// The texture knob: 270° sweep, five magnetic detents, tick
-    /// dots lit up to the current value. Knob left, label + percentage right.
+    /// dots lit up to the current value.
     fn render_picker_texture(
         &self,
         g: f32,
@@ -1800,37 +1677,18 @@ impl ThemePickerView {
         .size_full();
 
         div()
-            .flex()
-            .items_center()
-            .gap(theme.space.lg)
-            .child(
-                div()
-                    .id("picker-texture-knob")
-                    .relative()
-                    .size(px(KNOB_SIZE))
-                    .cursor_pointer()
-                    .child(self.picker_bounds_probe(PickerDrag::Knob { angular: false }))
-                    .child(knob_canvas)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.begin_knob_drag(event.position, cx);
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(picker_label(theme, "Texture"))
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child(format!("{}%", (g * 100.0).round() as i32)),
-                    ),
+            .id("picker-texture-knob")
+            .relative()
+            .size(px(KNOB_SIZE))
+            .cursor_pointer()
+            .child(self.picker_bounds_probe(PickerDrag::Knob { angular: false }))
+            .child(knob_canvas)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_knob_drag(event.position, cx);
+                }),
             )
     }
 
@@ -1839,110 +1697,60 @@ impl ThemePickerView {
     /// sidebar, and palette derive their fixed curves from this value.
     fn render_glass_slider(
         &self,
-        id: &'static str,
-        label: &'static str,
         value: f32,
-        target: PickerDrag,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let value = value.clamp(0.0, 1.0);
         let thumb_left = value * (GLASS_W - GLASS_THUMB);
+        let track_top = px((GLASS_H - 4.0) * 0.5);
         div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.sm)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(picker_label(theme, label))
+                    .id("picker-translucency-slider")
+                    .relative()
+                    .w(px(GLASS_W))
+                    .h(px(GLASS_H))
+                    .cursor_pointer()
                     .child(
                         div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child(format!("{}%", (value * 100.0).round() as i32)),
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(track_top)
+                            .h(px(4.0))
+                            .rounded_full()
+                            .bg(theme.border_strong),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(track_top)
+                            .w(px(GLASS_THUMB * 0.5 + thumb_left))
+                            .h(px(4.0))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(thumb_left))
+                            .top(px((GLASS_H - GLASS_THUMB) * 0.5))
+                            .size(px(GLASS_THUMB))
+                            .rounded_full()
+                            .bg(gpui::white())
+                            .shadow(theme.island_shadow()),
+                    )
+                    .child(self.picker_bounds_probe(PickerDrag::Translucency))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.begin_glass_drag(PickerDrag::Translucency, event.position, cx);
+                        }),
                     ),
             )
-            .child(
-                div().flex().justify_center().child(
-                    div()
-                        .id(id)
-                        .relative()
-                        .w(px(GLASS_W))
-                        .h(px(GLASS_H))
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top(px((GLASS_H - 4.0) * 0.5))
-                                .h(px(4.0))
-                                .rounded_full()
-                                .bg(theme.border_strong),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px((GLASS_H - 4.0) * 0.5))
-                                .w(px(GLASS_THUMB * 0.5 + thumb_left))
-                                .h(px(4.0))
-                                .rounded_full()
-                                .bg(theme.accent),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(thumb_left))
-                                .top(px((GLASS_H - GLASS_THUMB) * 0.5))
-                                .size(px(GLASS_THUMB))
-                                .rounded_full()
-                                .bg(theme.text_primary)
-                                .border_1()
-                                .border_color(theme.accent),
-                        )
-                        .child(self.picker_bounds_probe(target))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.begin_glass_drag(target, event.position, cx);
-                            }),
-                        ),
-                ),
-            )
-    }
-
-    /// One material control. Frame and sidebar share its tint curve; palettes
-    /// derive their fixed, slightly-less-glassy curve from the same value.
-    fn render_picker_materials(
-        &self,
-        working: &Working,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .child("MATERIALS"),
-            )
-            .child(self.render_glass_slider(
-                "picker-translucency-slider",
-                "Glass",
-                working.translucency,
-                PickerDrag::Translucency,
-                theme,
-                cx,
-            ))
     }
 }
 
