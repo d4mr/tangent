@@ -2179,42 +2179,27 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     g_tabs_push_callback_for_testing->Run(tabs.size());
   }
 
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  std::vector<std::string> profile_keys;
-  titles.reserve(tabs.size());
-  urls.reserve(tabs.size());
-  profile_keys.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    CHECK(!tab.profile_key.empty());
-    titles.push_back(tab.title);
-    urls.push_back(tab.url);
-    profile_keys.push_back(tab.profile_key);
-  }
-
+  // Every pointer below points into `tabs`, which outlives the synchronous
+  // g_api.window_set_tabs call; Rust copies the bytes during the call.
   std::vector<TangentTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
-  for (size_t i = 0; i < tabs.size(); i++) {
+  for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     TangentTabInfo ffi_tab;
-    std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
-    ffi_tab.title = titles[i].c_str();
-    ffi_tab.url = urls[i].c_str();
-    // Point directly at the caller's GpuiTabInfo buffer: `tabs` outlives the
-    // g_api.window_set_tabs call, and Rust copies the bytes during the call.
+    std::copy(tab.id.begin(), tab.id.end(), ffi_tab.id);
+    ffi_tab.title = tab.title.c_str();
+    ffi_tab.url = tab.url.c_str();
     ffi_tab.favicon_png =
-        tabs[i].favicon_png.empty() ? nullptr : tabs[i].favicon_png.data();
-    ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
-    ffi_tab.is_pinned = tabs[i].is_pinned;
-    ffi_tab.is_loading = tabs[i].is_loading;
-    ffi_tab.is_audible = tabs[i].is_audible;
-    ffi_tab.is_muted = tabs[i].is_muted;
-    ffi_tab.split_group = tabs[i].split_group;
-    ffi_tab.is_reader = tabs[i].is_reader;
-    std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
-              ffi_tab.space_id);
-    // `profile_keys` owns this storage until the synchronous FFI call returns.
-    // Never point at a temporary `c_str()` here.
-    ffi_tab.profile_key = profile_keys[i].c_str();
+        tab.favicon_png.empty() ? nullptr : tab.favicon_png.data();
+    ffi_tab.favicon_png_len = tab.favicon_png.size();
+    ffi_tab.is_pinned = tab.is_pinned;
+    ffi_tab.is_loading = tab.is_loading;
+    ffi_tab.is_audible = tab.is_audible;
+    ffi_tab.is_muted = tab.is_muted;
+    ffi_tab.split_group = tab.split_group;
+    ffi_tab.is_reader = tab.is_reader;
+    std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
+    ffi_tab.profile_key = tab.profile_key.c_str();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2352,50 +2337,32 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     g_saved_tabs_push_callback_for_testing->Run(tabs);
   }
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it.
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  std::vector<std::string> icons;
-  std::vector<std::string> profile_keys;
-  titles.reserve(tabs.size());
-  urls.reserve(tabs.size());
-  icons.reserve(tabs.size());
-  profile_keys.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    CHECK(!tab.profile_key.empty());
-    titles.push_back(tab.title);
-    urls.push_back(tab.url);
-    icons.push_back(tab.icon);
-    profile_keys.push_back(tab.profile_key);
-  }
-
+  // Point the FFI structs into `tabs`, which outlives the synchronous call
+  // (Rust copies during it).
   std::vector<TangentSavedTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
-  for (size_t i = 0; i < tabs.size(); i++) {
+  for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     TangentSavedTabInfo ffi_tab;
-    std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
-    ffi_tab.title = titles[i].c_str();
-    ffi_tab.url = urls[i].c_str();
+    std::copy(tab.id.begin(), tab.id.end(), ffi_tab.id);
+    ffi_tab.title = tab.title.c_str();
+    ffi_tab.url = tab.url.c_str();
     ffi_tab.favicon_png =
-        tabs[i].favicon_png.empty() ? nullptr : tabs[i].favicon_png.data();
-    ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
-    std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
-              ffi_tab.space_id);
-    std::copy(tabs[i].tab_id.begin(), tabs[i].tab_id.end(), ffi_tab.tab_id);
-    ffi_tab.is_favorite = tabs[i].is_favorite;
-    ffi_tab.favorite_index = tabs[i].favorite_index;
-    ffi_tab.is_folder = tabs[i].is_folder;
-    ffi_tab.depth = tabs[i].depth;
-    ffi_tab.icon = icons[i].c_str();
-    // `profile_keys` owns this storage through the synchronous Rust call.
-    ffi_tab.profile_key = profile_keys[i].c_str();
-    ffi_tab.has_peek = tabs[i].has_peek;
-    ffi_tab.peek_is_loading = tabs[i].peek_is_loading;
-    ffi_tab.peek_favicon_png = tabs[i].peek_favicon_png.empty()
-                                    ? nullptr
-                                    : tabs[i].peek_favicon_png.data();
-    ffi_tab.peek_favicon_png_len = tabs[i].peek_favicon_png.size();
+        tab.favicon_png.empty() ? nullptr : tab.favicon_png.data();
+    ffi_tab.favicon_png_len = tab.favicon_png.size();
+    std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
+    std::copy(tab.tab_id.begin(), tab.tab_id.end(), ffi_tab.tab_id);
+    ffi_tab.is_favorite = tab.is_favorite;
+    ffi_tab.favorite_index = tab.favorite_index;
+    ffi_tab.is_folder = tab.is_folder;
+    ffi_tab.depth = tab.depth;
+    ffi_tab.icon = tab.icon.c_str();
+    ffi_tab.profile_key = tab.profile_key.c_str();
+    ffi_tab.has_peek = tab.has_peek;
+    ffi_tab.peek_is_loading = tab.peek_is_loading;
+    ffi_tab.peek_favicon_png =
+        tab.peek_favicon_png.empty() ? nullptr : tab.peek_favicon_png.data();
+    ffi_tab.peek_favicon_png_len = tab.peek_favicon_png.size();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2455,23 +2422,15 @@ void SetReadingListGpuiMac(
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it).
-  std::vector<std::string> urls;
-  std::vector<std::string> titles;
-  urls.reserve(entries.size());
-  titles.reserve(entries.size());
-  for (const auto& entry : entries) {
-    urls.push_back(entry.url);
-    titles.push_back(entry.title);
-  }
+  // Points into `entries`, which outlives the call (Rust copies during it).
   std::vector<TangentReadingListEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
-  for (size_t i = 0; i < entries.size(); i++) {
+  for (const auto& entry : entries) {
     TangentReadingListEntryInfo ffi_entry;
-    ffi_entry.url = urls[i].c_str();
-    ffi_entry.title = titles[i].c_str();
-    ffi_entry.is_read = entries[i].is_read;
-    ffi_entry.added_time_unix_sec = entries[i].added_time_unix_sec;
+    ffi_entry.url = entry.url.c_str();
+    ffi_entry.title = entry.title.c_str();
+    ffi_entry.is_read = entry.is_read;
+    ffi_entry.added_time_unix_sec = entry.added_time_unix_sec;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_reading_list(
@@ -2956,25 +2915,14 @@ void SetPaletteSuggestionsGpuiMac(
     return;
   }
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it. Mirrors
-  // SetSavedTabsGpuiMac.
-  std::vector<std::string> titles;
-  std::vector<std::string> urls;
-  titles.reserve(suggestions.size());
-  urls.reserve(suggestions.size());
-  for (const auto& suggestion : suggestions) {
-    titles.push_back(suggestion.title);
-    urls.push_back(suggestion.url);
-  }
-
+  // Points into `suggestions`, which outlives the call (Rust copies during it).
   std::vector<TangentPaletteSuggestion> ffi_items;
   ffi_items.reserve(suggestions.size());
-  for (size_t i = 0; i < suggestions.size(); i++) {
+  for (const auto& suggestion : suggestions) {
     TangentPaletteSuggestion item;
-    item.title = titles[i].c_str();
-    item.url = urls[i].c_str();
-    item.kind = suggestions[i].kind;
+    item.title = suggestion.title.c_str();
+    item.url = suggestion.url.c_str();
+    item.kind = suggestion.kind;
     ffi_items.push_back(item);
   }
 
@@ -2991,27 +2939,15 @@ void SetHistoryGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it);
-  // point the FFI structs at it. Mirrors SetReadingListGpuiMac.
-  std::vector<std::string> urls;
-  std::vector<std::string> titles;
-  std::vector<std::string> hosts;
-  urls.reserve(entries.size());
-  titles.reserve(entries.size());
-  hosts.reserve(entries.size());
-  for (const auto& entry : entries) {
-    urls.push_back(entry.url);
-    titles.push_back(entry.title);
-    hosts.push_back(entry.host);
-  }
+  // Points into `entries`, which outlives the call (Rust copies during it).
   std::vector<TangentHistoryEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
-  for (size_t i = 0; i < entries.size(); i++) {
+  for (const auto& entry : entries) {
     TangentHistoryEntryInfo ffi_entry;
-    ffi_entry.url = urls[i].c_str();
-    ffi_entry.title = titles[i].c_str();
-    ffi_entry.host = hosts[i].c_str();
-    ffi_entry.visit_time_unix_sec = entries[i].visit_time_unix_sec;
+    ffi_entry.url = entry.url.c_str();
+    ffi_entry.title = entry.title.c_str();
+    ffi_entry.host = entry.host.c_str();
+    ffi_entry.visit_time_unix_sec = entry.visit_time_unix_sec;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_history(reinterpret_cast<void*>(handle),
@@ -3025,44 +2961,28 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  // Keep the string backing alive across the FFI call (Rust copies during it);
-  // point the FFI structs at it. Mirrors SetHistoryGpuiMac.
-  std::vector<std::string> filenames;
-  std::vector<std::string> kinds;
-  std::vector<std::string> hosts;
-  std::vector<std::string> paths;
-  filenames.reserve(rows.size());
-  kinds.reserve(rows.size());
-  hosts.reserve(rows.size());
-  paths.reserve(rows.size());
-  for (const auto& row : rows) {
-    filenames.push_back(row.filename);
-    kinds.push_back(row.kind);
-    hosts.push_back(row.host);
-    paths.push_back(row.path);
-  }
-  // Resolve each row's file-type icon to 32x32 PNG bytes host-side (NSWorkspace
-  // is AppKit-only). Kept in a parallel backing vector so the FFI structs point
+  // Strings point into `rows`, which outlives the call (Rust copies during
+  // it). Each row's file-type icon resolves to 32x32 PNG bytes host-side
+  // (NSWorkspace is AppKit-only), kept in `icon_pngs` so the FFI structs point
   // into stable storage across the call. DownloadRowIconPng caches per
   // extension, so a 200-row push renders only a handful of distinct icons.
   std::vector<std::vector<uint8_t>> icon_pngs;
   icon_pngs.reserve(rows.size());
+  std::vector<TangentDownloadRowInfo> ffi_rows;
+  ffi_rows.reserve(rows.size());
   for (const auto& row : rows) {
     icon_pngs.push_back(row.icon_png.empty() ? DownloadRowIconPng(row.path)
                                              : row.icon_png);
-  }
-  std::vector<TangentDownloadRowInfo> ffi_rows;
-  ffi_rows.reserve(rows.size());
-  for (size_t i = 0; i < rows.size(); i++) {
     TangentDownloadRowInfo ffi_row;
-    ffi_row.filename = filenames[i].c_str();
-    ffi_row.kind = kinds[i].c_str();
-    ffi_row.host = hosts[i].c_str();
-    ffi_row.path = paths[i].c_str();
-    ffi_row.time_unix_sec = rows[i].time_unix_sec;
-    ffi_row.id = rows[i].id;
-    ffi_row.icon_png = icon_pngs[i].empty() ? nullptr : icon_pngs[i].data();
-    ffi_row.icon_png_len = icon_pngs[i].size();
+    ffi_row.filename = row.filename.c_str();
+    ffi_row.kind = row.kind.c_str();
+    ffi_row.host = row.host.c_str();
+    ffi_row.path = row.path.c_str();
+    ffi_row.time_unix_sec = row.time_unix_sec;
+    ffi_row.id = row.id;
+    ffi_row.icon_png =
+        icon_pngs.back().empty() ? nullptr : icon_pngs.back().data();
+    ffi_row.icon_png_len = icon_pngs.back().size();
     ffi_rows.push_back(ffi_row);
   }
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
@@ -3227,34 +3147,19 @@ void SetExtensionActionsGpuiMac(
     return;
   }
 
-  // Keep the string backing alive for the duration of the FFI call (Rust
-  // copies during the call); point the FFI structs at it. Icon bytes point
-  // directly at the caller's GpuiExtensionActionInfo buffer, which outlives
-  // this call. Mirrors SetSavedTabsGpuiMac.
-  std::vector<std::string> ids;
-  std::vector<std::string> titles;
-  std::vector<std::string> badges;
-  ids.reserve(actions.size());
-  titles.reserve(actions.size());
-  badges.reserve(actions.size());
-  for (const auto& action : actions) {
-    ids.push_back(action.id);
-    titles.push_back(action.title);
-    badges.push_back(action.badge);
-  }
-
+  // Points into `actions`, which outlives the call (Rust copies during it).
   std::vector<TangentExtensionActionInfo> ffi_actions;
   ffi_actions.reserve(actions.size());
-  for (size_t i = 0; i < actions.size(); i++) {
+  for (const auto& action : actions) {
     TangentExtensionActionInfo ffi_action;
-    ffi_action.id = ids[i].c_str();
-    ffi_action.title = titles[i].c_str();
+    ffi_action.id = action.id.c_str();
+    ffi_action.title = action.title.c_str();
     ffi_action.icon_png =
-        actions[i].icon_png.empty() ? nullptr : actions[i].icon_png.data();
-    ffi_action.icon_png_len = actions[i].icon_png.size();
-    ffi_action.badge = badges[i].c_str();
-    ffi_action.has_popup = actions[i].has_popup;
-    ffi_action.pinned = actions[i].pinned;
+        action.icon_png.empty() ? nullptr : action.icon_png.data();
+    ffi_action.icon_png_len = action.icon_png.size();
+    ffi_action.badge = action.badge.c_str();
+    ffi_action.has_popup = action.has_popup;
+    ffi_action.pinned = action.pinned;
     ffi_actions.push_back(ffi_action);
   }
 
