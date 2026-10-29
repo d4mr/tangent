@@ -151,6 +151,8 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
 // observes the fact, and no native alert opens over its window.
 void SetExtensionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -303,6 +305,9 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
 // Tangent refused an extension call. GPUI decides whether the user hears about
 // it; on macOS that is a native alert.
 void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
+// The saved Spaces catalog could not be read this launch. Process-global and
+// idempotent; GPUI owns the wording and every window shows it.
+void CatalogUnreadableGpuiMac();
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {

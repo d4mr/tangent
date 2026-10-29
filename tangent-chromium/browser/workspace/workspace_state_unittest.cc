@@ -318,12 +318,15 @@ TEST(WorkspaceStateTest, ARenameTheCatalogCouldNotReadBackIsRefused) {
       state.RenameSpace(
           Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes + 1, 'n')),
       Status::kInvalidArgument);
-  EXPECT_EQ(state.RenameSpace(Space(1), ""), Status::kInvalidArgument);
   EXPECT_EQ(state.Snapshot().spaces.front().name, name);
   EXPECT_EQ(state.revision(), before);
   EXPECT_EQ(state.RenameSpace(
                 Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes, 'n')),
             Status::kOk);
+  // The empty name is durable and the parser reads it back, so a rename to it
+  // commits.
+  EXPECT_EQ(state.RenameSpace(Space(1), ""), Status::kOk);
+  EXPECT_EQ(state.Snapshot().spaces.front().name, "");
   ExpectValid(state);
 }
 

@@ -97,8 +97,14 @@ bool AttachNativeContents(views::NativeViewHost *host,
   return true;
 }
 
+// `visible_browser` is the window that showed the contents. The owner gets its
+// active contents back only when it is another window: an owner that IS the
+// showing window (a sealed Incognito viewport is its own space host) would
+// rebind it into the island through its stock contents view, a presentation
+// the transplant neither made nor reads back.
 void DetachNativeContents(views::NativeViewHost *host,
-                          content::WebContents *contents) {
+                          content::WebContents *contents,
+                          BrowserWindowInterface *visible_browser) {
   if (!contents) {
     return;
   }
@@ -106,7 +112,7 @@ void DetachNativeContents(views::NativeViewHost *host,
   if (host && host->native_view()) {
     host->Detach();
   }
-  if (owner && !IsInternalBrowser(owner) &&
+  if (owner && !IsInternalBrowser(owner) && owner != visible_browser &&
       owner->tab_strip_model()->GetActiveWebContents() == contents) {
     BrowserView *owner_view = BrowserView::GetBrowserViewForBrowser(owner);
     if (owner_view && owner_view->GetActiveContentsWebView()) {
@@ -346,7 +352,8 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
   if (layer_) {
     layer_->ClearPageView();
   }
-  DetachNativeContents(/*host=*/nullptr, contents);
+  DetachNativeContents(/*host=*/nullptr, contents,
+                       tangent_view_ ? tangent_view_->browser() : nullptr);
   target_ = {};
   bounds_ = {};
   corner_radius_ = 0;
@@ -582,9 +589,7 @@ Browser *TransplantController::OwningBrowserOf(content::WebContents *contents) {
     return nullptr;
   }
   Browser *browser = tangent::BrowserForInterface(window);
-  return browser && !browser->capabilities()->IsAttemptingToCloseBrowser()
-             ? browser
-             : nullptr;
+  return browser && !tangent::IsCloseCommitted(browser) ? browser : nullptr;
 }
 
 void TransplantController::EnsureSecondaryHost() {
@@ -644,7 +649,8 @@ void TransplantController::DetachPane(int pane_index) {
   // The same primitive used by Peek parks the NSView parentless, rebinds only
   // a visible non-internal active owner, otherwise hides, and restores dialog
   // ownership to the tab's freshly derived current Browser.
-  DetachNativeContents(pane.host, contents);
+  DetachNativeContents(pane.host, contents,
+                       host_view_ ? host_view_->browser() : nullptr);
 }
 
 TransplantController::SavedPresentation

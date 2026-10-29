@@ -1762,13 +1762,12 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
     return;
   }
   catalog_authority_failure_surfaced_ = true;
-  chrome::ShowWarningMessageBoxAsync(
-      GetWidget()->GetNativeWindow(), u"Saved Spaces are unavailable",
-      u"Tangent couldn’t establish the saved Spaces catalog. It has not "
-      u"changed TangentSpaces.json and will not create or save Spaces in "
-      u"this session.\n\nQuit Tangent. To preserve the catalog for diagnosis, "
-      u"report TANGENT-CATALOG-UNREADABLE. To start over, delete "
-      u"TangentSpaces.json before relaunching.");
+  // Tangent draws it: a standing notice in every window's top bar (owned
+  // surfaces; the stock message box was a Chromium surface Tangent did not
+  // draw).
+#if BUILDFLAG(IS_MAC)
+  CatalogUnreadableGpuiMac();
+#endif
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {

@@ -1,16 +1,18 @@
 #!/bin/bash
-# Run Tangent's complete local test pyramid with one build/test process at a
-# time. Never invoke this while the app has the GPUI dylib mmapped: rebuilding
-# and re-signing that file can SIGBUS the live process.
+# Run Tangent's complete local test pyramid. Never invoke this while the app
+# has the GPUI dylib mmapped: rebuilding and re-signing that file can SIGBUS
+# the live process.
+#
+# The machine's build lock is held only while Chromium builds: the build ends
+# in a snapshot of its output (build-chromium.sh --snapshot), and every
+# Chromium test below runs from that snapshot, so the next checkout can build
+# in the shared tree meanwhile.
 set -euo pipefail
 
 TANGENT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TANGENT_PROJECT_ROOT="$(dirname "$TANGENT_SCRIPT_DIR")"
-# shellcheck source=scripts/lib/chromium-tree.sh
-source "$TANGENT_SCRIPT_DIR/lib/chromium-tree.sh"
-tangent_chromium_tree "$TANGENT_PROJECT_ROOT"
-TANGENT_OUT_DIR="$CHROMIUM_SRC/out/Tangent"
-TANGENT_DYLIB="$TANGENT_PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+# Set by build_chromium_snapshot: the snapshot this run's Chromium tests use.
+TANGENT_SNAPSHOT=""
 
 run_npm() {
     local relative_dir="$1"
@@ -57,23 +59,34 @@ run_agent_fuzz_smoke() {
     )
 }
 
-build_chromium_target() {
-    "$TANGENT_SCRIPT_DIR/build-chromium.sh" "$1"
+# One build of every target, so one lock hold, ending in one snapshot that
+# holds all of them together.
+build_chromium_snapshot() {
+    local record
+    record="$(mktemp "${TMPDIR:-/tmp}/tangent-snapshot-path.XXXXXX")"
+    TANGENT_SNAPSHOT_FILE="$record" \
+        "$TANGENT_SCRIPT_DIR/build-chromium.sh" --snapshot "$@" || {
+        rm -f "$record"
+        return 1
+    }
+    TANGENT_SNAPSHOT="$(cat "$record")"
+    rm -f "$record"
+    [ -n "$TANGENT_SNAPSHOT" ]
 }
 
+# test-snapshot.sh refuses a snapshot this checkout did not build and gives
+# browser tests the GPUI dylib cloned into the snapshot.
 run_test_binary() {
-    local binary="$1"
-    shift
-    "$binary" "$@"
+    "$TANGENT_SCRIPT_DIR/test-snapshot.sh" "$TANGENT_SNAPSHOT" "$@"
 }
 
 run_signin_surfaces_gate() {
-    # --out-dir pins the checker to the directory this pyramid just built;
-    # --assume-fresh is honest here and only here, because the `chrome` build
-    # completed immediately above. Standalone runs of the checker instead get
-    # its bundle-vs-patch staleness check.
+    # --out-dir pins the checker to the snapshot this pyramid just built;
+    # --assume-fresh is honest here and only here, because the snapshot is
+    # exactly the `chrome` build completed immediately above. Standalone runs
+    # of the checker instead get its bundle-vs-patch staleness check.
     python3 "$TANGENT_PROJECT_ROOT/scripts/check-signin-surfaces-absent.py" \
-        --out-dir "$TANGENT_OUT_DIR" \
+        --out-dir "$TANGENT_SNAPSHOT" \
         --assume-fresh
 }
 
@@ -97,38 +110,35 @@ run_full_pyramid() {
 
     # Build every executable before running it. This prevents stale binaries
     # from turning source regressions or newly-added tests into false greens.
-    local target
-    for target in \
+    build_chromium_snapshot \
         chrome \
         unit_tests \
         tangent_browser_tests \
         tangent_workspace_state_fuzzer \
         tangent_gpui_event_router_fuzzer \
-        tangent_image_ingest_fuzzer; do
-        build_chromium_target "$target" || return $?
-    done
+        tangent_image_ingest_fuzzer || return $?
 
     # A build-time source patch removes the Google sign-in and Sync surfaces,
     # so the check reads the built artifact: that proves the code does not ship.
     run_signin_surfaces_gate || return $?
 
-    run_test_binary "$TANGENT_OUT_DIR/unit_tests" \
+    run_test_binary unit_tests \
         --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*:Peek*:TabListMutation*:ExtensionProxyMetadataCache*:ExtensionRefusal*' \
         || return $?
 
     # Six parallel jobs take about half the time of one. Each launcher job has
     # its own temp --user-data-dir.
-    run_test_binary "$TANGENT_OUT_DIR/tangent_browser_tests" \
+    run_test_binary tangent_browser_tests \
         --gtest_filter='Tangent*' \
         --test-launcher-jobs=6 \
-        --tangent-dylib="$TANGENT_DYLIB" \
         || return $?
 
+    local target
     for target in \
         tangent_workspace_state_fuzzer \
         tangent_gpui_event_router_fuzzer \
         tangent_image_ingest_fuzzer; do
-        run_test_binary "$TANGENT_OUT_DIR/$target" || return $?
+        run_test_binary "$target" || return $?
     done
 }
 
@@ -160,11 +170,11 @@ run_self_test() {
     run_agent_fuzz_smoke() {
         record_event "agent-fuzz-smoke"
     }
-    build_chromium_target() {
-        record_event "build:$1"
+    build_chromium_snapshot() {
+        record_event "build-snapshot:$*"
     }
     run_test_binary() {
-        record_event "run:${1##*/}"
+        record_event "run:$1"
     }
     run_signin_surfaces_gate() {
         record_event "signin-surfaces-gate"
@@ -180,12 +190,7 @@ run_self_test() {
         "rust-tests"
         "cdp-protocol-check"
         "agent-fuzz-smoke"
-        "build:chrome"
-        "build:unit_tests"
-        "build:tangent_browser_tests"
-        "build:tangent_workspace_state_fuzzer"
-        "build:tangent_gpui_event_router_fuzzer"
-        "build:tangent_image_ingest_fuzzer"
+        "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
         "signin-surfaces-gate"
         "run:unit_tests"
         "run:tangent_browser_tests"
@@ -206,6 +211,7 @@ run_self_test() {
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \
         "signin-surfaces-gate" \
+        "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
         fail_event="$mutation"
@@ -226,9 +232,11 @@ if [ "${1:-}" = "--self-test" ]; then
     exit $?
 fi
 
-# The pyramid builds in the shared tree and then runs what it built. Holding
-# the build lock throughout keeps another checkout from re-pointing the tree,
-# and rebuilding these binaries, between the build and the run.
-tangent_hold_build_lock "$TANGENT_SCRIPT_DIR/test-all.sh" "$@"
+# No build lock here: build-chromium.sh takes it for the build alone, and the
+# tests run from the snapshot that build left, which no later build touches.
+if [ "$#" -ne 0 ]; then
+    echo "Usage: $0 [--self-test]" >&2
+    exit 2
+fi
 run_full_pyramid
 echo "PASS: Tangent full test pyramid completed."

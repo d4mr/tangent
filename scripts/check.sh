@@ -66,6 +66,8 @@ python3 scripts/check-wiring-complete.py
 # stale output (point-chromium-tree.py) and must stay cheap.
 python3 scripts/point_chromium_tree_test.py
 python3 scripts/stage_ui_dylib_test.py
+# Tests run from build snapshots outside the lock; who may make, use and delete one.
+python3 scripts/build_snapshot_test.py
 python3 scripts/check_extension_contract_wiring_test.py
 python3 scripts/check-extension-contract-wiring.py
 python3 scripts/test_entrypoint_order_test.py

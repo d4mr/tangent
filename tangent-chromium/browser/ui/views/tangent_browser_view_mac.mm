@@ -502,6 +502,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
   TANGENT_GPUI_API_MEMBER(extension_refused);
+  TANGENT_GPUI_API_MEMBER(catalog_unreadable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_peek);
@@ -600,6 +601,8 @@ base::NoDestructor<
     g_profile_deletion_refused_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
     g_extension_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingClosure>
+    g_catalog_unreadable_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
     g_seal_push_callback_for_testing;
 base::NoDestructor<
@@ -767,6 +770,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
       TANGENT_GPUI_SYMBOL(extension_refused),
+      TANGENT_GPUI_SYMBOL(catalog_unreadable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
       TANGENT_GPUI_SYMBOL(window_set_peek),
@@ -872,7 +876,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0xefc199745faa09ccull, 0x7f1e716120b27a6dull,
+        0x223c83f5156aab2dull, 0x7772ae1bdf9bbae9ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2103,6 +2107,12 @@ void SetExtensionRefusedPushCallbackForTesting(
   *g_extension_refused_push_callback_for_testing = std::move(callback);
 }
 
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback) {
+  CHECK_IS_TEST();
+  *g_catalog_unreadable_push_callback_for_testing = std::move(callback);
+}
+
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback) {
   CHECK_IS_TEST();
@@ -2279,6 +2289,16 @@ void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
       fact.extension_name.c_str(), fact.extension_version.c_str(),
       fact.api.c_str(), fact.arguments_json.c_str(),
       fact.tangent_version.c_str(), fact.user_data_dir.value().c_str());
+}
+
+void CatalogUnreadableGpuiMac() {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.catalog_unreadable();
+  if (*g_catalog_unreadable_push_callback_for_testing) {
+    g_catalog_unreadable_push_callback_for_testing->Run();
+  }
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,

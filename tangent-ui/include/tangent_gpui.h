@@ -778,6 +778,11 @@ void tangent_gpui_extension_refused(uint8_t kind,
                                     const char* arguments_json,
                                     const char* tangent_version,
                                     const char* user_data_dir);
+/* The saved Spaces catalog could not be read this launch
+ * (TANGENT-CATALOG-UNREADABLE): nothing creates or saves Spaces until a
+ * restart. One-way for the process; the host may repeat it. GPUI owns the
+ * wording, and every window's top bar shows it for the rest of the session. */
+void tangent_gpui_catalog_unreadable(void);
 
 /* ===== Window state from the host: scalars ===== */
 

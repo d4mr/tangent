@@ -339,16 +339,6 @@ macro_rules! ffi_window_setter {
     ) => {
         $(#[$attr])*
         #[unsafe(no_mangle)]
-        // No `unsafe` body wrapper: edition 2024 stops an `unsafe fn` body
-        // being implicitly unsafe, and this macro performs no unsafe
-        // operation -- `window_from` validates the handle. Marking the whole
-        // body would re-hide exactly what the edition change exists to expose.
-        // No body-wide `unsafe`: edition 2024 stops an `unsafe fn` body being
-        // implicitly unsafe, and this macro itself performs no unsafe
-        // operation -- `window_from` validates the handle. Invocations whose
-        // own body dereferences a raw pointer mark that operation themselves,
-        // which is exactly what the edition change is for. Wrapping the whole
-        // body would hide those again.
         // Edition 2024 stops an `unsafe fn` body being implicitly unsafe, so
         // the body is wrapped here. It cannot be more precise than this: some
         // invocations dereference a raw pointer in their own `$body` and need
@@ -1482,6 +1472,25 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
             },
         )
     }
+}
+
+/// The saved Spaces catalog could not be read this launch. One-way for the
+/// process (a repeat is a no-op): every window's top bar shows it until the
+/// next launch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_catalog_unreadable() {
+    ffi_guard(
+        "tangent_gpui_catalog_unreadable",
+        || (),
+        || {
+            let changed = BROWSER.with(|browser| {
+                !std::mem::replace(&mut browser.borrow_mut().catalog_unreadable, true)
+            });
+            if changed {
+                frame::notify_all_windows();
+            }
+        },
+    )
 }
 
 /// Replace one window's singular Peek projection. Null clears only projection;
@@ -3050,8 +3059,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x8368_f505_b3ad_ca55,
     0xcae3_bc0a_7da8_6836,
-    0xefc1_9974_5faa_09cc,
-    0x7f1e_7161_20b2_7a6d,
+    0x223c_83f5_156a_ab2d,
+    0x7772_ae1b_df9b_bae9,
 ];
 
 #[cfg(test)]
