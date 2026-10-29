@@ -33,7 +33,6 @@ pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
-pub(crate) mod transient;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;

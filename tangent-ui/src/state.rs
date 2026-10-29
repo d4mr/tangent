@@ -797,14 +797,7 @@ impl DownloadKind {
 
     /// Chip order: the order people look for things in.
     pub const ALL: [DownloadKind; 8] = [
-        Self::Pdf,
-        Self::Image,
-        Self::Document,
-        Self::Video,
-        Self::Audio,
-        Self::Archive,
-        Self::App,
-        Self::Other,
+        Self::Pdf, Self::Image, Self::Document, Self::Video, Self::Audio, Self::Archive, Self::App, Self::Other,
     ];
 }
 

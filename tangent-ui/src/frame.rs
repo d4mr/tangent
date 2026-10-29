@@ -1456,11 +1456,7 @@ impl BrowserFrame {
             )
         });
         // The sidebar (E5a): rail + tab strip + sections +
-        // library + account. It reads the root's window-wide
-        // pointer tap through a shared cell (its own hitbox
-        // only covers the sidebar).
-        let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
-            Rc::new(std::cell::Cell::new(None));
+        // library + account.
         // The tab-drag machine's shared cell (E5b): the root
         // owns the state machine (drag.rs) and the always-on
         // window-level listeners; the sidebar's drop-zone
@@ -1477,7 +1473,6 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
-                last_mouse.clone(),
                 drag_ui.clone(),
                 swipe_ui.clone(),
                 drag_regions.clone(),
@@ -1527,7 +1522,6 @@ impl BrowserFrame {
             sidebar_clock: AnimClock::new(),
             theme_travel: None,
             keyboard_claim: KeyboardClaim::default(),
-            last_mouse,
             // The swipe cell, shared with the sidebar view
             // above (root = machine, view = sheet rendering).
             swipe_ui,
@@ -2188,13 +2182,6 @@ pub struct BrowserFrame {
     theme_travel: Option<(std::time::Instant, Theme)>,
     /// The keyboard claim last sent to the host.
     keyboard_claim: KeyboardClaim,
-    /// Last window-local pointer position, written (no notify) by the root's
-    /// mouse-move tap — the root hitbox spans the window. Shared with the
-    /// sidebar view, whose downloads hover pump uses it to EVICT the sheet
-    /// when hover-false never fires (fast exits / teleporting synthetic
-    /// pointers). A plain Cell, not entity state: position taps must not
-    /// dirty anything.
-    last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     /// The continuous space-swipe gesture (T3, frame/swipe.rs): the root owns
     /// the state machine (the sidebar wrapper's scroll listener, release
     /// physics, commit flow, theme morph); the sidebar view holds a clone of
@@ -3776,11 +3763,6 @@ impl BrowserFrame {
         div()
             .id("browser-frame")
             .size_full()
-            // Position tap only — no notify; the sidebar view's downloads
-            // hover eviction reads it through the shared cell.
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
-                this.last_mouse.set(Some(event.position));
-            }))
             .font_family(".SystemUIFont")
             .text_xs()
             .text_color(theme.text_primary)
@@ -4471,7 +4453,7 @@ impl Render for BrowserFrame {
         // `zones_enabled` expression must be either derived from live
         // layout/state-machine facts each frame (modal Options with explicit
         // dismiss paths, gesture machines with always-registered window
-        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
+        // listeners, entity `is_open()`s) or a `Transient` (docs/idioms.md)
         // read through `is_live()`. A bare stored `bool`/`Option` whose
         // clear rides a skippable event is a review rejection — one such
         // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
