@@ -3317,13 +3317,6 @@ void TangentBrowserView::OnEventProfileCreateRequested(
                                  *rebind_space_id, viewport_id_});
 }
 
-void TangentBrowserView::OnEventSpaceRenameRequested(
-    const base::DictValue& event) {
-  if (const std::string* space_id = event.FindString("space_id")) {
-    BeginSpaceRenameGpuiMac(gpui_handle_, *space_id);
-  }
-}
-
 void TangentBrowserView::OnEventSpaceMenuRequested(
     const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
@@ -3414,15 +3407,6 @@ void TangentBrowserView::OnEventFavoriteDemoted(const base::DictValue& event) {
   if (!bridge->DemoteFavoriteInstance(
           base::Uuid::ParseLowercase(target->tab_id.value()))) {
     VLOG(1) << "tangent-diag: favourite demotion rejected by the bridge";
-  }
-}
-
-void TangentBrowserView::OnEventSavedFolderCreate(
-    const base::DictValue& event) {
-  const std::string* profile_key = event.FindString("profile_key");
-  const std::string* space_id = event.FindString("space_id");
-  if (profile_key && space_id) {
-    HandleSavedFolderCreate(workspace::ProfileKey(*profile_key), *space_id);
   }
 }
 
@@ -3571,21 +3555,6 @@ void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
   const std::string* name = event.FindString("name");
   if (space_id && name) {
     TangentWorkspaceService::GetInstance()->RenameSpace(*space_id, *name);
-  }
-}
-
-void TangentBrowserView::OnEventTabRenameRequested(
-    const base::DictValue& event) {
-  // GPUI tab context-menu "Rename" click: open the inline editor seeded with
-  // this tab's current effective title. Mirrors kSpaceMenuRename's focus
-  // handoff. GPUI replies with {"type":"tab_renamed", tab_id, name} on commit;
-  // key routing follows keyboard_claim_changed.
-  if (std::optional<workspace::TabTarget> command = ParseTabTarget(event)) {
-    const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
-    if (target) {
-      BeginTabRenameGpuiMac(
-          gpui_handle_, command->tab_id.value(), command->profile_key.value());
-    }
   }
 }
 
@@ -3854,12 +3823,6 @@ void TangentBrowserView::OnEventTabContextRequested(
 void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
   if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
     HandleTabMuteToggled(std::move(*target));
-  }
-}
-
-void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
-  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
-    HandleSplitCreate(std::move(*target));
   }
 }
 

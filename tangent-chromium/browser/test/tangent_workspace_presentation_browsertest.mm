@@ -779,14 +779,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const workspace::TabTarget secondary_tab{
       workspace::ProfileKey(secondary_profile_key), workspace::TabId(tab_id)};
 
+  // The commit names A's tab exactly. Moving the viewport to B must not
+  // reconstruct it from B's equal UUID.
   SelectSpace(primary_space_id);
-  base::DictValue rename_started;
-  rename_started.Set("type", "tab_rename_requested");
-  rename_started.Set("target", TabTargetJson(tab_id));
-  view_->OnGpuiEvent(EventJson(std::move(rename_started)));
-
-  // The commit target was retained by the editor opened in A. Moving the
-  // viewport to B must not reconstruct it from B's equal UUID.
   SelectSpace(secondary_space_id);
   base::DictValue tab_renamed;
   tab_renamed.Set("type", "tab_renamed");

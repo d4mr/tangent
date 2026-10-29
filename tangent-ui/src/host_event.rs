@@ -279,13 +279,6 @@ pub enum HostEvent {
         target: SavedTarget,
         before_saved_id: InsertBefore,
     },
-    /// Create a BookmarkModel folder in the space's saved folder. The host
-    /// defaults the name ("New Folder") and immediately seeds the inline
-    /// rename editor via begin_saved_folder_rename.
-    SavedFolderCreate {
-        profile_key: String,
-        space_id: String,
-    },
     /// Open the host-owned native context menu for an exact BookmarkModel
     /// folder authority target. The native menu is posted and can outlive the
     /// viewport's current space, so UUID-only routing is forbidden here.
@@ -413,9 +406,6 @@ pub enum HostEvent {
     SpaceMenuRequested {
         space_id: String,
     },
-    SpaceRenameRequested {
-        space_id: String,
-    },
     SpaceRenamed {
         space_id: String,
         name: String,
@@ -447,9 +437,6 @@ pub enum HostEvent {
     SplitClose {
         target: TabTarget,
     },
-    SplitCreate {
-        target: TabTarget,
-    },
     /// Cmd-click on a LOADED favourite tile: the instance leaves the
     /// favourites host and becomes an ordinary tab in the space, keeping its
     /// page state. The tile stays in the grid, unbound, so the next click on
@@ -474,9 +461,6 @@ pub enum HostEvent {
     TabFavoriteSet {
         target: TabTarget,
         favorite: bool,
-    },
-    TabRenameRequested {
-        target: TabTarget,
     },
     TabRenamed {
         target: TabTarget,
@@ -723,15 +707,6 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"before_saved_id":"33333333-3333-4333-8333-333333333333"}"#
-        );
-        assert_eq!(
-            HostEvent::SavedFolderCreate {
-                profile_key: "Profile 1".into(),
-                space_id: "sp".into(),
-            }
-            .to_json()
-            .unwrap(),
-            r#"{"type":"saved_folder_create","profile_key":"Profile 1","space_id":"sp"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderContextRequested {
