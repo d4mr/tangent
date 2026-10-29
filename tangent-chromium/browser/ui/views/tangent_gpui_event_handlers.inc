@@ -14,6 +14,7 @@ TANGENT_GPUI_EVENT_HANDLER(kPaletteSuggestionChosen,
 TANGENT_GPUI_EVENT_HANDLER(kTabSelected, OnEventTabSelected)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceSelected, OnEventSpaceSelected)
 TANGENT_GPUI_EVENT_HANDLER(kTabClosed, OnEventTabClosed)
+TANGENT_GPUI_EVENT_HANDLER(kTabMovedToSpace, OnEventTabMovedToSpace)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceCreateSubmitted, OnEventSpaceCreateSubmitted)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceCreateCancelled, OnEventSpaceCreateCancelled)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceDraftOpened, OnEventSpaceDraftOpened)

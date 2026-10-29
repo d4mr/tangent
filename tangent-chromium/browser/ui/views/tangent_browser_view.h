@@ -630,6 +630,10 @@ class TangentBrowserView : public BrowserView,
   // GPUI event handlers.
   void HandleTabSelected(workspace::TabTarget target);
   void HandleTabClosed(workspace::TabTarget target);
+  // Moves a live tab into another space through the coordinator's
+  // cross-space gateway (the Library's Spaces overview drop).
+  void HandleTabMovedToSpace(workspace::TabTarget target,
+                             const std::string& space_id);
   void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
   // Moves the tab in front of `before` (a tab of the same host), or to the
   // end of the host's model when `before` is nullopt.
@@ -747,6 +751,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabSelected(const base::DictValue& event);
   void OnEventSpaceSelected(const base::DictValue& event);
   void OnEventTabClosed(const base::DictValue& event);
+  void OnEventTabMovedToSpace(const base::DictValue& event);
   void OnEventSpaceCreateSubmitted(const base::DictValue& event);
   void OnEventSpaceCreateCancelled(const base::DictValue& event);
   void OnEventSpaceDraftOpened(const base::DictValue& event);
