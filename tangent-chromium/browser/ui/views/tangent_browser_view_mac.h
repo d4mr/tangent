@@ -562,7 +562,6 @@ void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,
     SpaceSelectionRequestOutcome outcome);
-void SetSidebarWidthGpuiMac(uintptr_t handle, double width);
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,
                         bool can_go_forward);

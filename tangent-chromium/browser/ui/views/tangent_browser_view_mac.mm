@@ -2387,10 +2387,6 @@ void WindowSetSpaceSelectionRequestResultGpuiMac(
              space_id.c_str(), static_cast<uint8_t>(outcome));
 }
 
-void SetSidebarWidthGpuiMac(uintptr_t handle, double width) {
-  CallWindow(handle, &TangentGpuiApi::window_set_sidebar_width, width);
-}
-
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,
                         bool can_go_forward) {
