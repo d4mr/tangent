@@ -2166,6 +2166,18 @@ impl Render for SidebarView {
         // Cloned out (not borrowed inline): the chain below takes `&mut
         // self` for the column renders, so no state Ref may span it.
         let library = self.state.borrow().library.clone();
+        // The LIBRARY panel width (>= LIBRARY_MIN_WIDTH), which is also this
+        // view's laid-out width while the library exists (the root's inner
+        // wrapper widens to it — frame.rs): the strip slides the full layer
+        // width to clear the clip, on the same `anim::PANEL_ENTER_MS` clock
+        // as the width ease in `effective_sidebar_width`, so strip exit and
+        // island reflow arrive together. Both legs ease out; t >= 1 of the
+        // closing leg never renders (the root's drain removed it already).
+        let panel_w = f32::from(sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
+        let lib_shift = library.as_ref().map_or(0.0, |lib| {
+            let e = eased_out_cubic(lib.leg_progress(anim::PANEL_ENTER_MS));
+            panel_w * if lib.closing.is_some() { 1.0 - e } else { e }
+        });
         let media = self.state.borrow().media.clone();
         let fixed_footer_height = if sealed { 0.0 } else { SPACES_RAIL_HEIGHT }
             + if media.is_some() && !draft_presented {
@@ -2196,42 +2208,18 @@ impl Render for SidebarView {
             .child(div().absolute().inset_0().when(theme.grain > 0.0, |el| {
                 el.child(components::grain_overlay(&theme))
             }))
-            .when_some(library, |el, lib| el.child(self.render_library(&lib, cx)))
+            .when_some(library, |el, lib| {
+                el.child(
+                    div().absolute().top_0().bottom_0().left_0().w(px(lib_shift)).overflow_hidden().child(
+                        div().absolute().top_0().bottom_0().left_0().w(px(panel_w)).child(self.render_library(&lib, cx)),
+                    ),
+                )
+            })
             // Chrome layer, above the backdrop: the swipe sheet (the
             // space column(s)) over a FIXED spaces rail. The library
             // enter/exit adds its rightward translate to the whole layer,
             // exactly as it shifted the old single column.
             .child({
-                let lib_shift: f32 = {
-                    let s = self.state.borrow();
-                    // The LIBRARY panel width (>= LIBRARY_MIN_WIDTH), which
-                    // is also this view's laid-out width while the library
-                    // exists (the root's inner wrapper widens to it —
-                    // frame.rs): the strip must slide the full layer width
-                    // to clear the clip, and the slide rides the same
-                    // `anim::PANEL_ENTER_MS` clock as the width ease in
-                    // `effective_sidebar_width`, so strip exit and island
-                    // reflow arrive together.
-                    let w = f32::from(s.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
-                    let slide_ms = anim::PANEL_ENTER_MS;
-                    match s.library.as_ref() {
-                        Some(lib) => match lib.closing {
-                            // t>=1 never renders: the root's top-of-
-                            // render drain removed it already.
-                            Some(_) => {
-                                let t = lib.leg_progress(slide_ms);
-                                // Strip arrives back: ease-out of the
-                                // return leg.
-                                w * (1.0 - eased_out_cubic(t))
-                            }
-                            None => {
-                                let t = lib.leg_progress(slide_ms);
-                                w * eased_out_cubic(t)
-                            }
-                        },
-                        None => 0.0,
-                    }
-                };
                 let w = f32::from(sidebar_width);
 
                 // The sheet: the space column(s), clipped above the rail.

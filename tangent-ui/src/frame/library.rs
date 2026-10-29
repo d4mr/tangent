@@ -400,7 +400,7 @@ impl SidebarView {
 
     /// The section rail: glyph-over-caption items with ONE selection plate
     /// that slides between them on the shared spring (a second click
-    /// mid-slide bends the motion). The selected glyph takes the accent.
+    /// mid-slide bends the motion). Glyph and caption share one ink.
     fn render_library_rail(
         &self,
         section: LibrarySection,
@@ -411,7 +411,7 @@ impl SidebarView {
         let items = [
             (LibrarySection::Media, "Media", "images"),
             (LibrarySection::Downloads, "Downloads", "arrow-circle-down"),
-            (LibrarySection::Spaces, "Spaces", "columns"),
+            (LibrarySection::Spaces, "Spaces", "squares-four"),
         ];
         div()
             .id("library-rail")
@@ -464,21 +464,15 @@ impl SidebarView {
                 .role(gpui::Role::Tab)
                 .aria_label(label)
                 .aria_selected(selected)
-                .child(
-                    crate::icons::space_icon(glyph, px(18.0), if selected { theme.accent } else { ink })
-                        .when(!selected, |g| {
-                            g.group_hover("lib-nav", |s| s.text_color(theme.text_secondary))
-                        }),
-                )
+                .text_color(ink)
+                .when(!selected, |el| el.group_hover("lib-nav", |s| s.text_color(theme.text_secondary)))
+                .child(crate::icons::space_icon(glyph, px(18.0), ink).when(!selected, |g| {
+                    g.group_hover("lib-nav", |s| s.text_color(theme.text_secondary))
+                }))
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .font_weight(if selected {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::MEDIUM
-                        })
-                        .text_color(ink)
+                        .font_weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                         .child(label),
                 )
             }))
@@ -891,10 +885,12 @@ impl Default for LibraryMotion {
 }
 
 /// The rail's width: the overview layer starts at its right edge.
-pub(super) const LIBRARY_RAIL_W: f32 = 72.0;
+pub(super) const LIBRARY_RAIL_W: f32 = 76.0;
 /// The panel's top inset, clearing the traffic lights.
 pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;
-const RAIL_INSET: f32 = 8.0;
+/// The rail's side inset: the widest caption ("Downloads") keeps ~7pt of
+/// plate on each side.
+const RAIL_INSET: f32 = 6.0;
 const RAIL_ITEM_H: f32 = 50.0;
 const RAIL_GAP: f32 = 4.0;
 /// The rail plate travels in item units, so it rests much closer in.
