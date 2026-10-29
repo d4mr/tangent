@@ -5844,6 +5844,82 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+// tabs.create with no windowId targets the current window. While the
+// focused viewport's space has no host yet, that is still a real logical
+// window, so the tab waits for the host (the same materialization a
+// windowId gets) instead of failing with "no current window".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateMaterializesTheCurrentHostlessSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/75, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"url\":\"%s\"}]", url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  ExpectSystemInvariants();
+}
+
+// The first tab of a hostless space a viewport shows is created and then
+// activated in that viewport, a coordinator transaction of its own. The
+// host's materialization receipt arrives from inside the coordinator's
+// reducer; if tabs.create continued there, the activation would find the
+// coordinator dispatching and fail as "busy". The receipt is posted, so the
+// call succeeds with the tab active. An explicit windowId, so this pins the
+// receipt's ordering apart from resolving the current window.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateActivatesTheFirstTabOfAShownSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/76, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"url\":\"%s\"}]", space_window,
+                             url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  EXPECT_EQ(tab->GetDict().FindBool("active"), true);
+  ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
+  ExpectSystemInvariants();
+}
+
 // the window bar's page fact is the displayed page's visible URL
 // together with the security_state::SecurityLevel Chromium reports for that
 // same entry, pushed in one call. GPUI owns the marker; these tests pin the

@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
@@ -1182,9 +1183,14 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
             Browser* host = status == workspace::Status::kOk
                                 ? LiveSpaceHostById(space_id)
                                 : nullptr;
-            std::move(callback).Run(
-                host &&
-                ProfileOwnsRuntimeKey(host->GetProfile(), profile_key));
+            // The coordinator runs this inside its reducer, where a
+            // synchronous transaction (activating the new tab) is refused
+            // as busy. The caller re-resolves the window when it runs.
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(std::move(callback),
+                               host && ProfileOwnsRuntimeKey(host->GetProfile(),
+                                                             profile_key)));
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;

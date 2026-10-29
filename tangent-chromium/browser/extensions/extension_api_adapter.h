@@ -145,7 +145,10 @@ class TangentExtensionApi {
   static int CurrentLogicalWindowId(Profile* profile,
                                     bool include_incognito);
   // Returns true when `window_id` names a recognized hostless space and an
-  // asynchronous first-host transaction was started.
+  // asynchronous first-host transaction was started. `callback` runs in a
+  // task of its own after the transaction, never inside the coordinator's
+  // reducer: the caller's next step (opening and activating the tab) is a
+  // coordinator transaction of its own.
   static bool MaterializeLogicalWindow(Profile* profile,
                                        int window_id,
                                        bool include_incognito,
