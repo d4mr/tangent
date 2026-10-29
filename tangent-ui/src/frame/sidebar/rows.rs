@@ -1,5 +1,4 @@
-//! The sidebar's row builders: the Saved insert line, saved rows and
-//! folders, split pairs, Today tabs and favourite tiles. The column and
+//! The sidebar's row builders: saved rows and folders, split pairs, Today tabs and favourite tiles. The column and
 //! card layout that places them stays in `sidebar.rs`.
 
 use super::*;
@@ -32,12 +31,6 @@ fn with_trailing_control(
 }
 
 impl SidebarView {
-    /// The insertion-slot indicator shown between Saved rows while a dragged
-    /// tab hovers that list — [`components::insert_line`].
-    pub(super) fn render_insert_line(&self) -> impl IntoElement + use<> {
-        components::insert_line(&self.theme_tokens())
-    }
-
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
     /// tabs are "listed, not loaded" so there's no active/loading treatment.
     pub(super) fn render_saved_tab_row(

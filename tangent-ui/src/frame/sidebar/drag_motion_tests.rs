@@ -182,3 +182,44 @@ fn the_room_follows_the_pointer_mid_flight(cx: &mut TestAppContext) {
     assert!(closing > 0.0, "slot 1 snapped shut");
     assert!(next > 0.0, "slot 3 did not start opening");
 }
+
+#[gpui::test]
+fn saved_rows_make_room_where_a_today_tab_will_land(cx: &mut TestAppContext) {
+    let (cx, _) = mount(cx, |state| {
+        state.tabs = (0..ROWS).map(tab).collect();
+        state.saved_tabs = (0..3).map(|n| super::folder_motion_tests::saved(200 + n, false, 0)).collect();
+    });
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    tick(cx);
+    let saved = |cx: &mut VisualTestContext| -> Vec<Bounds<Pixels>> {
+        (0..3)
+            .map(|ix| {
+                cx.debug_bounds(Box::leak(format!("{:?}-row-{ix}", RowList::Saved).into_boxed_str()))
+                    .unwrap_or_else(|| panic!("saved row {ix} was not painted"))
+            })
+            .collect()
+    };
+    let rest = saved(cx);
+    let pitch = rest[1].top() - rest[0].top();
+
+    // Today row 0 carried 2px into saved row 1: rows 1 and 2 step down a
+    // row to open the slot, row 0 stays.
+    let into_row_1 = Point::new(rest[1].center().x, rest[1].top() + px(2.0));
+    let from = row(cx, 0).center();
+    drag(cx, 0, from, into_row_1);
+    let carried = saved(cx);
+    assert_eq!(carried[0].top(), rest[0].top());
+    assert_eq!(carried[1].top(), rest[1].top() + pitch);
+    assert_eq!(carried[2].top(), rest[2].top() + pitch);
+    // The room never moves the slots: just below each rest row's centre
+    // is still the slot after it.
+    let below_centres: Vec<Pixels> = rest.iter().map(|b| b.center().y + px(1.0)).collect();
+    with_frame(cx, move |frame, _, _| {
+        let zones = &frame.drag_ui.borrow().zones;
+        let slots: Vec<usize> = below_centres.iter().map(|y| zones.saved_slot(*y, 3)).collect();
+        assert_eq!(slots, [1, 2, 3]);
+    });
+
+    with_frame(cx, |frame, _, cx| frame.cancel_tab_drag(cx));
+    assert_eq!(saved(cx), rest);
+}

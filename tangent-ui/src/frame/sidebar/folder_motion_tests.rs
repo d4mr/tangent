@@ -6,7 +6,7 @@ use crate::state::{ProfileKey, SavedTab, SavedTarget};
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
 use uuid::Uuid;
 
-fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
+pub(super) fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
     SavedTab {
         target: SavedTarget::new(ProfileKey::new("Default"), SPACE, Uuid::from_u128(id)),
         title: format!("Saved {id}"),
