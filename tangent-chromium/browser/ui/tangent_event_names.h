@@ -41,6 +41,7 @@ inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kNavBack = "nav_back";
 inline constexpr std::string_view kNavForward = "nav_forward";
 inline constexpr std::string_view kNavReload = "nav_reload";
+inline constexpr std::string_view kNavStop = "nav_stop";
 inline constexpr std::string_view kNavigate = "navigate";
 inline constexpr std::string_view kPaletteClosed = "palette_closed";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
@@ -49,6 +50,7 @@ inline constexpr std::string_view kPeekDismissed = "peek_dismissed";
 inline constexpr std::string_view kPeekNavBack = "peek_nav_back";
 inline constexpr std::string_view kPeekNavForward = "peek_nav_forward";
 inline constexpr std::string_view kPeekNavReload = "peek_nav_reload";
+inline constexpr std::string_view kPeekNavStop = "peek_nav_stop";
 inline constexpr std::string_view kPeekPromoted = "peek_promoted";
 inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
@@ -98,7 +100,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 81> kAll = {
+inline constexpr std::array<std::string_view, 83> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
@@ -124,6 +126,7 @@ inline constexpr std::array<std::string_view, 81> kAll = {
     kNavBack,
     kNavForward,
     kNavReload,
+    kNavStop,
     kNavigate,
     kPaletteClosed,
     kPaletteQuery,
@@ -132,6 +135,7 @@ inline constexpr std::array<std::string_view, 81> kAll = {
     kPeekNavBack,
     kPeekNavForward,
     kPeekNavReload,
+    kPeekNavStop,
     kPeekPromoted,
     kPipToggle,
     kProfileCreateRequested,
