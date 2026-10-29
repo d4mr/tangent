@@ -80,6 +80,7 @@
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/tangent_profile_domain.h"
@@ -170,6 +171,44 @@ class TangentOwnedSurfacesTest : public TangentBrowserTestBase {
     Browser* host = registered ? registered->browser.get() : nullptr;
     EXPECT_TRUE(host && IsInternalBrowser(host));
     return host;
+  }
+
+  // A second window, registered as a viewport, showing a bound space of this
+  // profile: where a page open that names no window lands (docs/tab-model.md
+  // "Opens that name no window"). The test's own window holds its tabs and
+  // shows no space.
+  void ShowABoundSpace() {
+    Profile* profile = browser()->GetProfile();
+    auto* view = views::AsViewClass<TangentBrowserView>(
+        BrowserView::GetBrowserViewForBrowser(
+            BrowserForInterface(CreateBrowser(profile))));
+    ASSERT_NE(view, nullptr);
+    if (view->viewport_id().empty()) {
+      view->InitializeWorkspaceViewportForTesting();
+    }
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    const std::string profile_key = ProfileRuntimeKey(profile);
+    service->EnsureCatalogInitialized(profile_key);
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    base::test::TestFuture<workspace::Status> added;
+    service->AddSpaceForTesting(space_id, profile_key, "Test space", "",
+                                /*theme_colors=*/{}, /*theme_grain=*/0.0,
+                                /*theme_appearance=*/0,
+                                /*theme_translucency=*/0.0,
+                                added.GetCallback());
+    ASSERT_EQ(added.Get(), workspace::Status::kOk);
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
+        TangentPresenterManager::GetInstance()->CreateSpaceBrowser(space_id,
+                                                                   profile);
+    ASSERT_TRUE(registered);
+    base::test::TestFuture<workspace::Status> bound;
+    service->BindHost(space_id, profile_key, registered->handle,
+                      bound.GetCallback());
+    ASSERT_EQ(bound.Get(), workspace::Status::kOk);
+    base::test::TestFuture<workspace::SelectionOutcome> selected;
+    service->SelectSpace(view->viewport_id(), space_id, selected.GetCallback());
+    ASSERT_EQ(selected.Get(), workspace::SelectionOutcome::kCommitted);
   }
 
   // Adds a request through the production manager; returns its state probe.
@@ -474,6 +513,7 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                        ABlockedPopUpIsAChipAndChoosingItOpensThePopUp) {
+  ShowABoundSpace();
   // A pop-up without a user gesture is blocked.
   SurfaceWaiter waiter(contents());
   ASSERT_TRUE(content::ExecJs(contents(), "window.open('/empty.html?popup')",
