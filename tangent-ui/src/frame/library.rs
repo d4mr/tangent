@@ -1061,13 +1061,15 @@ fn media_tile(
     };
     let (content, scrim) = match row.icon_png.clone().filter(|_| kind == DownloadKind::Image) {
         Some(png) => (
-            img(png).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
+            // The tile's clip is rectangular: the photo carries its own corners.
+            img(png).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(12.0)).into_any_element(),
             Some(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
                     .bottom_0()
+                    .rounded_b(px(12.0))
                     .px(px(8.0))
                     .pt(px(14.0))
                     .pb(px(6.0))
