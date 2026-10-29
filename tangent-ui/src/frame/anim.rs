@@ -33,7 +33,6 @@ pub(crate) const PRESS_DEEPEN: f32 = 0.8;
 /// so a sweep down a list leaves a short wake instead of a strobe.
 pub(crate) const HOVER_OUT_MS: f32 = 140.0;
 /// A small state fade: a hairline, a ghost's row-to-tile morph, a bloom.
-#[expect(dead_code, reason = "vocabulary for the routed adoptions in docs/motion.md")]
 pub(crate) const FADE_MS: f32 = 120.0;
 /// A menu or panel arriving: opacity with a [`PANEL_RISE`] travel from its
 /// anchor.

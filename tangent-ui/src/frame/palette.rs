@@ -226,7 +226,7 @@ impl PaletteView {
     /// still running.
     fn start_bloom(&mut self, cx: &mut Context<Self>) {
         self.bloom_clock
-            .start(cx, |view| view.bloom_clock.progress(420.0) < 1.0);
+            .start(cx, |view| view.bloom_clock.progress(anim::FADE_MS) < 1.0);
     }
 
     /// Keystrokes while the palette is open: ⎋ closes, ↑↓ arm a suggestion
@@ -539,8 +539,8 @@ impl PaletteView {
         let has_results = tabs + auto + cmds > 0;
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
         // the scrim fades in on the same eased t.
-        let bloom_e = eased_out_cubic(self.bloom_clock.progress(120.0));
-        let rise = px(-6.0 * (1.0 - bloom_e));
+        let bloom_e = eased_out_cubic(self.bloom_clock.progress(anim::FADE_MS));
+        let rise = px(-anim::PANEL_RISE * (1.0 - bloom_e));
         let mut overlay = components::dismiss_backdrop("palette-overlay")
             .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
             .flex()

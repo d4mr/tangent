@@ -137,10 +137,11 @@ struct TopBarProjection {
     sidebar_collapsed: bool,
     pinned_actions: Vec<crate::state::ExtensionAction>,
     page_actions_visible: bool,
-    /// Whether the centre names anything at all. Not on an empty space:
-    /// Landing's own field is the one place to type there, and the bar
-    /// saying "Search or enter address" above it said it twice.
-    url_shown: bool,
+    /// Whether there is a page to name and act on. Not on an empty space:
+    /// Landing's own field is the one place to type there (the bar saying
+    /// "Search or enter address" above it said it twice), and reload and the
+    /// site menu would act on nothing.
+    page_shown: bool,
     url_interactive: bool,
     reload_enabled: bool,
 }
@@ -161,7 +162,7 @@ impl TopBarProjection {
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
-            url_shown: true,
+            page_shown: true,
             url_interactive: false,
             reload_enabled: false,
         }
@@ -222,7 +223,8 @@ impl Nudge {
 /// nothing at all: an indicator that blinks for a fast page is noise.
 const GLINT_DELAY_S: f32 = 0.15;
 const GLINT_FADE_IN_S: f32 = 0.2;
-const GLINT_FADE_OUT_S: f32 = 0.28;
+/// The page is done: the light goes faster than it came.
+const GLINT_FADE_OUT_S: f32 = anim::FADE_MS / 1000.0;
 /// One pass of the glint across its track.
 const GLINT_PASS_S: f32 = 1.25;
 /// The glint's length, as a fraction of its track.
@@ -254,18 +256,19 @@ fn glint_frame(since_start_s: f32, since_end_s: Option<f32>, reduced: bool) -> (
     (opacity, Some(head))
 }
 
-/// The pill's "Copied" turn: 140ms in, held long enough to read, 220ms back.
-const COPIED_IN_S: f32 = 0.14;
+/// A transient's enter and exit: the "Copied" turn and the host notice.
+const TRANSIENT_IN_S: f32 = anim::PANEL_ENTER_MS / 1000.0;
+const TRANSIENT_OUT_S: f32 = anim::PANEL_EXIT_MS / 1000.0;
+/// The "Copied" turn holds long enough to read; the notice, a sentence.
 const COPIED_HOLD_S: f32 = 1.1;
-const COPIED_OUT_S: f32 = 0.22;
-const COPIED_TOTAL_S: f32 = COPIED_HOLD_S + COPIED_OUT_S;
+const NOTICE_HOLD_S: f32 = 5.9;
 
-/// How far the pill has turned to "Copied" at `t` seconds after the copy.
-fn copied_morph(t: f32) -> f32 {
-    if t < COPIED_HOLD_S {
-        eased_out_cubic(t / COPIED_IN_S)
+/// How far a transient has arrived `t` seconds in, leaving after `hold_s`.
+fn transient_turn(t: f32, hold_s: f32) -> f32 {
+    if t < hold_s {
+        eased_out_cubic(t / TRANSIENT_IN_S)
     } else {
-        1.0 - eased_out_cubic((t - COPIED_HOLD_S) / COPIED_OUT_S)
+        1.0 - eased_out_cubic((t - hold_s) / TRANSIENT_OUT_S)
     }
 }
 
@@ -367,7 +370,7 @@ fn project_top_bar(
             .cloned()
             .collect(),
         page_actions_visible: true,
-        url_shown: !state.empty_state,
+        page_shown: !state.empty_state,
         url_interactive: true,
         reload_enabled: true,
     }
@@ -610,7 +613,7 @@ impl TopBar {
     /// has turned back. Clears `copied_at` when done.
     fn copy_frame(&mut self, cx: &mut Context<Self>) -> Option<f32> {
         if let Some(at) = self.copied_at
-            && at.elapsed().as_secs_f32() >= COPIED_TOTAL_S
+            && at.elapsed().as_secs_f32() >= COPIED_HOLD_S + TRANSIENT_OUT_S
         {
             self.copied_at = None;
         }
@@ -624,16 +627,14 @@ impl TopBar {
         Some(if cx.reduce_motion() {
             1.0
         } else {
-            copied_morph(at.elapsed().as_secs_f32())
+            transient_turn(at.elapsed().as_secs_f32(), COPIED_HOLD_S)
         })
     }
 
     /// Host-notice state machine: takes a new refusal generation, then
-    /// returns `(text, opacity, rise_px)` for the pill until it fades. Long
-    /// enough to read a sentence: 150ms in, hold to 5.75s, 250ms out. With no
-    /// transient notice, an unreadable catalog holds its standing notice.
+    /// returns `(text, opacity, rise_px)` for the pill until it fades. With
+    /// no transient notice, an unreadable catalog holds its standing notice.
     fn notice_frame(&mut self, cx: &mut Context<Self>) -> Option<(String, f32, f32)> {
-        const TOTAL_S: f32 = 6.0;
         if self.source == TopBarSource::Window {
             let fresh = crate::state::BROWSER.with(|browser| {
                 let browser = browser.borrow();
@@ -659,7 +660,7 @@ impl TopBar {
         if self
             .notice
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= TOTAL_S)
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= NOTICE_HOLD_S + TRANSIENT_OUT_S)
         {
             self.notice = None;
         }
@@ -670,13 +671,8 @@ impl TopBar {
         let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
         self.notice_clock
             .ensure_running(cx, |view| view.notice.is_some());
-        let opacity = if t < 5.75 {
-            eased_out_cubic(t / 0.15)
-        } else {
-            1.0 - eased_out_cubic((t - 5.75) / 0.25)
-        };
-        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
-        Some((text, opacity, rise))
+        let rise = anim::PANEL_RISE * (1.0 - eased_out_cubic(t / TRANSIENT_IN_S));
+        Some((text, transient_turn(t, NOTICE_HOLD_S), rise))
     }
 
     fn held_angle(pressed: std::time::Instant) -> f32 {
@@ -758,6 +754,17 @@ impl TopBar {
     }
 }
 
+/// A strip control's hover plate. A press on it is an impulse that springs
+/// back by itself, so a mouse-up the host never forwards cannot leave a fill
+/// stuck on, as `.active()` did.
+fn strip_plate(
+    group: &'static str,
+    radius: gpui::Pixels,
+    ink: crate::theme::StripInk,
+) -> crate::squircle::StatePlate {
+    crate::squircle::hover_plate(group, radius, Some(ink.hover_fill), None)
+}
+
 fn zoom_indicator(
     zoom: i32,
     theme: &Theme,
@@ -766,6 +773,8 @@ fn zoom_indicator(
 ) -> impl IntoElement {
     div()
         .id("zoom-indicator")
+        .group("zoom-indicator")
+        .relative()
         .role(gpui::Role::Button)
         .aria_label(format!("Zoom {zoom}%, reset"))
         .flex()
@@ -777,8 +786,8 @@ fn zoom_indicator(
         .cursor_pointer()
         .text_size(theme.text.section_header)
         .text_color(ink.muted)
-        .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-        .active(move |s| s.bg(ink.active_fill))
+        .hover(move |s| s.text_color(ink.text))
+        .child(strip_plate("zoom-indicator", theme.radius.sm, ink))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, _| {
@@ -839,7 +848,7 @@ impl Render for TopBar {
             sidebar_collapsed,
             pinned_actions,
             page_actions_visible,
-            url_shown,
+            page_shown,
             url_interactive,
             reload_enabled,
         } = projection;
@@ -1021,7 +1030,7 @@ impl Render for TopBar {
                             &theme,
                             true,
                             ink,
-                            0.0,
+                            None,
                         ),
                         components::activation(cx, |_, _, cx| cx.emit(TopBarEvent::ToggleSidebar)),
                     )
@@ -1049,7 +1058,9 @@ impl Render for TopBar {
                         &theme,
                         enabled,
                         ink,
-                        if enabled { lean } else { 0.0 },
+                        (enabled && lean != 0.0).then(|| {
+                            Transformation::translate(gpui::point(px(lean), px(0.0)))
+                        }),
                     );
                     if !enabled {
                         return button;
@@ -1112,41 +1123,21 @@ impl Render for TopBar {
                     active_is_loading,
                     self.load_started_at.map(|at| at.elapsed().as_secs_f32()),
                 );
-                let group = "icon-btn";
-                let reload_ink = if reload_enabled {
-                    ink.text.alpha(0.78)
-                } else {
-                    theme.text_disabled
-                };
-                let mut glyph = crate::icons::icon(
+                let mut reload = components::icon_button_ink(
+                    "nav-reload",
+                    if show_stop { "Stop" } else { "Reload" },
                     if show_stop {
                         crate::icons::X
                     } else {
                         crate::icons::ROTATE_CW
                     },
-                    px(16.0),
-                    reload_ink,
+                    &theme,
+                    reload_enabled,
+                    ink,
+                    reload_angle
+                        .filter(|angle| *angle != 0.0)
+                        .map(|angle| Transformation::rotate(percentage(angle / 360.0))),
                 );
-                if reload_enabled {
-                    glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
-                }
-                if let Some(reload_angle) = reload_angle.filter(|angle| *angle != 0.0) {
-                    glyph = glyph.with_transformation(Transformation::rotate(percentage(
-                        reload_angle / 360.0,
-                    )));
-                }
-                let mut reload = div()
-                    .id("nav-reload")
-                    .role(gpui::Role::Button)
-                    .aria_label(if show_stop { "Stop" } else { "Reload" })
-                    .aria_disabled(!reload_enabled)
-                    .group(group)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.0))
-                    .rounded(theme.radius.sm)
-                    .child(glyph);
                 if reload_enabled {
                     let verb = if show_stop {
                         NavVerb::Stop
@@ -1159,15 +1150,12 @@ impl Render for TopBar {
                         components::activation(cx, move |this, _, _| this.emit_nav(verb)),
                     );
                     reload = reload
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(ink.hover_fill))
-                        .active(move |style| style.bg(ink.active_fill))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 if show_stop {
                                     // The X stops, and a stop does not twirl:
-                                    // the held fill is its acknowledgement.
+                                    // the plate's press acknowledges it.
                                     this.emit_nav(NavVerb::Stop);
                                     return;
                                 }
@@ -1207,7 +1195,7 @@ impl Render for TopBar {
                     .children(expand)
                     .child(back)
                     .child(forward)
-                    .child(reload)
+                    .children(page_shown.then_some(reload))
             })
             // Stealth URL: quiet text sized to its own content, brightening
             // on hover; clicking opens the palette in Navigate mode.
@@ -1218,7 +1206,7 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(url_shown.then(|| {
+                    .children(page_shown.then(|| {
                         let mut url_bar = div()
                             .id("url-bar")
                             .group("url-pill")
@@ -1242,6 +1230,10 @@ impl Render for TopBar {
                             // target (opens the palette); the flex_1 dead
                             // space either side of it drags the window.
                             .relative()
+                            .children(
+                                url_interactive
+                                    .then(|| strip_plate("url-pill", theme.radius.full, ink)),
+                            )
                             .child(drag_regions::drag_region_probe(
                                 self.drag_regions.clone(),
                                 drag_regions::DragProbe::UrlPill,
@@ -1272,13 +1264,12 @@ impl Render for TopBar {
                                     // above handles the empty-URL frames where
                                     // this button is not built.
                                     .relative()
+                                    .child(strip_plate(group, theme.radius.xs, ink))
                                     .child(drag_regions::drag_region_probe(
                                         self.drag_regions.clone(),
                                         drag_regions::DragProbe::CopyButton,
                                     ))
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(ink.hover_fill))
-                                    .active(move |style| style.bg(ink.active_fill))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1321,6 +1312,8 @@ impl Render for TopBar {
                                 };
                                 let mut chip = div()
                                     .id("site-marker")
+                                    .group("site-marker")
+                                    .relative()
                                     .opacity(content_opacity)
                                     .flex()
                                     .flex_none()
@@ -1329,6 +1322,9 @@ impl Render for TopBar {
                                     .h(px(18.0))
                                     .px(px(2.0))
                                     .rounded(theme.radius.xs)
+                                    .children(marker_interactive.then(|| {
+                                        strip_plate("site-marker", theme.radius.xs, ink)
+                                    }))
                                     .child(crate::icons::icon(glyph, COPY_GLYPH, color))
                                     .children(marker.label().map(|words| {
                                         div()
@@ -1339,8 +1335,6 @@ impl Render for TopBar {
                                 if marker_interactive {
                                     chip = chip
                                         .cursor_pointer()
-                                        .hover(move |style| style.bg(ink.hover_fill))
-                                        .active(move |style| style.bg(ink.active_fill))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(
@@ -1440,8 +1434,7 @@ impl Render for TopBar {
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-                                .active(move |s| s.bg(ink.active_fill))
+                                .hover(move |s| s.text_color(ink.text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _, _, cx| {
@@ -1510,6 +1503,7 @@ impl Render for TopBar {
                             .id(ElementId::Name(format!("pinned-ext-{}", action.id).into()))
                             .role(gpui::Role::Button)
                             .aria_label(action.title.clone())
+                            .group("pinned-ext")
                             .relative()
                             .flex()
                             .items_center()
@@ -1517,8 +1511,7 @@ impl Render for TopBar {
                             .size(px(button_size))
                             .rounded(theme.radius.sm)
                             .cursor_pointer()
-                            .hover(move |style| style.bg(ink.hover_fill))
-                            .active(move |style| style.bg(ink.active_fill))
+                            .child(strip_plate("pinned-ext", theme.radius.sm, ink))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1573,7 +1566,7 @@ impl Render for TopBar {
                         }
                         button
                     }))
-                    .child({
+                    .children(page_shown.then(|| {
                         let mut button = components::chrome_control(
                             &theme,
                             components::icon_button_ink(
@@ -1583,7 +1576,7 @@ impl Render for TopBar {
                                 &theme,
                                 true,
                                 ink,
-                                0.0,
+                                None,
                             )
                             .aria_expanded(self.site_menu_held),
                             components::activation(cx, |_, _, cx| {
@@ -1600,7 +1593,7 @@ impl Render for TopBar {
                             button = button.bg(ink.active_fill);
                         }
                         button
-                    })
+                    }))
             }));
 
         // Host notice: a glass pill at the window's top-right, just below the
@@ -1718,15 +1711,15 @@ mod tests {
         assert!(!draft.reload_enabled);
     }
 
-    /// On an empty space the centre is blank: Landing's field below is the
-    /// one place to type, so the bar names no page and offers no field.
+    /// On an empty space the centre is blank (Landing's field below is the
+    /// one place to type) and reload and the site menu are gone: no page.
     #[test]
     fn an_empty_space_leaves_the_centre_blank() {
         let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
         state.url_text = "https://tangent.place/".into();
-        assert!(project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        assert!(project_top_bar(&state, false, TopBarSource::Window).page_shown);
         state.empty_state = true;
-        assert!(!project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        assert!(!project_top_bar(&state, false, TopBarSource::Window).page_shown);
     }
 
     /// The zoom the host pushes is the page the viewport shows: the
@@ -1956,12 +1949,13 @@ mod tests {
 
     #[test]
     fn the_pill_turns_to_copied_and_back_to_exactly_the_address() {
-        use super::{COPIED_HOLD_S, COPIED_IN_S, COPIED_TOTAL_S, copied_morph};
-        assert!(copied_morph(0.0).abs() < 1e-4);
-        assert!((copied_morph(COPIED_IN_S) - 1.0).abs() < 1e-4);
-        assert!((copied_morph(COPIED_HOLD_S - 0.01) - 1.0).abs() < 1e-4);
+        use super::{COPIED_HOLD_S, TRANSIENT_IN_S, TRANSIENT_OUT_S, transient_turn};
+        let turn = |t| transient_turn(t, COPIED_HOLD_S);
+        assert!(turn(0.0).abs() < 1e-4);
+        assert!((turn(TRANSIENT_IN_S) - 1.0).abs() < 1e-4);
+        assert!((turn(COPIED_HOLD_S - 0.01) - 1.0).abs() < 1e-4);
         assert!(
-            copied_morph(COPIED_TOTAL_S).abs() < 1e-4,
+            turn(COPIED_HOLD_S + TRANSIENT_OUT_S).abs() < 1e-4,
             "a turn that stops short leaves the address half-faded"
         );
     }
