@@ -1563,7 +1563,9 @@ void TangentBrowserView::InitializeWorkspaceViewport(
     top_container()->SetFocusBehavior(FocusBehavior::NEVER);
   }
 
-  InstallCustomLayoutManager();
+  auto layout = std::make_unique<TangentBrowserViewLayout>(this);
+  tangent_layout_ = layout.get();
+  SetLayoutManager(std::move(layout));
 
   // The GPUI NSView sits BELOW Chrome's compositor NSView, so everything the
   // compositor paints outside the web-content rect must be transparent for the
@@ -2391,12 +2393,6 @@ bool TangentBrowserView::AcceleratorPressed(
   return BrowserView::AcceleratorPressed(accelerator);
 }
 
-void TangentBrowserView::InstallCustomLayoutManager() {
-  auto layout = std::make_unique<TangentBrowserViewLayout>(this);
-  tangent_layout_ = layout.get();
-  SetLayoutManager(std::move(layout));
-}
-
 void TangentBrowserView::UpdateGpuiMouseIntercept() {
   if (!gpui_handle_) {
     return;
@@ -2909,33 +2905,11 @@ void TangentBrowserView::OnContentFrameCaptured(IOSurfaceRef io_surface) {
   WindowSetContentFrameGpuiMac(gpui_handle_, io_surface);
 }
 
-void TangentBrowserView::GrabKeyboardForGpui() {
-  // Steal keyboard focus from the web contents: key events only reach the
-  // views tree (and OnKeyEvent's GPUI forwarding) when a views view is
-  // focused, not while the renderer is first responder. Island mouse events
-  // are intercepted too so the GPUI surface's controls stay clickable.
-  gpui_wants_keys_ = true;
-  if (gpui_host_) {
-    gpui_host_->RequestFocus();
-  }
-  UpdateGpuiMouseIntercept();
-}
-
 void TangentBrowserView::OnChromeKeyboard(bool held) {
   WindowSetChromeKeyboardGpuiMac(gpui_handle_, held);
 }
 
 void TangentBrowserView::FocusDisplayedPage() {
-  if (content::WebContents* active_contents = EffectiveActiveWebContents()) {
-    active_contents->Focus();
-  }
-}
-
-void TangentBrowserView::ReleaseKeyboardFromGpui() {
-  // The GPUI surface closed (commit/cancel/blur): return key routing + focus
-  // to the active web contents.
-  gpui_wants_keys_ = false;
-  UpdateGpuiMouseIntercept();
   if (content::WebContents* active_contents = EffectiveActiveWebContents()) {
     active_contents->Focus();
   }
@@ -3001,10 +2975,18 @@ void TangentBrowserView::OnEventKeyboardClaimChanged(
   if (!claimed) {
     return;
   }
-  if (*claimed) {
-    GrabKeyboardForGpui();
-  } else {
-    ReleaseKeyboardFromGpui();
+  // Claimed: steal keyboard focus from the web contents, because key events
+  // only reach the views tree (and OnKeyEvent's GPUI forwarding) while a
+  // views view is focused, not while the renderer is first responder; island
+  // mouse events are intercepted too so the surface's controls stay
+  // clickable. Released: key routing and focus return to the page.
+  gpui_wants_keys_ = *claimed;
+  if (*claimed && gpui_host_) {
+    gpui_host_->RequestFocus();
+  }
+  UpdateGpuiMouseIntercept();
+  if (!*claimed) {
+    FocusDisplayedPage();
   }
 }
 
@@ -4085,7 +4067,20 @@ void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {
   // enter path needs no JS gesture (the media-controls button's own route,
   // media_session_impl.cc:1299) and works with the native chrome
   // suppressed — VideoOverlayWindowViews is its own top-level Widget.
-  HandlePipToggle();
+  PictureInPictureWindowManager* pip_manager =
+      PictureInPictureWindowManager::GetInstance();
+  if (pip_manager->GetWebContents()) {
+    // A PiP window is up (video or document): toggle means dismiss.
+    pip_manager->ExitPictureInPicture();
+    return;
+  }
+  content::WebContents* active_contents = EffectivePageWebContents();
+  if (!active_contents) {
+    return;
+  }
+  // Requires exactly one active player on the session; a no-op otherwise
+  // (the renderer round-trip decides asynchronously).
+  content::MediaSession::Get(active_contents)->EnterPictureInPicture();
 }
 
 void TangentBrowserView::OnEventMediaControl(const base::DictValue& event) {
@@ -4659,22 +4654,6 @@ void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
                                                      std::move(target));
 }
 
-void TangentBrowserView::SuppressNativeSplitChrome() {
-  MultiContentsView* mcv = multi_contents_view();
-  if (!mcv) {
-    return;
-  }
-  // Hide Chrome's per-pane URL chips so GPUI owns the split look. The layout
-  // preserves each mini-toolbar's own GetVisible(), so this sticks until the
-  // next UpdateContentsBorderAndOverlay (theme/active change) re-shows them —
-  // which is why it is re-applied on every OnSplitTabChanged.
-  for (ContentsContainerView* container : mcv->contents_container_views()) {
-    if (MultiContentsViewMiniToolbar* mini = container->mini_toolbar()) {
-      mini->SetVisible(false);
-    }
-  }
-}
-
 void TangentBrowserView::OnSplitTabChanged(const SplitTabChange& change) {
   // Drive the stock views path first (ShowSplitView / UpdateSplitVisualData /
   // CloseSplitView) so MultiContentsView lays the two panes out at the island.
@@ -4683,7 +4662,17 @@ void TangentBrowserView::OnSplitTabChanged(const SplitTabChange& change) {
   // functions): a hidden host's MultiContentsView never enters split state.
   BrowserView::OnSplitTabChanged(change);
 
-  SuppressNativeSplitChrome();
+  // Hide Chrome's per-pane URL chips so GPUI owns the split look. The layout
+  // preserves each mini-toolbar's own GetVisible(), so this sticks until the
+  // next UpdateContentsBorderAndOverlay (theme/active change) re-shows them —
+  // which is why it is re-applied on every OnSplitTabChanged.
+  if (MultiContentsView* mcv = multi_contents_view()) {
+    for (ContentsContainerView* container : mcv->contents_container_views()) {
+      if (MultiContentsViewMiniToolbar* mini = container->mini_toolbar()) {
+        mini->SetVisible(false);
+      }
+    }
+  }
 
   // Split-fact transition on a hidden host (Phase 3.5): creating or
   // dissolving a split changes what the two-pane presenter must show WITHOUT
@@ -4822,15 +4811,6 @@ std::string TangentBrowserView::ActiveSpaceIdString() {
     return std::string();
   }
   return TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id_);
-}
-
-std::string TangentBrowserView::DisplayedSpaceIdString() {
-  if (viewport_id_.empty()) {
-    return std::string();
-  }
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const std::string pending = service->PendingTargetSpaceId(viewport_id_);
-  return pending.empty() ? service->CommittedSpaceId(viewport_id_) : pending;
 }
 
 Profile* TangentBrowserView::ActiveSpaceProfile() {
@@ -5147,8 +5127,11 @@ void TangentBrowserView::SyncSpaceWindowStateToGpui() {
   // profile loads, the viewport renders the target space's identity only;
   // docs/tab-model.md, "Profile binding and lifetime"), else its committed
   // space. Never the process-global persisted startup default.
+  const std::string pending = viewport_id_.empty()
+                                  ? std::string()
+                                  : service->PendingTargetSpaceId(viewport_id_);
   std::optional<workspace::SpaceRecord> displayed_space =
-      service->FindSpace(DisplayedSpaceIdString());
+      service->FindSpace(pending.empty() ? ActiveSpaceIdString() : pending);
   if (displayed_space) {
     const std::array<uint8_t, 16> id =
         UuidBytesFromString(displayed_space->id.value());
@@ -6150,11 +6133,6 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
 }
 
 void TangentBrowserView::HandleSavedTabActivated(
-    workspace::SavedTarget target) {
-  MaterializeOrActivateSavedTab(std::move(target));
-}
-
-void TangentBrowserView::MaterializeOrActivateSavedTab(
     workspace::SavedTarget target) {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const auto resolved = service->Resolve(target);
@@ -7789,23 +7767,6 @@ void TangentBrowserView::PollTestInput() {
   }
 }
 #endif
-
-void TangentBrowserView::HandlePipToggle() {
-  PictureInPictureWindowManager* pip_manager =
-      PictureInPictureWindowManager::GetInstance();
-  if (pip_manager->GetWebContents()) {
-    // A PiP window is up (video or document): toggle means dismiss.
-    pip_manager->ExitPictureInPicture();
-    return;
-  }
-  content::WebContents* active_contents = EffectivePageWebContents();
-  if (!active_contents) {
-    return;
-  }
-  // Requires exactly one active player on the session; a no-op otherwise
-  // (the renderer round-trip decides asynchronously).
-  content::MediaSession::Get(active_contents)->EnterPictureInPicture();
-}
 
 bool TangentBrowserView::InitGpuiBridge() {
   // Internal space-host browsers never run a GPUI instance; the role is

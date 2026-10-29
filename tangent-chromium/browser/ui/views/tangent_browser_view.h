@@ -574,7 +574,6 @@ class TangentBrowserView : public BrowserView,
   // once (GPUI's own, a native sheet; GPUI keeps the once); there is
   // deliberately no continue-with-empty path.
   void SurfaceCatalogAuthorityFailureIfNeeded();
-  void InstallCustomLayoutManager();
 
   // Single recompute point for AppKit-level mouse interception by the GPUI
   // host NSView. Every reason to intercept ORs in here so one feature's
@@ -586,15 +585,6 @@ class TangentBrowserView : public BrowserView,
   // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
   // controls); page-rect presses stay with the Peek's native web view.
   bool PeekChromeClaimsPoint(const gfx::Point& point) const;
-
-  // Routes keyboard input to GPUI while one of its text/panel surfaces is
-  // open (palette, inline rename, history / downloads
-  // library): key events only reach the views tree (and OnKeyEvent's GPUI
-  // forwarding) while a views view is focused, and the island mouse intercept
-  // keeps the surface's controls clickable. ReleaseKeyboardFromGpui is the
-  // inverse: key routing + focus return to the active web contents.
-  void GrabKeyboardForGpui();
-  void ReleaseKeyboardFromGpui();
 
   // TangentChromePane's keyboard edges, pushed to GPUI.
   void OnChromeKeyboard(bool held);
@@ -617,10 +607,6 @@ class TangentBrowserView : public BrowserView,
   // from browser()->profile(); the viewport Browser is only a shell).
   std::string ActiveSpaceIdString();
   Profile* ActiveSpaceProfile();
-  // The identity GPUI should paint: the pending selection target while a
-  // selection is in flight (identity-only "loading" rendering), else the
-  // committed space. Never used for command routing.
-  std::string DisplayedSpaceIdString();
   // The startup selection candidate, read ONCE by FinishStartupInitialization:
   // the window's restored session SpaceId when it still names a durable space,
   // else the persisted catalog startup default. Not a runtime authority.
@@ -655,11 +641,6 @@ class TangentBrowserView : public BrowserView,
   void HandleSplitClose(workspace::TabTarget target);
   void ScheduleTabStripProjectionSync();
   void RunTabStripProjectionSync();
-  // Hide Chrome's per-pane mini-toolbars while a split is active so GPUI owns
-  // the split chrome; re-applied on each OnSplitTabChanged (a one-shot won't
-  // stick — UpdateContentsBorderAndOverlay re-shows them on theme/active
-  // change).
-  void SuppressNativeSplitChrome();
   // `startup_default` routes through the workspace service's YIELDING
   // startup entry: fills an untouched viewport, never stomps a committed or
   // in-flight selection.
@@ -741,12 +722,6 @@ class TangentBrowserView : public BrowserView,
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);
   void HandleReadingListMarkRead(const std::string& url, bool read);
-  // Backs saved_tab_activated: focus the live materialization of `saved_guid`
-  // if present, else open the saved row's own URL (the row is the sole URL
-  // authority; the wire event carries only the durable id) and claim the new
-  // contents as the materialization so it leaves Today. FAVORITE rows branch
-  // into MaterializeOrActivateFavorite.
-  void MaterializeOrActivateSavedTab(workspace::SavedTarget target);
   // Favorite activation resolves/materializes only in the profile's
   // FAVORITES host, then presents via the workspace SelectTab op.
   void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
@@ -879,9 +854,6 @@ class TangentBrowserView : public BrowserView,
   void OnExtensionPopupShown(extensions::ExtensionHost* popup_host);
   // Closes the currently-open extension action popup, if any (toggle / Escape).
   void CloseExtensionPopup();
-
-  // Toggle native video Picture-in-Picture for the active tab.
-  void HandlePipToggle();
 
   // Space context menu (Task 3).
   // Runs `model` as a context menu at the cursor; this view's
