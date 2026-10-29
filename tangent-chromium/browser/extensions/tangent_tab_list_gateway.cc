@@ -23,6 +23,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/gfx/range/range.h"
 
 namespace tangent {
 namespace {
