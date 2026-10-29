@@ -52,6 +52,79 @@ pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion:
     (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).min(1.0)
 }
 
+/// A damped spring toward a target that may move at any time. Retargeting
+/// keeps the current value AND velocity, so a motion reversed mid-flight
+/// turns around with momentum instead of restarting from an endpoint — the
+/// property time-based eases cannot have. Integrated in fixed 4ms substeps
+/// against real elapsed time, so a slow frame lands where a fast one would.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spring {
+    pub(crate) value: f32,
+    pub(crate) target: f32,
+    velocity: f32,
+    last: Option<Instant>,
+}
+
+impl Spring {
+    /// Stiffness (1/s²) and damping (1/s) of the house spring: about 300ms to
+    /// settle across a unit distance with a ~1% overshoot.
+    const STIFFNESS: f32 = 380.0;
+    const DAMPING: f32 = 34.0;
+
+    pub(crate) fn at(value: f32) -> Self {
+        Spring {
+            value,
+            target: value,
+            velocity: 0.0,
+            last: None,
+        }
+    }
+
+    /// Aim at `target`. Value and velocity carry over.
+    pub(crate) fn retarget(&mut self, target: f32) {
+        if target != self.target {
+            self.target = target;
+            self.last = None;
+        }
+    }
+
+    /// Jump to `value` at rest.
+    pub(crate) fn snap(&mut self, value: f32) {
+        *self = Spring::at(value);
+    }
+
+    /// Advance to now. Reduce Motion lands on the target at once. Returns
+    /// whether the spring is still moving.
+    pub(crate) fn tick(&mut self, reduce_motion: bool) -> bool {
+        if reduce_motion {
+            self.snap(self.target);
+            return false;
+        }
+        let now = Instant::now();
+        // The first tick after a retarget integrates one frame, never the
+        // time since the spring last rested.
+        let dt = self
+            .last
+            .map_or(0.016, |last| now.duration_since(last).as_secs_f32())
+            .min(0.05);
+        self.last = Some(now);
+        const STEP: f32 = 0.004;
+        let mut left = dt;
+        while left > 0.0 {
+            let h = left.min(STEP);
+            let force = Self::STIFFNESS * (self.target - self.value) - Self::DAMPING * self.velocity;
+            self.velocity += force * h;
+            self.value += self.velocity * h;
+            left -= h;
+        }
+        if (self.target - self.value).abs() < 0.0015 && self.velocity.abs() < 0.02 {
+            self.snap(self.target);
+            return false;
+        }
+        true
+    }
+}
+
 /// Tick interval for animation frame pumps.
 const FRAME_MS: u64 = 16;
 
@@ -232,6 +305,39 @@ mod tests {
     #[gpui::test]
     fn reduce_motion_shows_the_end_state_at_once(cx: &mut TestAppContext) {
         assert_eq!(started_clock(cx, true), (true, 1.0));
+    }
+
+    /// A spring reversed mid-flight keeps moving the way it was going for a
+    /// moment (its momentum), then turns: it never jumps or restarts.
+    #[test]
+    fn a_retargeted_spring_carries_its_velocity() {
+        use super::Spring;
+        let mut spring = Spring::at(0.0);
+        spring.retarget(1.0);
+        for _ in 0..6 {
+            spring.tick(false);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        let mid = spring.value;
+        assert!(mid > 0.05 && mid < 1.0, "{mid}");
+        spring.retarget(0.0);
+        spring.tick(false);
+        assert!(spring.value >= mid - 0.02, "jumped back: {mid} -> {}", spring.value);
+        for _ in 0..200 {
+            if !spring.tick(false) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        assert_eq!(spring.value, 0.0);
+    }
+
+    #[test]
+    fn a_reduced_spring_lands_at_once() {
+        let mut spring = super::Spring::at(0.0);
+        spring.retarget(1.0);
+        assert!(!spring.tick(true));
+        assert_eq!(spring.value, 1.0);
     }
 
     #[gpui::test]
