@@ -532,6 +532,46 @@ fn seed_browser(fixture: &Fixture, active_theme: &SpaceTheme) -> anyhow::Result<
     Ok(())
 }
 
+/// What the host would push for the menu's first opening (generation 1): a
+/// secure site with a few PageInfo rows (one in use, one Chromium-managed),
+/// third-party cookies, and four extensions (one pinned, one badged).
+fn seed_site_controls(state: &mut WindowState) {
+    use crate::state::{ExtensionAction, SecurityLevel, SiteControls, SiteCookies, SitePermission};
+    use crate::surfaces::PermissionKind;
+    let row = |kind, title: &str, state: &str, on, settable, in_use| SitePermission {
+        kind,
+        title: title.into(),
+        state: state.into(),
+        on,
+        settable,
+        in_use,
+    };
+    state.site_controls = Some(SiteControls {
+        generation: 1,
+        site: "docs.example.com".into(),
+        security_level: SecurityLevel::Secure,
+        cookies: SiteCookies::Blocked,
+        cookies_enforced: false,
+        cookie_sites_allowed: Some(2),
+        permissions: vec![
+            row(PermissionKind::Camera, "Camera", "Allowed", true, true, true),
+            row(PermissionKind::Notifications, "Notifications", "Blocked", false, true, false),
+            row(PermissionKind::Geolocation, "Location", "Blocked by your organization", false, false, false),
+        ],
+    });
+    state.extension_actions = ["uBlock Origin", "1Password", "Raindrop", "Grammarly"]
+        .iter()
+        .enumerate()
+        .map(|(n, title)| ExtensionAction {
+            id: format!("ext{n}"),
+            title: (*title).into(),
+            icon_png: Some(favicon(n + 3)),
+            badge: if n == 0 { "12".into() } else { String::new() },
+            pinned: n == 1,
+        })
+        .collect();
+}
+
 /// Open the named surface on the mounted frame, at the clock's "now".
 fn open_surface(
     surface: &str,
@@ -540,7 +580,10 @@ fn open_surface(
     cx: &mut Context<BrowserFrame>,
 ) {
     match surface {
-        "site_menu" => frame.toggle_site_menu(cx),
+        "site_menu" => {
+            frame.toggle_site_menu(cx);
+            seed_site_controls(&mut frame.state.borrow_mut());
+        }
         "extension_popup" => {
             frame.set_extension_popup(Some(gpui::size(gpui::px(320.0), gpui::px(240.0))), cx)
         }

@@ -43,6 +43,20 @@ impl Serialize for InsertBefore {
     }
 }
 
+/// What a [`HostEvent::SiteControl`] asks Chromium to do. On the wire:
+/// `{"kind":"permission","row":2}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SiteControlAction {
+    /// Flip permission row `row` of the session's last push the way the stock
+    /// Page Info toggle does (`PageInfoUI::ToggleBetweenAllowAndBlock`).
+    Permission { row: usize },
+    /// Block (or allow) third-party cookies on this site.
+    ThirdPartyCookies { blocked: bool },
+    /// Open Chromium's settings page for this site.
+    SiteSettings,
+}
+
 /// Trackpad haptic patterns (`NSHapticFeedbackManager` on the host side).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -391,6 +405,20 @@ pub enum HostEvent {
         page: Option<PageInfoSubject>,
         #[serde(skip_serializing_if = "Option::is_none")]
         anchor: Option<AnchorRect>,
+    },
+    /// The site menu opened: start a Chromium PageInfo session for the page
+    /// the viewport's commands route to (an attached Peek first). Its facts
+    /// come back through `tangent_gpui_window_set_site_controls` carrying
+    /// this `generation`; the session ends with the menu
+    /// (`TransientUiClosed`).
+    SiteControlsOpened {
+        generation: u64,
+    },
+    /// One write from the site menu, through Chromium's own gateway for it.
+    /// The host refuses it unless `generation` is its current session's.
+    SiteControl {
+        generation: u64,
+        control: SiteControlAction,
     },
     TransientUiClosed,
     TransientUiOpened,

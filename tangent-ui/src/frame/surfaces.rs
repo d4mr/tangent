@@ -395,6 +395,8 @@ fn permission_copy(kind: PermissionKind) -> Option<(&'static str, &'static str)>
         Other | ProtocolHandler | FileSystemAccess | WebAppInstallation | IdentityProvider => {
             return None;
         }
+        // Site-menu rows only; no prompt asks for these.
+        Sound | Popups | JavaScript | AutoPictureInPicture => return None,
     })
 }
 

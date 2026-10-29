@@ -506,6 +506,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_nav_state);
   TANGENT_GPUI_API_MEMBER(window_set_displayed_loading);
   TANGENT_GPUI_API_MEMBER(window_set_zoom);
+  TANGENT_GPUI_API_MEMBER(window_set_site_controls);
   TANGENT_GPUI_API_MEMBER(window_set_local_hour);
   TANGENT_GPUI_API_MEMBER(window_set_url_bar_color);
   TANGENT_GPUI_API_MEMBER(window_set_fullscreen);
@@ -619,6 +620,8 @@ TestHook<void(uintptr_t, int, bool)> g_run_command_callback_for_testing;
 TestHook<void(uintptr_t, int, bool)> g_zoom_push_callback_for_testing;
 TestHook<void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>
     g_surfaces_push_callback_for_testing;
+TestHook<void(uintptr_t, const GpuiSiteControls&)>
+    g_site_controls_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -804,6 +807,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_nav_state),
       TANGENT_GPUI_SYMBOL(window_set_displayed_loading),
       TANGENT_GPUI_SYMBOL(window_set_zoom),
+      TANGENT_GPUI_SYMBOL(window_set_site_controls),
       TANGENT_GPUI_SYMBOL(window_set_local_hour),
       TANGENT_GPUI_SYMBOL(window_set_url_bar_color),
       TANGENT_GPUI_SYMBOL(window_set_fullscreen),
@@ -898,8 +902,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xe477f34b35193f29ull, 0x258a17d7d130015bull,
-        0x4db6eeca460e51c1ull, 0x1d17a284f9e8dd54ull,
+        0x7908389b9dde5ccdull, 0x61ea580753750383ull,
+        0x461643dff125b558ull, 0x436baf5d9b05db27ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2106,6 +2110,13 @@ void SetSurfacesPushCallbackForTesting(
   InstallTestHook(g_surfaces_push_callback_for_testing, std::move(callback));
 }
 
+void SetSiteControlsPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const GpuiSiteControls&)>
+        callback) {
+  InstallTestHook(g_site_controls_push_callback_for_testing,
+                  std::move(callback));
+}
+
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
   InstallTestHook(g_run_command_callback_for_testing, std::move(callback));
@@ -2400,6 +2411,37 @@ void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
   RunTestHook(g_zoom_push_callback_for_testing, handle, percent, on_peek);
   g_api.window_set_zoom(reinterpret_cast<void*>(handle),
                         static_cast<int32_t>(percent), on_peek);
+}
+
+void SetSiteControlsGpuiMac(uintptr_t handle,
+                            const GpuiSiteControls& controls) {
+  if (!handle) {
+    return;
+  }
+  RunTestHook(g_site_controls_push_callback_for_testing, handle, controls);
+  // Points into `controls`, which outlives the call (Rust copies during it).
+  std::vector<TangentSitePermissionInfo> rows;
+  rows.reserve(controls.permissions.size());
+  for (const GpuiSitePermission& permission : controls.permissions) {
+    TangentSitePermissionInfo row;
+    row.kind = permission.kind;
+    row.flags = (permission.on ? TANGENT_SITE_PERMISSION_ON : 0u) |
+                (permission.settable ? TANGENT_SITE_PERMISSION_SETTABLE : 0u) |
+                (permission.in_use ? TANGENT_SITE_PERMISSION_IN_USE : 0u);
+    row.title = permission.title.c_str();
+    row.state = permission.state.c_str();
+    rows.push_back(row);
+  }
+  TangentSiteControlsInfo info;
+  info.generation = controls.generation;
+  info.site = controls.site.c_str();
+  info.permissions = rows.empty() ? nullptr : rows.data();
+  info.permission_count = rows.size();
+  info.cookie_sites_allowed = controls.cookie_sites_allowed;
+  info.security_level = controls.security_level;
+  info.cookies = static_cast<uint8_t>(controls.cookies);
+  info.cookies_enforced = controls.cookies_enforced;
+  g_api.window_set_site_controls(reinterpret_cast<void*>(handle), &info);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {

@@ -70,11 +70,13 @@ enum class TabSelectionOutcome;
 
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
+struct GpuiSiteControls;
 class TangentBrowserViewLayout;
 class TangentChromePane;
 class TangentPagePane;
 class TangentDownloadsController;
 class TangentSurfacesController;
+class TangentSiteControls;
 class TangentDevToolsDockPresenter;
 class TangentFaviconController;
 class TangentHistoryController;
@@ -822,6 +824,12 @@ class TangentBrowserView : public BrowserView,
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
+  void OnEventSiteControlsOpened(const base::DictValue& event);
+  void OnEventSiteControl(const base::DictValue& event);
+  // The site menu's PageInfo session no longer describes the page the menu
+  // routes to: close the menu (which ends the session).
+  void OnSiteControlsStale();
+  void PushSiteControls(const GpuiSiteControls& controls);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
@@ -1091,6 +1099,8 @@ class TangentBrowserView : public BrowserView,
   // Projects the displayed tabs' owned surfaces (permission prompts, …) to
   // GPUI and routes the answers back to their tabs.
   std::unique_ptr<TangentSurfacesController> surfaces_controller_;
+  // The open site menu's PageInfo session; null while the menu is closed.
+  std::unique_ptr<TangentSiteControls> site_controls_;
   // Hi-res favicon supply for the tab/saved-tab pushes: per-host async
   // FaviconService lookup + page icon download, cached; created just before
   // the first syncs so they schedule lookups immediately.

@@ -76,6 +76,8 @@ inline constexpr std::string_view kSavedTabRenamed = "saved_tab_renamed";
 inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
 inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
 inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
+inline constexpr std::string_view kSiteControl = "site_control";
+inline constexpr std::string_view kSiteControlsOpened = "site_controls_opened";
 inline constexpr std::string_view kSiteMenuGlass = "site_menu_glass";
 inline constexpr std::string_view kSiteSettingsRequested = "site_settings_requested";
 inline constexpr std::string_view kSpaceCreateCancelled = "space_create_cancelled";
@@ -103,7 +105,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 86> kAll = {
+inline constexpr std::array<std::string_view, 88> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -164,6 +166,8 @@ inline constexpr std::array<std::string_view, 86> kAll = {
     kSavedTabUnloaded,
     kSidebarResizeEnded,
     kSidebarResizeStarted,
+    kSiteControl,
+    kSiteControlsOpened,
     kSiteMenuGlass,
     kSiteSettingsRequested,
     kSpaceCreateCancelled,

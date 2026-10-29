@@ -115,7 +115,7 @@ pub(super) struct TopBar {
     /// oscillation), and briefly after (fade-out).
     pill_clock: AnimClock,
     pill_fade_out: Option<std::time::Instant>,
-    /// Display mirror of the root's `site_menu_open` (the overlay itself
+    /// Display mirror of the root's `site_menu.is_open()` (the overlay itself
     /// stays root-owned in menus.rs). The parent writes it on every
     /// open/close so the button shows held while the menu is up.
     site_menu_held: bool,

@@ -42,67 +42,6 @@ std::string FormatOrigin(content::WebContents* contents, const GURL& url) {
           .name);
 }
 
-PermissionKind KindOf(permissions::RequestType type) {
-  using permissions::RequestType;
-  switch (type) {
-    case RequestType::kCameraStream:
-      return PermissionKind::kCamera;
-    case RequestType::kMicStream:
-      return PermissionKind::kMicrophone;
-    case RequestType::kCameraPanTiltZoom:
-      return PermissionKind::kCameraPanTiltZoom;
-    case RequestType::kGeolocation:
-      return PermissionKind::kGeolocation;
-    case RequestType::kNotifications:
-      return PermissionKind::kNotifications;
-    case RequestType::kClipboard:
-      return PermissionKind::kClipboard;
-    case RequestType::kMidiSysex:
-      return PermissionKind::kMidiSysex;
-    case RequestType::kStorageAccess:
-    case RequestType::kTopLevelStorageAccess:
-      return PermissionKind::kStorageAccess;
-    case RequestType::kWindowManagement:
-      return PermissionKind::kWindowManagement;
-    case RequestType::kLocalFonts:
-      return PermissionKind::kLocalFonts;
-    case RequestType::kIdleDetection:
-      return PermissionKind::kIdleDetection;
-    case RequestType::kMultipleDownloads:
-      return PermissionKind::kMultipleDownloads;
-    case RequestType::kRegisterProtocolHandler:
-      return PermissionKind::kProtocolHandler;
-    case RequestType::kLocalNetwork:
-    case RequestType::kLoopbackNetwork:
-      return PermissionKind::kLocalNetwork;
-    case RequestType::kKeyboardLock:
-      return PermissionKind::kKeyboardLock;
-    case RequestType::kPointerLock:
-      return PermissionKind::kPointerLock;
-    case RequestType::kVrSession:
-      return PermissionKind::kVr;
-    case RequestType::kArSession:
-      return PermissionKind::kAr;
-    case RequestType::kHandTracking:
-      return PermissionKind::kHandTracking;
-    case RequestType::kFileSystemAccess:
-      return PermissionKind::kFileSystemAccess;
-    case RequestType::kSensors:
-      return PermissionKind::kSensors;
-    case RequestType::kWebAppInstallation:
-      return PermissionKind::kWebAppInstallation;
-    case RequestType::kCapturedSurfaceControl:
-      return PermissionKind::kCapturedSurfaceControl;
-    case RequestType::kIdentityProvider:
-      return PermissionKind::kIdentityProvider;
-    // FedCM's ambient sign-in: no kind of its own; the card shows
-    // Chromium's name for it.
-    case RequestType::kAmbientLogin:
-    case RequestType::kDiskQuota:
-      return PermissionKind::kOther;
-  }
-  return PermissionKind::kOther;
-}
 
 // Mirrors PermissionPromptBubbleBaseView::IsOneTimePermission: "Allow this
 // time" is offered only when every request supports a temporary grant.
@@ -153,7 +92,7 @@ PermissionPromptFacts TangentPermissionPrompt::BuildFacts() const {
   }
   for (const auto& request : delegate_->Requests()) {
     facts.requests.push_back(PermissionRequestFacts{
-        KindOf(request->request_type()),
+        PermissionKindOf(request->request_type()),
         base::UTF16ToUTF8(request->GetMessageTextFragment())});
   }
   facts.allow_once_available = EveryRequestSupportsTemporaryGrant(*delegate_);
@@ -236,6 +175,68 @@ TangentPermissionPrompt::GetPromptVariants() const {
 std::optional<permissions::feature_params::PermissionElementPromptPosition>
 TangentPermissionPrompt::GetPromptPosition() const {
   return std::nullopt;
+}
+
+PermissionKind PermissionKindOf(permissions::RequestType type) {
+  using permissions::RequestType;
+  switch (type) {
+    case RequestType::kCameraStream:
+      return PermissionKind::kCamera;
+    case RequestType::kMicStream:
+      return PermissionKind::kMicrophone;
+    case RequestType::kCameraPanTiltZoom:
+      return PermissionKind::kCameraPanTiltZoom;
+    case RequestType::kGeolocation:
+      return PermissionKind::kGeolocation;
+    case RequestType::kNotifications:
+      return PermissionKind::kNotifications;
+    case RequestType::kClipboard:
+      return PermissionKind::kClipboard;
+    case RequestType::kMidiSysex:
+      return PermissionKind::kMidiSysex;
+    case RequestType::kStorageAccess:
+    case RequestType::kTopLevelStorageAccess:
+      return PermissionKind::kStorageAccess;
+    case RequestType::kWindowManagement:
+      return PermissionKind::kWindowManagement;
+    case RequestType::kLocalFonts:
+      return PermissionKind::kLocalFonts;
+    case RequestType::kIdleDetection:
+      return PermissionKind::kIdleDetection;
+    case RequestType::kMultipleDownloads:
+      return PermissionKind::kMultipleDownloads;
+    case RequestType::kRegisterProtocolHandler:
+      return PermissionKind::kProtocolHandler;
+    case RequestType::kLocalNetwork:
+    case RequestType::kLoopbackNetwork:
+      return PermissionKind::kLocalNetwork;
+    case RequestType::kKeyboardLock:
+      return PermissionKind::kKeyboardLock;
+    case RequestType::kPointerLock:
+      return PermissionKind::kPointerLock;
+    case RequestType::kVrSession:
+      return PermissionKind::kVr;
+    case RequestType::kArSession:
+      return PermissionKind::kAr;
+    case RequestType::kHandTracking:
+      return PermissionKind::kHandTracking;
+    case RequestType::kFileSystemAccess:
+      return PermissionKind::kFileSystemAccess;
+    case RequestType::kSensors:
+      return PermissionKind::kSensors;
+    case RequestType::kWebAppInstallation:
+      return PermissionKind::kWebAppInstallation;
+    case RequestType::kCapturedSurfaceControl:
+      return PermissionKind::kCapturedSurfaceControl;
+    case RequestType::kIdentityProvider:
+      return PermissionKind::kIdentityProvider;
+    // FedCM's ambient sign-in: no kind of its own; the card shows
+    // Chromium's name for it.
+    case RequestType::kAmbientLogin:
+    case RequestType::kDiskQuota:
+      return PermissionKind::kOther;
+  }
+  return PermissionKind::kOther;
 }
 
 }  // namespace tangent::surfaces

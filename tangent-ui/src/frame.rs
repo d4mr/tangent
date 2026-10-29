@@ -1550,7 +1550,7 @@ impl BrowserFrame {
             ghost_morph: None,
             prev_as_tile: false,
             landing_patience: None,
-            site_menu_open: false,
+            site_menu: menus::SiteMenu::new(),
             extension_pending_id: None,
             extension_popup: None,
             extension_popup_right: None,
@@ -1648,7 +1648,7 @@ impl BrowserFrame {
             // state back so the button renders held.
             top_bar::TopBarEvent::ToggleSiteMenu => {
                 self.toggle_site_menu(cx);
-                let held = self.site_menu_open;
+                let held = self.site_menu.is_open();
                 self.top_bar
                     .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
             }
@@ -2278,7 +2278,8 @@ pub struct BrowserFrame {
     /// Ends a dropped reorder's hold if the host never applies it
     /// ([`drag::LANDING_PATIENCE`]).
     landing_patience: Option<gpui::Task<()>>,
-    site_menu_open: bool,
+    /// The site menu behind the top bar's sliders button (menus.rs).
+    site_menu: menus::SiteMenu,
     /// Extension whose popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -2374,12 +2375,12 @@ impl BrowserFrame {
 
     /// Closes the transient UI without a word to the host about the popup.
     fn end_transient_ui(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.site_menu_open || self.extension_popup.is_some();
-        self.site_menu_open = false;
+        let was_open = self.site_menu.close(cx) || self.extension_popup.is_some();
         self.extension_pending_id = None;
         self.extension_popup = None;
         self.extension_popup_placed.set(None);
         if was_open {
+            // It folds back into its button; the facts stay for that motion.
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
             self.top_bar
@@ -3698,7 +3699,7 @@ impl BrowserFrame {
             && !layout.library_open
             && !overview_visible
             && !slide_live
-            && !self.site_menu_open
+            && !self.site_menu.is_open()
             && !palette_open
             && !history_open
             && !theme_open
@@ -3720,7 +3721,7 @@ impl BrowserFrame {
                 resizing,
                 layout.library_open,
                 slide_live,
-                self.site_menu_open,
+                self.site_menu.is_open(),
                 palette_open,
                 history_open,
                 theme_open,
@@ -4215,7 +4216,7 @@ impl BrowserFrame {
             root = root.child(self.render_space_icon_picker(cx));
         }
 
-        if self.site_menu_open {
+        if self.site_menu.is_visible() {
             root = root.child(self.render_site_menu(cx));
         }
         if let Some(page) = self.extension_popup {
@@ -4340,6 +4341,8 @@ impl Render for BrowserFrame {
         // grain tile must land one texel per DEVICE pixel, and the
         // renderers that draw it hold no Window.
         crate::components::set_scale_factor(window.scale_factor());
+        // Render-time motion state goes first, before any other borrow.
+        self.sync_site_menu_height(cx);
         // Window size in logical px: the Peek card's margin geometry and the
         // drag-zone assembler read it. (The frame fill itself is the
         // underlay's, one full-window stack — this root slices nothing.)

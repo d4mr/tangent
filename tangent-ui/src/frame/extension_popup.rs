@@ -56,9 +56,8 @@ impl BrowserFrame {
             self.end_transient_ui(cx);
             return;
         };
-        let opened = !self.site_menu_open && self.extension_popup.is_none();
-        if self.site_menu_open {
-            self.site_menu_open = false;
+        let opened = !self.site_menu.is_open() && self.extension_popup.is_none();
+        if self.site_menu.close(cx) {
             self.top_bar.update(cx, |bar, cx| bar.set_site_menu_held(false, cx));
         }
         self.extension_pending_id = None;
