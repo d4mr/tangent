@@ -71,6 +71,11 @@ pub struct Fixture {
     pub sidebar_width: Option<f32>,
     /// No tabs: Landing.
     pub empty: bool,
+    /// Downloads Library rows, newest first.
+    pub downloads: Vec<FixtureDownload>,
+    /// Now playing (the Media Library and the sidebar media card): the tab
+    /// index it plays in.
+    pub media_tab: Option<usize>,
     /// The flat page mock's colour, `#rrggbb`.
     pub page_color: String,
     /// The desktop seen through translucent glass, `#rrggbb`.
@@ -94,6 +99,15 @@ pub struct FixtureTab {
     pub loading: bool,
     #[serde(default)]
     pub audible: bool,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct FixtureDownload {
+    pub filename: String,
+    pub kind: String,
+    pub host: String,
+    #[serde(default)]
+    pub minutes_ago: i64,
 }
 
 fn default_theme() -> String {
@@ -130,6 +144,21 @@ impl Default for Fixture {
                 FixtureTab { audible: true, ..tab("Lo-fi beats to build to", "https://music.example.com/live") },
             ],
             active_tab: 1,
+            downloads: [
+                ("Q3 roadmap.pdf", "PDF Document", "docs.example.com", 4),
+                ("tangent-build-0412.zip", "Zip Archive", "github.com", 38),
+                ("lisbon-trams.jpg", "JPEG Image", "travel.example.com", 190),
+                ("Invoice 2026-10.pdf", "PDF Document", "billing.example.com", 1500),
+            ]
+            .iter()
+            .map(|(filename, kind, host, minutes_ago)| FixtureDownload {
+                filename: (*filename).into(),
+                kind: (*kind).into(),
+                host: (*host).into(),
+                minutes_ago: *minutes_ago,
+            })
+            .collect(),
+            media_tab: Some(6),
             sidebar_width: None,
             empty: false,
             page_color: "#fbfbfa".into(),
@@ -186,6 +215,9 @@ impl Clock {
 
 thread_local! {
     static PEEK_REPORT: Cell<Option<PeekPresentationReport>> = const { Cell::new(None) };
+    /// The floating-panel glass rect `(x, y, w, h, radius)` from the last
+    /// `site_menu_glass` event, where the host puts its blur view.
+    static GLASS: Cell<Option<(f32, f32, f32, f32, f32)>> = const { Cell::new(None) };
 }
 use std::cell::Cell;
 
@@ -212,7 +244,19 @@ extern "C" fn record_peek_presentation(
     });
 }
 
-extern "C" fn ignore_event(_user_data: *mut c_void, _event_json: *const std::ffi::c_char) {}
+extern "C" fn record_event(_user_data: *mut c_void, event_json: *const std::ffi::c_char) {
+    let json = unsafe { std::ffi::CStr::from_ptr(event_json) }.to_string_lossy();
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return;
+    };
+    if event["type"] == "site_menu_glass" {
+        let number = |key: &str| event[key].as_f64().unwrap_or(0.0) as f32;
+        let glass = (event["visible"] == true).then(|| {
+            (number("x"), number("y"), number("w"), number("h"), number("corner_radius"))
+        });
+        GLASS.with(|cell| cell.set(glass));
+    }
+}
 
 const SPACE_BASE: u128 = 0x5ace_0000;
 const PEEK_TAB: u128 = 0xbeef;
@@ -265,9 +309,9 @@ fn favicon(index: usize) -> Png {
     Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
 }
 
-fn seed_state(fixture: &Fixture, state: &mut WindowState) {
+fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
     let profile = ProfileKey::parse("Default").expect("a non-empty profile key");
-    state.tabs = if fixture.empty {
+    state.tabs = if empty {
         Vec::new()
     } else {
         fixture
@@ -295,6 +339,33 @@ fn seed_state(fixture: &Fixture, state: &mut WindowState) {
         state.url_text = active.url.clone();
     }
     state.active_space_id = Some(space_id(0));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    state.downloads_list = fixture
+        .downloads
+        .iter()
+        .enumerate()
+        .map(|(n, download)| crate::state::DownloadRow {
+            filename: download.filename.clone(),
+            kind: download.kind.clone(),
+            host: download.host.clone(),
+            time_unix_sec: now - download.minutes_ago * 60,
+            id: n as u32 + 1,
+            icon_png: Some(favicon(n + 20)),
+        })
+        .collect();
+    state.media = fixture
+        .media_tab
+        .and_then(|index| state.tabs.get(index))
+        .map(|tab| crate::state::MediaStatus {
+            key: tab.key.clone(),
+            title: tab.title.clone(),
+            playing: true,
+            can_previous: true,
+            can_next: true,
+            artwork_png: Some(favicon(5)),
+        });
     if let Some(width) = fixture.sidebar_width {
         state.sidebar_width = px(width);
     }
@@ -318,7 +389,15 @@ fn seed_browser(fixture: &Fixture, active_theme: &SpaceTheme) -> anyhow::Result<
     if spaces.is_empty() {
         anyhow::bail!("the fixture needs at least one space");
     }
-    BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        browser.spaces = spaces;
+        browser.profiles = vec![crate::state::ProfileOption {
+            key: "Default".into(),
+            name: "Personal".into(),
+        }];
+        browser.default_profile_key = "Default".into();
+    });
     Ok(())
 }
 
@@ -447,6 +526,34 @@ fn unpremultiply(image: &mut RgbaImage) {
     }
 }
 
+/// The host's floating-panel backdrop (`TangentOverlayBlurredView`): a
+/// within-window gaussian with its tint stripped, so only the blur shows.
+const GLASS_BLUR: f32 = 20.0;
+
+fn frost(image: &mut RgbaImage, rect: (f32, f32, f32, f32), radius: f32, sigma: f32) {
+    let (left, top, w, h) = rect;
+    // Sample beyond the panel so its edge blurs what is around it.
+    let pad = sigma * 2.0;
+    let x0 = (left - pad).max(0.0) as u32;
+    let y0 = (top - pad).max(0.0) as u32;
+    let x1 = ((left + w + pad) as u32).min(image.width());
+    let y1 = ((top + h + pad) as u32).min(image.height());
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let region = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
+    let blurred = image::imageops::fast_blur(&region, sigma);
+    for (x, y, pixel) in blurred.enumerate_pixels() {
+        let (px_, py) = (x + x0, y + y0);
+        let coverage = rounded_rect_coverage(px_ as f32 + 0.5, py as f32 + 0.5, rect, radius);
+        if coverage > 0.0 {
+            let mut source = *pixel;
+            source.0[3] = (source.0[3] as f32 * coverage) as u8;
+            blend(image.get_pixel_mut(px_, py), source);
+        }
+    }
+}
+
 fn layer(destination: &mut RgbaImage, source: &RgbaImage) {
     for (destination, source) in destination.pixels_mut().zip(source.pixels()) {
         blend(destination, *source);
@@ -498,18 +605,23 @@ fn window_options(width: f64, height: f64) -> WindowOptions {
     }
 }
 
-fn mount(cx: &mut VisualTestAppContext, fixture: &Fixture, theme: &SpaceTheme) -> anyhow::Result<Mounted> {
+fn mount(
+    cx: &mut VisualTestAppContext,
+    fixture: &Fixture,
+    empty: bool,
+    theme: &SpaceTheme,
+) -> anyhow::Result<Mounted> {
     seed_browser(fixture, theme)?;
     let state = Rc::new(RefCell::new(WindowState::new(
         fixture.width,
         fixture.height,
         std::ptr::null_mut(),
-        Some(ignore_event),
+        Some(record_event),
         None,
     )));
     {
         let mut state = state.borrow_mut();
-        seed_state(fixture, &mut state);
+        seed_state(fixture, empty, &mut state);
         state.peek_presentation_callback = Some(record_peek_presentation);
     }
     let resolved = Theme::resolve(theme);
@@ -587,6 +699,9 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
         fill(&mut image, scaled((x, y, w, h)), radius, argb(report.scrim_argb));
     }
     drop(state);
+    if let Some((x, y, w, h, corner)) = GLASS.with(Cell::get) {
+        frost(&mut image, scaled((x, y, w, h)), corner * scale, GLASS_BLUR * scale);
+    }
     layer(&mut image, &overlay);
     if let Some(report) = report
         && let Some((x, y, w, h)) = report.presented
@@ -626,16 +741,15 @@ pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
     for theme_name in &request.themes {
         let theme = preset(theme_name)?;
         let fixture = &request.fixture;
-        let mounted = mount(&mut clock.cx, fixture, &theme)?;
+        let empty = fixture.empty || request.surface == "landing";
+        let mounted = mount(&mut clock.cx, fixture, empty, &theme)?;
         PEEK_REPORT.with(|report| report.set(None));
+        GLASS.with(|glass| glass.set(None));
         // Let first-mount work (focus, measured geometry) settle before the
         // surface opens, as a window that has been up for a while has.
         tick(&mut clock.cx, &mounted)?;
         clock.advance(500);
         tick(&mut clock.cx, &mounted)?;
-        if request.surface == "landing" {
-            mounted.state.borrow_mut().empty_state = true;
-        }
         let surface = request.surface.clone();
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
