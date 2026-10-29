@@ -289,7 +289,7 @@ pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
     // endpoint derived from the one Glass knob. That endpoint incorporates
     // the contrast minimum at this shader's luma-clamped pole; there is no
     // live per-theme alpha clamp.
-    let light = light_glass(theme);
+    let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
     let dense = weight == GlassWeight::Dense;
     let tint_alpha = if dense {
         (theme.palette_tint_alpha + 0.14).min(0.9)
@@ -337,10 +337,10 @@ pub fn caret_follows_text() -> impl IntoElement {
     .size_0()
 }
 
-/// The command bar's and History's search: the glyph in the rows' leading
-/// slot and the text on their title edge ([`list_row`]'s inset, padding, slot
-/// and gap), so field and list read as one column. The glyph sits as far in
-/// from the side as from the top.
+/// The command bar's and History's search: the glyph centred on the rows'
+/// leading slot and the text on their title edge ([`list_row`]'s inset,
+/// padding, slot and gap), so field and list read as one column. The glyph
+/// is drawn at the field's type size, not the rows'.
 pub fn search_field(
     theme: &Theme,
     id: &'static str,
@@ -349,10 +349,11 @@ pub fn search_field(
     div()
         .flex()
         .items_center()
-        .h(px(56.0))
+        .h(px(64.0))
         .px(theme.space.md + theme.space.lg)
         .gap(theme.space.lg)
-        .child(list_row_glyph(theme, crate::icons::SEARCH, false))
+        .child(div().flex().flex_none().justify_center().w(px(LIST_ROW_SLOT))
+            .child(crate::icons::icon(crate::icons::SEARCH, field_text(theme), theme.text_muted)))
         .child(
             div()
                 .id(id)
@@ -382,7 +383,7 @@ pub fn field_input(
 
 /// What you type where you go: Landing's field, the command bar, History.
 pub fn field_text(theme: &Theme) -> gpui::Pixels {
-    theme.text.palette_input * 1.3
+    theme.text.palette_input * 1.5
 }
 
 /// The command bar's and History's panel: menu glass at one measure, half
@@ -401,6 +402,8 @@ pub(crate) fn list_panel(
 /// lands without aiming.
 const LIST_ROW_HEIGHT: f32 = 44.0;
 const LIST_ROW_TEXT: f32 = 15.0;
+/// A row's leading slot: its favicon or glyph.
+pub(crate) const LIST_ROW_SLOT: f32 = 18.0;
 
 /// One row of a chrome result list: the command bar's suggestions and
 /// History's visits speak this one language. The armed row is the list's one
@@ -421,53 +424,37 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .text_size(px(LIST_ROW_TEXT))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
-            list_armed_ink(theme)
+            gpui::white()
         } else {
             theme.text_secondary
         })
         .when(armed, |row| row.bg(list_armed_fill(theme)))
 }
 
-/// The armed row's fill: an identity tone on the panel's own side of mid
-/// grey. Dark glass takes `shaded` under near-white ink; milk glass takes
-/// `tinted_light` under the theme's primary ink, where `shaded` was a heavy
-/// umber slab (#574c33 on Linen). Every theme resolves the ramp at one
-/// lightness per tone (`oklch::IDENTITY_RAMP_L`), so [`list_armed_ink`]
-/// reads on it in all of them; `accent` is tuned to be ink on the chrome and
-/// is too pale under white text in the dark themes.
+/// The armed row's fill: the space's accent as a solid plate under white
+/// ink, on dark and milk glass alike (a near-neutral space's accent is its
+/// ink, so its plate is ink-dark), chroma lifted within gamut and lightness
+/// held where white reads (`the_armed_row_reads_in_every_preset`).
 pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
-    if light_glass(theme) {
-        theme.identity.tinted_light
-    } else {
-        theme.identity.shaded
-    }
-}
-
-pub(crate) fn list_armed_ink(theme: &Theme) -> Hsla {
-    if light_glass(theme) {
-        theme.text_primary
-    } else {
-        gpui::hsla(0.0, 0.0, 0.98, 1.0)
-    }
-}
-
-/// Whether the glass panels are milk (light) rather than dark: the key
-/// [`menu_glass`] resolves its recipe by.
-fn light_glass(theme: &Theme) -> bool {
-    crate::theme::relative_luminance(theme.palette_bg) >= 0.5
+    use crate::oklch::{Oklch, gamut_max_chroma};
+    const ARMED_L: f32 = 0.52;
+    let accent = Oklch::from_hsla(theme.accent);
+    let l = accent.l.min(ARMED_L);
+    let c = (1.6 * accent.c).min(0.9 * gamut_max_chroma(l, accent.h_deg));
+    Oklch { l, c, h_deg: accent.h_deg }.to_hsla()
 }
 
 /// Secondary ink on a row: muted, or the armed ink softened when the row is
 /// armed (muted grey on a saturated fill reads as dirt).
 pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
     if armed {
-        list_armed_ink(theme).opacity(0.72)
+        gpui::white().opacity(0.72)
     } else {
         theme.text_muted
     }
 }
 
-/// A row's leading 16px slot: a glyph centred where a favicon would sit, so
+/// A row's leading slot: a glyph centred where a favicon would sit, so
 /// every title in the list starts on one edge.
 pub(crate) fn list_row_glyph(theme: &Theme, glyph: &'static str, armed: bool) -> Div {
     div()
@@ -475,8 +462,8 @@ pub(crate) fn list_row_glyph(theme: &Theme, glyph: &'static str, armed: bool) ->
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(16.0))
-        .child(crate::icons::icon(glyph, px(16.0), list_row_quiet(theme, armed)))
+        .size(px(LIST_ROW_SLOT))
+        .child(crate::icons::icon(glyph, px(LIST_ROW_SLOT), list_row_quiet(theme, armed)))
 }
 
 /// A row's title, with the typed query picked out where it occurs: the eye
@@ -1013,6 +1000,7 @@ pub struct FaviconSlot {
     image: Option<Arc<Image>>,
     loading: bool,
     gutter: bool,
+    size: Pixels,
 }
 
 impl FaviconSlot {
@@ -1023,7 +1011,14 @@ impl FaviconSlot {
             image: None,
             loading: false,
             gutter: false,
+            size: px(16.0),
         }
+    }
+
+    /// 16px unless a list row asks for its [`LIST_ROW_SLOT`].
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = size;
+        self
     }
 
     /// The resolved favicon bitmap (callers keep their own decode cache);
@@ -1063,12 +1058,13 @@ impl RenderOnce for FaviconSlot {
             image,
             loading,
             gutter,
+            size,
         } = self;
         let slot = div()
             .flex()
             .items_center()
             .justify_center()
-            .size(px(16.0))
+            .size(size)
             .when(gutter, |slot| slot.mr(theme.space.md));
 
         if loading {
@@ -1088,7 +1084,7 @@ impl RenderOnce for FaviconSlot {
         }
         if let Some(image) = image {
             return slot
-                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+                .child(img(image).size(size).rounded(theme.radius.xs))
                 .into_any_element();
         }
         slot.child(crate::icons::icon(
@@ -2086,7 +2082,7 @@ mod grain_tests {
 
 #[cfg(test)]
 mod list_row_tests {
-    use super::{list_armed_fill, list_armed_ink, match_range};
+    use super::{list_armed_fill, match_range};
     use crate::theme::{PRESETS, Theme, relative_luminance};
 
     /// The armed row is a list's one colour moment, so its words must read
@@ -2095,7 +2091,7 @@ mod list_row_tests {
     fn the_armed_row_reads_in_every_preset() {
         for preset in PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
-            let ink = relative_luminance(list_armed_ink(&theme));
+            let ink = relative_luminance(gpui::white());
             let fill = relative_luminance(list_armed_fill(&theme));
             let contrast = (ink.max(fill) + 0.05) / (ink.min(fill) + 0.05);
             assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
