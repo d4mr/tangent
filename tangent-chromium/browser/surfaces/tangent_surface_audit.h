@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -27,8 +28,6 @@ enum class SurfaceDisposition {
   // A Tangent window frame (TangentBrowserView and the DevTools windows it
   // docks), not a surface.
   kFrame,
-  // A surface Tangent draws itself.
-  kOwned,
   // Deliberately native (macOS panels) or stock-and-tracked: listed with a
   // reason, reported once per class per run.
   kTolerated,
@@ -61,9 +60,6 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
  public:
   static void EnsureStarted();
 
-  // The surface name the audit uses for `widget`: the class of its contents
-  // view, refined past generic containers. Exposed for tests.
-  static std::string SurfaceNameOf(views::Widget* widget);
   static SurfaceDisposition Classify(views::Widget* widget,
                                      std::string_view surface_name);
   static SurfaceReach ReachOf(content::WebContents* contents,
@@ -109,7 +105,7 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
   // every id up to this one has been judged.
   uint64_t judged_through_ = 0;
   std::map<std::string, int> unowned_counts_;
-  std::map<std::string, bool> tolerated_reported_;
+  std::set<std::string> tolerated_reported_;
 };
 
 }  // namespace tangent::surfaces

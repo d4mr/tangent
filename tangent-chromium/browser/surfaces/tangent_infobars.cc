@@ -65,7 +65,6 @@ class InfoBarSurface : public SurfaceClient {
 
   InfoBarSurface(const InfoBarSurface&) = delete;
   InfoBarSurface& operator=(const InfoBarSurface&) = delete;
-  ~InfoBarSurface() override = default;
 
   // SurfaceClient: the stock ConfirmInfoBar / InfoBarView handlers, keyed to
   // what the published facts offered.
@@ -142,7 +141,6 @@ class TangentInfoBars : public content::WebContentsUserData<TangentInfoBars>,
  public:
   TangentInfoBars(const TangentInfoBars&) = delete;
   TangentInfoBars& operator=(const TangentInfoBars&) = delete;
-  ~TangentInfoBars() override = default;
 
   // infobars::InfoBarManager::Observer:
   void OnInfoBarAdded(infobars::InfoBar* infobar) override {

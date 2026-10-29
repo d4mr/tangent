@@ -22,6 +22,31 @@ namespace tangent {
 namespace {
 
 #if BUILDFLAG(IS_MAC)
+void AddText(GpuiSurfaceInfo& row, uint32_t kind, const std::string& text) {
+  row.items.push_back({.kind = kind, .text = text});
+}
+
+// Chromium's optional lines: "" means it has none.
+void AddTextIfAny(GpuiSurfaceInfo& row,
+                  uint32_t kind,
+                  const std::string& text) {
+  if (!text.empty()) {
+    AddText(row, kind, text);
+  }
+}
+
+void AddButtons(GpuiSurfaceInfo& row,
+                uint32_t kind,
+                const std::vector<surfaces::SurfaceButton>& buttons) {
+  for (const surfaces::SurfaceButton& button : buttons) {
+    row.items.push_back(
+        {.kind = kind,
+         .flags = button.prominent ? kGpuiSurfaceItemProminent : 0u,
+         .key = button.key,
+         .text = button.label});
+  }
+}
+
 // One projection per fact kind onto the generic FFI row (tangent_gpui.h
 // documents how each kind reads the row).
 void Project(const surfaces::PermissionPromptFacts& facts,
@@ -47,11 +72,9 @@ void Project(const surfaces::ExtensionInstallFacts& facts,
   row.secondary_label = facts.abort_label;
   for (const surfaces::ExtensionInstallFacts::Permission& permission :
        facts.permissions) {
-    row.items.push_back({.kind = kGpuiSurfaceItemExtensionPermission,
-                         .text = permission.message});
+    AddText(row, kGpuiSurfaceItemExtensionPermission, permission.message);
     for (const std::string& detail : permission.details) {
-      row.items.push_back({.kind = kGpuiSurfaceItemExtensionPermissionDetail,
-                           .text = detail});
+      AddText(row, kGpuiSurfaceItemExtensionPermissionDetail, detail);
     }
   }
   row.icon_png = facts.icon_png;
@@ -75,16 +98,11 @@ void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
                          .key = option.key,
                          .text = option.label});
   }
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemChooserEmptyText, .text = facts.no_options_text});
-  if (!facts.adapter_message.empty()) {
-    row.items.push_back({.kind = kGpuiSurfaceItemChooserAdapterMessage,
-                         .text = facts.adapter_message});
-  }
-  if (!facts.adapter_link_label.empty()) {
-    row.items.push_back({.kind = kGpuiSurfaceItemChooserAdapterLink,
-                         .text = facts.adapter_link_label});
-  }
+  AddText(row, kGpuiSurfaceItemChooserEmptyText, facts.no_options_text);
+  AddTextIfAny(row, kGpuiSurfaceItemChooserAdapterMessage,
+               facts.adapter_message);
+  AddTextIfAny(row, kGpuiSurfaceItemChooserAdapterLink,
+               facts.adapter_link_label);
   row.flags =
       (facts.multiple ? kGpuiSurfaceChooserMultiple : 0u) |
       (facts.choosable ? kGpuiSurfaceChooserChoosable : 0u) |
@@ -113,19 +131,9 @@ void Project(const surfaces::DownloadWarningFacts& facts,
              GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kDownloadWarning;
   row.title = facts.file_name;
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemDownloadSummary, .text = facts.summary});
-  if (!facts.detail.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemDownloadDetail, .text = facts.detail});
-  }
-  for (const auto& action : facts.actions) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemDownloadAction,
-         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
-         .key = action.key,
-         .text = action.label});
-  }
+  AddText(row, kGpuiSurfaceItemDownloadSummary, facts.summary);
+  AddTextIfAny(row, kGpuiSurfaceItemDownloadDetail, facts.detail);
+  AddButtons(row, kGpuiSurfaceItemDownloadAction, facts.actions);
 }
 
 void Project(const surfaces::InfoBarFacts& facts, GpuiSurfaceInfo& row) {
@@ -133,12 +141,8 @@ void Project(const surfaces::InfoBarFacts& facts, GpuiSurfaceInfo& row) {
   row.title = facts.title;
   row.primary_label = facts.ok_label;
   row.secondary_label = facts.cancel_label;
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemInfoBarMessage, .text = facts.message});
-  if (!facts.link_text.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemInfoBarLink, .text = facts.link_text});
-  }
+  AddText(row, kGpuiSurfaceItemInfoBarMessage, facts.message);
+  AddTextIfAny(row, kGpuiSurfaceItemInfoBarLink, facts.link_text);
   row.flags = facts.closeable ? kGpuiSurfaceInfoBarCloseable : 0u;
 }
 
@@ -163,116 +167,74 @@ void Project(const surfaces::PasswordSaveFacts& facts, GpuiSurfaceInfo& row) {
   row.title = facts.title;
   row.origin = facts.origin;
   row.secondary_origin = facts.federation;
-  if (!facts.username.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemPasswordUsername, .text = facts.username});
-  }
-  for (const auto& action : facts.actions) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemPasswordAction,
-         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
-         .key = action.key,
-         .text = action.label});
-  }
+  AddTextIfAny(row, kGpuiSurfaceItemPasswordUsername, facts.username);
+  AddButtons(row, kGpuiSurfaceItemPasswordAction, facts.actions);
 }
 
 void Project(const surfaces::SadTabFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kSadTab;
   row.title = facts.title;
   row.primary_label = facts.button_label;
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemSadTabMessage, .text = facts.message});
+  AddText(row, kGpuiSurfaceItemSadTabMessage, facts.message);
   for (const std::string& line : facts.sub_messages) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemSadTabSubMessage, .text = line});
+    AddText(row, kGpuiSurfaceItemSadTabSubMessage, line);
   }
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemSadTabErrorCode, .text = facts.error_code});
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemSadTabLink, .text = facts.link_text});
+  AddText(row, kGpuiSurfaceItemSadTabErrorCode, facts.error_code);
+  AddText(row, kGpuiSurfaceItemSadTabLink, facts.link_text);
 }
 
 void Project(const surfaces::ContentChipFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kContentChip;
-  row.items.push_back(
-      {.kind = kGpuiSurfaceItemChipTooltip, .text = facts.tooltip});
+  AddText(row, kGpuiSurfaceItemChipTooltip, facts.tooltip);
   if (!facts.open) {
     return;
   }
   row.title = facts.title;
   row.primary_label = facts.allow_label;
   row.secondary_label = facts.block_label;
-  if (!facts.message.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemChipMessage, .text = facts.message});
-  }
+  AddTextIfAny(row, kGpuiSurfaceItemChipMessage, facts.message);
   for (const auto& entry : facts.entries) {
     row.items.push_back({.kind = kGpuiSurfaceItemChipEntry,
                          .key = entry.key,
                          .text = entry.title});
   }
-  if (!facts.manage_label.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemChipManage, .text = facts.manage_label});
-  }
-  if (!facts.done_label.empty()) {
-    row.items.push_back(
-        {.kind = kGpuiSurfaceItemChipDone, .text = facts.done_label});
-  }
+  AddTextIfAny(row, kGpuiSurfaceItemChipManage, facts.manage_label);
+  AddTextIfAny(row, kGpuiSurfaceItemChipDone, facts.done_label);
   row.flags = kGpuiSurfaceChipOpen |
               (facts.allow_selected ? kGpuiSurfaceChipAllowSelected : 0u) |
               (facts.modifiable ? kGpuiSurfaceChipModifiable : 0u);
 }
 #endif  // BUILDFLAG(IS_MAC)
 
+struct WireAction {
+  std::string_view wire;
+  surfaces::SurfaceAction action;
+};
+constexpr WireAction kWireActions[] = {
+  {"allow", surfaces::SurfaceAction::kAllow},
+  {"allow_once", surfaces::SurfaceAction::kAllowOnce},
+  {"deny", surfaces::SurfaceAction::kDeny},
+  {"dismiss", surfaces::SurfaceAction::kDismiss},
+  {"choose", surfaces::SurfaceAction::kChoose},
+  {"rescan", surfaces::SurfaceAction::kRescan},
+  {"open_settings", surfaces::SurfaceAction::kOpenSettings},
+  {"sign_in", surfaces::SurfaceAction::kSignIn},
+  {"follow_link", surfaces::SurfaceAction::kFollowLink},
+  {"find", surfaces::SurfaceAction::kFind},
+  {"find_next", surfaces::SurfaceAction::kFindNext},
+  {"find_previous", surfaces::SurfaceAction::kFindPrevious},
+  {"open", surfaces::SurfaceAction::kOpen},
+  {"close", surfaces::SurfaceAction::kClose},
+  {"done", surfaces::SurfaceAction::kDone},
+};
+
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
     std::string_view wire) {
-  if (wire == "allow") {
-    return surfaces::SurfaceAction::kAllow;
+  const auto* it = std::ranges::find(kWireActions, wire, &WireAction::wire);
+  if (it == std::ranges::end(kWireActions)) {
+    return std::nullopt;
   }
-  if (wire == "allow_once") {
-    return surfaces::SurfaceAction::kAllowOnce;
-  }
-  if (wire == "deny") {
-    return surfaces::SurfaceAction::kDeny;
-  }
-  if (wire == "dismiss") {
-    return surfaces::SurfaceAction::kDismiss;
-  }
-  if (wire == "choose") {
-    return surfaces::SurfaceAction::kChoose;
-  }
-  if (wire == "rescan") {
-    return surfaces::SurfaceAction::kRescan;
-  }
-  if (wire == "open_settings") {
-    return surfaces::SurfaceAction::kOpenSettings;
-  }
-  if (wire == "sign_in") {
-    return surfaces::SurfaceAction::kSignIn;
-  }
-  if (wire == "follow_link") {
-    return surfaces::SurfaceAction::kFollowLink;
-  }
-  if (wire == "find") {
-    return surfaces::SurfaceAction::kFind;
-  }
-  if (wire == "find_next") {
-    return surfaces::SurfaceAction::kFindNext;
-  }
-  if (wire == "find_previous") {
-    return surfaces::SurfaceAction::kFindPrevious;
-  }
-  if (wire == "open") {
-    return surfaces::SurfaceAction::kOpen;
-  }
-  if (wire == "close") {
-    return surfaces::SurfaceAction::kClose;
-  }
-  if (wire == "done") {
-    return surfaces::SurfaceAction::kDone;
-  }
-  return std::nullopt;
+  return it->action;
 }
 
 }  // namespace

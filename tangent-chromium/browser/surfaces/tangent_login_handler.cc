@@ -107,9 +107,7 @@ class TangentLoginHandler : public LoginHandler,
     // never sign in with this one.
     saved_ = Saved{++last_saved_key_, std::u16string(username),
                    std::u16string(password)};
-    if (surface_.is_registered()) {
-      surface_.Update(BuildFacts());
-    }
+    surface_.Update(BuildFacts());
   }
 
   void OnLoginModelDestroying() override {

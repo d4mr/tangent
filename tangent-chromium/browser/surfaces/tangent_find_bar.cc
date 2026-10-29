@@ -4,7 +4,6 @@
 #include "tangent/browser/surfaces/tangent_find_bar.h"
 
 #include <algorithm>
-#include <utility>
 
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"

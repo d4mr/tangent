@@ -188,9 +188,6 @@ class TangentDeviceChooser : public SurfaceClient,
   // out the controller.
   ~TangentDeviceChooser() override = default;
 
-  // Display only ("looking" rather than "none found"); never gates a choice.
-  bool searching() const { return !initialized_ || refreshing_; }
-
   // Stock precedence: no OS permission hides everything else.
   Adapter adapter() const {
     if (!adapter_authorized_) {
@@ -253,7 +250,7 @@ class TangentDeviceChooser : public SurfaceClient,
     facts.choosable = !controller_->TableViewAlwaysDisabled();
     facts.ok_without_choice = controller_->BothButtonsAlwaysEnabled();
     facts.rescan_available = controller_->ShouldShowReScanButton();
-    facts.searching = searching();
+    facts.searching = !initialized_ || refreshing_;
     facts.adapter = adapter();
     // The stock view words the message around its link; the card shows the
     // same sentence and puts the link's text on a button.
@@ -275,9 +272,7 @@ class TangentDeviceChooser : public SurfaceClient,
   }
 
   void Publish() {
-    if (surface_.is_registered()) {
-      surface_.Update(BuildFacts());
-    }
+    surface_.Update(BuildFacts());
   }
 
   void Finish(End end, std::vector<size_t> indices) {
