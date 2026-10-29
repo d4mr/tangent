@@ -627,6 +627,12 @@ pub fn profile_deletion_refused_message(
     }
 }
 
+/// The standing notice while the saved Spaces catalog is unreadable. It
+/// names the code to report, because the cause is never something the user
+/// can fix from inside Tangent.
+pub const CATALOG_UNREADABLE_MESSAGE: &str = "Saved Spaces are unavailable this session. \
+     Quit Tangent and report TANGENT-CATALOG-UNREADABLE";
+
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -765,6 +771,9 @@ pub struct BrowserState {
     /// The latest profile deletion the host cancelled, shown once per
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
+    /// The host could not read the saved Spaces catalog this launch. Set once,
+    /// never cleared: every window's top bar keeps saying so.
+    pub catalog_unreadable: bool,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,

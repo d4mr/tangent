@@ -146,6 +146,8 @@ void SetProfilesPushCallbackForTesting(
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback);
+void SetCatalogUnreadablePushCallbackForTesting(
+    base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -294,6 +296,10 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
 // wording.
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason);
+
+// The saved Spaces catalog could not be read this launch. Process-global and
+// idempotent; GPUI owns the wording and every window shows it.
+void CatalogUnreadableGpuiMac();
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
