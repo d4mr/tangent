@@ -40,8 +40,6 @@ struct DevToolsDockAttachmentReceipt {
   }
 
   raw_ptr<content::WebContents> frontend = nullptr;
-  raw_ptr<views::WebView> web_view = nullptr;
-  int pane = -1;
   bool frontend_identity = false;
   bool web_view_binding = false;
   bool native_parent_matches = false;

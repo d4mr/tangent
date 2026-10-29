@@ -70,21 +70,17 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::AttachPane(
     content::WebContents* inspected,
     content::WebContents* frontend,
     const DevToolsContentsResizingStrategy& strategy) {
-  DevToolsDockAttachmentReceipt failed;
-  failed.frontend = frontend;
-  failed.pane = pane;
   if (!IsValidPane(pane) || !browser_view_ || !inspected || !frontend) {
-    return failed;
+    return {};
   }
 
   PaneEndpoint& endpoint = panes_[pane];
-  failed.web_view = endpoint.web_view;
   if (!endpoint.web_view || !endpoint.scrim ||
       !browser_view_->transplant_controller() ||
       browser_view_->transplant_controller()->pane_contents(pane) !=
           inspected ||
       !browser_view_->transplant_controller()->pane_is_attached(pane)) {
-    return failed;
+    return {};
   }
 
   const bool replacing_frontend =
@@ -206,7 +202,6 @@ void TangentDevToolsDockPresenter::ApplyRequiredZOrder(int pane) {
 DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
     int pane) const {
   DevToolsDockAttachmentReceipt receipt;
-  receipt.pane = pane;
   if (!IsValidPane(pane) || !browser_view_) {
     return receipt;
   }
@@ -217,7 +212,6 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
   content::WebContents* frontend =
       endpoint.web_view ? endpoint.web_view->web_contents() : nullptr;
   receipt.frontend = frontend;
-  receipt.web_view = endpoint.web_view;
   receipt.frontend_identity =
       expected_frontend && frontend == expected_frontend;
   receipt.web_view_binding =
