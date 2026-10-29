@@ -3,7 +3,7 @@
 //! The palette is its own child entity ([`PaletteView`], E3 of the entity
 //! split): it owns the mode/query/selection state that used to live in
 //! [`WindowState`], the gpui-component [`InputState`] editing surface (and its
-//! subscription), and its own open-bloom clock. Host omnibox suggestions stay
+//! subscription), and its own entry ([`anim::Presence`]). Host omnibox suggestions stay
 //! in the shared [`WindowState`] — the host pushes them via
 //! `tangent_gpui_window_set_palette_suggestions`. The parent frame holds
 //! `Entity<PaletteView>`, delegates open/close/key handling, and reacts to
@@ -56,9 +56,9 @@ pub(super) struct PaletteView {
     input: String,
     /// Armed switch-to-tab suggestion row; 0 = none (Enter navigates).
     selection: usize,
-    /// Palette focus bloom: stamped when the palette opens; drives the
-    /// 120ms opacity+rise notify loop. Stopped on close.
-    bloom_clock: AnimClock,
+    /// The panel's entry: it fades in rising [`anim::PANEL_RISE`]. A close is
+    /// a cut, so this resets with it.
+    presence: anim::Presence,
     /// Production GPUI text input used by the command palette. Clipboard,
     /// selection, IME composition, cursor movement, mouse selection, and the
     /// blinking caret all stay inside the reusable component instead of being
@@ -163,7 +163,7 @@ impl PaletteView {
             mode: PaletteMode::Closed,
             input: String::new(),
             selection: 0,
-            bloom_clock: AnimClock::new(),
+            presence: anim::Presence::default(),
             palette_input,
             _input_subscription: input_subscription,
         }
@@ -200,10 +200,7 @@ impl PaletteView {
             // native left/right collapse and replacement behavior.
             window.dispatch_action(Box::new(SelectAll), cx);
         }
-        // §3.4 focus bloom: arm the open clock and a short notify loop that
-        // dies once the 120ms opacity+rise (and the 400ms solid-caret window)
-        // is spent.
-        self.start_bloom(cx);
+        self.presence.set(true, cx, |view| &view.presence);
         cx.notify();
     }
 
@@ -214,19 +211,11 @@ impl PaletteView {
     /// covers the reentrancy).
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.mode = PaletteMode::Closed;
-        // ⎋ is a scissor cut — no exit animation, just clear the bloom state.
-        self.bloom_clock.stop();
+        // ⎋ is a scissor cut: no exit animation.
+        self.presence = anim::Presence::default();
         self.bridge.emit(HostEvent::PaletteClosed);
         cx.emit(PaletteEvent::Closed);
         cx.notify();
-    }
-
-    /// Stamp the bloom clock and drive ~16ms notifies for the palette bloom,
-    /// alive only while the open animation (and the solid-caret window) is
-    /// still running.
-    fn start_bloom(&mut self, cx: &mut Context<Self>) {
-        self.bloom_clock
-            .start(cx, |view| view.bloom_clock.progress(anim::FADE_MS) < 1.0);
     }
 
     /// Keystrokes while the palette is open: ⎋ closes, ↑↓ arm a suggestion
@@ -537,12 +526,10 @@ impl PaletteView {
         let suggestions = self.palette_tab_suggestions(input);
         let (tabs, auto, cmds) = self.arming_counts();
         let has_results = tabs + auto + cmds > 0;
-        // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
-        // the scrim fades in on the same eased t.
-        let bloom_e = eased_out_cubic(self.bloom_clock.progress(anim::FADE_MS));
-        let rise = px(-anim::PANEL_RISE * (1.0 - bloom_e));
+        // The scrim fades in with the panel.
+        let visibility = self.presence.visibility();
         let mut overlay = components::dismiss_backdrop("palette-overlay")
-            .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
+            .bg(theme.overlay.alpha(theme.overlay.a * visibility))
             .flex()
             .flex_col()
             .items_center()
@@ -553,26 +540,14 @@ impl PaletteView {
                     this.close(cx);
                 }),
             );
-        overlay = overlay.child(
-            components::menu_surface(theme)
+        overlay = overlay.child(components::presented(
+            components::list_panel(theme)
                 .id("palette")
-                // Wide and quiet: half the window, never cramped, never a
-                // banner.
-                .w(gpui::relative(0.5))
-                .min_w(px(560.0))
-                .max_w(px(760.0))
-                .relative()
-                .top(rise)
                 // The panel is the SHARED menu glass exactly as menu_surface
                 // built it: dual-kawase 40px backdrop blur + saturation +
                 // the luminance clamp (the contrast-tested recipe). The old
                 // flat `palette_bg` tint + 20px blur overrides predated that
                 // recipe and let content behind the panel peer through.
-                //
-                // The panel is application state, not animation state. A
-                // cold embedded timer may deliver its next tick late; keep
-                // the palette visible on its first valid frame and reserve
-                // the bloom clock for decorative rise/scrim motion.
                 .rounded(theme.radius.lg)
                 .overflow_hidden()
                 // Clicks inside the palette must not reach the overlay's
@@ -638,7 +613,9 @@ impl PaletteView {
                 // The list breathes as much below its last row as the armed
                 // fill is inset from the panel's sides.
                 .when(has_results, |palette| palette.pb(theme.space.md)),
-        );
+            &self.presence,
+            components::PanelAnchor::Below,
+        ));
         overlay
     }
 }
