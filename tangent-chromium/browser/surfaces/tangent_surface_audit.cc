@@ -4,14 +4,24 @@
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 
 #include <array>
+#include <variant>
 
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
+#include "base/strings/strcat.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents.h"
+#include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -47,6 +57,37 @@ bool StrictSurfaces() {
       switches::kTangentStrictSurfaces);
 }
 
+// The browser whose window `widget` shows in: its own, for a frame, else the
+// frame its parent chain ends in (a bubble or dialog anchored there).
+BrowserWindowInterface* BrowserOfWidget(views::Widget* widget) {
+  for (views::Widget* w = widget; w; w = w->parent()) {
+    if (BrowserView* view =
+            BrowserView::GetBrowserViewForNativeWindow(w->GetNativeWindow())) {
+      return view->browser();
+    }
+  }
+  return nullptr;
+}
+
+bool OnHiddenHost(views::Widget* widget) {
+  return IsInternalBrowser(BrowserOfWidget(widget));
+}
+
+std::string_view KindName(const SurfaceFacts& facts) {
+  return std::visit(
+      absl::Overload{
+          [](const PermissionPromptFacts&) { return "permission"; },
+          [](const ExtensionInstallFacts&) { return "extension-install"; },
+          [](const DeviceChooserFacts&) { return "device-chooser"; },
+          [](const HttpAuthFacts&) { return "http-auth"; },
+          [](const DownloadWarningFacts&) { return "download-warning"; },
+          [](const InfoBarFacts&) { return "infobar"; },
+          [](const FindFacts&) { return "find"; },
+          [](const PasswordSaveFacts&) { return "password-save"; },
+      },
+      facts);
+}
+
 }  // namespace
 
 // static
@@ -59,6 +100,11 @@ void SurfaceAudit::EnsureStarted() {
 SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
   observer_.set_shown_callback(base::BindRepeating(
       &SurfaceAudit::OnWidgetShown, base::Unretained(this)));
+  TangentTabSurfaces::AddObserver(this);
+}
+
+SurfaceAudit::~SurfaceAudit() {
+  TangentTabSurfaces::RemoveObserver(this);
 }
 
 // static
@@ -84,6 +130,11 @@ SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
       BrowserView::GetBrowserViewForNativeWindow(widget->GetNativeWindow())) {
     return SurfaceDisposition::kFrame;
   }
+  // A rule tolerates a stock surface because it shows; on a hidden host's
+  // window nobody sees it.
+  if (OnHiddenHost(widget)) {
+    return SurfaceDisposition::kUnowned;
+  }
   for (const Rule& rule : kRules) {
     if (rule.surface_name == surface_name) {
       return rule.disposition;
@@ -107,13 +158,64 @@ void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
     case SurfaceDisposition::kUnowned:
       ++unowned_counts_[name];
       LOG(ERROR) << "tangent-unowned-surface: " << name
-                 << " (widget name '" << widget->GetName()
-                 << "'): Chromium showed UI Tangent does not draw; see "
+                 << " (widget name '" << widget->GetName() << "'"
+                 << (OnHiddenHost(widget) ? ", on a hidden host" : "")
+                 << "): Chromium showed UI Tangent does not draw; see "
                     "docs/owned-surfaces.md";
       CHECK(!StrictSurfaces()) << "unowned surface under "
                                   "--tangent-strict-surfaces: "
                                << name;
       return;
+  }
+}
+
+// static
+SurfaceReach SurfaceAudit::ReachOf(content::WebContents* contents) {
+  if (DisplayContextRegistry::GetInstance()->ForContents(contents).contents) {
+    return SurfaceReach::kShown;
+  }
+  // Which host holds the contents is Chromium's TabModel fact; the host's
+  // role says whether a window can ever show it.
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  BrowserWindowInterface* host = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!host || GetInternalBrowserRole(host->GetSessionID().id()) ==
+                   InternalBrowserRole::kPeek) {
+    return SurfaceReach::kNever;
+  }
+  return SurfaceReach::kWaiting;
+}
+
+void SurfaceAudit::OnTabSurfacesChanged(content::WebContents* contents) {
+  for (const Surface& surface : TangentTabSurfaces::SurfacesOf(contents)) {
+    if (surface.id.value() <= judged_through_) {
+      continue;
+    }
+    judged_through_ = surface.id.value();
+    const std::string_view kind = KindName(surface.facts);
+    switch (ReachOf(contents)) {
+      case SurfaceReach::kShown:
+        break;
+      case SurfaceReach::kWaiting:
+        LOG(WARNING) << "tangent-undisplayed-surface: " << kind
+                     << " waits until a window shows its tab";
+        break;
+      case SurfaceReach::kNever:
+        ReportUnowned(base::StrCat({"undisplayable:", kind}));
+        // Observers may not dispatch; the answer runs as its own task.
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                [](base::WeakPtr<content::WebContents> contents, SurfaceId id) {
+                  if (contents &&
+                      !TangentTabSurfaces::Dispatch(contents.get(), id,
+                                                    SurfaceAction::kDismiss)) {
+                    VLOG(1) << "tangent-surfaces: undisplayable surface "
+                            << id.value() << " cannot be dismissed";
+                  }
+                },
+                contents->GetWeakPtr(), surface.id));
+        break;
+    }
   }
 }
 

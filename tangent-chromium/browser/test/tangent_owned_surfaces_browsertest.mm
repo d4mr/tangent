@@ -17,7 +17,10 @@
 //     wired where TabHelpers creates the ContentInfoBarManager) becomes a
 //     surface, and its close button removes it;
 //   - the surface audit reports a widget nobody owns (a check proven by
-//     failing on purpose) and stays quiet for a tolerated one.
+//     failing on purpose) and stays quiet for a tolerated one, but not on a
+//     hidden host's window, where nobody sees it;
+//   - a surface on contents no window can ever show is reported and
+//     dismissed; one on a hidden space host's tab waits for a window.
 
 #include <memory>
 #include <optional>
@@ -27,6 +30,7 @@
 
 #include "base/run_loop.h"
 #include "base/test/run_until.h"
+#include "base/uuid.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -38,8 +42,10 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
@@ -68,6 +74,8 @@
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/page_transition_types.h"
@@ -76,6 +84,7 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace tangent {
 namespace {
@@ -138,6 +147,17 @@ class TangentOwnedSurfacesTest : public TangentBrowserTestBase {
 
   content::WebContents* contents() {
     return browser()->tab_strip_model()->GetActiveWebContents();
+  }
+
+  // A new hidden kSpace host, as a space no window shows yet has.
+  Browser* HiddenSpaceHost() {
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
+        TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+            base::Uuid::GenerateRandomV4().AsLowercaseString(),
+            browser()->GetProfile());
+    Browser* host = registered ? registered->browser.get() : nullptr;
+    EXPECT_TRUE(host && IsInternalBrowser(host));
+    return host;
   }
 
   // Adds a request through the production manager; returns its state probe.
@@ -593,6 +613,83 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       surfaces::SurfaceAudit::Classify(widget.get(), "PasswordSaveUpdateView"),
       surfaces::SurfaceDisposition::kUnowned);
   widget->CloseNow();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       AuditCountsAStockWidgetOnAHiddenHostAsUnowned) {
+  Browser* host = HiddenSpaceHost();
+  ASSERT_TRUE(host);
+  views::Widget* host_frame =
+      BrowserView::GetBrowserViewForBrowser(host)->GetWidget();
+  // The hidden host's own frame is still a frame.
+  EXPECT_EQ(surfaces::SurfaceAudit::Classify(host_frame, "BrowserView"),
+            surfaces::SurfaceDisposition::kFrame);
+
+  auto delegate = std::make_unique<views::WidgetDelegate>();
+  delegate->SetContentsView(std::make_unique<UnownedTestSurfaceView>());
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  params.delegate = delegate.get();
+  params.parent = host_frame->GetNativeView();
+  params.bounds = gfx::Rect(0, 0, 40, 40);
+  auto widget = std::make_unique<views::Widget>();
+  widget->Init(std::move(params));
+
+  // A stock surface is tolerated because it shows; anchored in a window
+  // nobody sees, it is unowned like any other.
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PageInfoBubbleView"),
+      surfaces::SurfaceDisposition::kUnowned);
+  widget->CloseNow();
+}
+
+// Records the answers a surface was given.
+class RecordingClient : public surfaces::SurfaceClient {
+ public:
+  bool OnSurfaceAction(const SurfaceAnswer& answer) override {
+    actions.push_back(answer.action);
+    return true;
+  }
+
+  std::vector<SurfaceAction> actions;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ASurfaceNoWindowCanShowIsReportedAndDismissed) {
+  using surfaces::SurfaceAudit;
+  using surfaces::SurfaceReach;
+  SurfaceAudit::EnsureStarted();
+
+  // A tab of a hidden space host renders once a window shows its space, as
+  // a stock prompt waits for its background tab: it is left pending.
+  Browser* host = HiddenSpaceHost();
+  ASSERT_TRUE(host);
+  chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1, /*foreground=*/true);
+  content::WebContents* waiting = host->tab_strip_model()->GetActiveWebContents();
+  EXPECT_EQ(SurfaceAudit::ReachOf(waiting), SurfaceReach::kWaiting);
+  RecordingClient waiting_client;
+  surfaces::ScopedSurface waiting_surface = TangentTabSurfaces::Register(
+      waiting, &waiting_client, PermissionPromptFacts());
+
+  // Contents in no tab strip: no window ever projects it.
+  std::unique_ptr<content::WebContents> loose = content::WebContents::Create(
+      content::WebContents::CreateParams(browser()->GetProfile()));
+  EXPECT_EQ(SurfaceAudit::ReachOf(loose.get()), SurfaceReach::kNever);
+  const std::string name = "undisplayable:permission";
+  const auto& counts = SurfaceAudit::UnownedCountsForTesting();
+  const int before = counts.contains(name) ? counts.at(name) : 0;
+  RecordingClient client;
+  surfaces::ScopedSurface surface = TangentTabSurfaces::Register(
+      loose.get(), &client, PermissionPromptFacts());
+  EXPECT_EQ(SurfaceAudit::UnownedCountsForTesting().at(name), before + 1);
+  // Its request ends instead of hanging.
+  ASSERT_TRUE(base::test::RunUntil([&] { return !client.actions.empty(); }));
+  EXPECT_EQ(client.actions,
+            std::vector<SurfaceAction>{SurfaceAction::kDismiss});
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(waiting_client.actions.empty());
 }
 
 }  // namespace
