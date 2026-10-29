@@ -1372,6 +1372,7 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
+                overlay_glass.clone(),
                 window,
                 cx,
             )
@@ -4203,6 +4204,8 @@ impl Render for BrowserFrame {
             Some(overlay_glass::OverlayGlassSurface::ThemePicker)
         } else if self.palette.read(cx).is_open() {
             Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else if self.history_panel.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::History)
         } else {
             None
         };
