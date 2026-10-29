@@ -17,6 +17,7 @@
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -53,6 +54,66 @@ bool IsVisibleWindowCommand(int command_id) {
   }
 }
 
+// These commands act on the page the viewport shows, which is its attached Peek
+// while one is up (peek.md, "Command routing"). Tab, window and profile
+// commands never do: a Peek is not a tab. Neither do commands that open a tab,
+// window or sheet on their Browser (View Source, Save Page, DevTools): a Peek
+// host holds exactly one tab and has no visible window.
+bool IsPeekPageCommand(int command_id) {
+  switch (command_id) {
+  case IDC_BACK:
+  case IDC_FORWARD:
+  case IDC_RELOAD:
+  case IDC_RELOAD_BYPASSING_CACHE:
+  case IDC_RELOAD_CLEARING_CACHE:
+  case IDC_STOP:
+  case IDC_FIND:
+  case IDC_FIND_NEXT:
+  case IDC_FIND_PREVIOUS:
+  case IDC_ZOOM_PLUS:
+  case IDC_ZOOM_NORMAL:
+  case IDC_ZOOM_MINUS:
+  case IDC_PRINT:
+  case IDC_BASIC_PRINT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+TangentBrowserView *TangentViewOf(Browser *browser) {
+  BrowserView *view =
+      browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+  return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+}
+
+// The viewport Browser whose attached Peek `browser` hosts, or null. The
+// placement comes from WorkspaceState (the Peek's binding, its record and the
+// display map), and the viewport must agree that this Browser hosts the Peek
+// it shows; a parked or stale Peek host has no viewport.
+Browser *ViewportShowingPeekHost(Browser *browser) {
+  const std::optional<TangentPresenterManager::PeekHostBinding> binding =
+      TangentPresenterManager::GetInstance()->PeekHostFor(browser);
+  if (!binding) {
+    return nullptr;
+  }
+  const workspace::WorkspaceState &state =
+      TangentWorkspaceService::GetInstance()->state();
+  const workspace::PeekRecord *record = state.FindPeek(binding->anchor);
+  const std::optional<workspace::PeekPlacement> placement =
+      record && record->generation == binding->generation
+          ? state.PlacementForPeek(record->anchor)
+          : std::nullopt;
+  Browser *viewport =
+      placement ? DisplayContextRegistry::GetInstance()->ViewportBrowserById(
+                      placement->viewport_id.value())
+                : nullptr;
+  TangentBrowserView *viewport_view = TangentViewOf(viewport);
+  const std::optional<TangentBrowserView::AttachedPeek> attached =
+      viewport_view ? viewport_view->AttachedPeekPage() : std::nullopt;
+  return attached && attached->host == browser ? viewport : nullptr;
+}
+
 base::RepeatingCallback<void(Profile *)> &AppMenuProfileFollower() {
   static base::NoDestructor<base::RepeatingCallback<void(Profile *)>> follower;
   return *follower;
@@ -68,7 +129,8 @@ base::RepeatingCallback<void(Browser *, int)> &BrowserCommandEntryObserver() {
   return *observer;
 }
 
-// The TangentBrowserView that fields `browser`'s commands: its viewport's.
+// The TangentBrowserView that fields `browser`'s commands: its viewport's,
+// including the viewport showing the attached Peek `browser` hosts.
 TangentBrowserView *CommandViewFor(Browser *browser) {
   if (!browser) {
     return nullptr;
@@ -78,10 +140,10 @@ TangentBrowserView *CommandViewFor(Browser *browser) {
   if (context.viewport_id.empty()) {
     context = DisplayContextRegistry::GetInstance()->ForOwner(browser);
   }
-  Browser *viewport_browser =
-      context.viewport_browser ? context.viewport_browser.get() : browser;
-  BrowserView *view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
-  return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+  Browser *viewport_browser = context.viewport_browser
+                                  ? context.viewport_browser.get()
+                                  : ViewportShowingPeekHost(browser);
+  return TangentViewOf(viewport_browser ? viewport_browser : browser);
 }
 
 } // namespace
@@ -119,6 +181,14 @@ Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
   if (context.viewport_id.empty()) {
     context = DisplayContextRegistry::GetInstance()->ForOwner(browser);
   }
+  if (context.viewport_id.empty()) {
+    // An attached Peek's host belongs to the viewport showing it: route the
+    // command as that viewport would, which hands page commands back to
+    // this host (the controller re-enters here after the redirect below).
+    if (Browser *viewport = ViewportShowingPeekHost(browser)) {
+      return BrowserForUnhandledCommand(viewport, command_id);
+    }
+  }
   if (context.viewport_id.empty() && IsInternalBrowser(browser)) {
     // Parking/presenter Browsers are never autonomous command targets. A
     // missing viewport context means the command is stale or ownerless, not
@@ -134,6 +204,16 @@ Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
   if (!context.viewport_id.empty()) {
     if (!DisplayContextRegistry::GetInstance()->IsCommitted(context)) {
       return nullptr;
+    }
+    // Page commands act on the viewport's attached Peek when one is up.
+    if (IsPeekPageCommand(command_id)) {
+      TangentBrowserView *viewport_view = TangentViewOf(
+          context.viewport_browser ? context.viewport_browser.get() : browser);
+      if (const std::optional<TangentBrowserView::AttachedPeek> peek =
+              viewport_view ? viewport_view->AttachedPeekPage()
+                            : std::nullopt) {
+        return peek->host;
+      }
     }
     // Tab/page commands act on the Browser whose TabStripModel physically holds
     // the displayed contents: the committed space host normally, the profile's
