@@ -252,11 +252,8 @@ impl PaletteView {
                 // exactly so the index math never drifts.
                 let (tabs, auto, cmds) = self.arming_counts();
                 let count = tabs + auto + cmds;
-                if keystroke.key == "down" {
-                    self.selection = (self.selection + 1).min(count);
-                } else {
-                    self.selection = self.selection.saturating_sub(1);
-                }
+                let armed = self.armed();
+                self.selection = if keystroke.key == "down" { (armed + 1).min(count) } else { armed.saturating_sub(1) };
                 cx.notify();
             }
             _ => {}
@@ -322,7 +319,7 @@ impl PaletteView {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        let (mode, input, selection) = (self.mode, self.input.clone(), self.selection);
+        let (mode, input, selection) = (self.mode, self.input.clone(), self.armed());
         if input.is_empty() && selection == 0 {
             self.close(cx);
             return;
@@ -398,7 +395,7 @@ impl PaletteView {
         let target = if new_tab_mode { "new_tab" } else { "current" };
         // ↑↓ arming continues past the open-tab matches into these rows.
         let tab_count = self.palette_tab_suggestions(&self.input).len();
-        let selection = self.selection;
+        let selection = self.armed();
         let query = self.input.clone();
         Some(
             div()
@@ -476,13 +473,25 @@ impl PaletteView {
         )
     }
 
+    /// The row Enter acts on, which is the one that looks selected: the row
+    /// the keyboard or pointer picked, else a command the query names
+    /// outright, else the first. Only an empty list arms nothing.
+    fn armed(&self) -> usize {
+        let (tabs, auto, cmds) = self.arming_counts();
+        let strong = self.strong_command_match(&self.input)
+            .and_then(|command| self.filtered_commands(&self.input).iter().position(|c| *c == command));
+        match self.selection {
+            0 => strong.map_or(usize::from(tabs + auto + cmds > 0), |ix| tabs + auto + ix + 1),
+            picked => picked,
+        }
+    }
+
     fn render_palette_commands(
         &self,
         input: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let strong = self.strong_command_match(input);
         let matches = self.filtered_commands(input);
         if matches.is_empty() {
             return None;
@@ -490,7 +499,7 @@ impl PaletteView {
         // ↑↓ arming continues into this section after tabs + autocomplete.
         let (tabs, auto, _) = self.arming_counts();
         let arm_base = tabs + auto;
-        let selection = self.selection;
+        let selection = self.armed();
         Some(
             div()
                 .flex()
@@ -502,11 +511,8 @@ impl PaletteView {
                         .palette
                         .map_or(crate::icons::SEARCH, |entry| entry.glyph);
                     let key = row.key.map(crate::commands::Key::glyphs);
-                    // Armed when ↑↓ or the pointer walked here, or — with
-                    // nothing armed — when the query IS this command (strong
-                    // match), so Enter's target is always visible.
                     let arm = arm_base + ix + 1;
-                    let armed = selection == arm || (selection == 0 && strong == Some(command));
+                    let armed = selection == arm;
                     palette_row(theme, format!("palette-cmd-{ix}"), arm, armed, cx)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -521,9 +527,9 @@ impl PaletteView {
                                 .min_w_0()
                                 .child(components::list_row_title(theme, label, input, armed)),
                         )
-                        // The same key the menu bar shows: both read the
-                        // command table.
-                        .children(key.map(|key| components::list_row_detail(theme, key, armed).flex_none()))
+                        // The same key the menu bar shows (both read the
+                        // command table), said on the armed row only.
+                        .children(key.filter(|_| armed).map(|key| components::list_row_detail(theme, key, armed).flex_none()))
                 }))
                 .into_any_element(),
         )
@@ -594,7 +600,7 @@ impl PaletteView {
                     palette.child(div().h(px(1.0)).mb(theme.space.md).bg(theme.border))
                 })
                 .when(!suggestions.is_empty(), |palette| {
-                    let selection = self.selection;
+                    let selection = self.armed();
                     let (spaces, active_space) = {
                         let state = self.state.borrow();
                         (state.presented_spaces(), state.active_space_id)
@@ -622,21 +628,17 @@ impl PaletteView {
                                     cx.listener(move |this, _, _, cx| this.choose_tab(&chosen, cx)),
                                 )
                                 // The row's gap spaces it; no slot gutter on top.
-                                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false))
+                                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
                                 .child(components::list_row_title(theme, &tab.title, input, armed))
                                 .child(div().flex_1())
-                                // Always said, armed or not: Enter on this
-                                // row changes tabs (and spaces), it does not
-                                // load a page.
-                                .children(elsewhere.map(space_dot))
-                                .child(
-                                    components::list_row_detail(
-                                        theme,
-                                        elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone()),
-                                        armed,
-                                    )
-                                    .flex_none(),
-                                )
+                                // A row in another space keeps its space's dot,
+                                // faint at rest. The armed row says what Enter
+                                // does: change tabs (and spaces), not load.
+                                .children(elsewhere.map(|space| space_dot(space).opacity(if armed { 1.0 } else { 0.5 })))
+                                .children(armed.then(|| {
+                                    let action = elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone());
+                                    components::list_row_detail(theme, action, armed).flex_none()
+                                }))
                             })),
                     )
                 })
