@@ -618,6 +618,8 @@ TestHook<void(uintptr_t, int, bool)> g_run_command_callback_for_testing;
 TestHook<void(uintptr_t, int, bool)> g_zoom_push_callback_for_testing;
 TestHook<void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>
     g_surfaces_push_callback_for_testing;
+TestHook<void(uintptr_t, const GpuiSiteControls&)>
+    g_site_controls_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -2105,6 +2107,13 @@ void SetSurfacesPushCallbackForTesting(
   InstallTestHook(g_surfaces_push_callback_for_testing, std::move(callback));
 }
 
+void SetSiteControlsPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const GpuiSiteControls&)>
+        callback) {
+  InstallTestHook(g_site_controls_push_callback_for_testing,
+                  std::move(callback));
+}
+
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
   InstallTestHook(g_run_command_callback_for_testing, std::move(callback));
@@ -2407,6 +2416,7 @@ void SetSiteControlsGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
+  RunTestHook(g_site_controls_push_callback_for_testing, handle, controls);
   // Points into `controls`, which outlives the call (Rust copies during it).
   std::vector<TangentSitePermissionInfo> rows;
   rows.reserve(controls.permissions.size());

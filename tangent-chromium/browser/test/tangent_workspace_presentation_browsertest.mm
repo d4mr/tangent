@@ -45,6 +45,7 @@
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
@@ -96,6 +97,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/find_in_page/find_tab_helper.h"
@@ -151,6 +153,7 @@
 #include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -7199,6 +7202,113 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, ZoomZoomsTheAttachedPeek) {
   EXPECT_TRUE(base::test::RunUntil([&] {
     return zoom_pushed && zoom_pushed->first > 100 && !zoom_pushed->second;
   })) << "the window's page shows its own zoom indicator";
+  ExpectSystemInvariants();
+}
+
+
+// The site menu's facts are Chromium's PageInfo for the page it opened on,
+// pushed under the opening's generation; a toggle goes through PageInfo and
+// the next push shows Chromium's new state; another opening's write and a
+// write after close change nothing.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SiteMenuPushesPageInfoAndATogglePushesChromiumsNewState) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+  const std::string tab_id = AddTab(space_host, /*foreground=*/true);
+  SelectTab(tab_id);
+  base::RunLoop().RunUntilIdle();
+  content::WebContents *displayed =
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          view_->viewport_id());
+  ASSERT_NE(displayed, nullptr);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, url));
+  HostContentSettingsMap *settings =
+      HostContentSettingsMapFactory::GetForProfile(
+          Profile::FromBrowserContext(displayed->GetBrowserContext()));
+  settings->SetContentSettingDefaultScope(
+      url, url, ContentSettingsType::NOTIFICATIONS, CONTENT_SETTING_ALLOW);
+
+  std::vector<GpuiSiteControls> pushes;
+  SetSiteControlsPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](uintptr_t, const GpuiSiteControls &controls) {
+        pushes.push_back(controls);
+      }));
+  const auto notifications_row =
+      [](const GpuiSiteControls &controls) -> std::optional<size_t> {
+    for (size_t row = 0; row < controls.permissions.size(); ++row) {
+      if (controls.permissions[row].kind ==
+          static_cast<uint32_t>(surfaces::PermissionKind::kNotifications)) {
+        return row;
+      }
+    }
+    return std::nullopt;
+  };
+  const auto control_event = [](uint64_t generation, base::DictValue control) {
+    base::DictValue event;
+    event.Set("type", "site_control");
+    event.Set("generation", static_cast<double>(generation));
+    event.Set("control", std::move(control));
+    return EventJson(std::move(event));
+  };
+  const auto toggle = [](size_t row) {
+    base::DictValue control;
+    control.Set("kind", "permission");
+    control.Set("row", static_cast<int>(row));
+    return control;
+  };
+
+  base::DictValue opened;
+  opened.Set("type", "site_controls_opened");
+  opened.Set("generation", 7.0);
+  view_->OnGpuiEvent(EventJson(std::move(opened)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !pushes.empty(); }))
+      << "opening the site menu must push the page's PageInfo facts";
+  const GpuiSiteControls first = pushes.back();
+  EXPECT_EQ(first.generation, 7u);
+  EXPECT_FALSE(first.site.empty());
+  const std::optional<size_t> row = notifications_row(first);
+  ASSERT_TRUE(row) << "a user-set permission is one of PageInfo's rows";
+  EXPECT_TRUE(first.permissions[*row].on);
+  EXPECT_TRUE(first.permissions[*row].settable);
+
+  // Another opening's write is refused: nothing changes.
+  view_->OnGpuiEvent(control_event(6, toggle(*row)));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(settings->GetContentSetting(url, url,
+                                        ContentSettingsType::NOTIFICATIONS),
+            CONTENT_SETTING_ALLOW);
+
+  // This opening's toggle is Chromium's own transition, and the push after
+  // it carries Chromium's new state.
+  const size_t before = pushes.size();
+  view_->OnGpuiEvent(control_event(7, toggle(*row)));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    if (pushes.size() <= before) {
+      return false;
+    }
+    const std::optional<size_t> now = notifications_row(pushes.back());
+    return now && !pushes.back().permissions[*now].on;
+  })) << "the toggle's push must show the permission off";
+  EXPECT_EQ(pushes.back().generation, 7u);
+  EXPECT_EQ(settings->GetContentSetting(url, url,
+                                        ContentSettingsType::NOTIFICATIONS),
+            CONTENT_SETTING_BLOCK);
+
+  // Closing the menu ends the session: a late write for it does nothing.
+  view_->OnGpuiEvent(TypedEvent("transient_ui_closed"));
+  base::RunLoop().RunUntilIdle();
+  view_->OnGpuiEvent(control_event(7, toggle(*row)));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(settings->GetContentSetting(url, url,
+                                        ContentSettingsType::NOTIFICATIONS),
+            CONTENT_SETTING_BLOCK);
+  SetSiteControlsPushCallbackForTesting({});
   ExpectSystemInvariants();
 }
 

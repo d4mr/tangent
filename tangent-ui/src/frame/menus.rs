@@ -369,15 +369,6 @@ impl BrowserFrame {
         for shadow in &mut shadows {
             shadow.color = shadow.color.alpha(shadow.color.a * settled_p);
         }
-        // A tight contact shadow under the broad one: the panel sits ON the
-        // page, not merely above it.
-        shadows.push(gpui::BoxShadow {
-            color: gpui::hsla(0.0, 0.0, 0.0, 0.22 * settled_p),
-            offset: gpui::point(px(0.0), px(1.0)),
-            blur_radius: px(3.0),
-            spread_radius: px(0.0),
-            inset: false,
-        });
         shadows.push(gpui::BoxShadow {
             color: glass.highlight,
             offset: gpui::point(px(0.0), px(1.0)),
