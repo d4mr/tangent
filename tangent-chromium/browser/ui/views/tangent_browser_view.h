@@ -1023,7 +1023,7 @@ class TangentBrowserView : public BrowserView,
   // Returns 0xRRGGBBAA (alpha forced 0xFF) or 0 = unknown; `hold` is the
   // per-surface "last confident colour" memory described above.
   static uint32_t ResolveStripColor(content::WebContents* contents,
-                                    StripColorHold* hold);
+                                    StripColorHold& hold);
   StripColorHold url_strip_color_hold_;
   StripColorHold peek_strip_color_hold_;
 

@@ -5512,8 +5512,8 @@ void TangentBrowserView::SyncTabsToGpui() {
     // SEGV protection during InitGpuiBridge (no active tab yet -> reset).
     SetNavStateGpuiMac(gpui_handle_, active->GetController().CanGoBack(),
                        active->GetController().CanGoForward());
-    WindowSetUrlBarColorGpuiMac(gpui_handle_,
-                                ResolveStripColor(active, &url_strip_color_hold_));
+    WindowSetUrlBarColorGpuiMac(
+        gpui_handle_, ResolveStripColor(active, url_strip_color_hold_));
   }
   // Per-site zoom indicator: (re)bind the active tab's ZoomController and push
   // its current percent so the URL strip shows a pill when zoom != 100%.
@@ -5523,7 +5523,7 @@ void TangentBrowserView::SyncTabsToGpui() {
 
 // static
 uint32_t TangentBrowserView::ResolveStripColor(content::WebContents* contents,
-                                               StripColorHold* hold) {
+                                               StripColorHold& hold) {
   if (!contents || contents->IsBeingDestroyed()) {
     return 0;
   }
@@ -5536,13 +5536,8 @@ uint32_t TangentBrowserView::ResolveStripColor(content::WebContents* contents,
   // document has no colour of its own.
   std::optional<SkColor> tc;
   if (!contents->GetLastCommittedURL().is_empty()) {
-    std::optional<SkColor> bg = contents->GetBackgroundColor();
-    if (bg.has_value() && SkColorGetA(*bg) == 0xFF) {
-      tc = bg;
-    }
-    if (!tc.has_value()) {
-      tc = contents->GetThemeColor();
-    }
+    const std::optional<SkColor> bg = contents->GetBackgroundColor();
+    tc = bg && SkColorGetA(*bg) == 0xFF ? bg : contents->GetThemeColor();
   }
   const base::Uuid tab_id = TangentTabId::GetOrCreate(contents);
   if (tc.has_value()) {
@@ -5553,14 +5548,11 @@ uint32_t TangentBrowserView::ResolveStripColor(content::WebContents* contents,
                             (static_cast<uint32_t>(SkColorGetG(c)) << 16) |
                             (static_cast<uint32_t>(SkColorGetB(c)) << 8) |
                             0xFFu;
-    if (hold) {
-      hold->tab_id = tab_id;
-      hold->packed = packed;
-    }
+    hold = {tab_id, packed};
     return packed;
   }
-  if (hold && tab_id.is_valid() && tab_id == hold->tab_id) {
-    return hold->packed;
+  if (tab_id.is_valid() && tab_id == hold.tab_id) {
+    return hold.packed;
   }
   return 0;
 }
@@ -5629,7 +5621,7 @@ void TangentBrowserView::SyncPeeksToGpui() {
     info.can_go_forward = contents->GetController().CanGoForward();
     // The Peek bar is the Peek page's cap, exactly as the window bar is the
     // displayed page's: same derivation, its own hold.
-    info.strip_color_rgba = ResolveStripColor(contents, &peek_strip_color_hold_);
+    info.strip_color_rgba = ResolveStripColor(contents, peek_strip_color_hold_);
     // Screen -> this window's coordinates. The record stores screen space
     // because that is the only frame the input event and every viewport agree
     // on; a Peek that parks and reattaches in a different window must grow
@@ -6278,12 +6270,10 @@ void TangentBrowserView::HandleSavedTabUnloaded(
   if (!resolved) {
     return;
   }
-  Profile* profile = resolved.profile;
-  TangentSavedTabBridge* bridge = resolved.bridge;
   const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   const base::Uuid space_id = base::Uuid::ParseLowercase(target.space_id.value());
   std::optional<TangentSavedTabBridge::Row> row =
-      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
+      resolved.bridge->RowForSavedId(space_id, guid);
   if (!row || !row->tab_id.is_valid()) {
     return;
   }
@@ -6296,7 +6286,8 @@ void TangentBrowserView::HandleSavedTabUnloaded(
     // back per the resolution chain. Favorite resolution is favorites-host
     // only; there is no space-host fallback.
     Browser* favorites_host =
-        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+            resolved.profile);
     TabStripModel* favorites_model =
         favorites_host ? favorites_host->tab_strip_model() : nullptr;
     content::WebContents* instance =
@@ -6309,7 +6300,6 @@ void TangentBrowserView::HandleSavedTabUnloaded(
       favorites_model->CloseWebContentsAt(
           index, TabCloseTypes::CLOSE_USER_GESTURE |
                      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
-      return;
     }
     return;
   }
