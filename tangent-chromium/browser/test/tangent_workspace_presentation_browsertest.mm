@@ -80,6 +80,7 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
@@ -5760,7 +5761,7 @@ IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
                        FilesAndAboutBlankReachTheBarAsNeutral) {
   content::WebContents *displayed = DisplayFreshTab();
   ASSERT_NE(displayed, nullptr);
-  const GURL file = ui_test_utils::GetTestUrl(
+  const GURL file = chrome_test_utils::GetTestUrl(
       base::FilePath(), base::FilePath(FILE_PATH_LITERAL("title1.html")));
   ASSERT_TRUE(file.SchemeIsFile());
   ASSERT_TRUE(content::NavigateToURL(displayed, file));
