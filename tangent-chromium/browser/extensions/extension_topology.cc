@@ -3,7 +3,6 @@
 
 #include "tangent/browser/extensions/extension_topology.h"
 
-#include <algorithm>
 #include <set>
 #include <utility>
 

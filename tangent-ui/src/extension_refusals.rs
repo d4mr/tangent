@@ -299,12 +299,6 @@ impl FeedbackReport {
         }
     }
 
-    /// Whether the user wrote anything: a report with both answers blank is
-    /// not saved.
-    pub fn has_answer(&self) -> bool {
-        !self.trying_to_do.is_empty() || !self.expected.is_empty()
-    }
-
     /// The form's read-only context block: every field of the report except
     /// the two answers, which the user types above it.
     pub fn context_block(&self) -> String {
@@ -367,7 +361,8 @@ fn reduced_string(text: &str) -> String {
 /// Writes `report` for [`ExtensionRefusals::save`]: the only I/O this module
 /// does.
 fn write_report(report: &FeedbackReport, user_data_dir: &Path, now_ms: u128) -> Result<PathBuf, String> {
-    if !report.has_answer() {
+    // A report with both answers blank is not saved.
+    if report.trying_to_do.is_empty() && report.expected.is_empty() {
         return Err("Write what you were trying to do or what you expected.".to_string());
     }
     let dir = user_data_dir.join("Tangent").join("Feedback");

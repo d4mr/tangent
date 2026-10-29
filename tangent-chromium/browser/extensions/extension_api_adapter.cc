@@ -4,17 +4,14 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 
 #include <algorithm>
-#include <map>
 #include <optional>
 #include <set>
-#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
-#include "base/notreached.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
@@ -29,7 +26,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/extensions/api/windows.h"
-#include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/tab_groups/tab_group_id.h"
@@ -604,6 +600,23 @@ WindowController* ControllerForContents(content::WebContents* contents,
   return BrowserExtensionWindowController::From(browser);
 }
 
+// The model of the live space host holding `contents`, when that host is
+// space `space_id`'s; null otherwise.
+TabStripModel* SpaceHostModelOf(content::WebContents* contents,
+                                const std::string& space_id) {
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  BrowserWindowInterface* owner =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  Browser* browser = owner ? tangent::BrowserForInterface(owner) : nullptr;
+  const InternalBrowserInfo* info =
+      owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
+  if (!browser || owner->IsDeleteScheduled() || !info ||
+      info->role != InternalBrowserRole::kSpace || info->space_id != space_id) {
+    return nullptr;
+  }
+  return browser->tab_strip_model();
+}
+
 // windows.getCurrent/getLastFocused (window = Space): the workspace-focused
 // viewport whose COMMITTED SPACE matches the requesting profile answers with
 // that space's logical window. A profile whose spaces are all background
@@ -926,26 +939,14 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
            *outcome == workspace::ExternalSavedRowMoveOutcome::kCommitted;
   }
 
-  tabs::TabInterface* physical_tab =
-      tabs::TabInterface::MaybeGetFromContents(tab->contents.get());
-  BrowserWindowInterface* owner =
-      physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
-  Browser* owner_browser =
-      owner ? tangent::BrowserForInterface(owner) : nullptr;
-  if (!owner_browser || owner->IsDeleteScheduled()) {
-    return false;
-  }
-  const InternalBrowserInfo* owner_info =
-      GetInternalBrowserInfo(owner->GetSessionID().id());
-  if (!owner_info || owner_info->role != InternalBrowserRole::kSpace ||
-      owner_info->space_id != tab->space_id.value().AsLowercaseString()) {
-    return false;
-  }
   // Command the authoritative host model only. The committed-host observer
   // derives the projection diff and emits the logical move event; there is
   // no trailing projection write.
-  TabStripModel* model = owner_browser->tab_strip_model();
-  const int from_index = model->GetIndexOfWebContents(tab->contents.get());
+  TabStripModel* model = SpaceHostModelOf(
+      tab->contents.get(), tab->space_id.value().AsLowercaseString());
+  const int from_index = model
+                             ? model->GetIndexOfWebContents(tab->contents.get())
+                             : TabStripModel::kNoTab;
   if (from_index == TabStripModel::kNoTab || model->empty()) {
     return false;
   }
@@ -1082,21 +1083,10 @@ std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
   // An inactive space with no committed viewport has no native presentation
   // effect to transact. Its hidden host model is the sole active-tab
   // authority, so activation can commit there directly.
-  tabs::TabInterface* physical_tab =
-      tabs::TabInterface::MaybeGetFromContents(contents);
-  BrowserWindowInterface* owner =
-      physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
-  Browser* owner_browser =
-      owner ? tangent::BrowserForInterface(owner) : nullptr;
-  const InternalBrowserInfo* owner_info =
-      owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
-  TabStripModel* model =
-      owner_browser ? owner_browser->tab_strip_model() : nullptr;
+  TabStripModel* model = SpaceHostModelOf(contents, space_id);
   const int index =
       model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
-  if (!owner || owner->IsDeleteScheduled() || !owner_info ||
-      owner_info->role != InternalBrowserRole::kSpace ||
-      owner_info->space_id != space_id || index == TabStripModel::kNoTab) {
+  if (index == TabStripModel::kNoTab) {
     if (error) {
       *error = "Tangent could not resolve the tab's logical space.";
     }

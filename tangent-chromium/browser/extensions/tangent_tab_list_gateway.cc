@@ -6,11 +6,9 @@
 #include <string>
 #include <utility>
 
-#include "base/check.h"
 #include "base/logging.h"
 #include "base/notreached.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_list/constants.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
