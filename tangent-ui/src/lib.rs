@@ -558,6 +558,8 @@ const SURFACE_KIND_INFOBAR: u32 = 6;
 const SURFACE_KIND_FIND: u32 = 7;
 /// `TANGENT_SURFACE_KIND_PASSWORD_SAVE`.
 const SURFACE_KIND_PASSWORD_SAVE: u32 = 8;
+/// `TANGENT_SURFACE_KIND_SAD_TAB`.
+const SURFACE_KIND_SAD_TAB: u32 = 9;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -587,6 +589,11 @@ const SURFACE_ITEM_FIND_ACTIVE: u32 = 15;
 /// `TANGENT_SURFACE_ITEM_PASSWORD_*`.
 const SURFACE_ITEM_PASSWORD_USERNAME: u32 = 16;
 const SURFACE_ITEM_PASSWORD_ACTION: u32 = 17;
+/// `TANGENT_SURFACE_ITEM_SAD_TAB_*`.
+const SURFACE_ITEM_SAD_TAB_MESSAGE: u32 = 18;
+const SURFACE_ITEM_SAD_TAB_SUB_MESSAGE: u32 = 19;
+const SURFACE_ITEM_SAD_TAB_ERROR_CODE: u32 = 20;
+const SURFACE_ITEM_SAD_TAB_LINK: u32 = 21;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -849,6 +856,43 @@ unsafe fn infobar_from_ffi(info: &SurfaceInfo) -> Option<surfaces::InfoBar> {
     })
 }
 
+/// A sad tab row: the message, the advice lines, the error code, then the
+/// link. Anything else, or no button, is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn sad_tab_from_ffi(info: &SurfaceInfo) -> Option<surfaces::SadTab> {
+    let mut items = unsafe { surface_items(info) }?.into_iter().peekable();
+    let message = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_SAD_TAB_MESSAGE => item.text,
+        _ => return None,
+    };
+    let mut advice = Vec::new();
+    while let Some(item) = items.next_if(|item| item.kind == SURFACE_ITEM_SAD_TAB_SUB_MESSAGE) {
+        advice.push(item.text);
+    }
+    let error_code = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_SAD_TAB_ERROR_CODE => item.text,
+        _ => return None,
+    };
+    let link = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_SAD_TAB_LINK => item.text,
+        _ => return None,
+    };
+    let button_label = unsafe { c_str_to_string(info.primary_label) };
+    if items.next().is_some() || button_label.is_empty() {
+        return None;
+    }
+    Some(surfaces::SadTab {
+        title: unsafe { c_str_to_string(info.title) },
+        message,
+        advice,
+        error_code,
+        button_label,
+        link,
+    })
+}
+
 /// A find row: the text, the focus count, then the match count and the active
 /// match together or not at all. Anything else is malformed.
 ///
@@ -955,6 +999,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         SURFACE_KIND_PASSWORD_SAVE => {
             SurfaceFacts::PasswordSave(unsafe { password_save_from_ffi(info) }?)
         }
+        SURFACE_KIND_SAD_TAB => SurfaceFacts::SadTab(unsafe { sad_tab_from_ffi(info) }?),
         _ => return None,
     };
     Some(Surface {
@@ -3113,6 +3158,76 @@ mod surface_ingress_tests {
         ] {
             assert!(unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.is_none());
         }
+    }
+
+    fn sad_tab_row(items: &[SurfaceItemInfo], button: &std::ffi::CStr) -> SurfaceInfo {
+        let mut info = row(items, items.len(), 0);
+        info.kind = SURFACE_KIND_SAD_TAB;
+        info.title = c"Aw, Snap!".as_ptr();
+        info.primary_label = button.as_ptr();
+        info
+    }
+
+    #[test]
+    fn a_sad_tab_row_keeps_chromiums_words_and_advice_in_order() {
+        let items = [
+            item(SURFACE_ITEM_SAD_TAB_MESSAGE, c"Something went wrong."),
+            item(SURFACE_ITEM_SAD_TAB_SUB_MESSAGE, c"Close other tabs"),
+            item(SURFACE_ITEM_SAD_TAB_SUB_MESSAGE, c"Restart Chromium"),
+            item(SURFACE_ITEM_SAD_TAB_ERROR_CODE, c"Error code: SIGSEGV"),
+            item(SURFACE_ITEM_SAD_TAB_LINK, c"Learn more"),
+        ];
+        let SurfaceFacts::SadTab(sad) =
+            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.expect("valid row").facts
+        else {
+            panic!("expected a sad tab");
+        };
+        assert_eq!(
+            sad,
+            surfaces::SadTab {
+                title: "Aw, Snap!".into(),
+                message: "Something went wrong.".into(),
+                advice: vec!["Close other tabs".into(), "Restart Chromium".into()],
+                error_code: "Error code: SIGSEGV".into(),
+                button_label: "Reload".into(),
+                link: "Learn more".into(),
+            }
+        );
+
+        // A first crash has no advice.
+        let items = [
+            item(SURFACE_ITEM_SAD_TAB_MESSAGE, c"Something went wrong."),
+            item(SURFACE_ITEM_SAD_TAB_ERROR_CODE, c"Error code: SIGSEGV"),
+            item(SURFACE_ITEM_SAD_TAB_LINK, c"Learn more"),
+        ];
+        let SurfaceFacts::SadTab(sad) =
+            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.expect("valid row").facts
+        else {
+            panic!("expected a sad tab");
+        };
+        assert!(sad.advice.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_sad_tab_row_is_dropped() {
+        let message = || item(SURFACE_ITEM_SAD_TAB_MESSAGE, c"m");
+        let advice = || item(SURFACE_ITEM_SAD_TAB_SUB_MESSAGE, c"a");
+        let code = || item(SURFACE_ITEM_SAD_TAB_ERROR_CODE, c"c");
+        let link = || item(SURFACE_ITEM_SAD_TAB_LINK, c"l");
+        for items in [
+            vec![],
+            vec![message(), code()],
+            vec![message(), link()],
+            vec![code(), message(), link()],
+            vec![message(), code(), advice(), link()],
+            vec![message(), code(), link(), link()],
+            vec![message(), code(), link(), item(SURFACE_ITEM_INFOBAR_LINK, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.is_none());
+        }
+        // No button: nothing for the card to offer.
+        let items = [message(), code(), link()];
+        assert!(unsafe { surface_from_ffi(&sad_tab_row(&items, c"")) }.is_none());
     }
 
     fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {

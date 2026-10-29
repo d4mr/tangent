@@ -36,7 +36,8 @@ enum class SurfaceAction {
   // Answers with credentials the user typed (HTTP auth). The only action that
   // carries them.
   kSignIn,
-  // Follows the link the surface's facts name (an infobar's "Learn more").
+  // Follows the link the surface's facts name (an infobar's or a sad tab's
+  // "Learn more").
   kFollowLink,
   // The user changed the find text (find in page). The only action that
   // carries text.
@@ -350,6 +351,28 @@ struct PasswordSaveFacts {
   std::vector<Action> actions;
 };
 
+// Facts of a tab whose renderer is gone (Chromium's SadTab, as the stock
+// SadTabView shows it). Every word is Chromium's, chosen for this crash.
+struct SadTabFacts {
+  SadTabFacts();
+  SadTabFacts(const SadTabFacts&);
+  SadTabFacts& operator=(const SadTabFacts&);
+  SadTabFacts(SadTabFacts&&);
+  SadTabFacts& operator=(SadTabFacts&&);
+  ~SadTabFacts();
+
+  std::string title;
+  std::string message;
+  // Chromium's advice for a repeated crash, one line each; empty otherwise.
+  std::vector<std::string> sub_messages;
+  // Chromium's "Error code: ..." line.
+  std::string error_code;
+  // SurfaceAction::kAllow (reload).
+  std::string button_label;
+  // SurfaceAction::kFollowLink (Chromium's help page, in the tab).
+  std::string link_text;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
@@ -357,7 +380,8 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   DownloadWarningFacts,
                                   InfoBarFacts,
                                   FindFacts,
-                                  PasswordSaveFacts>;
+                                  PasswordSaveFacts,
+                                  SadTabFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

@@ -77,4 +77,11 @@ PasswordSaveFacts::PasswordSaveFacts(PasswordSaveFacts&&) = default;
 PasswordSaveFacts& PasswordSaveFacts::operator=(PasswordSaveFacts&&) = default;
 PasswordSaveFacts::~PasswordSaveFacts() = default;
 
+SadTabFacts::SadTabFacts() = default;
+SadTabFacts::SadTabFacts(const SadTabFacts&) = default;
+SadTabFacts& SadTabFacts::operator=(const SadTabFacts&) = default;
+SadTabFacts::SadTabFacts(SadTabFacts&&) = default;
+SadTabFacts& SadTabFacts::operator=(SadTabFacts&&) = default;
+SadTabFacts::~SadTabFacts() = default;
+
 }  // namespace tangent::surfaces

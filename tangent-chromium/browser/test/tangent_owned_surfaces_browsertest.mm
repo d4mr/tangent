@@ -103,6 +103,7 @@ using surfaces::InfoBarFacts;
 using surfaces::PasswordSaveFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
+using surfaces::SadTabFacts;
 using surfaces::Surface;
 using surfaces::SurfaceId;
 using surfaces::SurfaceAction;
@@ -449,6 +450,31 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
                                            SurfaceAction::kDismiss));
   EXPECT_TRUE(manager->infobars().empty());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ACrashedTabIsASadTabCardAndReloadBringsItBack) {
+  SurfaceWaiter waiter(contents());
+  content::CrashTab(contents());
+  const std::vector<Surface> live = waiter.Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* facts = std::get_if<SadTabFacts>(&live[0].facts);
+  ASSERT_NE(facts, nullptr);
+  EXPECT_FALSE(facts->title.empty());
+  EXPECT_FALSE(facts->message.empty());
+  EXPECT_FALSE(facts->error_code.empty());
+  EXPECT_FALSE(facts->button_label.empty());
+  EXPECT_FALSE(facts->link_text.empty());
+  // The stock page has no close; neither has the card.
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                            SurfaceAction::kDismiss));
+
+  // Chromium's button reloads; the card goes when the renderer is back.
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kAllow));
+  EXPECT_TRUE(content::WaitForLoadStop(contents()));
+  EXPECT_FALSE(contents()->IsCrashed());
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 

@@ -264,6 +264,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_INFOBAR 6u
 #define TANGENT_SURFACE_KIND_FIND 7u
 #define TANGENT_SURFACE_KIND_PASSWORD_SAVE 8u
+#define TANGENT_SURFACE_KIND_SAD_TAB 9u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -302,6 +303,13 @@ typedef struct {
 #define TANGENT_SURFACE_ITEM_PASSWORD_ACTION 17u   /* a button: key = the
                                                     * answer it runs, text =
                                                     * its label */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_SAD_TAB. */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE 18u
+#define TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE 19u /* one line of advice */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE 20u  /* Chromium's "Error
+                                                    * code: ..." line */
+#define TANGENT_SURFACE_ITEM_SAD_TAB_LINK 21u        /* "follow_link" opens
+                                                    * Chromium's help page */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
@@ -409,6 +417,12 @@ typedef struct {
  *               ITEM_PASSWORD_USERNAME, then Chromium's buttons
  *               (ITEM_PASSWORD_ACTION, primary first: choosing a key runs
  *               that answer). The password itself never crosses.
+ *   SAD_TAB     the tab's renderer is gone. title = Chromium's title;
+ *               primary_label = its button ("allow" reloads); items = one
+ *               ITEM_SAD_TAB_MESSAGE, Chromium's advice
+ *               (ITEM_SAD_TAB_SUB_MESSAGE, in order), one
+ *               ITEM_SAD_TAB_ERROR_CODE, then one ITEM_SAD_TAB_LINK. No
+ *               "dismiss": the card goes when the renderer comes back.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {

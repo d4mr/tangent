@@ -347,6 +347,20 @@ pub struct PasswordSave {
     pub actions: Vec<PasswordAction>,
 }
 
+/// A tab whose renderer is gone: Chromium's Sad Tab, in its words. It
+/// answers [`SurfaceAction::Allow`] (reload) and
+/// [`SurfaceAction::FollowLink`]; it has no dismiss.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SadTab {
+    pub title: String,
+    pub message: String,
+    /// Chromium's advice after a repeated crash, in order.
+    pub advice: Vec<String>,
+    pub error_code: String,
+    pub button_label: String,
+    pub link: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
@@ -357,6 +371,7 @@ pub enum SurfaceFacts {
     InfoBar(InfoBar),
     Find(Find),
     PasswordSave(PasswordSave),
+    SadTab(SadTab),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -381,7 +396,7 @@ pub enum SurfaceAction {
     OpenSettings,
     /// Carries [`Credentials`] the user typed (the only action that does).
     SignIn,
-    /// Follows the link the facts name (an infobar's).
+    /// Follows the link the facts name (an infobar's, a sad tab's).
     FollowLink,
     /// Carries the find text the user typed (the only action that does).
     Find,

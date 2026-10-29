@@ -176,6 +176,22 @@ void Project(const surfaces::PasswordSaveFacts& facts, GpuiSurfaceInfo& row) {
          .text = action.label});
   }
 }
+
+void Project(const surfaces::SadTabFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kSadTab;
+  row.title = facts.title;
+  row.primary_label = facts.button_label;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabMessage, .text = facts.message});
+  for (const std::string& line : facts.sub_messages) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemSadTabSubMessage, .text = line});
+  }
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabErrorCode, .text = facts.error_code});
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemSadTabLink, .text = facts.link_text});
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(

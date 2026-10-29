@@ -2772,6 +2772,15 @@ static_assert(kGpuiSurfaceItemPasswordUsername ==
               TANGENT_SURFACE_ITEM_PASSWORD_USERNAME);
 static_assert(kGpuiSurfaceItemPasswordAction ==
               TANGENT_SURFACE_ITEM_PASSWORD_ACTION);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kSadTab) ==
+              TANGENT_SURFACE_KIND_SAD_TAB);
+static_assert(kGpuiSurfaceItemSadTabMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabSubMessage ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE);
+static_assert(kGpuiSurfaceItemSadTabErrorCode ==
+              TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE);
+static_assert(kGpuiSurfaceItemSadTabLink == TANGENT_SURFACE_ITEM_SAD_TAB_LINK);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

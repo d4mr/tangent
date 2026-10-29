@@ -35,7 +35,7 @@ use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
-    Find, HttpAuth, InfoBar, Pane, PasswordSave,
+    Find, HttpAuth, InfoBar, Pane, PasswordSave, SadTab,
     PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
     SurfaceId,
 };
@@ -426,6 +426,10 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
         SurfaceFacts::PasswordSave(prompt) => {
             prompt.actions.iter().map(|action| choose(action.key)).chain([dismiss]).collect()
         }
+        // The page's own controls: no corner X, as the stock page has none.
+        SurfaceFacts::SadTab(_) => {
+            vec![answer(SurfaceAction::FollowLink), answer(SurfaceAction::Allow)]
+        }
         SurfaceFacts::Find(_) => Vec::new(),
     }
 }
@@ -580,6 +584,7 @@ impl BrowserFrame {
             SurfaceFacts::PasswordSave(prompt) => {
                 self.render_password_save_card(surface.id, prompt, cx)
             }
+            SurfaceFacts::SadTab(sad) => self.render_sad_tab_card(surface.id, sad, cx),
         }
     }
 
@@ -1623,6 +1628,52 @@ impl BrowserFrame {
         card.child(buttons).child(self.surface_dismiss(id, cx))
     }
 
+    /// A tab whose renderer is gone: Chromium's Sad Tab words, its advice
+    /// after a repeated crash, the error code, the help link and its reload
+    /// button. No corner X: it goes when the renderer comes back.
+    fn render_sad_tab_card(&self, id: SurfaceId, sad: &SadTab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = &self.theme;
+        let mut text = div()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .text_color(theme.text_secondary)
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child(sad.title.clone()),
+            )
+            .child(sad.message.clone());
+        for line in &sad.advice {
+            text = text.child(div().flex().gap(theme.space.xs).child("•").child(line.clone()));
+        }
+        let follow = KeyStop::Answer(SurfaceAction::FollowLink, Vec::new());
+        text = text
+            .child(div().text_xs().text_color(theme.text_muted).child(sad.error_code.clone()))
+            .child(
+                self.key_ring(id, &follow, div())
+                    .id(ElementId::Name(format!("surface-{}-link", id.0).into()))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child(sad.link.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.answer_surface(id, SurfaceAction::FollowLink, Vec::new(), window);
+                        }),
+                    ),
+            );
+        let label = SharedString::from(sad.button_label.clone());
+        self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(
+            id,
+            &[SurfaceAction::Allow],
+            move |_| label.clone(),
+            cx,
+        ))
+    }
+
     /// An infobar: Chromium's message, its link, and the buttons it labels.
     /// A compact card in the pane's column (the doc's full-width bar waits on
     /// per-pane geometry from the host).
@@ -2025,6 +2076,30 @@ mod tests {
         // inherit an Enter meant for it.
         assert!(ui.reconcile(&both[1..], t0), "the claim must be re-derived");
         assert_eq!(ui.key_cursor, None);
+    }
+
+    #[test]
+    fn a_sad_tab_offers_its_link_and_reload_and_no_corner_x() {
+        let ui = SurfacesUi::default();
+        let sad = Surface {
+            id: SurfaceId(5),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::SadTab(SadTab {
+                title: "Aw, Snap!".into(),
+                message: "Something went wrong.".into(),
+                advice: Vec::new(),
+                error_code: "Error code: 5".into(),
+                button_label: "Reload".into(),
+                link: "Learn more".into(),
+            }),
+        };
+        assert_eq!(
+            key_stops(&sad, &ui),
+            vec![
+                KeyStop::Answer(SurfaceAction::FollowLink, Vec::new()),
+                KeyStop::Answer(SurfaceAction::Allow, Vec::new()),
+            ]
+        );
     }
 
     #[test]
