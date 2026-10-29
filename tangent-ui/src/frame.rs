@@ -4428,6 +4428,11 @@ impl Render for BrowserFrame {
             cx,
         );
 
+        // The captured page exists only as the backdrop of an open glass
+        // surface. Gate it on this render's own fact: the frame that closes
+        // the surface also stops painting the page, instead of a stale page
+        // covering the island until the host's clear lands.
+        let content_frame = content_frame.filter(|_| frontmost_glass.is_some());
         let root = self.chrome_focus_actions(self.frame_root(cx), cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
