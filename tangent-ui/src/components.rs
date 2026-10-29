@@ -1055,10 +1055,9 @@ pub fn row_control(
 /// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 ///
-/// A press shows in the same frame as the mouse-down: the held fill is a
-/// GPUI active style, not something a handler has to remember to paint.
-/// `lean` shifts the glyph horizontally (px): back and forward lean the way
-/// they go while held.
+/// A press shows in the same frame as the mouse-down, on the hover plate.
+/// `motion` is the glyph's own gesture: back and forward lean the way they
+/// go while held, reload twirls.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1066,7 +1065,7 @@ pub fn icon_button_ink(
     theme: &Theme,
     enabled: bool,
     ink: crate::theme::StripInk,
-    lean: f32,
+    motion: Option<Transformation>,
 ) -> Stateful<Div> {
     // One shared group name is safe: groups push/pop on a paint-time stack, so
     // each button's icon resolves group_hover to its own button.
@@ -1083,9 +1082,8 @@ pub fn icon_button_ink(
     if enabled {
         glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
     }
-    if lean != 0.0 {
-        glyph =
-            glyph.with_transformation(Transformation::translate(gpui::point(px(lean), px(0.0))));
+    if let Some(motion) = motion {
+        glyph = glyph.with_transformation(motion);
     }
     div()
         .id(id)
