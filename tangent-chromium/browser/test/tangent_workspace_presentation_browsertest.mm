@@ -5659,6 +5659,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(host->tab_strip_model()->count(), host_count);
   ExpectSingle(space_id, tab, host);
   ExpectSystemInvariants();
+}
+
 // the window bar's page fact is the displayed page's visible URL
 // together with the security_state::SecurityLevel Chromium reports for that
 // same entry, pushed in one call. GPUI owns the marker; these tests pin the
