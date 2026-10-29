@@ -4,9 +4,12 @@
 # and re-signing that file can SIGBUS the live process.
 set -euo pipefail
 
-TANGENT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TANGENT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TANGENT_PROJECT_ROOT="$(dirname "$TANGENT_SCRIPT_DIR")"
-TANGENT_OUT_DIR="$TANGENT_PROJECT_ROOT/chromium/src/out/Tangent"
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$TANGENT_SCRIPT_DIR/lib/chromium-tree.sh"
+tangent_chromium_tree "$TANGENT_PROJECT_ROOT"
+TANGENT_OUT_DIR="$CHROMIUM_SRC/out/Tangent"
 TANGENT_DYLIB="$TANGENT_PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
 run_npm() {
@@ -188,5 +191,9 @@ if [ "${1:-}" = "--self-test" ]; then
     exit $?
 fi
 
+# The pyramid builds in the shared tree and then runs what it built. Holding
+# the build lock throughout keeps another checkout from re-pointing the tree,
+# and rebuilding these binaries, between the build and the run.
+tangent_hold_build_lock "$TANGENT_SCRIPT_DIR/test-all.sh" "$@"
 run_full_pyramid
 echo "PASS: Tangent full test pyramid completed."

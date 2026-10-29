@@ -124,7 +124,7 @@ tangent_ui_deps = [
   "//tangent/browser/workspace:workspace_core",
 ]
 
-# The C ABI header of the GPUI dylib (tangent-ui/include), which lives beside
-# the Chromium checkout rather than inside it.
-tangent_ui_include_dirs =
-    [ get_path_info("//", "abspath") + "/../../tangent-ui/include" ]
+# The C ABI header of the GPUI dylib. It is owned by tangent-ui/include and
+# reaches the build through a tracked symlink inside //tangent, so it is always
+# the header of the checkout the shared tree serves, never the main checkout's.
+tangent_ui_include_dirs = [ "//tangent/include" ]

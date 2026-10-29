@@ -40,6 +40,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from chromium_tree import shared_chromium_dir  # noqa: E402
 PATCHES = ROOT / "tangent-chromium" / "patches"
 
 
@@ -228,7 +230,7 @@ def run_chain(report: Report, present: set[str]):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("chromium_src", nargs="?",
-                        default=str(ROOT / "chromium" / "src"))
+                        default=str(shared_chromium_dir(ROOT) / "src"))
     parser.add_argument("--ref", default="HEAD",
                         help="git ref of the Chromium checkout to test "
                              "(default: HEAD, the pristine pinned tree)")

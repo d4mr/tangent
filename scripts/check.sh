@@ -62,6 +62,10 @@ git diff --check
 
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/check-wiring-complete.py
+# Every checkout builds in one shared tree; switching it must never leave a
+# stale output (point-chromium-tree.py) and must stay cheap.
+python3 scripts/point_chromium_tree_test.py
+python3 scripts/stage_ui_dylib_test.py
 python3 scripts/check_extension_contract_wiring_test.py
 python3 scripts/check-extension-contract-wiring.py
 python3 scripts/test_entrypoint_order_test.py

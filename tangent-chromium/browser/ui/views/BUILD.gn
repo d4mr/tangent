@@ -27,13 +27,17 @@ source_set("gpui_boundary") {
 if (is_mac) {
   action("stage_tangent_ui_dylib") {
     script = "//tangent/packaging/stage-ui-dylib.py"
+
+    # Cargo's output, through a tracked relative symlink inside //tangent:
+    # it follows the tree's `tangent` link to whichever checkout the shared
+    # Chromium tree serves (scripts/point-chromium-tree.py).
+    inputs = [ "//tangent/packaging/libtangent_ui.dylib" ]
     outputs = [ "$root_out_dir/libtangent_ui.dylib" ]
-    depfile = "$target_gen_dir/$target_name.d"
     args = [
+      "--source",
+      rebase_path(inputs[0], root_build_dir),
       "--output",
       rebase_path(outputs[0], root_build_dir),
-      "--depfile",
-      rebase_path(depfile, root_build_dir),
     ]
   }
 

@@ -1,14 +1,21 @@
 #!/bin/bash
-# Build Chromium for Tangent.
-# Prerequisites: ./scripts/fetch-chromium.sh
+# Build Chromium for Tangent, from this checkout -- the main one or any git
+# worktree. Prerequisites: ./scripts/fetch-chromium.sh
 #
-# Usage: ./scripts/build-chromium.sh [target]   (default: chrome)
+# Every checkout builds in ONE shared Chromium tree that never moves
+# (scripts/lib/chromium_tree.py). Under the machine's build lock, this first
+# points that tree at THIS checkout (scripts/point-chromium-tree.py: links,
+# stock-file wiring, input mtimes), so switching checkouts recompiles only
+# what differs, and the next builder from anywhere gets their own code.
+#
+# Usage: ./scripts/build-chromium.sh [--dry-run] [target...]   (default: chrome)
+#   --dry-run  point the tree and regenerate GN, then report how many steps
+#              Siso WOULD run (siso -n) without compiling. Skips the Rust
+#              build, so a pending Cargo rebuild is not counted.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
-CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
 
 validate_build_dir() {
     python3 - "$1" "$2" <<'PY'
@@ -71,6 +78,26 @@ if [ "${1:-}" = "--self-test" ]; then
     exit $?
 fi
 
+# The lock covers the whole build, not only Siso: pointing the tree, Cargo,
+# `gn gen` and the presented record must never interleave with another
+# checkout's switch or build. A second build fails fast (one per machine).
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$SCRIPT_DIR/lib/chromium-tree.sh"
+tangent_hold_build_lock "$SCRIPT_DIR/build-chromium.sh" "$@"
+
+tangent_chromium_tree "$PROJECT_ROOT"
+if [ ! -d "$CHROMIUM_SRC" ]; then
+    echo "ERROR: no Chromium tree at $CHROMIUM_SRC. Run ./scripts/fetch-chromium.sh first" >&2
+    echo "       (or set TANGENT_CHROMIUM_DIR to the shared tree's chromium/ directory)." >&2
+    exit 1
+fi
+
+dry_run=0
+if [ "${1:-}" = "--dry-run" ]; then
+    dry_run=1
+    shift
+fi
+
 # Release packaging selects an isolated output directory through this variable.
 # The default is the developer build. Both use this one script, so the
 # Rust -> install-name check -> GN snapshot transition exists once.
@@ -101,10 +128,11 @@ tangent_select_xcode
 tangent_configure_metal_toolchain
 echo "Using Xcode at: $DEVELOPER_DIR ($(xcodebuild -version | head -1))"
 
-if [ ! -d "$CHROMIUM_SRC" ]; then
-    echo "ERROR: Chromium source not found. Run ./scripts/fetch-chromium.sh first." >&2
-    exit 1
-fi
+# Point the shared tree at this checkout before anything reads it: the links,
+# the stock wiring (including apply-chromium-compat.py's backports), and the
+# input mtimes Siso judges staleness by. A no-op when it already serves us.
+python3 "$SCRIPT_DIR/point-chromium-tree.py" --checkout "$PROJECT_ROOT"
+python3 "$SCRIPT_DIR/point-chromium-tree.py" --status
 
 # `chrome` is the one gateway that produces a complete runnable bundle. Cargo
 # owns the Rust artifact; this script verifies it before GN atomically snapshots
@@ -121,7 +149,7 @@ for target in "${BUILD_TARGETS[@]}"; do
         building_chrome=1
     fi
 done
-if [ "$building_chrome" -eq 1 ]; then
+if [ "$building_chrome" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
     TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Tangent.app"
     # Announce the wait repeatedly, with the PIDs and how long it has been
     # waiting. A silent wait looks the same as a hung build.
@@ -152,11 +180,9 @@ if [ "$building_chrome" -eq 1 ]; then
     fi
 fi
 
+# The PHYSICAL path (tangent_chromium_tree resolves it), so Siso sees one exec
+# root whichever checkout, symlink or worktree the build was started from.
 cd "$CHROMIUM_SRC"
-
-# Backport narrow upstream fixes needed by newer host toolchains. The script is
-# idempotent and becomes a no-op once a future Chromium pin includes them.
-python3 "$SCRIPT_DIR/apply-chromium-compat.py" "$CHROMIUM_SRC"
 
 if [ ! -f "$BUILD_DIR/args.gn" ]; then
     mkdir -p "$BUILD_DIR"
@@ -211,26 +237,45 @@ gn gen "$BUILD_DIR"
 # Leave the machine usable while it builds. Two full builds at once, at full
 # priority, exhaust it:
 # - at most ONE Chromium build per machine, across every checkout and
-#   worktree: a second one fails fast instead of piling on (a person may
-#   deliberately run a second, smaller one with its own TANGENT_BUILD_LOCK);
+#   worktree: the lock taken at the top of this script, which a second build
+#   fails fast on instead of piling on;
 # - a capped job count (TANGENT_BUILD_JOBS, default 8), which also
 #   bounds clang's memory;
 # - lowered priority: nice plus the macOS utility QoS clamp, so the UI and
 #   everything interactive always win the CPU.
-BUILD_LOCK="${TANGENT_BUILD_LOCK:-/tmp/tangent-chromium-build.lock}"
 BUILD_JOBS="${TANGENT_BUILD_JOBS:-8}"
+
+if [ "$dry_run" -eq 1 ]; then
+    echo "Dry run: counting the steps Siso would run for ${BUILD_TARGETS[*]}..."
+    DRY_RUN_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-dry-run.log"
+    set +e
+    nice -n 10 taskpolicy -c utility \
+        autoninja -n -j "$BUILD_JOBS" -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$DRY_RUN_LOG"
+    dry_status=${PIPESTATUS[0]}
+    set -e
+    if [ "$dry_status" -ne 0 ]; then
+        echo "ERROR: Siso dry run failed; see $DRY_RUN_LOG" >&2
+        exit 1
+    fi
+    # The explain log names why each step is dirty; its head is usually the
+    # whole diagnosis when a switch costs more than expected.
+    if [ -s "$BUILD_DIR/siso_explain" ]; then
+        echo "First reasons Siso gives ($BUILD_DIR/siso_explain):"
+        head -n 20 "$BUILD_DIR/siso_explain"
+    fi
+    exit 0
+fi
+
+# What this Siso run sees, so a later switch back to identical content can
+# restore these mtimes instead of rebuilding (point-chromium-tree.py, rule a).
+python3 "$SCRIPT_DIR/point-chromium-tree.py" --record
+
 echo "Building ${BUILD_TARGETS[*]} with -j $BUILD_JOBS at low priority (start: $(date))..."
 set +e
-lockf -t 0 "$BUILD_LOCK" \
-    nice -n 10 taskpolicy -c utility \
+nice -n 10 taskpolicy -c utility \
     autoninja -j "$BUILD_JOBS" -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$BUILD_LOG"
 build_status=${PIPESTATUS[0]}
 set -e
-if [ "$build_status" -eq 75 ]; then
-    echo "ERROR: another Chromium build holds $BUILD_LOCK (one per machine)." >&2
-    echo "Wait for it to finish; find it with: pgrep -fl '[s]iso ninja'" >&2
-    exit 1
-fi
 
 # Siso has occasionally printed a terminal failure while its wrapper returned
 # success. Preserve the real command status and independently reject those
@@ -242,5 +287,6 @@ if [ "$build_status" -ne 0 ] || \
 fi
 
 echo "=== Build complete: $(date) ==="
+python3 "$SCRIPT_DIR/point-chromium-tree.py" --status
 echo "Build log: $BUILD_LOG"
 echo "Run: ./scripts/run-tangent.sh"
