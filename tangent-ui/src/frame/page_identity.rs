@@ -35,6 +35,10 @@ impl SiteMarker {
     }
 }
 
+/// The one phrase for "type where to go": the command bar's and Landing's
+/// placeholder, and the top bar's when it has no address.
+pub(super) const ADDRESS_PLACEHOLDER: &str = "Search or enter address";
+
 /// The pill's projection of one page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PageIdentity {

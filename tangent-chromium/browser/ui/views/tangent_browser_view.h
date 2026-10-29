@@ -784,12 +784,14 @@ class TangentBrowserView : public BrowserView,
   void OnEventNavBack(const base::DictValue& event);
   void OnEventNavForward(const base::DictValue& event);
   void OnEventNavReload(const base::DictValue& event);
+  void OnEventNavStop(const base::DictValue& event);
   void OnEventPeekDismissed(const base::DictValue& event);
   void OnEventFavoriteDemoted(const base::DictValue& event);
   void OnEventPeekPromoted(const base::DictValue& event);
   void OnEventPeekNavBack(const base::DictValue& event);
   void OnEventPeekNavForward(const base::DictValue& event);
   void OnEventPeekNavReload(const base::DictValue& event);
+  void OnEventPeekNavStop(const base::DictValue& event);
   // The attached Peek's controller, or null when `event` names a Peek
   // this viewport is not currently presenting. Staleness is the point:
   // a command from a viewport that has since parked or lost the claim
@@ -930,12 +932,16 @@ class TangentBrowserView : public BrowserView,
   // over the web-content island too so the first outside click can dismiss it.
   bool gpui_transient_ui_open_ = false;
 
-  // Streams the active tab's composited frames (IOSurfaces) into GPUI while
-  // the site menu's glass surface is visible, so its backdrop blur samples
-  // live page pixels. Created lazily on first open; Stop()ed on close.
+  // Streams the displayed contents' composited frames (IOSurfaces) into GPUI
+  // while a glass overlay is visible, so its backdrop blur samples live page
+  // pixels. Created lazily on first open; Stop()ed on close.
   std::unique_ptr<TangentContentFrameCapturer> content_frame_capturer_;
+  // GPUI's last site_menu_glass visibility: the one overlay fact the capture
+  // projection reads.
+  bool overlay_glass_visible_ = false;
 
-  void StartContentFrameCapture();
+  // Points the capture at what the island shows (see the .cc).
+  void SyncContentFrameCapture();
   void StopContentFrameCapture();
   void OnContentFrameCaptured(IOSurfaceRef io_surface);
 

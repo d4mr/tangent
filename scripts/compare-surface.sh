@@ -42,8 +42,13 @@ AFTER_SHA="$(git -C "$PROJECT_ROOT" rev-parse --verify "$AFTER_REF^{commit}")"
 # One compare at a time: the slot is a single checkout.
 mkdir -p "$ROOT"
 if [ -z "${TANGENT_COMPARE_LOCKED:-}" ]; then
-    exec env TANGENT_COMPARE_LOCKED=1 lockf -t 0 "$ROOT/.lock" "$0" "$SURFACE" "$BEFORE_REF" "$AFTER_REF" \
-        --out "$OUT" ${PASS[@]+"${PASS[@]}"}
+    status=0
+    env TANGENT_COMPARE_LOCKED=1 lockf -t 0 "$ROOT/.lock" "$0" "$SURFACE" "$BEFORE_REF" "$AFTER_REF" \
+        --out "$OUT" ${PASS[@]+"${PASS[@]}"} || status=$?
+    if [ "$status" -eq 75 ]; then
+        echo "compare-surface: another compare holds $ROOT/.lock; wait for it or set TANGENT_COMPARE_DIR" >&2
+    fi
+    exit "$status"
 fi
 
 if [ ! -e "$SLOT/.git" ]; then

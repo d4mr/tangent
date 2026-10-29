@@ -523,8 +523,6 @@ pub struct Theme {
     pub border_strong: Hsla,
     /// Full-window scrim behind the palette.
     pub overlay: Hsla,
-    /// Base shadow tint (island + palette shadows derive from it).
-    pub shadow_color: Hsla,
     /// The space's four identity tones. Small identity marks consume this
     /// through its named roles instead of deriving themselves from the seed.
     pub identity: IdentityRamp,
@@ -876,25 +874,36 @@ impl Theme {
         let surface_hover = overlay_ink.alpha(hover);
         let surface_active = overlay_ink.alpha(active);
 
-        // 4) Panels: the palette keeps the frame's hue but flattens toward a
-        //    calm near-neutral on the DERIVED ink's side, so panel plate and
-        //    ramp can never disagree.
+        // 4) Panels: ONE graphite material for every floating surface, on the
+        // DERIVED ink's side so plate and ramp can never disagree. The space
+        // reaches it as a whisper of hue: with the frame's full saturation
+        // every menu would wear the space's tint. Richness comes from depth
+        // (blur, edge, elevation).
+        let frame_chroma = Oklch::from_hsla(frame_base).c;
         let palette_bg = if ink_light {
-            hsla(frame_base.h, frame_base.s * 0.78, 0.13, 1.0)
+            Oklch {
+                l: 0.215,
+                c: (frame_chroma * 0.30).min(0.018),
+                h_deg: frame_hue,
+            }
         } else {
-            hsla(frame_base.h, frame_base.s * 0.35, 0.97, 1.0)
-        };
-        // 4b) Palette material: PINNED — overlays do not ride the glass knob.
-        //     The knob styles the WINDOW; a palette/menu/picker is a floating
-        //     surface whose backing must not depend on what it happens to
-        //     hover over. Over the sidebar the under-stack at high glass is
-        //     nearly all window transparency, so an eased overlay tint reads
-        //     as a hole straight to the desktop
-        // — the
-        //     glass feel over overlays comes from the blur backdrop, not from
-        //     shedding paint. 0.62 dark / 0.55 light are the contrast-tested
-        //     baseline recipe alphas.
-        let palette_tint_alpha: f32 = if ink_light { 0.62 } else { 0.55 };
+            Oklch {
+                l: 0.972,
+                c: (frame_chroma * 0.15).min(0.007),
+                h_deg: frame_hue,
+            }
+        }
+        .to_hsla();
+        // 4b) Palette material: PINNED, overlays do not ride the glass knob.
+        // The knob styles the WINDOW; a palette/menu/picker is a floating
+        // surface whose backing must not depend on what it happens to hover
+        // over. Over the sidebar the under-stack at high glass is nearly all
+        // window transparency, so an eased overlay tint would read as a hole
+        // straight to the desktop. The glass feel over overlays comes from the
+        // blur backdrop, not from shedding paint: with
+        // `components::menu_glass`'s tight luma clamp the backdrop lends
+        // colour, never letterforms.
+        let palette_tint_alpha: f32 = if ink_light { 0.74 } else { 0.70 };
 
         // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible band
         // with a floored chroma boost (oklch::accent). 5b) The identity ramp:
@@ -935,7 +944,6 @@ impl Theme {
             border: ink.alpha(border_a),
             border_strong: ink.alpha(border_strong_a),
             overlay: black().alpha(if ink_light { 0.45 } else { 0.25 }),
-            shadow_color: black().alpha(if ink_light { 0.40 } else { 0.22 }),
             identity,
             accent,
             accent_hover: hsla(accent.h, accent.s, (accent.l + 0.06).min(0.8), 1.0),
@@ -1043,7 +1051,6 @@ impl Theme {
         out.border = lerp_hsla(from.border, to.border, t);
         out.border_strong = lerp_hsla(from.border_strong, to.border_strong, t);
         out.overlay = lerp_hsla(from.overlay, to.overlay, t);
-        out.shadow_color = lerp_hsla(from.shadow_color, to.shadow_color, t);
         // Identity ramp: every tone travels, so a mark held at one role stays
         // at that role for the whole transition instead of jumping at the
         // midpoint with the polarity flip.
@@ -1258,15 +1265,26 @@ impl Theme {
         hsla(h, s, l, self.frame_base.a)
     }
 
-    /// Elevation for floating panels (command palette, menus).
+    /// Elevation for floating panels (command palette, menus): a soft key
+    /// shadow for height and a tight contact shadow that seats the edge.
     pub fn panel_shadow(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: self.shadow_color,
-            offset: point(px(0.0), px(8.0)),
-            blur_radius: px(32.0),
-            spread_radius: px(-4.0),
-            inset: false,
-        }]
+        let dark = relative_luminance(self.palette_bg) < 0.5;
+        vec![
+            BoxShadow {
+                color: black().alpha(if dark { 0.42 } else { 0.18 }),
+                offset: point(px(0.0), px(14.0)),
+                blur_radius: px(36.0),
+                spread_radius: px(-8.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: black().alpha(if dark { 0.24 } else { 0.08 }),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
     }
 }
 
@@ -2305,7 +2323,7 @@ mod tests {
         // tint must be knob-independent — the glass knob styles the window,
         // never the surfaces above it.
         let base = Theme::resolve(&SpaceTheme::default_dark());
-        assert!((base.palette_tint_alpha - 0.62).abs() < 1e-6);
+        assert!((base.palette_tint_alpha - 0.74).abs() < 1e-6);
         let glassy = Theme::resolve(&SpaceTheme {
             translucency: 1.0,
             ..SpaceTheme::default_dark()
@@ -2313,7 +2331,7 @@ mod tests {
         assert_eq!(glassy.palette_tint_alpha, base.palette_tint_alpha);
 
         let linen = Theme::resolve(&SpaceTheme::preset_sand());
-        assert!((linen.palette_tint_alpha - 0.55).abs() < 1e-6);
+        assert!((linen.palette_tint_alpha - 0.70).abs() < 1e-6);
         let linen_glass = Theme::resolve(&SpaceTheme {
             translucency: 1.0,
             ..SpaceTheme::preset_sand()

@@ -16,6 +16,7 @@ pub(super) enum OverlayGlassSurface {
     Palette,
     ThemePicker,
     SiteMenu,
+    History,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
