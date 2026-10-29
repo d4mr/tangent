@@ -11,7 +11,9 @@
 #include "base/values.h"
 #include "chrome/browser/extensions/window_controller.h"
 #include "extensions/common/mojom/context_type.mojom.h"
+#include "tangent/browser/extensions/tab_list_mutation.h"
 
+class BrowserWindowInterface;
 class Profile;
 
 namespace content {
@@ -43,28 +45,6 @@ class ExtensionTopologyMutationBarrier {
       delete;
   ExtensionTopologyMutationBarrier& operator=(
       const ExtensionTopologyMutationBarrier&) = delete;
-};
-
-// Audit-3 routing classification for chrome.tabs operations. Delegation is
-// permitted only when the physical owner and logical Space semantics are
-// identical; translated operations enter a Tangent authority gateway; an
-// explicit failure must return an extension error without mutating either
-// physical host.
-enum class ExtensionTabOperation {
-  kDuplicate,
-  kMove,
-  kGroup,
-  kUngroup,
-  kReload,
-  kExecuteScriptEligibility,
-  kPin,
-  kHighlight,
-};
-
-enum class ExtensionOperationDisposition {
-  kDelegate,
-  kTranslate,
-  kExplicitFailure,
 };
 
 // The sole adapter between Chromium's physical Browser/TabStripModel APIs and
@@ -122,24 +102,36 @@ class TangentExtensionApi {
                                                 Profile* requested_profile,
                                                 bool include_incognito,
                                                 std::string* error);
-  // Logical membership/order/group operations on a displayed favorite cannot
-  // delegate to its physical favorites-host WindowController. Returns true
-  // with an explicit extension error when the operation must be rejected.
-  static bool ShouldRejectFavoriteTopologyMutation(
+  // Atomic preflight for compound tabs.* calls (tabs.update applies url,
+  // muted and pinned in sequence; tabs.group moves before grouping). Returns
+  // true, filling `error`, when TangentTabListGateway would refuse `mutation`
+  // for this logical tab, so the call fails before its first effect. The
+  // gateway stays the enforcement: a call without a preflight is still
+  // refused at the mutation, only less atomically.
+  static bool ShouldRejectTopologyMutation(
       int tab_id,
       content::BrowserContext* browser_context,
       bool include_incognito,
-      const std::string& operation,
+      TabListMutation mutation,
       std::string* error);
-  // Pure classification seam used by the production lookup above and
-  // topology tests. It performs no projection installation or mutation.
-  static ExtensionOperationDisposition ClassifyTabOperation(
-      const LogicalTabSnapshot& tab,
-      ExtensionTabOperation operation);
-  static bool IsUnsupportedFavoriteTopologyMutation(
-      const LogicalTabSnapshot& tab,
-      const std::string& operation,
-      std::string* error);
+  // The gateway's verdict for one logical tab. Pure; used by the preflight
+  // above and by topology tests.
+  static bool IsRejectedTopologyMutation(const LogicalTabSnapshot& tab,
+                                         TabListMutation mutation,
+                                         bool tab_is_displayed,
+                                         std::string* error);
+  // tabs.create preflight for a Tangent logical `host`: true, filling
+  // `error`, when the gateway would refuse the insertion (favorites and Peek
+  // hosts) or the requested split, so no tab is created first.
+  static bool ShouldRejectTabCreation(const BrowserWindowInterface& host,
+                                      bool split,
+                                      std::string* error);
+  // tabs.create into a Tangent space inserts in the background (the host's
+  // active tab is the workspace's to change) and then presents the new tab
+  // through the activation gateway. False, with `error`, when Tangent could
+  // not present it; the caller then closes the tab it created.
+  static bool PresentCreatedTab(content::WebContents* contents,
+                                std::string* error);
   static extensions::WindowController* ResolveWindow(Profile* profile,
                                                      int window_id,
                                                      bool include_incognito);
@@ -151,9 +143,6 @@ class TangentExtensionApi {
   // available for a committed hostless space.
   static int CurrentLogicalWindowId(Profile* profile,
                                     bool include_incognito);
-  // True only when ResolveCurrentWindow can return a physical mutation
-  // executor. Logical current-window existence is CurrentLogicalWindowId.
-  static bool HasCurrentWindow(Profile* profile, bool include_incognito);
   // Returns true when `window_id` names a recognized hostless space and an
   // asynchronous first-host transaction was started.
   static bool MaterializeLogicalWindow(Profile* profile,
@@ -171,7 +160,15 @@ class TangentExtensionApi {
                                        int window_id,
                                        bool include_incognito,
                                        std::string* error);
-  static bool ShouldRejectWindowCreate(Profile* profile, std::string* error);
+  // windows.create: a popup or panel window is a stock popup Browser (its
+  // own small window, like a page's window.open popup) and is allowed. A
+  // normal window would be a second kind of tabbed window beside spaces,
+  // and moving a tab (`tabId`) would take it out of its space; both are
+  // refused.
+  static bool ShouldRejectWindowCreate(Profile* profile,
+                                       bool popup,
+                                       bool moves_tab,
+                                       std::string* error);
   static bool ShouldRejectWindowUpdate(Profile* profile,
                                        int window_id,
                                        bool include_incognito,
@@ -180,6 +177,12 @@ class TangentExtensionApi {
   static int LogicalTabId(content::WebContents* contents);
   static int LogicalWindowId(content::WebContents* contents);
   static int LogicalWindowId(extensions::WindowController* controller);
+  // The active tab of logical window `window_id`: the displayed favorite
+  // while a viewport committed to the space shows one, else the host's
+  // active tab (tab-model.md, Extensions). Null when the window has none.
+  // Every extension read of "the active tab" without a tabId answers from
+  // here, never from a hidden host's physical active index.
+  static content::WebContents* LogicalActiveContents(int window_id);
   static void OverrideTab(content::WebContents* contents,
                           extensions::api::tabs::Tab* tab);
 
