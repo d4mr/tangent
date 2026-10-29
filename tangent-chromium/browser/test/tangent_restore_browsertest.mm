@@ -48,6 +48,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -734,6 +735,14 @@ std::vector<Browser*> LiveSpaceHosts(Profile* profile,
 class TangentUnreadableCatalogRestoreBrowserTest
     : public TangentRestoreBrowserTest {
  protected:
+  // An unreadable catalog makes startup warn in a stock message box
+  // (TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded), which
+  // Tangent does not draw yet. This test raises
+  // it on purpose; the audit still counts it, and any other unowned surface
+  // still fails the test.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting
+      expected_catalog_warning_{"MessageBoxView"};
+
   bool SetUpUserDataDirectory() override {
     base::FilePath user_data_dir;
     if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
