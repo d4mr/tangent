@@ -38,9 +38,10 @@ uuid = { version = "1", features = ["v4"] }
 # Dev-only: the headless surface renderer (docs/render-surface.md). Never
 # enabled by a product build.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+gpui_apple = { path = "../gpui-fork/crates/gpui_apple", optional = true }
 
 [features]
-render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image"]
+render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
 
 [[example]]
 name = "render_surface"

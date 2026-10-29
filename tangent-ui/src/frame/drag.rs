@@ -22,11 +22,11 @@ pub(super) struct DragUi {
     pub(super) zones: PaintedZones,
     /// While a drag (any source) hovers the Today list: the insertion slot
     /// under the cursor (index into the regular-tab list; `len` = after the
-    /// last row). Drives the insertion-line indicator and positioned drops.
+    /// last row). Drives the room the list opens and positioned drops.
     pub(super) drag_insert_slot: Option<usize>,
     /// While a drag hovers the saved area: the insertion slot within the
     /// VISIBLE saved rows (`WindowState::visible_saved_rows`; `len` = end).
-    /// Drives the saved-side insertion line; the drop maps it through
+    /// Drives the room Saved opens; the drop maps it through
     /// `saved_slot_target`. Mutually exclusive with `saved_folder_target`.
     pub(super) saved_insert_slot: Option<usize>,
     /// While a Saved/SavedFavorite drag hovers the MIDDLE band of a folder
@@ -42,6 +42,39 @@ pub(super) struct DragUi {
     /// Renders read this fact instead of hit-testing again; haptics fire on
     /// its transitions.
     pub(super) drag_hover_zone: DropZone,
+    /// How far below the grabbed row's centre the pointer took hold, fixed
+    /// when the drag arms: the ghost keeps it, so the row lifts from where
+    /// it was held instead of re-centring under the cursor.
+    pub(super) grab_offset: gpui::Pixels,
+    /// When the drag armed: the ghost lifts off its row from here.
+    pub(super) lifted_at: Option<std::time::Instant>,
+    /// A Today reorder dropped and not yet applied by the host: the room
+    /// and the folded seat hold, and the ghost waits where it was let go,
+    /// until the pushed order shows the move (or [`LANDING_PATIENCE`]
+    /// passes). Then the row springs from the ghost into its slot.
+    pub(super) landing: Option<TodayLanding>,
+}
+
+/// How long a dropped reorder waits for the host before the list lets go
+/// of the room it held (a refused move reopens the seat).
+pub(super) const LANDING_PATIENCE: std::time::Duration = std::time::Duration::from_millis(400);
+
+#[derive(Clone, Debug)]
+pub(super) struct TodayLanding {
+    /// The drag as it was let go: the ghost the hold keeps on screen.
+    pub(super) drag: crate::state::TabDrag,
+    pub(super) key: crate::state::TabKey,
+    /// The row's index in the host's Today order at the drop; any other
+    /// index means the move has been applied.
+    pub(super) from: usize,
+    /// The rest slot whose room the hold keeps open.
+    pub(super) slot: usize,
+    /// The ghost's top less the room's, at the drop: where the landed row
+    /// starts its settle from.
+    pub(super) offset: gpui::Pixels,
+    /// The host's order shows the move: the root stops drawing the ghost
+    /// and the sidebar takes the row over.
+    pub(super) applied: bool,
 }
 
 /// A region a sidebar `canvas` probe records each paint.
@@ -55,6 +88,8 @@ pub(super) enum ZoneProbe {
     SavedHeader,
     /// The Today tab list (scroll content).
     Today,
+    /// The room a drag has opened in the Today list (for the drop settle).
+    TodayRoom,
     /// The sidebar's scroll viewport, which clips the scroll-content zones.
     ScrollViewport,
 }
@@ -64,7 +99,7 @@ impl ZoneProbe {
     fn is_durable(self) -> bool {
         match self {
             ZoneProbe::Favorites | ZoneProbe::SavedRows | ZoneProbe::SavedHeader => true,
-            ZoneProbe::Today | ZoneProbe::ScrollViewport => false,
+            ZoneProbe::Today | ZoneProbe::TodayRoom | ZoneProbe::ScrollViewport => false,
         }
     }
 }
@@ -80,7 +115,7 @@ pub(super) enum RowList {
 /// painted them. The root clears it at the start of every render and the
 /// probes refill it at paint, so a zone or row that is no longer on screen
 /// cannot be hit. Slots come from the painted rows, never from an
-/// assumed row pitch, so padding, insert lines, animated rows and indents
+/// assumed row pitch, so padding, opened rooms, animated rows and indents
 /// cannot shift them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PaintedZones {
@@ -88,6 +123,7 @@ pub(super) struct PaintedZones {
     saved_rows: Option<Bounds<gpui::Pixels>>,
     saved_header: Option<Bounds<gpui::Pixels>>,
     today: Option<Bounds<gpui::Pixels>>,
+    today_room: Option<Bounds<gpui::Pixels>>,
     scroll_viewport: Option<Bounds<gpui::Pixels>>,
     /// (row index, bounds) in paint order; a split pair records both of its
     /// indices with the pair's bounds, so no slot falls between them.
@@ -137,6 +173,7 @@ impl PaintedZones {
             ZoneProbe::SavedRows => &mut self.saved_rows,
             ZoneProbe::SavedHeader => &mut self.saved_header,
             ZoneProbe::Today => &mut self.today,
+            ZoneProbe::TodayRoom => &mut self.today_room,
             ZoneProbe::ScrollViewport => &mut self.scroll_viewport,
         };
         *slot = Some(bounds);
@@ -204,6 +241,23 @@ impl PaintedZones {
     pub(super) fn favorites_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
         self.favorites
     }
+
+    pub(super) fn saved_header_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.saved_header
+    }
+
+    fn today_room_top(&self) -> Option<gpui::Pixels> {
+        self.today_room.map(|room| room.top())
+    }
+
+    /// The painted row (either list) under `y`, if any.
+    fn row_at(&self, y: gpui::Pixels) -> Option<Bounds<gpui::Pixels>> {
+        self.today_rows
+            .iter()
+            .chain(&self.saved_row_bounds)
+            .map(|(_, bounds)| *bounds)
+            .find(|bounds| y >= bounds.top() && y < bounds.bottom())
+    }
 }
 
 fn slot_among(rows: &[(usize, Bounds<gpui::Pixels>)], y: gpui::Pixels) -> usize {
@@ -234,6 +288,9 @@ impl BrowserFrame {
         ui.saved_folder_target = None;
         ui.favorite_insert_slot = None;
         ui.drag_hover_zone = DropZone::None;
+        ui.grab_offset = px(0.0);
+        ui.lifted_at = None;
+        ui.landing = None;
         drop(ui);
         // A favorite tile picked up inside its own zone starts as a TILE
         // ghost (no row→tile morph on pickup); the cross-zone morph machinery
@@ -302,6 +359,12 @@ impl BrowserFrame {
                 if dx * dx + dy * dy > 36.0 {
                     // 6px threshold: clicks stay clicks.
                     drag.active = true;
+                    let grabbed_at = drag.started_at.y;
+                    ui.grab_offset = ui
+                        .zones
+                        .row_at(grabbed_at)
+                        .map_or(px(0.0), |row| grabbed_at - row.center().y);
+                    ui.lifted_at = Some(std::time::Instant::now());
                     haptic = Some(HapticPattern::Generic);
                 }
             }
@@ -391,14 +454,9 @@ impl BrowserFrame {
                     ui.zones.favorites_bounds().map(|zone_bounds| {
                         let inset = f32::from(components::sidebar_gutter_inset(&self.theme));
                         let gap = f32::from(self.theme.space.xs);
-                        let available = f32::from(sidebar_width)
-                            - 2.0 * f32::from(self.theme.space.md)
-                            - 2.0 * inset;
+                        let available = components::favorites_grid_width(&self.theme, sidebar_width);
                         let rows = components::favorites_grid_rows(favorite_count, available, gap);
-                        let cell_h = components::FAVORITE_TILE_HEIGHT
-                            + 2.0
-                                * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH);
-                        let pitch = cell_h + gap;
+                        let pitch = components::FAVORITE_CELL_HEIGHT + gap;
                         let y: f32 = f32::from(position.y - zone_bounds.top()) - inset;
                         let row_ix = ((y / pitch).floor().max(0.0) as usize)
                             .min(rows.len().saturating_sub(1));
@@ -596,7 +654,7 @@ impl BrowserFrame {
                         };
                         // Unpin; when dropped at a specific list slot (not the
                         // end), follow with a positioned reorder so the tab
-                        // lands exactly where the insertion line showed.
+                        // lands exactly in the room the list opened.
                         events.push(HostEvent::TabFavoriteSet {
                             target: key.clone(),
                             favorite: false,
@@ -709,6 +767,46 @@ impl BrowserFrame {
                         pattern: HapticPattern::LevelChange,
                     });
                 }
+                // A reorder within Today lands: hold the room until the host
+                // applies it, so the row never flashes back to its old seat.
+                if drag.source == DragSource::List
+                    && let (Some(slot), Some(from), crate::state::DragIdentity::Live(key)) =
+                        (slot, cur, &drag.identity)
+                    && events
+                        .iter()
+                        .any(|event| matches!(event, HostEvent::TabReordered { .. }))
+                {
+                    let mut ui = self.drag_ui.borrow_mut();
+                    let ghost_top = position.y
+                        - ui.grab_offset
+                        - self.theme.metrics.sidebar_row_height / 2.0;
+                    // The landed row sits one list gap below the room's top.
+                    let offset = ui
+                        .zones
+                        .today_room_top()
+                        .map_or(px(0.0), |room| ghost_top - (room + px(1.0)));
+                    ui.landing = Some(TodayLanding {
+                        drag: drag.clone(),
+                        key: key.clone(),
+                        from,
+                        slot,
+                        offset,
+                        applied: false,
+                    });
+                    drop(ui);
+                    self.landing_patience = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(LANDING_PATIENCE).await;
+                        let _guard = crate::frame::DispatchGuard::enter();
+                        let _ = this.update(cx, |frame, cx| {
+                            let mut ui = frame.drag_ui.borrow_mut();
+                            if ui.landing.as_ref().is_some_and(|landing| !landing.applied) {
+                                ui.landing = None;
+                                drop(ui);
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             }
         }
         for event in events {
@@ -740,16 +838,23 @@ impl BrowserFrame {
         drag: &crate::state::TabDrag,
         sidebar_width: gpui::Pixels,
         tile_ness: f32,
+        reduce_motion: bool,
     ) -> gpui::AnyElement {
         let favicon = drag.favicon_png.as_ref().map(|png| png.clone());
-        components::DragGhost::new(
-            &self.theme,
-            drag.title.clone(),
-            drag.position,
-            sidebar_width,
-        )
+        // The row form rides where it was held; the tile form centres on the
+        // cursor, so the hold lets go as the ghost tiles.
+        let (grab, lifted_at) = {
+            let ui = self.drag_ui.borrow();
+            (ui.grab_offset * (1.0 - tile_ness), ui.lifted_at)
+        };
+        let position = gpui::point(drag.position.x, drag.position.y - grab);
+        let lift = lifted_at.map_or(1.0, |at| {
+            eased_out_cubic(super::motion_progress(at, super::anim::FADE_MS, reduce_motion))
+        });
+        components::DragGhost::new(&self.theme, drag.title.clone(), position, sidebar_width)
         .favicon(favicon)
         .tile_ness(tile_ness)
+        .lift(lift)
         .into_any_element()
     }
 }

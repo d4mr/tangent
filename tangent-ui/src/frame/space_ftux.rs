@@ -518,216 +518,23 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
     }
 }
 
-fn emoji_ramp(
-    emoji: &'static str,
-    font_size: gpui::Pixels,
-    box_size: gpui::Pixels,
-    color_alpha: f32,
-    ink: gpui::Hsla,
-) -> gpui::AnyElement {
-    let layer = |grayscale: bool| {
-        gpui::canvas(
-            move |_bounds, window, _cx| {
-                let text: gpui::SharedString = emoji.into();
-                let run = gpui::TextRun {
-                    len: text.len(),
-                    font: window.text_style().font(),
-                    color: ink,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(text, font_size, &[run], None)
-            },
-            move |bounds, line, window, cx| {
-                let origin = gpui::point(
-                    bounds.origin.x + (bounds.size.width - line.width) / 2.0,
-                    bounds.origin.y + (bounds.size.height - font_size) / 2.0,
-                );
-                if grayscale {
-                    let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
-                } else {
-                    let _ = line.paint(origin, font_size, gpui::TextAlign::Left, None, window, cx);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-    };
-    div()
-        .relative()
-        .size(box_size)
-        .child(layer(true))
-        // The color glyph is painted over the full-alpha grayscale glyph.
-        // Element opacity therefore produces a real continuous saturation
-        // ramp without fading the emoji silhouette away.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .opacity(color_alpha)
-                .child(layer(false)),
-        )
-        .into_any_element()
-}
-
-fn rotated_card_plate(
-    angle_degrees: f32,
-    fill: gpui::Hsla,
-    corner_radius: gpui::Pixels,
-) -> gpui::AnyElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width: f32 = bounds.size.width.into();
-            let height: f32 = bounds.size.height.into();
-            let radius = f32::from(corner_radius).min(width * 0.5).min(height * 0.5);
-            let centre = gpui::point(
-                bounds.origin.x + bounds.size.width / 2.0,
-                bounds.origin.y + bounds.size.height / 2.0,
-            );
-            let angle = angle_degrees.to_radians();
-            let rotate = |x: f32, y: f32| {
-                gpui::point(
-                    centre.x + px(x * angle.cos() - y * angle.sin()),
-                    centre.y + px(x * angle.sin() + y * angle.cos()),
-                )
-            };
-            let left = -width * 0.5;
-            let right = width * 0.5;
-            let top = -height * 0.5;
-            let bottom = height * 0.5;
-            let k = radius * 0.552_284_8;
-            let mut path = gpui::PathBuilder::fill();
-            path.move_to(rotate(left + radius, top));
-            path.line_to(rotate(right - radius, top));
-            path.cubic_bezier_to(
-                rotate(right, top + radius),
-                rotate(right - radius + k, top),
-                rotate(right, top + radius - k),
-            );
-            path.line_to(rotate(right, bottom - radius));
-            path.cubic_bezier_to(
-                rotate(right - radius, bottom),
-                rotate(right, bottom - radius + k),
-                rotate(right - radius + k, bottom),
-            );
-            path.line_to(rotate(left + radius, bottom));
-            path.cubic_bezier_to(
-                rotate(left, bottom - radius),
-                rotate(left + radius - k, bottom),
-                rotate(left, bottom - radius + k),
-            );
-            path.line_to(rotate(left, top + radius));
-            path.cubic_bezier_to(
-                rotate(left + radius, top),
-                rotate(left, top + radius - k),
-                rotate(left + radius - k, top),
-            );
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, fill);
-            }
-        },
+/// A space's own sidebar fill (its gradient segments, top to bottom) as a
+/// stack filling its parent: the swatch and the centre card both show the
+/// draft theme as the sidebar will actually paint it.
+fn space_fill(theme: &Theme) -> gpui::Div {
+    div().absolute().inset_0().flex().flex_col().children(
+        theme.sidebar_segments().into_iter().map(|(segment, weight)| {
+            div().w_full().flex_1().flex_grow(weight).bg(segment)
+        }),
     )
-    .absolute()
-    .inset_0()
-    .into_any_element()
 }
 
 impl SidebarView {
-    fn set_space_illustration_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.illustration_hovered == hovered {
-            return;
-        }
-        self.illustration_hovered = hovered;
-        self.illustration_hover_started = std::time::Instant::now();
-        self.illustration_clock.start(cx, |view| {
-            view.illustration_hover_started.elapsed().as_millis() < 220
-        });
-    }
-
-    fn render_space_illustration(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let t = eased_out_cubic(super::motion_progress(
-            self.illustration_hover_started,
-            200.0,
-            cx.reduce_motion(),
-        ));
-        let open = if self.illustration_hovered {
-            t
-        } else {
-            1.0 - t
-        };
-        // Rest is already partially open; hover completes the fan. Keep
-        // `open` itself unchanged for the grayscale-under-color ramp and the
-        // centre-card lift.
-        let spread = 0.5 + 0.5 * open;
-        let illustration_width = theme.space.xl * 5.0;
-        let illustration_height = theme.space.xl * 3.0 + theme.space.md;
-        let illustration_center = illustration_width / 2.0;
-        let side_card_size = px(components::FAVORITE_TILE_HEIGHT);
-        let center_card_size = side_card_size + theme.space.sm;
-        let card = |emoji, size: gpui::Pixels, x: gpui::Pixels, y: gpui::Pixels, angle: f32| {
-            div()
-                .absolute()
-                .left(illustration_center + x * spread - size / 2.0)
-                .top(theme.space.sm + y * open)
-                .w(size)
-                .h(size + theme.space.lg)
-                .rounded(theme.radius.lg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(rotated_card_plate(angle, theme.badge_text, theme.radius.lg))
-                .child(emoji_ramp(
-                    emoji,
-                    theme.text.greeting,
-                    theme.space.xl * 2.0,
-                    open,
-                    theme.text_primary,
-                ))
-        };
-        div()
-            .id("space-ftux-illustration")
-            .relative()
-            .w(illustration_width)
-            .h(illustration_height)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.set_space_illustration_hover(*hovered, cx)
-            }))
-            // GPUI paints later siblings above earlier ones: both fanned side
-            // cards paint first, then the center card paints in front.
-            .child(card(
-                "🌴",
-                side_card_size,
-                -(theme.space.xl + theme.space.md),
-                theme.space.xs,
-                -9.0 - 8.0 * open,
-            ))
-            .child(card(
-                "📚",
-                side_card_size,
-                theme.space.xl + theme.space.md,
-                theme.space.xs,
-                9.0 + 8.0 * open,
-            ))
-            .child(card(
-                "💻",
-                center_card_size,
-                gpui::Pixels::default(),
-                -theme.space.sm,
-                0.0,
-            ))
-            .into_any_element()
-    }
-
     pub(super) fn render_space_draft(
         &mut self,
         presentation: SpaceDraftPresentation,
         interactive: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let SpaceDraftPresentation {
@@ -739,33 +546,63 @@ impl SidebarView {
         let resolved = Theme::resolve(&draft.theme);
         let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
         let profile_menu_open = interactive && self.draft_profile_menu_open;
+        let editable = interactive && !submitting;
+        let info_open = editable && !profile_menu_open && self.draft_profile_info_hovered;
+        let name_focused =
+            gpui::Focusable::focus_handle(self.space_name_input.read(cx), cx).is_focused(window);
 
+        // Every part keeps its own size (`flex_none`): when the column is
+        // shorter than its content the column scrolls, it never squishes a
+        // row. Widths come only from the column, so a resize reflows them.
         let row = |id: &'static str| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
                 .relative()
+                .flex_none()
                 .w_full()
                 .h(px(FTUX_ROW_HEIGHT))
                 .px(resolved.space.md)
+                .gap(resolved.space.md)
                 .rounded(resolved.radius.sm)
-                .bg(resolved.surface_active)
+                .border_1()
+                .border_color(resolved.border)
                 .flex()
                 .items_center()
         };
-
-        div()
-            .id("space-ftux")
-            .size_full()
-            .px(resolved.space.lg)
-            .pt(resolved.space.xl * 3.0)
-            .pb(resolved.space.lg)
+        // The sidebar's row language: a field is only a hairline at rest
+        // and fills under the pointer; while it holds focus (the name being
+        // typed, the profile menu open) its edge firms and it lifts a step.
+        let lift = |row: gpui::Stateful<gpui::Div>| {
+            row.bg(resolved.surface_hover)
+                .border_color(resolved.border_strong)
+                .shadow(resolved.island_shadow())
+        };
+        let lead_icon = |glyph: &'static str| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                .child(crate::icons::icon(
+                    glyph,
+                    resolved.text.space_title,
+                    resolved.text_secondary,
+                ))
+        };
+        let content = div()
             .flex()
             .flex_col()
             .items_center()
-            .child(self.render_space_illustration(cx))
+            .min_h_full()
+            .px(resolved.space.lg)
+            .pt(resolved.space.xl * 3.0)
+            .pb(resolved.space.lg)
             .child(
                 div()
-                    .mt(resolved.space.lg)
+                    .debug_selector(|| "space-ftux-title".into())
+                    .flex_none()
                     .text_size(resolved.text.greeting)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
@@ -773,6 +610,8 @@ impl SidebarView {
             )
             .child(
                 div()
+                    .debug_selector(|| "space-ftux-subtitle".into())
+                    .flex_none()
                     .mt(resolved.space.sm)
                     .max_w(resolved.space.xl * 14.0)
                     .text_center()
@@ -783,6 +622,7 @@ impl SidebarView {
             )
             .child(
                 div()
+                    .flex_none()
                     .mt(resolved.space.xl + resolved.space.lg)
                     .w_full()
                     .flex()
@@ -790,25 +630,25 @@ impl SidebarView {
                     .gap(resolved.space.md)
                     .child(
                         row("space-ftux-name")
-                            .when(interactive && !submitting, |row| {
+                            .gap_0()
+                            .pl(resolved.space.xs)
+                            .when(editable, |row| {
                                 row.cursor_text()
                                     .hover(|style| style.bg(resolved.surface_hover))
                             })
+                            .when(name_focused, lift)
                             .child(
                                 div()
                                     .id("space-ftux-icon")
-                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                                    .flex_none()
+                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.sm)
                                     .rounded(resolved.radius.sm)
-                                    .border_1()
-                                    .border_dashed()
-                                    .border_color(resolved.border_strong)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(interactive && !submitting, |icon| {
+                                    .when(editable, |icon| {
                                         icon.cursor_pointer()
-                                            .hover(|style| style.bg(resolved.surface_hover))
-                                            .active(|style| style.bg(resolved.surface_active))
+                                            .hover(|style| style.bg(resolved.surface_active))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|_, _, _, cx| {
@@ -828,7 +668,7 @@ impl SidebarView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .ml(resolved.space.md)
+                                    .ml(resolved.space.sm)
                                     .text_color(resolved.text_primary)
                                     .child(crate::components::caret_follows_text())
                                     .child(
@@ -843,13 +683,15 @@ impl SidebarView {
                                     ),
                             ),
                     )
+                    // The profile row IS the picker: the chosen profile's
+                    // name is the row's text, so it truncates with the row
+                    // instead of a fixed-width pill overflowing it.
                     .child(
                         row("space-ftux-profile")
-                            .gap(resolved.space.md)
-                            .when(interactive && !submitting, |row| {
+                            .when(profile_menu_open, lift)
+                            .when(editable, |row| {
                                 row.cursor_pointer()
                                     .hover(|style| style.bg(resolved.surface_hover))
-                                    .active(|style| style.bg(resolved.surface_active))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -859,140 +701,50 @@ impl SidebarView {
                                         }),
                                     )
                             })
-                            .child(crate::icons::icon(
-                                crate::icons::USER_ROUND,
-                                resolved.text.space_title,
-                                resolved.text_secondary,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(resolved.text.sidebar_row)
-                                    .text_color(resolved.text_primary)
-                                    .child("Profile"),
-                            )
+                            .child(lead_icon(crate::icons::USER_ROUND))
                             .child(
                                 div()
                                     .id("space-ftux-profile-picker")
-                                    .ml_auto()
-                                    .relative()
+                                    .debug_selector(|| "space-ftux-profile-picker".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(resolved.space.sm)
                                     .child(
                                         div()
-                                            .h(px(FTUX_ROW_HEIGHT) - resolved.space.md)
-                                            .max_w(resolved.space.xl * 8.0)
-                                            .px(resolved.space.md)
-                                            .rounded(resolved.radius.full)
-                                            .bg(resolved.surface_hover)
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(resolved.text.sidebar_row)
                                             .text_color(resolved.text_primary)
-                                            .flex()
-                                            .items_center()
-                                            .gap(resolved.space.sm)
-                                            .when(interactive && !submitting, |picker| {
-                                                picker
-                                                    .hover(|style| {
-                                                        style.bg(resolved.surface_active)
-                                                    })
-                                            })
-                                            .child(
-                                                div()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_size(resolved.text.section_header)
-                                                    .child(draft_profile_name(
-                                                        &profiles,
-                                                        &draft.profile_key,
-                                                    )),
-                                            )
-                                            .child(crate::icons::icon(
-                                                crate::icons::CHEVRON_DOWN,
-                                                resolved.text.section_header,
-                                                resolved.text_muted,
+                                            .child(draft_profile_name(
+                                                &profiles,
+                                                &draft.profile_key,
                                             )),
                                     )
-                                    .children((profile_menu_open && !submitting).then(|| {
-                                        gpui::deferred(
-                                            components::menu_surface(&resolved)
-                                            .absolute()
-                                            .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
-                                            .right_0()
-                                            .w(resolved.space.xl * 11.0)
-                                            .p(resolved.space.sm)
-                                            .children(profiles.into_iter().map(|profile| {
-                                                let chosen = profile.clone();
-                                                div()
-                                                    .id(ElementId::Name(
-                                                        format!(
-                                                            "space-ftux-profile-{}",
-                                                            profile.key
-                                                        )
-                                                        .into(),
-                                                    ))
-                                                    .h(px(components::MENU_ROW_HEIGHT))
-                                                    .px(resolved.space.md)
-                                                    .rounded(resolved.radius.sm)
-                                                    .flex()
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .hover(|el| {
-                                                        el.bg(resolved.surface_hover)
-                                                    })
-                                                    .child(profile.name)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.space_draft.borrow_mut().edit(
-                                                                |draft| {
-                                                                    draft.profile_key =
-                                                                        chosen.key.clone();
-                                                                },
-                                                            );
-                                                            this.draft_profile_menu_open = false;
-                                                            cx.notify();
-                                                        }),
-                                                    )
-                                            }))
-                                            .child(
-                                                div()
-                                                    .id("space-ftux-new-profile")
-                                                    .h(px(components::MENU_ROW_HEIGHT))
-                                                    .px(resolved.space.md)
-                                                    .border_t_1()
-                                                    .border_color(resolved.border)
-                                                    .flex()
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .hover(|el| {
-                                                        el.bg(resolved.surface_hover)
-                                                    })
-                                                    .text_color(resolved.text_secondary)
-                                                    .child("New Profile…")
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.draft_profile_menu_open = false;
-                                                            cx.emit(
-                                                                SidebarEvent::OpenNewProfile,
-                                                            );
-                                                        }),
-                                                    ),
-                                            ),
-                                        )
-                                        .with_priority(1)
-                                    })),
+                                    .child(div().flex_none().child(crate::icons::icon(
+                                        crate::icons::CHEVRON_DOWN,
+                                        resolved.text.section_header,
+                                        resolved.text_muted,
+                                    ))),
                             )
                             .child(
                                 div()
                                     .id("space-ftux-profile-info")
-                                    .ml(resolved.space.sm)
-                                    .group("profile-info")
-                                    .relative()
+                                    .debug_selector(|| "space-ftux-profile-info".into())
+                                    .flex_none()
                                     .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg)
                                     .rounded(resolved.radius.full)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(interactive && !submitting, |info| {
+                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                        if this.draft_profile_info_hovered != *hovered {
+                                            this.draft_profile_info_hovered = *hovered;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .when(editable, |info| {
                                         info.cursor_pointer()
                                             .hover(|style| {
                                                 style.bg(resolved.surface_hover)
@@ -1006,37 +758,119 @@ impl SidebarView {
                                         crate::icons::INFO,
                                         resolved.text.sidebar_row,
                                         resolved.text_muted,
-                                    ))
+                                    )),
+                            )
+                            // Both popovers hang off the ROW, edge to edge:
+                            // they are as wide as the column allows at every
+                            // sidebar width, never a fixed width spilling
+                            // past it.
+                            .when(info_open, |row| row.child(
+                                components::menu_surface(
+                                    &resolved,
+                                    &self.overlay_glass,
+                                    resolved.radius.lg,
+                                )
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
+                                    .p(resolved.space.md)
+                                    .text_size(resolved.text.section_header)
+                                    .text_color(resolved.text_secondary)
                                     .child(
-                                        components::menu_surface(&resolved)
-                                            .absolute()
-                                            .right_0()
-                                            .bottom(
-                                                px(FTUX_ROW_HEIGHT) - resolved.space.lg,
-                                            )
-                                            .w(resolved.space.xl * 12.0)
-                                            .p(resolved.space.md)
-                                            .invisible()
-                                            .when(interactive && !submitting, |tooltip| {
-                                                tooltip.group_hover(
-                                                    "profile-info",
-                                                    |el| el.visible(),
-                                                )
-                                            })
-                                            .text_size(resolved.text.section_header)
-                                            .child(
-                                                "Profiles keep browsing data separate. They do not sync between computers.",
-                                            ),
+                                        "Profiles keep browsing data separate. They do not sync between computers.",
                                     ),
-                            ),
+                            ))
+                            .children((profile_menu_open && !submitting).then(|| {
+                                gpui::deferred(
+                                    components::menu_surface(
+                                        &resolved,
+                                        &self.overlay_glass,
+                                        resolved.radius.lg,
+                                    )
+                                        .absolute()
+                                        .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
+                                        .left_0()
+                                        .right_0()
+                                        .p(resolved.space.sm)
+                                        .children(profiles.into_iter().map(|profile| {
+                                            let chosen = profile.clone();
+                                            let selected = profile.key == draft.profile_key;
+                                            div()
+                                                .id(ElementId::Name(
+                                                    format!("space-ftux-profile-{}", profile.key)
+                                                        .into(),
+                                                ))
+                                                .h(px(components::MENU_ROW_HEIGHT))
+                                                .px(resolved.space.md)
+                                                .gap(resolved.space.md)
+                                                .rounded(resolved.radius.sm)
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|el| el.bg(resolved.surface_hover))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(profile.name),
+                                                )
+                                                .when(selected, |el| {
+                                                    el.child(div().flex_none().child(
+                                                        crate::icons::icon(
+                                                            crate::icons::CHECK,
+                                                            resolved.text.section_header,
+                                                            resolved.text_secondary,
+                                                        ),
+                                                    ))
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.space_draft.borrow_mut().edit(
+                                                            |draft| {
+                                                                draft.profile_key =
+                                                                    chosen.key.clone();
+                                                            },
+                                                        );
+                                                        this.draft_profile_menu_open = false;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                        }))
+                                        .child(
+                                            div()
+                                                .id("space-ftux-new-profile")
+                                                .h(px(components::MENU_ROW_HEIGHT))
+                                                .px(resolved.space.md)
+                                                .border_t_1()
+                                                .border_color(resolved.border)
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|el| el.bg(resolved.surface_hover))
+                                                .text_color(resolved.text_secondary)
+                                                .child("New Profile…")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.draft_profile_menu_open = false;
+                                                        cx.emit(SidebarEvent::OpenNewProfile);
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                                .with_priority(1)
+                            })),
                     )
                     .child(
                         row("space-ftux-theme")
-                            .gap(resolved.space.md)
-                            .when(interactive && !submitting, |row| {
+                            .when(editable, |row| {
                                 row.cursor_pointer()
                                     .hover(|style| style.bg(resolved.surface_hover))
-                                    .active(|style| style.bg(resolved.surface_active))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _, _, cx| {
@@ -1044,53 +878,73 @@ impl SidebarView {
                                         }),
                                     )
                             })
-                            .child(crate::icons::icon(
-                                crate::icons::PALETTE,
-                                resolved.text.space_title,
-                                resolved.text_secondary,
-                            ))
+                            .child(lead_icon(crate::icons::PALETTE))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(resolved.text.sidebar_row)
                                     .text_color(resolved.text_primary)
                                     .child("Choose a Theme"),
+                            )
+                            // The theme this space will wear, as a swatch of
+                            // its own sidebar fill.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(resolved.text.space_title)
+                                    .rounded(resolved.radius.full)
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(resolved.border_strong)
+                                    .relative()
+                                    .child(space_fill(&resolved)),
                             ),
                     ),
             )
             .children(error.map(|error| {
                 div()
+                    .flex_none()
                     .mt(resolved.space.md)
                     .w_full()
                     .text_size(resolved.text.section_header)
                     .text_color(resolved.badge_bg)
                     .child(error)
             }))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| "space-ftux-spacer".into())
+                    .flex_1()
+                    .min_h(resolved.space.xl),
+            )
             .child(
                 components::primary_button(
                     "space-ftux-create",
                     &resolved,
                     interactive && can_submit && !submitting,
                 )
-                    .w_full()
-                    .h(px(FTUX_ROW_HEIGHT))
-                    .when(interactive && can_submit && !submitting, |button| {
-                        button.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| {
-                                cx.emit(SidebarEvent::SubmitSpaceDraft)
-                            }),
-                        )
-                    })
-                    .child(if submitting {
-                        "Creating…"
-                    } else {
-                        "Create Space"
-                    }),
+                .debug_selector(|| "space-ftux-create".into())
+                .flex_none()
+                .w_full()
+                .h(px(FTUX_ROW_HEIGHT))
+                .when(interactive && can_submit && !submitting, |button| {
+                    button.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SubmitSpaceDraft)),
+                    )
+                })
+                .child(if submitting {
+                    "Creating…"
+                } else {
+                    "Create Space"
+                }),
             )
             .child(
                 div()
                     .id("space-ftux-cancel")
+                    .debug_selector(|| "space-ftux-cancel".into())
+                    .flex_none()
                     .mt(resolved.space.md)
                     .h(px(FTUX_ROW_HEIGHT) - resolved.space.md)
                     .px(resolved.space.lg)
@@ -1100,11 +954,12 @@ impl SidebarView {
                     } else {
                         resolved.text_muted
                     })
-                    .when(interactive && !submitting, |button| {
+                    .when(editable, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(resolved.surface_hover))
-                            .active(|style| style.bg(resolved.surface_active))
+                            .hover(|style| {
+                                style.bg(resolved.surface_hover).text_color(resolved.text_primary)
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_, _, _, cx| {
@@ -1115,7 +970,14 @@ impl SidebarView {
                     .flex()
                     .items_center()
                     .child("Cancel"),
-            )
+            );
+
+        div()
+            .id("space-ftux")
+            .debug_selector(|| "space-ftux".into())
+            .size_full()
+            .overflow_y_scroll()
+            .child(content)
             .into_any_element()
     }
 }
@@ -1903,9 +1765,9 @@ mod tests {
                 2,
             ),
             (
-                "profile row, pill, menu, and info",
+                "profile row, menu, and info",
                 section("row(\"space-ftux-profile\")", "row(\"space-ftux-theme\")"),
-                5,
+                4,
             ),
             (
                 "theme row",
@@ -2179,3 +2041,11 @@ mod tests {
         assert!(submit_parent_draft(&mut draft, &profile_creation).is_some());
     }
 }
+
+/// The draft column at the production boundary: the real frame in a test
+/// window, the draft opened through its one gateway, the sidebar resized
+/// through the resize drag. Every part must reflow to the new width and keep
+/// its own size: a squished row or a part spilling past the column edge is
+/// the bug this guards.
+#[cfg(test)]
+mod draft_layout_tests;

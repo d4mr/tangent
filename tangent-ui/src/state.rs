@@ -332,8 +332,6 @@ pub struct Tab {
     /// Non-zero split group id shared by the two tabs of a side-by-side split
     /// (0 = not split). The sidebar draws same-group rows as a bracketed pair.
     pub split_group: u32,
-    /// True when the tab shows the distilled reader view (chrome-distiller://).
-    pub is_reader: bool,
     /// The space this tab belongs to. `WindowState::tabs` holds the union of
     /// the displayed profile's spaces' tabs; renders filter by this (see
     /// [`WindowState::tabs_for_space`]).
@@ -711,15 +709,11 @@ pub enum LibrarySection {
     Spaces,
 }
 
-/// The Library panel's fixed minimum width. The panel opens at `max(sidebar_width, LIBRARY_MIN_WIDTH)` —
-/// never narrower than this, never narrower than the sidebar.
-pub const LIBRARY_MIN_WIDTH: f32 = 300.0;
-
-/// One clock for every leg of the Library open/close animation: the width
-/// ease in [`WindowState::effective_sidebar_width`], the strip's slide
-/// (frame/sidebar.rs `lib_shift`), and the root's exit drain (frame.rs) all
-/// pace against this so the island reflow and the slide arrive together.
-pub const LIBRARY_SLIDE_MS: f32 = 160.0;
+/// The Library panel's minimum width: room for the rail plus a download's whole
+/// name at body size. The panel opens at `max(sidebar_width,
+/// LIBRARY_MIN_WIDTH)`, never narrower than this and never narrower than the
+/// sidebar.
+pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
 
 #[derive(Clone, Debug)]
 pub struct LibraryState {
@@ -749,15 +743,97 @@ impl LibraryState {
 }
 
 /// The open Downloads library panel's live state (its own search field).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DownloadsPanel {
     pub input: String,
-    /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
+    /// 0 = nothing armed; 1.. = 1-based index into the section's visible
+    /// items (Downloads rows, Media tiles).
     pub selection: usize,
-    /// Kind filter: 0=All 1=Images 2=Documents 3=Archives 4=Media 5=Other.
-    pub kind_filter: u8,
-    /// The Filter chip's menu is open.
+    /// The kind filter in force; `None` shows every download.
+    pub kind: Option<DownloadKind>,
+    /// The filter menu is open.
     pub filter_open: bool,
+}
+
+/// What a download is, for its thumbnail, its colour and the Library's kind
+/// chips. Read from the file name's extension first (the host's label is
+/// mime-derived and vaguer), then from the host's label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DownloadKind {
+    Image,
+    Video,
+    Audio,
+    Pdf,
+    Document,
+    Archive,
+    App,
+    Other,
+}
+
+impl DownloadKind {
+    pub fn of(row: &DownloadRow) -> Self {
+        Self::classify(&row.filename, &row.kind)
+    }
+
+    /// A file known only by its name (the live download).
+    pub fn of_name(filename: &str) -> Self {
+        Self::classify(filename, "")
+    }
+
+    fn classify(filename: &str, host_label: &str) -> Self {
+        let ext = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        Self::from_token(&ext)
+            .or_else(|| Self::from_token(&host_label.to_ascii_lowercase()))
+            .unwrap_or(Self::Other)
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "svg" | "bmp"
+            | "tif" | "tiff" | "ico" | "image" => Self::Image,
+            "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "video" | "movie" => Self::Video,
+            "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "aiff" | "audio" => {
+                Self::Audio
+            }
+            "pdf" => Self::Pdf,
+            "doc" | "docx" | "pages" | "txt" | "md" | "rtf" | "csv" | "tsv" | "xls" | "xlsx"
+            | "numbers" | "key" | "ppt" | "pptx" | "json" | "html" | "text" | "document" => {
+                Self::Document
+            }
+            "zip" | "rar" | "7z" | "gz" | "tgz" | "tar" | "xz" | "bz2" | "zip archive" => {
+                Self::Archive
+            }
+            "dmg" | "pkg" | "app" | "iso" | "exe" | "msi" | "disk image" => Self::App,
+            _ => return None,
+        })
+    }
+
+    /// Images and video: what the Media section shows.
+    pub fn is_media(self) -> bool {
+        matches!(self, Self::Image | Self::Video)
+    }
+
+    /// The kind chip's word.
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Image => "Images",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Pdf => "PDFs",
+            Self::Document => "Documents",
+            Self::Archive => "Archives",
+            Self::App => "Apps",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Chip order: the order people look for things in.
+    pub const ALL: [DownloadKind; 8] = [
+        Self::Pdf, Self::Image, Self::Document, Self::Video, Self::Audio, Self::Archive, Self::App, Self::Other,
+    ];
 }
 
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
@@ -838,9 +914,6 @@ pub struct BrowserState {
     /// The latest profile deletion the host cancelled, shown once per
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
-    /// True once the "Drag to add Favorites" empty-state card was dismissed
-    /// (session-scoped; it still re-appears as a drop target during a drag).
-    pub favorites_hint_dismissed: bool,
     /// Extension calls Tangent refused and what the user has been told
     ///: the one writer of which refusal alerts exist. Which window
     /// holds each is [`WindowState::extension_alerts`].
@@ -1118,7 +1191,10 @@ pub struct WindowState {
     /// Those four facts are never mutated, so releasing the lease restores
     /// their exact prior values rather than reconstructing an "opposite"
     /// command.
-    space_draft_sidebar_width: Option<Pixels>,
+    /// A flag, never a captured width: the width is `sidebar_width`'s one fact.
+    /// A snapshot of it would go stale on a resize mid-draft and leave the
+    /// draft under its own clip.
+    space_draft_layout_lease: bool,
     /// True while the scroll-wheel event currently being dispatched is a
     /// system momentum (fling) tick — FFI mouse kind 7 — false for
     /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
@@ -1278,7 +1354,7 @@ impl WindowState {
             sidebar_autohide: false,
             sidebar_peek: false,
             sidebar_resizing: false,
-            space_draft_sidebar_width: None,
+            space_draft_layout_lease: false,
             scroll_is_momentum: false,
             ghost: None,
             peek: None,
@@ -1555,6 +1631,25 @@ impl WindowState {
         visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
     }
 
+    /// The rows `folder` shows when open (its nested folders' own collapse
+    /// kept): what a folder that has just closed folds away.
+    pub fn saved_folder_run(&self, id: Uuid, folder: &SavedKey) -> Vec<VisibleSavedRow> {
+        let mut collapsed = self.collapsed_saved_folders.clone();
+        collapsed.remove(folder);
+        let rows = visible_saved_rows(&self.saved_tabs, id, &collapsed);
+        let Some(at) = rows
+            .iter()
+            .position(|row| row.is_folder && self.saved_tabs[row.index].key() == *folder)
+        else {
+            return Vec::new();
+        };
+        rows[at + 1..]
+            .iter()
+            .take_while(|row| row.depth > rows[at].depth)
+            .copied()
+            .collect()
+    }
+
     /// A saved folder's title and how many rows its subtree holds, read from
     /// this window's projection (the host pushes each space depth-first, so
     /// the subtree is the run of deeper rows after the folder). `None` when
@@ -1680,6 +1775,23 @@ impl WindowState {
         })
     }
 
+    /// What the command bar offers before anything is typed: the open tabs of
+    /// this window's other spaces, in rail order. Each stays in its own
+    /// space; choosing one switches there.
+    pub fn other_spaces_tabs(&self, limit: usize) -> Vec<Tab> {
+        let Some(active) = self.active_space_id else {
+            return Vec::new();
+        };
+        let spaces = self.presented_spaces();
+        spaces
+            .iter()
+            .filter(|space| space.id != active)
+            .flat_map(|space| self.today_tabs(space.id))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     /// Ctrl+1..9: the space this window's rail shows at `ordinal`. The rail
     /// order is [`Self::presented_spaces`], the one read path for spaces. A
     /// sealed window shows no rail and switches nowhere.
@@ -1750,8 +1862,8 @@ impl WindowState {
     /// while peeked (content reflows right: the sidebar is fully interactive
     /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
-        if let Some(width) = self.space_draft_sidebar_width {
-            return width;
+        if self.space_draft_layout_lease {
+            return self.sidebar_width;
         }
         if let Some(width) = self.sidebar_transition_width {
             return width;
@@ -1761,14 +1873,16 @@ impl WindowState {
         // sidebar it replaces. The width is TIME-DERIVED, like the strip
         // slide it accompanies (frame/sidebar.rs `lib_shift`): opening eases
         // `from_width -> target` and closing eases back toward the plain
-        // sidebar width on the same LIBRARY_SLIDE_MS ease-out clock, so the
-        // island reflow rides the exact mechanism the collapse ease uses (a
-        // width that changes every frame + per-frame report_content_bounds
-        // from the root render) and never snaps. The close leg lands exactly
+        // sidebar width on `anim::PANEL_ENTER_MS` (one clock for the width,
+        // the strip's slide and the exit drain), so the island reflow rides
+        // the exact mechanism the collapse ease uses (a width that changes
+        // every frame + per-frame report_content_bounds from the root
+        // render) and never snaps. The close leg lands exactly
         // on the non-library width the drain reveals at t = 1.
         if let Some(lib) = &self.library {
             let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let e = crate::frame::eased_out_cubic(lib.leg_progress(LIBRARY_SLIDE_MS));
+            let slide = lib.leg_progress(crate::frame::anim::PANEL_ENTER_MS);
+            let e = crate::frame::eased_out_cubic(slide);
             let width = match lib.closing {
                 None => lib.from_width + (target - lib.from_width) * e,
                 Some(_) => {
@@ -1803,21 +1917,17 @@ impl WindowState {
     /// Acquire the create-Space command's layout lease. Idempotent so a
     /// duplicate open notification cannot overwrite the receipt.
     pub fn begin_space_draft_layout(&mut self) -> bool {
-        if self.space_draft_sidebar_width.is_some() {
-            return false;
-        }
-        self.space_draft_sidebar_width = Some(self.sidebar_width);
-        true
+        !std::mem::replace(&mut self.space_draft_layout_lease, true)
     }
 
     /// Release the exact layout lease acquired by
     /// [`Self::begin_space_draft_layout`].
     pub fn end_space_draft_layout(&mut self) -> bool {
-        self.space_draft_sidebar_width.take().is_some()
+        std::mem::replace(&mut self.space_draft_layout_lease, false)
     }
 
     pub fn space_draft_layout_active(&self) -> bool {
-        self.space_draft_sidebar_width.is_some()
+        self.space_draft_layout_lease
     }
 
     /// HTML5 fullscreen normally hides all chrome. The create-Space layout
@@ -2072,7 +2182,6 @@ mod sealed_window_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id: Uuid::from_u128(0xB1),
         });
         // A durable saved row -- the surface a sealed window must never show.
@@ -2778,7 +2887,6 @@ mod today_section_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id,
         }
     }
@@ -2860,6 +2968,19 @@ mod today_section_tests {
             .today_tabs(space_id)
             .map(|tab| tab.key.uuid())
             .collect()
+    }
+
+    /// Rail order is A, C, B, A2 with A active: C's tab, then B's, and never
+    /// the active space's own.
+    #[test]
+    fn the_command_bar_offers_the_other_spaces_tabs_in_rail_order() {
+        let state = window(
+            vec![tab(1, space()), tab(2, other_space()), tab(3, third_space())],
+            Vec::new(),
+        );
+        let ids: Vec<Uuid> = state.other_spaces_tabs(5).iter().map(|tab| tab.key.uuid()).collect();
+        assert_eq!(ids, vec![Uuid::from_u128(3), Uuid::from_u128(2)]);
+        assert_eq!(state.other_spaces_tabs(1).len(), 1);
     }
 
     #[test]
@@ -3452,7 +3573,6 @@ mod incognito_seal_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id,
         }
     }

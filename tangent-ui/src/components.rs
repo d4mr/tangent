@@ -254,6 +254,9 @@ pub(crate) struct MenuGlass {
     pub luma_max: f32,
     /// Inner top highlight (1px inset shadow) selling the glass edge.
     pub highlight: Hsla,
+    /// The one 1px border: a light hairline on dark glass, the theme's
+    /// border on milk glass (where white would vanish).
+    pub hairline: Hsla,
 }
 
 /// Backdrop blur radius shared by every menu surface. 72pt is the
@@ -267,75 +270,53 @@ pub(crate) const MENU_GLASS_BLUR: f32 = 72.0;
 pub(crate) const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.015, 0.14);
 pub(crate) const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.50, 0.88);
 
+/// How much of the backdrop the one glass material lets through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlassWeight {
+    /// Menus, pickers and popovers.
+    Regular,
+    /// The command bar: a large panel over arbitrary page content, darker
+    /// (or milkier) so nothing behind it resolves even at a glance.
+    Dense,
+}
+
 /// Resolve the glass recipe for the theme's appearance (keyed off the
 /// palette tint's luminance, as the old recipe was). Values are documented
 /// on [`menu_surface`].
-pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
+pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
     // The tint alpha is theme-resolved (`Theme::palette_tint_alpha`): the
     // baseline recipe values (0.62 dark / 0.55 light) eased toward the fixed
     // endpoint derived from the one Glass knob. That endpoint incorporates
     // the contrast minimum at this shader's luma-clamped pole; there is no
     // live per-theme alpha clamp.
-    let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
+    let light = light_glass(theme);
+    let dense = weight == GlassWeight::Dense;
+    let tint_alpha = if dense {
+        (theme.palette_tint_alpha + 0.14).min(0.9)
+    } else {
+        theme.palette_tint_alpha
+    };
     if light {
         MenuGlass {
-            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
+            tint: theme.palette_bg.alpha(tint_alpha),
             saturation: 1.6,
-            luma_min: MENU_GLASS_LUMA_LIGHT.0,
+            luma_min: if dense { 0.62 } else { MENU_GLASS_LUMA_LIGHT.0 },
             luma_max: MENU_GLASS_LUMA_LIGHT.1,
             highlight: gpui::hsla(0.0, 0.0, 1.0, 0.85),
+            hairline: theme.border,
         }
     } else {
         MenuGlass {
-            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
+            tint: theme.palette_bg.alpha(tint_alpha),
             saturation: 1.8,
             luma_min: MENU_GLASS_LUMA_DARK.0,
-            luma_max: MENU_GLASS_LUMA_DARK.1,
+            luma_max: if dense { 0.08 } else { MENU_GLASS_LUMA_DARK.1 },
             highlight: gpui::hsla(0.0, 0.0, 1.0, 0.13),
+            hairline: gpui::hsla(0.0, 0.0, 1.0, 0.10),
         }
     }
 }
 
-/// The floating-panel plate every transient surface shares — glass done the
-/// way native materials actually do it, not the way CSS tutorials do.
-///
-/// Why the first recipe failed: a 0.32-0.45α tint source-over a plain blur
-/// means the BACKDROP owns the surface's luminance — over a white page a
-/// dark menu washed out to illegible gray mush. Native materials never let
-/// that happen:
-///
-///
-/// The fork's `backdrop_luminance(min, max)` knob is that middle step:
-/// blurred linear-space luma is remapped into `[min, max]` (down = exposure
-/// scale so hue survives; up = additive lift so black can rise), then the
-/// tint composites source-over on top.
-///
-/// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
-/// worst case — see `menu_glass_survives_hostile_backdrops`). The tint
-/// alphas below are the BASELINE values; the actual alpha ships as
-/// `Theme::palette_tint_alpha` — the baseline eased toward the fixed
-/// pole-tested endpoint by the one Glass knob:
-/// - **dark**: graphite `palette_bg` tint @ **0.74α**, blur **72px**,
-///   saturation **1.8**, luma range **[0.015, 0.14]** (linear) — a white
-///   page shows through as a dim glow, a black page floors just above
-///   pitch (macOS dark materials never hit true black).
-/// - **light**: tint @ **0.70α**, saturation **1.6**, luma range
-///   **[0.50, 0.88]** — a black page shows through as a grey wash and a
-///   white page never reads as bare white.
-/// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
-///   (inset white shadow — 0.13α dark / 0.85α light), and the two-layer
-///   panel elevation ([`Theme::panel_shadow`]). Inset shadows paint after
-///   the tint, so the highlight sits on the finished material.
-///
-/// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
-/// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
-/// clamp is what makes that sound — the surface now provably stays on
-/// `palette_bg`'s side of mid-gray over any page, where before a white page
-/// could flip the surface light while the inks still assumed dark.
-///
-/// Callers position it, then may override the parts their surface tunes
-/// (`.bg(..)`, `.rounded(..)`, `.overflow_hidden()`) — chained setters
-/// replace the base values.
 /// Placed just before a gpui-component `Input`, inside the element that sets
 /// its text colour: paints the input's caret in that same ink.
 ///
@@ -356,35 +337,22 @@ pub fn caret_follows_text() -> impl IntoElement {
     .size_0()
 }
 
-/// The search glyph and a borderless input: the command bar's location field
-/// and History's search, at Landing's field size (56px, `palette_input` ×1.3)
-/// so every "type where to go" field reads alike. The glyph sits as far in
+/// The command bar's and History's search: the glyph in the rows' leading
+/// slot and the text on their title edge ([`list_row`]'s inset, padding, slot
+/// and gap), so field and list read as one column. The glyph sits as far in
 /// from the side as from the top.
 pub fn search_field(
     theme: &Theme,
     id: &'static str,
     input: &gpui::Entity<gpui_component::input::InputState>,
 ) -> impl IntoElement + use<> {
-    const HEIGHT: f32 = 56.0;
     div()
         .flex()
         .items_center()
-        .h(px(HEIGHT))
-        .px(px((HEIGHT - 18.0) / 2.0))
-        .text_size(theme.text.palette_input * 1.3)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .mr(theme.space.md)
-                .child(crate::icons::icon(
-                    crate::icons::SEARCH,
-                    px(15.0),
-                    theme.text_muted,
-                )),
-        )
+        .h(px(56.0))
+        .px(theme.space.md + theme.space.lg)
+        .gap(theme.space.lg)
+        .child(list_row_glyph(theme, crate::icons::SEARCH, false))
         .child(
             div()
                 .id(id)
@@ -392,14 +360,41 @@ pub fn search_field(
                 .min_w_0()
                 .text_color(theme.text_primary)
                 .child(caret_follows_text())
-                .child(
-                    gpui_component::input::Input::new(input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .w_full(),
-                ),
+                .child(field_input(theme, input)),
         )
+}
+
+/// A chrome field's borderless editor at [`field_text`], the largest type in
+/// its panel. The component's own padding and 14px type are overridden: the
+/// caller places the text.
+pub fn field_input(
+    theme: &Theme,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> gpui_component::input::Input {
+    gpui_component::input::Input::new(input)
+        .appearance(false)
+        .bordered(false)
+        .focus_bordered(false)
+        .px_0()
+        .text_size(field_text(theme))
+        .w_full()
+}
+
+/// What you type where you go: Landing's field, the command bar, History.
+pub fn field_text(theme: &Theme) -> gpui::Pixels {
+    theme.text.palette_input * 1.3
+}
+
+/// The command bar's and History's panel: menu glass at one measure, half
+/// the window, never cramped, never a banner.
+pub(crate) fn list_panel(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+) -> Div {
+    dense_menu_surface(theme, glass_slot, theme.radius.lg)
+        .w(gpui::relative(0.5))
+        .min_w(px(560.0))
+        .max_w(px(760.0))
 }
 
 /// Height and type of a [`list_row`]: generous, so a pointer or a glance
@@ -426,30 +421,47 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .text_size(px(LIST_ROW_TEXT))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
-            list_armed_ink()
+            list_armed_ink(theme)
         } else {
             theme.text_secondary
         })
         .when(armed, |row| row.bg(list_armed_fill(theme)))
 }
 
-/// The armed row's fill: the space's `shaded` identity tone. Every theme
-/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so
-/// [`list_armed_ink`] reads on it in all of them; `accent` is tuned to be ink
-/// on the chrome and is too pale under white text in the dark themes.
+/// The armed row's fill: an identity tone on the panel's own side of mid
+/// grey. Dark glass takes `shaded` under near-white ink; milk glass takes
+/// `tinted_light` under the theme's primary ink, where `shaded` was a heavy
+/// umber slab (#574c33 on Linen). Every theme resolves the ramp at one
+/// lightness per tone (`oklch::IDENTITY_RAMP_L`), so [`list_armed_ink`]
+/// reads on it in all of them; `accent` is tuned to be ink on the chrome and
+/// is too pale under white text in the dark themes.
 pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
-    theme.identity.shaded
+    if light_glass(theme) {
+        theme.identity.tinted_light
+    } else {
+        theme.identity.shaded
+    }
 }
 
-pub(crate) fn list_armed_ink() -> Hsla {
-    gpui::hsla(0.0, 0.0, 0.98, 1.0)
+pub(crate) fn list_armed_ink(theme: &Theme) -> Hsla {
+    if light_glass(theme) {
+        theme.text_primary
+    } else {
+        gpui::hsla(0.0, 0.0, 0.98, 1.0)
+    }
+}
+
+/// Whether the glass panels are milk (light) rather than dark: the key
+/// [`menu_glass`] resolves its recipe by.
+fn light_glass(theme: &Theme) -> bool {
+    crate::theme::relative_luminance(theme.palette_bg) >= 0.5
 }
 
 /// Secondary ink on a row: muted, or the armed ink softened when the row is
 /// armed (muted grey on a saturated fill reads as dirt).
 pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
     if armed {
-        list_armed_ink().opacity(0.72)
+        list_armed_ink(theme).opacity(0.72)
     } else {
         theme.text_muted
     }
@@ -520,8 +532,95 @@ fn match_range(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
     (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
 }
 
-pub fn menu_surface(theme: &Theme) -> Div {
-    let glass = menu_glass(theme);
+/// The floating-panel plate every transient surface shares — glass done the
+/// way native materials actually do it, not the way CSS tutorials do.
+///
+/// Why the first recipe failed: a 0.32-0.45α tint source-over a plain blur
+/// means the BACKDROP owns the surface's luminance — over a white page a
+/// dark menu washed out to illegible gray mush. Native materials never let
+/// that happen:
+///
+///
+/// The fork's `backdrop_luminance(min, max)` knob is that middle step:
+/// blurred linear-space luma is remapped into `[min, max]` (down = exposure
+/// scale so hue survives; up = additive lift so black can rise), then the
+/// tint composites source-over on top.
+///
+/// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
+/// worst case — see `menu_glass_survives_hostile_backdrops`). The tint
+/// alphas below are the BASELINE values; the actual alpha ships as
+/// `Theme::palette_tint_alpha` — the baseline eased toward the fixed
+/// pole-tested endpoint by the one Glass knob:
+/// - **dark**: graphite `palette_bg` tint @ **0.74α**, blur **72px**,
+///   saturation **1.8**, luma range **[0.015, 0.14]** (linear) — a white
+///   page shows through as a dim glow, a black page floors just above
+///   pitch (macOS dark materials never hit true black).
+/// - **light**: tint @ **0.70α**, saturation **1.6**, luma range
+///   **[0.50, 0.88]** — a black page shows through as a grey wash and a
+///   white page never reads as bare white.
+/// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
+///   (inset white shadow — 0.13α dark / 0.85α light), and the two-layer
+///   panel elevation ([`Theme::panel_shadow`]). Inset shadows paint after
+///   the tint, so the highlight sits on the finished material.
+///
+/// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
+/// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
+/// clamp is what makes that sound — the surface now provably stays on
+/// `palette_bg`'s side of mid-gray over any page, where before a white page
+/// could flip the surface light while the inks still assumed dark.
+///
+/// Every glass panel carries its native-backdrop probe
+/// ([`crate::frame::overlay_glass::panel_probe`]), placed here so no panel
+/// can lack one: GPUI's blur samples only GPUI's own pixels, and without the
+/// probe the web page behind a panel showed through crisp. `radius` rounds
+/// both the panel and the probe, so they cannot disagree. Callers position
+/// it, then may tune `.overflow_hidden()` and their padding.
+pub(crate) fn menu_surface(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    glass_surface(theme, GlassWeight::Regular, glass_slot, radius)
+}
+
+/// [`menu_surface`] at [`GlassWeight::Dense`]: the same material, letting
+/// less of the backdrop through.
+pub(crate) fn dense_menu_surface(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    glass_surface(theme, GlassWeight::Dense, glass_slot, radius)
+}
+
+fn glass_surface(
+    theme: &Theme,
+    weight: GlassWeight,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    radius: Pixels,
+) -> Div {
+    let glass = menu_glass(theme, weight);
+    panel_edge(theme, &glass, radius)
+        .bg(glass.tint)
+        .backdrop_blur(px(MENU_GLASS_BLUR))
+        .backdrop_saturation(glass.saturation)
+        .backdrop_luminance(glass.luma_min, glass.luma_max)
+        .child(crate::frame::overlay_glass::panel_probe(
+            glass_slot.clone(),
+            radius,
+        ))
+}
+
+/// An OPAQUE card with the glass panels' edge: for a card that sits on the
+/// native page, where a translucent tint would let the page bleed through
+/// its copy.
+pub(crate) fn card_surface(theme: &Theme, radius: Pixels) -> Div {
+    panel_edge(theme, &menu_glass(theme, GlassWeight::Regular), radius).bg(theme.palette_bg)
+}
+
+/// The floating-panel edge grammar: hairline ring, 1px inner top highlight
+/// and the two-layer panel elevation.
+fn panel_edge(theme: &Theme, glass: &MenuGlass, radius: Pixels) -> Div {
     let mut shadows = theme.panel_shadow();
     shadows.push(gpui::BoxShadow {
         color: glass.highlight,
@@ -531,13 +630,9 @@ pub fn menu_surface(theme: &Theme) -> Div {
         inset: true,
     });
     div()
-        .bg(glass.tint)
-        .backdrop_blur(px(MENU_GLASS_BLUR))
-        .backdrop_saturation(glass.saturation)
-        .backdrop_luminance(glass.luma_min, glass.luma_max)
-        .rounded(theme.radius.lg)
+        .rounded(radius)
         .border_1()
-        .border_color(theme.border)
+        .border_color(glass.hairline)
         .shadow(shadows)
 }
 
@@ -555,9 +650,10 @@ pub(crate) enum PanelAnchor {
 /// [`anim::PANEL_RISE`] of travel away from `anchor`, eased in over
 /// [`anim::PANEL_ENTER_MS`] and back out, faster, over
 /// [`anim::PANEL_EXIT_MS`]. The owner holds the [`anim::Presence`], mounts
-/// the panel while [`anim::Presence::is_mounted`], and keys input and
-/// native glass on [`anim::Presence::is_open`], so an exiting panel never
-/// takes a click. The travel is the panel's top margin: apply this last.
+/// the panel while [`anim::Presence::is_mounted`], and keys input on
+/// [`anim::Presence::is_open`], so an exiting panel never takes a click.
+/// Native glass stays through the exit: the captured page under the fading
+/// panel is what keeps the fade seamless. The travel is the panel's top margin: apply this last.
 ///
 /// [`anim::PANEL_RISE`]: crate::frame::anim::PANEL_RISE
 /// [`anim::PANEL_ENTER_MS`]: crate::frame::anim::PANEL_ENTER_MS
@@ -700,26 +796,32 @@ pub(crate) fn switch(knob: f32, theme: &Theme) -> Div {
 // Rows, buttons, headers
 // =============================================================================
 
-fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla) {
+/// (fill, edge, ink). A disabled primary is not a grey slab: it is the
+/// quiet field language, a hairline and muted ink, and fills in with the
+/// accent once it can act. The edge exists in both states, so enabling it
+/// never moves layout.
+fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla, Hsla) {
     if enabled {
-        (theme.accent, theme.on_accent)
+        (theme.accent, theme.accent, theme.on_accent)
     } else {
-        (theme.surface_active, theme.text_disabled)
+        (gpui::transparent_black(), theme.border, theme.text_disabled)
     }
 }
 
-/// The app-wide filled primary-button treatment. Disabled primaries are
-/// neutral, muted, cursor-default, and carry no hover/pressed state; enabled
+/// The app-wide primary-button treatment. Disabled primaries are an outline
+/// with muted ink, cursor-default, and carry no hover/pressed state; enabled
 /// primaries keep the space accent and its resolved contrast ink.
 ///
 /// Geometry stays composable so full-width FTUX buttons and compact dialog
 /// buttons cannot fork the state treatment just to use different padding.
 pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) -> Stateful<Div> {
-    let (fill, ink) = primary_button_colors(theme, enabled);
+    let (fill, edge, ink) = primary_button_colors(theme, enabled);
     let button = div()
         .id(id)
         .rounded(theme.radius.sm)
         .bg(fill)
+        .border_1()
+        .border_color(edge)
         .text_color(ink)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .flex()
@@ -728,7 +830,7 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
     if enabled {
         button
             .cursor_pointer()
-            .hover(|style| style.bg(theme.accent_hover))
+            .hover(|style| style.bg(theme.accent_hover).border_color(theme.accent_hover))
     } else {
         button
     }
@@ -760,8 +862,8 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         // ([`sidebar_gutter_inset`]); the inner padding tops the content
         // back up to the column's md inset, so row text/favicons share one
         // vertical axis with the space-header content.
-        .mx(sidebar_gutter_inset(&theme))
-        .px(theme.space.md - sidebar_gutter_inset(&theme))
+        .mx(sidebar_gutter_inset(theme))
+        .px(theme.space.md - sidebar_gutter_inset(theme))
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
@@ -946,10 +1048,9 @@ pub fn row_control(
 /// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 ///
-/// A press shows in the same frame as the mouse-down: the held fill is a
-/// GPUI active style, not something a handler has to remember to paint.
-/// `lean` shifts the glyph horizontally (px): back and forward lean the way
-/// they go while held.
+/// A press shows in the same frame as the mouse-down, on the hover plate.
+/// `motion` is the glyph's own gesture: back and forward lean the way they
+/// go while held, reload twirls.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -957,7 +1058,7 @@ pub fn icon_button_ink(
     theme: &Theme,
     enabled: bool,
     ink: crate::theme::StripInk,
-    lean: f32,
+    motion: Option<Transformation>,
 ) -> Stateful<Div> {
     // One shared group name is safe: groups push/pop on a paint-time stack, so
     // each button's icon resolves group_hover to its own button.
@@ -974,9 +1075,8 @@ pub fn icon_button_ink(
     if enabled {
         glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
     }
-    if lean != 0.0 {
-        glyph =
-            glyph.with_transformation(Transformation::translate(gpui::point(px(lean), px(0.0))));
+    if let Some(motion) = motion {
+        glyph = glyph.with_transformation(motion);
     }
     div()
         .id(id)
@@ -1017,14 +1117,6 @@ pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div
 // Tab drag-reorder
 // =============================================================================
 
-pub fn insert_line(theme: &Theme) -> Div {
-    div()
-        .h(px(2.0))
-        .mx(theme.space.sm)
-        .rounded_full()
-        .bg(theme.accent)
-}
-
 /// The ghost that trails the pointer during an active tab drag: a
 /// full-width clone of the sidebar row, pinned to the sidebar's x and
 /// riding the cursor's y — so a drag reads as carrying the row itself.
@@ -1036,9 +1128,13 @@ pub struct DragGhost {
     title: SharedString,
     favicon: Option<Arc<Image>>,
     tile_ness: f32,
+    lift: f32,
     position: Point<Pixels>,
     sidebar_width: Pixels,
 }
+
+/// How much larger a fully lifted ghost is than the row it lifted off.
+const DRAG_LIFT_SCALE: f32 = 0.02;
 
 impl DragGhost {
     pub fn new(
@@ -1052,6 +1148,7 @@ impl DragGhost {
             title: title.into(),
             favicon: None,
             tile_ness: 0.0,
+            lift: 1.0,
             position,
             sidebar_width,
         }
@@ -1068,6 +1165,14 @@ impl DragGhost {
         self.tile_ness = tile_ness;
         self
     }
+
+    /// 0 = lying exactly on the row it came from, 1 (the default) = picked
+    /// up: [`DRAG_LIFT_SCALE`] larger about its own centre, with the page
+    /// card's elevation.
+    pub fn lift(mut self, lift: f32) -> Self {
+        self.lift = lift;
+        self
+    }
 }
 
 impl RenderOnce for DragGhost {
@@ -1077,6 +1182,7 @@ impl RenderOnce for DragGhost {
             title,
             favicon,
             tile_ness,
+            lift,
             position,
             sidebar_width,
         } = self;
@@ -1092,20 +1198,29 @@ impl RenderOnce for DragGhost {
         // the tile's face size and radius, centred on the cursor. The
         // favicon is the shared element carrying continuity.
         let (tile_w, tile_h) = (FAVORITE_TILE_MIN_WIDTH, FAVORITE_TILE_HEIGHT);
-        let w = lerp(row_w, tile_w);
-        let h = lerp(row_h, tile_h);
+        let lift = lift.clamp(0.0, 1.0);
+        let scale = 1.0 + DRAG_LIFT_SCALE * lift;
+        let (rest_w, rest_h) = (lerp(row_w, tile_w), lerp(row_h, tile_h));
+        let (w, h) = (rest_w * scale, rest_h * scale);
         let px_x = f32::from(position.x);
         let px_y = f32::from(position.y);
-        let left = lerp(inset, px_x - tile_w / 2.0);
-        let top = lerp(px_y - row_h / 2.0, px_y - tile_h / 2.0);
+        let left = lerp(inset, px_x - tile_w / 2.0) - (w - rest_w) / 2.0;
+        let top = lerp(px_y - row_h / 2.0, px_y - tile_h / 2.0) - (h - rest_h) / 2.0;
         let radius = lerp(f32::from(theme.radius.sm), FAVORITE_TILE_RADIUS);
         // Title fades out over the first 40% of the morph (tile has no label).
         let title_op = (1.0 - k / 0.4).clamp(0.0, 1.0);
+        // The plate grows about its centre while its content stays put.
+        let edge_pad = pad + (w - rest_w) / 2.0;
         // Favicon leaves its row seat and travels to dead center as it tiles.
-        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - pad);
+        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - edge_pad);
 
-        // A lifted object: the floating panels' opaque plate and elevation,
-        // so the rows it passes over never show through it.
+        // A lifted object: the floating panels' opaque plate, so the rows it
+        // passes over never show through it, and the page card's elevation,
+        // arriving as it lifts.
+        let mut shadow = theme.island_shadow();
+        for layer in &mut shadow {
+            layer.color = layer.color.alpha(layer.color.a * lift);
+        }
         let mut ghost = div()
             .absolute()
             .left(px(left))
@@ -1114,12 +1229,12 @@ impl RenderOnce for DragGhost {
             .h(px(h))
             .flex()
             .items_center()
-            .px(px(pad))
+            .px(px(edge_pad))
             .rounded(px(radius))
             .bg(theme.palette_bg)
             .border_1()
             .border_color(theme.border)
-            .shadow(theme.panel_shadow())
+            .shadow(shadow)
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
             .overflow_hidden();
@@ -1182,6 +1297,16 @@ pub const FAVORITE_RING_GAP: f32 = 1.5;
 pub const FAVORITE_RING_WIDTH: f32 = 1.5;
 pub const FAVORITE_RING_RADIUS: f32 =
     FAVORITE_TILE_RADIUS + FAVORITE_RING_GAP + FAVORITE_RING_WIDTH;
+/// One Favorites cell: the tile face inside its ring chrome.
+pub const FAVORITE_CELL_HEIGHT: f32 =
+    FAVORITE_TILE_HEIGHT + 2.0 * (FAVORITE_RING_GAP + FAVORITE_RING_WIDTH);
+
+/// The Favorites grid's width in a `sidebar_width` sidebar: the column's md
+/// inset and the shared gutter off each side, so cell edges sit on the
+/// gutter line the row plates use.
+pub fn favorites_grid_width(theme: &Theme, sidebar_width: Pixels) -> f32 {
+    f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md + sidebar_gutter_inset(theme))
+}
 
 /// THE sidebar gutter: the one horizontal inset from the sidebar column's
 /// content edge to every painted plate edge — the favorites grid's cell
@@ -1391,68 +1516,23 @@ fn palette_from_bgra(bytes: &[u8], width: usize, height: usize) -> Vec<Hsla> {
     palette.into_iter().map(|color| color.to_hsla()).collect()
 }
 
-
-/// A single emoji painted GRAYSCALE — color emoji ignore `text_color`, so an
-/// inactive state icon can't be muted the way glyph icons are. This routes the
-/// glyph through gpui's grayscale sprite path (the one `img().grayscale(true)`
-/// uses; fork delta: `ShapedLine::paint_emoji_grayscale`). `alpha` dims the
-/// silhouette on top of the desaturation; the wrapper is sized `box_size`
-/// square with the glyph centered.
-pub fn mono_emoji(
-    text: SharedString,
-    font_size: gpui::Pixels,
-    box_size: gpui::Pixels,
-    alpha: f32,
-) -> impl IntoElement {
-    gpui::canvas(
-        {
-            let text = text.clone();
-            move |_bounds, window, _cx| {
-                let run = gpui::TextRun {
-                    len: text.len(),
-                    font: window.text_style().font(),
-                    color: gpui::hsla(0.0, 0.0, 1.0, 1.0),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(text.clone(), font_size, &[run], None)
-            }
-        },
-        move |bounds, line, window, cx| {
-            let origin = gpui::point(
-                bounds.origin.x + (bounds.size.width - line.width) / 2.0,
-                bounds.origin.y + (bounds.size.height - font_size) / 2.0,
-            );
-            // Best-effort: a glyph the font can't rasterize paints nothing.
-            let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
-        },
-    )
-    .w(box_size)
-    .h(box_size)
-    // Dim rides the element-opacity plumbing paint_emoji already reads.
-    .opacity(alpha)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn disabled_primary_button_has_one_neutral_token_treatment() {
+    fn disabled_primary_button_is_an_outline_not_a_slab() {
         for theme in [
             Theme::default_dark(),
             Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
         ] {
             assert_eq!(
                 primary_button_colors(&theme, false),
-                (theme.surface_active, theme.text_disabled)
+                (gpui::transparent_black(), theme.border, theme.text_disabled)
             );
             assert_eq!(
                 primary_button_colors(&theme, true),
-                (theme.accent, theme.on_accent)
+                (theme.accent, theme.accent, theme.on_accent)
             );
         }
     }
@@ -1711,8 +1791,11 @@ mod tests {
             Theme::default_dark(),
             Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
         ];
-        for theme in &themes {
-            let glass = menu_glass(theme);
+        for (theme, weight) in themes
+            .iter()
+            .flat_map(|t| [(t, GlassWeight::Regular), (t, GlassWeight::Dense)])
+        {
+            let glass = menu_glass(theme, weight);
             let dark_glass = crate::theme::relative_luminance(theme.palette_bg) < 0.5;
             for (label, ink) in [
                 ("text_primary", theme.text_primary),
@@ -1741,6 +1824,104 @@ mod tests {
                 assert!(mean > 0.75, "light glass swallowed by black: {mean:.3}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod glass_probe_tests {
+    /// Native glass only reaches a GPUI panel through its overlay-glass
+    /// probe, so a blurred surface without one renders with GPUI's blur
+    /// alone and the page behind it stays legible. The probe therefore lives inside [`super::glass_surface`]
+    /// and nowhere else: this fails if any other file blurs or probes.
+    #[test]
+    fn glass_is_only_built_by_glass_surface() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push((
+                        path.display().to_string(),
+                        std::fs::read_to_string(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        // Split so this test's own source never matches.
+        let (blur, probe) = (concat!(".backdrop", "_blur("), concat!("panel", "_probe("));
+        let mut hits = Vec::new();
+        for (path, source) in &files {
+            for (n, line) in source.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains(blur) || code.contains(probe) {
+                    hits.push(format!("{path}:{}", n + 1));
+                }
+            }
+        }
+        let builder = include_str!("components.rs");
+        let body = &builder[builder.find("fn glass_surface(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(
+            body.contains(blur) && body.contains(probe),
+            "glass_surface must blur AND place the probe",
+        );
+        // Exactly the two in glass_surface, plus panel_probe's definition.
+        assert_eq!(
+            hits.len(),
+            3,
+            "glass built outside glass_surface: {hits:#?}"
+        );
+    }
+
+    /// A probe records during prepaint, which GPUI runs for an `.invisible()`
+    /// subtree too, so a glass surface that is laid out hidden (a hover tip)
+    /// raises native glass and the page capture while nothing shows. Checks
+    /// the methods chained on each glass surface itself.
+    #[test]
+    fn no_glass_surface_is_laid_out_hidden() {
+        let frame = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frame");
+        let (glass, hidden) = (concat!("menu", "_surface("), concat!(".invisible", "()"));
+        let mut hits = Vec::new();
+        for entry in std::fs::read_dir(&frame).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = source.lines().collect();
+            let indent = |l: &str| l.len() - l.trim_start().len();
+            for (n, line) in lines.iter().enumerate() {
+                if !line.contains(glass) {
+                    continue;
+                }
+                // The surface's own chain: the first `.method` line after the
+                // call fixes the chain's indent; it ends at the first line
+                // that dedents past it.
+                let Some(start) = lines[n + 1..]
+                    .iter()
+                    .position(|l| l.trim_start().starts_with('.'))
+                    .map(|i| n + 1 + i)
+                else {
+                    continue;
+                };
+                let chain = indent(lines[start]);
+                for (m, l) in lines[start..].iter().enumerate() {
+                    if !l.trim().is_empty() && indent(l) < chain {
+                        break;
+                    }
+                    if indent(l) == chain && l.trim_start().starts_with(hidden) {
+                        hits.push(format!("{}:{}", path.display(), start + 1 + m));
+                    }
+                }
+            }
+        }
+        assert!(hits.is_empty(), "glass surface laid out hidden: {hits:#?}");
     }
 }
 
@@ -1803,11 +1984,21 @@ mod list_row_tests {
     /// on it in every space: WCAG AA for body text, in all twelve presets.
     #[test]
     fn the_armed_row_reads_in_every_preset() {
-        let ink = relative_luminance(list_armed_ink());
         for preset in PRESETS {
-            let fill = relative_luminance(list_armed_fill(&Theme::resolve(&preset.space_theme())));
-            let contrast = (ink + 0.05) / (fill + 0.05);
+            let theme = Theme::resolve(&preset.space_theme());
+            let ink = relative_luminance(list_armed_ink(&theme));
+            let fill = relative_luminance(list_armed_fill(&theme));
+            let contrast = (ink.max(fill) + 0.05) / (ink.min(fill) + 0.05);
             assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
+        }
+    }
+
+    /// What you type is the largest type in its panel, in every space.
+    #[test]
+    fn the_field_outranks_its_rows() {
+        for preset in PRESETS {
+            let theme = Theme::resolve(&preset.space_theme());
+            assert!(super::field_text(&theme) > gpui::px(super::LIST_ROW_TEXT), "{}", preset.name);
         }
     }
 

@@ -617,7 +617,7 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     app.chain(surfaces).collect()
 }
 
-fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
+pub(super) fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
     gpui::canvas(
         move |bounds, _window, _cx| {
             if let Ok(mut ui) = cell.try_borrow_mut() {
@@ -792,11 +792,9 @@ impl BrowserFrame {
     /// Every card's frame, a surface's or an app card's.
     fn card_shell(&self, id: ElementId) -> Stateful<Div> {
         let theme = &self.theme;
-        components::menu_surface(theme)
-            // Opaque: the page is a native layer under GPUI, so backdrop blur
-            // has nothing to sample here and a tint would let page content
-            // bleed through the copy.
-            .bg(theme.palette_bg)
+        // Opaque: the card sits on the native page, where a tint would let
+        // page content bleed through the copy.
+        components::card_surface(theme, theme.radius.lg)
             .id(id)
             .relative()
             .w_full()
@@ -928,54 +926,65 @@ impl BrowserFrame {
         })));
 
         let buttons = prompt.actions().into_iter().map(|action| (action, action_label(action).into()));
-        card.child(answer_stack(theme, self.surface_buttons(id, buttons, cx)))
+        card.child(self.surface_buttons(id, buttons, cx))
         .child(self.surface_dismiss(id, cx))
     }
 
-    /// The answer buttons, primary (filled) first, each action with its
-    /// label; kinds whose labels Chromium authors pass those through. Laid
-    /// out by [`answer_stack`].
+    /// The answers, each with its label (kinds whose labels Chromium authors
+    /// pass those through), laid out by [`answer_stack`]: the first filled
+    /// unless it only declines, the last a ghost, any between quiet.
     fn surface_buttons(
         &self,
         id: SurfaceId,
         answers: impl IntoIterator<Item = (SurfaceAction, SharedString)>,
         cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        let theme = &self.theme;
-        let mut buttons = Vec::new();
+    ) -> Div {
+        let answers: Vec<_> = answers.into_iter().collect();
+        let last = answers.len().saturating_sub(1);
+        let (mut pair, mut quiet) = (Vec::new(), Vec::new());
         for (index, (action, label)) in answers.into_iter().enumerate() {
-            let button_id = ElementId::Name(format!("surface-{}-{action:?}", id.0).into());
-            let button = if index == 0 && action != SurfaceAction::Deny {
-                components::primary_button(button_id, theme, true)
+            let look = if index == 0 && action != SurfaceAction::Deny {
+                Look::Filled
+            } else if index == last {
+                Look::Ghost
             } else {
-                secondary_button(button_id, theme)
+                Look::Quiet
             };
-            let button = self.key_ring(id, &KeyStop::Answer(action, Vec::new()), button);
-            buttons.push(button.child(label).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.answer_surface(id, action, Vec::new(), window);
-                }),
-            ));
+            let answer = self.surface_answer(id, action, look, cx).child(label);
+            if look == Look::Quiet { quiet.push(answer) } else { pair.push(answer) }
         }
-        buttons
+        answer_stack(&self.theme, pair, quiet)
+    }
+
+    /// One answer in `look`; the caller adds its label.
+    fn surface_answer(&self, id: SurfaceId, action: SurfaceAction, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        let element = look.element(ElementId::Name(format!("surface-{}-{action:?}", id.0).into()), &self.theme);
+        self.key_ring(id, &KeyStop::Answer(action, Vec::new()), element).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.answer_surface(id, action, Vec::new(), window);
+            }),
+        )
     }
 
     /// Chromium's own buttons, in its order: each chooses its `key`. Element
     /// ids are `surface-<id>-<name>-<key>`.
     fn chromium_buttons(&self, id: SurfaceId, name: &str, buttons: &[SurfaceButton], cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
-        let mut column = Vec::new();
-        for button in buttons {
+        let (mut pair, mut quiet) = (Vec::new(), Vec::new());
+        for (index, button) in buttons.iter().enumerate() {
             let key = button.key;
             let button_id = ElementId::Name(format!("surface-{}-{name}-{key}", id.0).into());
-            let element = if button.prominent {
-                components::primary_button(button_id, theme, true)
+            let look = if button.prominent {
+                Look::Filled
+            } else if index + 1 == buttons.len() || buttons.len() < 3 {
+                Look::Ghost
             } else {
-                secondary_button(button_id, theme)
+                Look::Quiet
             };
-            let element = self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), element);
+            let element = self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), look.element(button_id, theme));
+            let column = if look == Look::Quiet { &mut quiet } else { &mut pair };
             column.push(element.child(button.label.clone()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -984,7 +993,7 @@ impl BrowserFrame {
                 }),
             ));
         }
-        answer_stack(theme, column)
+        answer_stack(theme, pair, quiet)
     }
 
     /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind
@@ -1055,7 +1064,7 @@ impl BrowserFrame {
             let label = if action == SurfaceAction::Allow { accept.clone() } else { abort.clone() };
             (action, label.into())
         });
-        card.child(answer_stack(theme, self.surface_buttons(id, buttons, cx)))
+        card.child(self.surface_buttons(id, buttons, cx))
         .child(self.surface_dismiss(id, cx))
     }
 
@@ -1147,36 +1156,17 @@ impl BrowserFrame {
                 }
             }),
         );
-        let mut buttons = vec![primary];
-        buttons.extend(self.surface_buttons(id, [(SurfaceAction::Deny, chooser.cancel_label.clone().into())], cx));
-        let mut card = card.child(answer_stack(theme, buttons));
+        let cancel = self.surface_answer(id, SurfaceAction::Deny, Look::Ghost, cx).child(chooser.cancel_label.clone());
+        let mut quiet = Vec::new();
         if chooser.rescan {
-            let enabled = chooser.can_rescan();
-            let rescan = KeyStop::Answer(SurfaceAction::Rescan, Vec::new());
-            card = card.child(
-                self.key_ring(id, &rescan, div())
-                    .id(ElementId::Name(format!("surface-{}-rescan", id.0).into()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(theme.space.xs)
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(if enabled { theme.text_secondary } else { theme.text_muted })
-                    .when(enabled, |row| row.cursor_pointer())
-                    .child(crate::icons::icon(crate::icons::ROTATE_CW, px(ICON), theme.text_muted))
-                    .child("Search again")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            if enabled {
-                                this.answer_surface(id, SurfaceAction::Rescan, Vec::new(), window);
-                            }
-                        }),
-                    ),
-            );
+            let rescan = self
+                .surface_answer(id, SurfaceAction::Rescan, Look::Quiet, cx)
+                .child(crate::icons::icon(crate::icons::ROTATE_CW, px(ICON), theme.text_muted))
+                .child(action_label(SurfaceAction::Rescan));
+            // Off while a scan runs; the host would refuse it then.
+            quiet.push(if chooser.can_rescan() { rescan } else { rescan.opacity(0.5).cursor_default() });
         }
-        card.child(self.surface_dismiss(id, cx))
+        card.child(answer_stack(theme, vec![primary, cancel], quiet)).child(self.surface_dismiss(id, cx))
     }
 
     fn render_chooser_option(
@@ -1612,12 +1602,12 @@ impl BrowserFrame {
             .auth_fields
             .get(&id)
             .map(|f| (f.username.clone(), f.password.clone()));
+        // Chromium's security-formatted origin without its scheme: the host
+        // is the name, and the line below says when it is not private.
+        let host = auth.origin.split_once("://").map_or(auth.origin.as_str(), |(_, host)| host);
+        let proxy = if auth.proxy { "the proxy " } else { "" };
         let mut card = self.surface_card_shell(id, "http-auth").child(
-            div()
-                .pr(theme.space.xl)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                // The origin is Chromium's, verbatim.
-                .child(format!("Sign in to {}{}", if auth.proxy { "the proxy " } else { "" }, auth.origin)),
+            div().pr(theme.space.xl).font_weight(gpui::FontWeight::SEMIBOLD).child(format!("Sign in to {proxy}{host}")),
         );
         if auth.not_private {
             card = card.child(
@@ -1663,11 +1653,7 @@ impl BrowserFrame {
         }
         let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
         // With a saved credential, its button is the primary answer.
-        let sign_in = if saved.is_some() {
-            secondary_button(sign_in_id, theme)
-        } else {
-            components::primary_button(sign_in_id, theme, true)
-        };
+        let sign_in = if saved.is_some() { Look::Ghost } else { Look::Filled }.element(sign_in_id, theme);
         let sign_in = self.key_ring(id, &KeyStop::SignIn, sign_in);
         let sign_in = sign_in.child(action_label(SurfaceAction::SignIn)).on_mouse_down(
             MouseButton::Left,
@@ -1676,9 +1662,8 @@ impl BrowserFrame {
                 this.submit_credentials(id, window, cx);
             }),
         );
-        let mut buttons = vec![sign_in];
-        buttons.extend(self.surface_buttons(id, [(SurfaceAction::Deny, "Cancel".into())], cx));
-        card.child(answer_stack(theme, buttons)).child(self.surface_dismiss(id, cx))
+        let cancel = self.surface_answer(id, SurfaceAction::Deny, Look::Ghost, cx).child("Cancel");
+        card.child(answer_stack(theme, vec![sign_in, cancel], Vec::new())).child(self.surface_dismiss(id, cx))
     }
 
     /// A held download: Chromium's verdict and its own buttons, each choosing
@@ -1753,26 +1738,18 @@ impl BrowserFrame {
     /// button. No corner X: it goes when the renderer comes back.
     fn render_sad_tab_card(&self, id: SurfaceId, sad: &SadTab, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
-        let mut text = div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.xs)
-            .text_color(theme.text_secondary)
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_primary)
-                    .child(sad.title.clone()),
-            )
-            .child(sad.message.clone());
+        // Chromium's calm sentence leads; its exclamation title is not our
+        // voice. The error code is for a support thread, so it whispers.
+        let mut text = div().flex().flex_col().gap(theme.space.xs).child(sad.message.clone());
         for line in &sad.advice {
-            text = text.child(div().flex().gap(theme.space.xs).child("•").child(line.clone()));
+            text = text.child(small_muted(theme, line.clone()));
         }
-        text = text
-            .child(small_muted(theme, sad.error_code.clone()))
-            .child(self.surface_link(id, "link", SurfaceAction::FollowLink, Vec::new(), sad.link.clone(), cx));
-        let reload = [(SurfaceAction::Allow, sad.button_label.clone().into())];
-        self.surface_card_shell(id, "sad-tab").child(text).child(answer_stack(theme, self.surface_buttons(id, reload, cx)))
+        let text = text.child(small_muted(theme, sad.error_code.clone()));
+        let answers = [
+            (SurfaceAction::Allow, sad.button_label.clone().into()),
+            (SurfaceAction::FollowLink, sad.link.clone().into()),
+        ];
+        self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(id, answers, cx))
     }
 
     /// A content-setting chip (blocked pop-ups): one line in Chromium's words
@@ -1795,7 +1772,11 @@ impl BrowserFrame {
             .cursor_pointer()
             .text_color(theme.text_secondary)
             .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
-            .child(div().flex_1().child(chip.tooltip.clone()))
+            // Open, the bubble's title is the header: one name, said once.
+            .child(div().flex_1().min_w_0().child(match &chip.bubble {
+                Some(bubble) => bubble.title.trim_end_matches(':').to_string(),
+                None => chip.tooltip.clone(),
+            }))
             .child(crate::icons::icon(chevron, px(ICON), theme.text_muted))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1808,12 +1789,7 @@ impl BrowserFrame {
         let Some(bubble) = &chip.bubble else {
             return card;
         };
-        let mut card = card.child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text_primary)
-                .child(bubble.title.clone()),
-        );
+        let mut card = card;
         if let Some(message) = &bubble.message {
             card = card.child(div().text_color(theme.text_secondary).child(message.clone()));
         }
@@ -1832,18 +1808,19 @@ impl BrowserFrame {
                 (SurfaceAction::Allow, &choice.allow_label, choice.allow_selected),
                 (SurfaceAction::Deny, &choice.block_label, !choice.allow_selected),
             ] {
-                let mark = if selected {
-                    crate::icons::icon(crate::icons::CHECK, px(ICON), theme.accent).into_any_element()
-                } else {
-                    div().w(px(ICON)).into_any_element()
-                };
+                let ink = if choice.modifiable { theme.accent } else { theme.text_muted };
+                // A real radio in both states, so both rows share one edge.
+                let radio = div().flex_none().size(px(ICON)).rounded_full().border_1()
+                    .border_color(if selected { ink } else { theme.text_muted })
+                    .flex().items_center().justify_center()
+                    .when(selected, |radio| radio.child(div().size(px(ICON / 2.0)).rounded_full().bg(ink)));
                 let row = div()
                     .flex()
                     .items_center()
                     .gap(theme.space.sm)
                     .text_color(if choice.modifiable { theme.text_primary } else { theme.text_muted })
-                    .child(mark)
-                    .child(label.clone());
+                    .child(radio)
+                    .child(div().flex_1().min_w_0().child(label.clone()));
                 card = card.child(if choice.modifiable {
                     self.key_ring(id, &KeyStop::Answer(action, Vec::new()), row)
                         .id(ElementId::Name(format!("surface-{}-{action:?}", id.0).into()))
@@ -1861,20 +1838,10 @@ impl BrowserFrame {
                 });
             }
         }
-        if let Some(manage) = &bubble.manage {
-            card = card.child(self.surface_link(
-                id,
-                "manage",
-                SurfaceAction::OpenSettings,
-                Vec::new(),
-                manage.clone(),
-                cx,
-            ));
-        }
-        if let Some(done) = &bubble.done {
-            card = card.child(answer_stack(theme, self.surface_buttons(id, [(SurfaceAction::Done, done.clone().into())], cx)));
-        }
-        card
+        let answers = [(SurfaceAction::Done, &bubble.done), (SurfaceAction::OpenSettings, &bubble.manage)]
+            .into_iter()
+            .filter_map(|(action, label)| label.clone().map(|label| (action, label.into())));
+        card.child(self.surface_buttons(id, answers, cx))
     }
 
     /// An infobar: Chromium's message, its link, and the buttons it labels.
@@ -1910,7 +1877,7 @@ impl BrowserFrame {
         let buttons = infobar.buttons();
         if !buttons.is_empty() {
             let buttons = buttons.into_iter().map(|(action, label)| (action, label.into()));
-            card = card.child(answer_stack(theme, self.surface_buttons(id, buttons, cx)));
+            card = card.child(self.surface_buttons(id, buttons, cx));
         }
         if infobar.closeable {
             card = card.child(self.surface_dismiss(id, cx));
@@ -2035,6 +2002,7 @@ impl BrowserFrame {
                 self.feedback_button(alert, FeedbackAnswer::Save, true, cx),
                 self.feedback_button(alert, FeedbackAnswer::Cancel, false, cx),
             ],
+            Vec::new(),
         ))
     }
 
@@ -2047,12 +2015,8 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let id = ElementId::Name(format!("app-feedback-{alert}-{answer:?}").into());
-        let button = if primary {
-            components::primary_button(id, theme, true)
-        } else {
-            secondary_button(id, theme)
-        };
-        self.key_ring(CardId::Feedback(alert), &KeyStop::Feedback(answer), button)
+        let look = if primary { Look::Filled } else { Look::Ghost };
+        self.key_ring(CardId::Feedback(alert), &KeyStop::Feedback(answer), look.element(id, theme))
             .child(answer.label())
             .on_mouse_down(
                 MouseButton::Left,
@@ -2122,16 +2086,10 @@ impl BrowserFrame {
                     .gap(theme.space.sm)
                     .text_color(theme.text_secondary)
                     .child(crate::icons::icon(glyph, px(ICON), theme.text_secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(format!("{} asked to {}", prompt.origin, label.to_lowercase())),
-                    )
-                    .child(crate::icons::icon(
-                        crate::icons::CHEVRON_DOWN,
-                        px(ICON),
-                        theme.text_muted,
-                    )),
+                    // min_w_0 lets a long origin wrap instead of shoving the
+                    // chevron through the card's edge.
+                    .child(div().flex_1().min_w_0().child(format!("{} asked to {}", prompt.origin, label.to_lowercase())))
+                    .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, px(ICON), theme.text_muted).flex_none()),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -2144,20 +2102,43 @@ impl BrowserFrame {
     }
 }
 
-/// A card's non-primary button: the quiet fill, edged so it still reads as
-/// a button on the darkest themes.
-fn secondary_button(id: ElementId, theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .rounded(theme.radius.sm)
-        .bg(theme.surface_hover)
-        .border_1()
-        .border_color(theme.border)
-        .hover(|style| style.bg(theme.surface_active))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
+/// How a card answer looks: the one filled primary, a ghost beside it, or
+/// a quiet text action beneath the pair.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Filled,
+    Ghost,
+    Quiet,
+}
+
+impl Look {
+    fn element(self, id: ElementId, theme: &Theme) -> Stateful<Div> {
+        match self {
+            Look::Filled => components::primary_button(id, theme, true),
+            // The quiet fill, edged so it still reads as a button on the
+            // darkest themes.
+            Look::Ghost => div()
+                .id(id)
+                .rounded(theme.radius.sm)
+                .bg(theme.surface_hover)
+                .border_1()
+                .border_color(theme.border)
+                .hover(|style| style.bg(theme.surface_active))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center(),
+            Look::Quiet => div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(theme.space.xs)
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_secondary)
+                .hover(|style| style.text_color(theme.text_primary))
+                .cursor_pointer(),
+        }
+    }
 }
 
 /// Web Bluetooth's signal strength: four bars, `level` (0..=4) of them lit.
@@ -2175,15 +2156,22 @@ fn signal_bars(level: u8, theme: &Theme) -> Div {
     bars
 }
 
-/// A card's answers: two side by side, the primary trailing (the macOS
-/// order); one, or three and more, stacked with the primary first.
-fn answer_stack(theme: &Theme, buttons: Vec<Stateful<Div>>) -> Div {
-    let row = buttons.len() == 2;
-    div()
+/// A card's answers: a pair side by side with the primary trailing (the
+/// macOS order), a lone button full width, the quiet actions centred
+/// beneath. Never three full-width buttons.
+fn answer_stack(theme: &Theme, pair: Vec<Stateful<Div>>, quiet: Vec<Stateful<Div>>) -> Div {
+    let row = pair.len() == 2;
+    let pair = div()
         .flex()
         .gap(theme.space.sm)
         .map(|stack| if row { stack.flex_row_reverse() } else { stack.flex_col() })
-        .children(buttons.into_iter().map(|button| button.h(px(BUTTON_H)).when(row, |b| b.flex_1())))
+        .children(pair.into_iter().map(|button| button.h(px(BUTTON_H)).when(row, |b| b.flex_1())));
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme.space.md)
+        .child(pair)
+        .when(!quiet.is_empty(), |stack| stack.child(div().flex().justify_center().gap(theme.space.lg).children(quiet)))
 }
 
 /// A card's text field: the quiet well, in the card's own type size (the

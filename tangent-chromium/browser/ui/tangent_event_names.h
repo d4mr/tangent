@@ -56,7 +56,6 @@ inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
 inline constexpr std::string_view kProfileCreationSheetClosed = "profile_creation_sheet_closed";
 inline constexpr std::string_view kProfileCreationSheetOpened = "profile_creation_sheet_opened";
-inline constexpr std::string_view kReaderToggle = "reader_toggle";
 inline constexpr std::string_view kReadingListAdd = "reading_list_add";
 inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
 inline constexpr std::string_view kReadingListOpen = "reading_list_open";
@@ -92,6 +91,7 @@ inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
 inline constexpr std::string_view kTabFavoriteSet = "tab_favorite_set";
+inline constexpr std::string_view kTabMovedToSpace = "tab_moved_to_space";
 inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
 inline constexpr std::string_view kTabRenamed = "tab_renamed";
 inline constexpr std::string_view kTabReordered = "tab_reordered";
@@ -143,7 +143,6 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kProfileCreateRequested,
     kProfileCreationSheetClosed,
     kProfileCreationSheetOpened,
-    kReaderToggle,
     kReadingListAdd,
     kReadingListMarkRead,
     kReadingListOpen,
@@ -179,6 +178,7 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kTabClosed,
     kTabContextRequested,
     kTabFavoriteSet,
+    kTabMovedToSpace,
     kTabMuteToggled,
     kTabRenamed,
     kTabReordered,

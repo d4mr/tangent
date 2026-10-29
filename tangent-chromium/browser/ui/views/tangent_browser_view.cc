@@ -36,7 +36,6 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/dom_distiller/tab_utils.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
@@ -80,7 +79,6 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
-#include "components/dom_distiller/core/url_utils.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_match.h"
@@ -2986,6 +2984,14 @@ void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::string* space_id = event.FindString("space_id");
+  if (target && space_id) {
+    HandleTabMovedToSpace(std::move(*target), *space_id);
+  }
+}
+
 void TangentBrowserView::OnEventSpaceSelected(const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
     HandleSpaceSelected(*space_id);
@@ -3762,39 +3768,6 @@ void TangentBrowserView::OnEventZoomReset(const base::DictValue&) {
   if (content::WebContents* contents = EffectivePageWebContents()) {
     zoom::PageZoom::Zoom(contents, content::PAGE_ZOOM_RESET);
   }
-}
-
-void TangentBrowserView::OnEventReaderToggle(const base::DictValue&) {
-  // Reader mode: distill the active tab into the chrome-distiller:// reading
-  // view, or exit back to the article. Operates on the EFFECTIVE active
-  // contents so a transplanted cross-profile tab toggles correctly (mirror
-  // nav_back/nav_forward, but those key off browser(); reader must not).
-  content::WebContents* wc = EffectivePageWebContents();
-  if (!wc) {
-    return;
-  }
-  if (dom_distiller::url_utils::IsDistilledPage(wc->GetVisibleURL())) {
-    // Exit: prefer Back (the enter was a normal navigation, so the article
-    // is the prior entry); otherwise reconstruct + load the original URL.
-    content::NavigationController& controller = wc->GetController();
-    if (controller.CanGoBack()) {
-      controller.GoBack();
-    } else {
-      GURL original = dom_distiller::url_utils::GetOriginalUrlFromDistillerUrl(
-          wc->GetVisibleURL());
-      if (original.is_valid()) {
-        controller.LoadURLWithParams(
-            content::NavigationController::LoadURLParams(original));
-      }
-    }
-  } else {
-    // Enter: distill, navigating to the viewer only on success so a
-    // non-distillable page never lands on an empty reader view.
-    DistillCurrentPageAndViewIfSuccessful(wc, base::DoNothing());
-  }
-  // Button state re-syncs here immediately and again when the resulting
-  // navigation commits (model observer path).
-  SyncTabsToGpui();
 }
 
 void TangentBrowserView::OnEventHaptic(const base::DictValue& event) {
@@ -4577,6 +4550,29 @@ void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
   model->CloseWebContentsAt(index,
                             TabCloseTypes::CLOSE_USER_GESTURE |
                                 TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+}
+
+void TangentBrowserView::HandleTabMovedToSpace(workspace::TabTarget command,
+                                               const std::string& space_id) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto target = service->Resolve(command);
+  // A favourite belongs to its profile, not to a space: nothing to move.
+  if (!target || !target.space_id || target.is_favorite ||
+      target.space_id->value() == space_id) {
+    return;
+  }
+  // The coordinator owns every precondition (one profile, no viewport
+  // claim, the durable row). A refusal leaves the old state authoritative,
+  // and the next projection shows the tab where it still is.
+  const std::optional<workspace::ExternalSavedRowMoveOutcome> outcome =
+      service->TryMoveTabBetweenSpacesSynchronously(
+          target.space_id->value(), space_id, command.tab_id.value(),
+          std::nullopt);
+  if (!outcome ||
+      *outcome != workspace::ExternalSavedRowMoveOutcome::kCommitted) {
+    LOG(WARNING) << "Tangent: tab move to space " << space_id << " refused ("
+                 << (outcome ? static_cast<int>(*outcome) : -1) << ")";
+  }
 }
 
 void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
@@ -5398,10 +5394,6 @@ void TangentBrowserView::SyncTabsToGpui() {
         ++next_split_group_id;
       }
     }
-    // Reader mode: reflect whether this tab's visible URL is a distiller
-    // view, so the GPUI reader toggle can light up for the active tab.
-    tab.is_reader =
-        dom_distiller::url_utils::IsDistilledPage(contents->GetVisibleURL());
     tab.is_loading = contents->IsLoading();
     // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
     // changes fire content::INVALIDATE_TYPE_AUDIO, which Browser maps to

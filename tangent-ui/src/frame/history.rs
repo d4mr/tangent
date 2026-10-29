@@ -38,9 +38,8 @@ pub(super) struct HistoryPanelView {
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
     /// Where the host puts the backdrop blur under the panel: over a native
-    /// page GPUI's own blur has nothing to sample. It follows `is_open`, so
-    /// the native blur leaves at the close instant, not after the fade.
-    overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
+    /// page GPUI's own blur has nothing to sample.
+    overlay_glass: super::overlay_glass::OverlayGlass,
     /// The panel's live state, kept through the exit so the leaving panel
     /// still shows its rows; reset on every open. `None` = never opened.
     panel: Option<HistoryPanel>,
@@ -66,7 +65,7 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
-        overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -223,9 +222,9 @@ impl HistoryPanelView {
             if bucket != last_bucket {
                 last_bucket = bucket;
                 let label = match bucket {
-                    0 => "TODAY".to_string(),
-                    1 => "YESTERDAY".to_string(),
-                    n => format!("{n} DAYS AGO"),
+                    0 => "Today".to_string(),
+                    1 => "Yesterday".to_string(),
+                    n => format!("{n} days ago"),
                 };
                 rows.push(
                     div()
@@ -252,11 +251,6 @@ impl HistoryPanelView {
             } else {
                 entry.title.clone()
             };
-            let mono = host
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
             // The command bar's row language (components::list_row): the
             // pointer arms the row it moves over, so keyboard and mouse share
             // the one highlight, and the armed row is the solid fill.
@@ -281,24 +275,9 @@ impl HistoryPanelView {
                         this.close(cx);
                     }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(16.0))
-                        .rounded_full()
-                        .bg(if armed {
-                            components::list_armed_ink().opacity(0.16)
-                        } else {
-                            theme.surface_hover
-                        })
-                        .text_size(theme.text.section_header)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(components::list_row_quiet(theme, armed))
-                        .child(mono),
-                )
+                // A visit carries no favicon (a host fact it lacks), so it
+                // wears the command bar's page glyph, not a made-up monogram.
+                .child(components::list_row_glyph(theme, crate::icons::GLOBE, armed))
                 .child(components::list_row_title(theme, &title, &panel.input, armed))
                 .child(components::list_row_detail(theme, host, armed).flex_1())
                 .child(
@@ -344,19 +323,13 @@ impl HistoryPanelView {
                 )
             })
             .child(components::presented(
-                components::menu_surface(theme)
+                components::list_panel(theme, &self.overlay_glass)
                     .id("history-panel")
-                    .w(px(560.0))
                     .max_h(px(480.0))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(super::overlay_glass::panel_probe(
-                        self.overlay_glass.clone(),
-                        super::overlay_glass::OverlayGlassSurface::History,
-                        theme.radius.lg,
-                    ))
                     .child(components::search_field(theme, "history-search", &self.search))
                     .child(
                         div()

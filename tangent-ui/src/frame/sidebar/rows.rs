@@ -1,16 +1,36 @@
-//! The sidebar's row builders: the Today insert line, saved rows and
-//! folders, split pairs, Today tabs and favourite tiles. The column and
+//! The sidebar's row builders: saved rows and folders, split pairs, Today tabs and favourite tiles. The column and
 //! card layout that places them stays in `sidebar.rs`.
 
 use super::*;
 
-impl SidebarView {
-    /// The insertion-slot indicator shown between Today rows while a dragged
-    /// tab hovers the list — [`components::insert_line`].
-    pub(super) fn render_insert_line(&self) -> impl IntoElement + use<> {
-        components::insert_line(&self.theme_tokens())
-    }
+/// A trailing hover control's box (close, unload): 18px around a 13px glyph
+/// so its hover pill has inset breathing room instead of clipping strokes.
+const TRAILING_CONTROL: f32 = 18.0;
 
+/// A row's trailing hover control reserves no room: at rest the title runs
+/// the row's full width, and while the row is hovered its end padding grows
+/// by the control, so the title (and any status mark) ends just before it.
+/// The control sits over that room at the row's own end inset.
+fn with_trailing_control(
+    row: gpui::Stateful<gpui::Div>,
+    control: gpui::Stateful<gpui::Div>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let end = theme.space.md - components::sidebar_gutter_inset(theme);
+    let room = end + px(TRAILING_CONTROL) + theme.space.sm;
+    row.relative().hover(move |style| style.pr(room)).child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(end)
+            .flex()
+            .items_center()
+            .child(control),
+    )
+}
+
+impl SidebarView {
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
     /// tabs are "listed, not loaded" so there's no active/loading treatment.
     pub(super) fn render_saved_tab_row(
@@ -110,51 +130,48 @@ impl SidebarView {
         ));
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
         // the row stays); "✕" removes an UNLOADED one from saved.
-        row = row.child(
-            div()
-                .id(ElementId::Name(
-                    format!("saved-ctl-{}", control_id.uuid()).into(),
-                ))
-                .group("saved-ctl")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.0))
-                .ml(theme.space.sm)
-                .rounded(theme.radius.sm)
-                .invisible()
-                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let event = if is_loaded {
-                            HostEvent::SavedTabUnloaded {
-                                target: control_id.clone(),
-                            }
-                        } else {
-                            HostEvent::SavedTabRemoved {
-                                target: control_id.clone(),
-                            }
-                        };
-                        this.bridge.emit(event);
-                    }),
+        let control = div()
+            .id(ElementId::Name(
+                format!("saved-ctl-{}", control_id.uuid()).into(),
+            ))
+            .group("saved-ctl")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(TRAILING_CONTROL))
+            .rounded(theme.radius.sm)
+            .invisible()
+            .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let event = if is_loaded {
+                        HostEvent::SavedTabUnloaded {
+                            target: control_id.clone(),
+                        }
+                    } else {
+                        HostEvent::SavedTabRemoved {
+                            target: control_id.clone(),
+                        }
+                    };
+                    this.bridge.emit(event);
+                }),
+            )
+            .child(
+                crate::icons::icon(
+                    if is_loaded {
+                        crate::icons::MINUS
+                    } else {
+                        crate::icons::X
+                    },
+                    px(13.0),
+                    theme.text_muted,
                 )
-                .child(
-                    crate::icons::icon(
-                        if is_loaded {
-                            crate::icons::MINUS
-                        } else {
-                            crate::icons::X
-                        },
-                        px(13.0),
-                        theme.text_muted,
-                    )
-                    .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
-                ),
-        );
-        row
+                .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
+            );
+        with_trailing_control(row, control, &theme)
     }
 
     /// One saved-section FOLDER row: chevron + name + descendant count, on
@@ -168,7 +185,7 @@ impl SidebarView {
     pub(super) fn render_saved_folder_row(
         &self,
         folder: &crate::state::SavedTab,
-        collapsed: bool,
+        openness: f32,
         child_count: usize,
         drop_target: bool,
         cx: &mut Context<Self>,
@@ -214,7 +231,8 @@ impl SidebarView {
             }),
         )
         // Leading slot: chevron on the row-favicon axis (16px + md gutter),
-        // pointing right when collapsed — the "there's more here" tell.
+        // pointing right when collapsed — the "there's more here" tell — and
+        // turning down with the folder's opening.
         .child(
             div()
                 .flex()
@@ -222,15 +240,12 @@ impl SidebarView {
                 .justify_center()
                 .size(px(16.0))
                 .mr(theme.space.md)
-                .child(crate::icons::icon(
-                    if collapsed {
-                        crate::icons::CHEVRON_RIGHT
-                    } else {
-                        crate::icons::CHEVRON_DOWN
-                    },
-                    px(13.0),
-                    theme.text_muted,
-                )),
+                .child(
+                    crate::icons::icon(crate::icons::CHEVRON_RIGHT, px(13.0), theme.text_muted)
+                        .with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                            openness / 4.0,
+                        ))),
+                ),
         );
         if !folder.icon.is_empty() {
             row = row.child(
@@ -521,49 +536,45 @@ impl SidebarView {
                     ),
             );
         }
-        tab_element.child(
-            div()
-                .id(ElementId::Name(
-                    format!("tab-close-{}", tab.key.uuid()).into(),
-                ))
-                // Not a keyboard stop of its own: the row is. A screen reader
-                // still reaches and presses it.
-                .role(gpui::Role::Button)
-                .aria_label(format!("Close {}", tab.title))
-                .on_a11y_action(gpui::AccessibleAction::Click, {
-                    let close_id = close_id.clone();
-                    components::a11y_press(cx, move |this, _, _| {
-                        this.bridge.emit(HostEvent::TabClosed {
-                            target: close_id.clone(),
-                        });
-                    })
+        let close = div()
+            .id(ElementId::Name(
+                format!("tab-close-{}", tab.key.uuid()).into(),
+            ))
+            // Not a keyboard stop of its own: the row is. A screen reader
+            // still reaches and presses it.
+            .role(gpui::Role::Button)
+            .aria_label(format!("Close {}", tab.title))
+            .on_a11y_action(gpui::AccessibleAction::Click, {
+                let close_id = close_id.clone();
+                components::a11y_press(cx, move |this, _, _| {
+                    this.bridge.emit(HostEvent::TabClosed {
+                        target: close_id.clone(),
+                    });
                 })
-                .group("tab-close-ctl")
-                .flex()
-                .items_center()
-                .justify_center()
-                // P1-5: 18px box + 13px glyph so the hover pill has inset
-                // breathing room instead of clipping the strokes.
-                .size(px(18.0))
-                .ml(theme.space.sm)
-                .rounded(theme.radius.sm)
-                .opacity(0.0)
-                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.opacity(1.0))
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.bridge.emit(HostEvent::TabClosed {
-                            target: close_id.clone(),
-                        });
-                    }),
-                )
-                .child(
-                    crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)
-                        .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
-                ),
-        )
+            })
+            .group("tab-close-ctl")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(TRAILING_CONTROL))
+            .rounded(theme.radius.sm)
+            .opacity(0.0)
+            .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.opacity(1.0))
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.bridge.emit(HostEvent::TabClosed {
+                        target: close_id.clone(),
+                    });
+                }),
+            )
+            .child(
+                crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)
+                    .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
+            );
+        with_trailing_control(tab_element, close, &theme)
     }
 
     pub(super) fn render_favorite_tab(
@@ -643,30 +654,22 @@ impl SidebarView {
             // The plate is a squircle path (crate::squircle), not a quad bg.
             // Active tab rests one alpha step up; hover meets it there and
             // both read on light and dark fills (the steps are alpha-only,
-            // so the lighten/darken direction is preserved). Hover REPLACES
-            // the rest fill (visibility swap), never stacks on it.
+            // so the lighten/darken direction is preserved). One state plate
+            // carries both looks: hover replaces the rest fill, never stacks
+            // on it, and a press gives and springs back.
             .map(|tile| {
-                let radius = px(components::FAVORITE_TILE_RADIUS);
-                let tile = if is_active {
-                    tile.child(crate::squircle::plate(
-                        radius,
-                        Some(style.fill_active),
-                        None,
-                    ))
+                let (rest, hover) = if is_active {
+                    (style.fill_active, style.fill_active)
                 } else {
-                    tile.child(crate::squircle::rest_plate(
-                        "favorite-tile",
-                        radius,
-                        Some(style.fill),
-                        None,
-                    ))
-                    .child(crate::squircle::hover_plate(
-                        "favorite-tile",
-                        radius,
-                        Some(style.fill_hover),
-                        None,
-                    ))
+                    (style.fill, style.fill_hover)
                 };
+                let radius = px(components::FAVORITE_TILE_RADIUS);
+                let tile = tile.child(crate::squircle::state_plate(
+                    "favorite-tile",
+                    radius,
+                    Some(rest),
+                    Some(hover),
+                ));
                 // The favicon-derived stroke is the ACTIVE indicator, and the
                 // only outline a tile ever wears. Achromatic favicons have no
                 // usable border stops, so active falls back to the ring

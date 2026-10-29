@@ -3,7 +3,7 @@
 //! The palette is its own child entity ([`PaletteView`], E3 of the entity
 //! split): it owns the mode/query/selection state that used to live in
 //! [`WindowState`], the gpui-component [`InputState`] editing surface (and its
-//! subscription), and its own open-bloom clock. Host omnibox suggestions stay
+//! subscription), and its own entry ([`anim::Presence`]). Host omnibox suggestions stay
 //! in the shared [`WindowState`] — the host pushes them via
 //! `tangent_gpui_window_set_palette_suggestions`. The parent frame holds
 //! `Entity<PaletteView>`, delegates open/close/key handling, and reacts to
@@ -32,6 +32,13 @@ pub(super) enum PaletteEvent {
     /// key focus — and the root runs it through [`BrowserFrame::run_command`],
     /// the one executor the menu bar and the keyboard reach too.
     RunCommand(Command),
+    /// A tab in another space was chosen. The view has closed; the root
+    /// switches space through its one gateway (and its motion), then selects
+    /// the tab, which the host queues behind the space.
+    SwitchToTab {
+        space: uuid::Uuid,
+        target: crate::state::TabTarget,
+    },
 }
 
 impl gpui::EventEmitter<PaletteEvent> for PaletteView {}
@@ -56,9 +63,9 @@ pub(super) struct PaletteView {
     input: String,
     /// Armed switch-to-tab suggestion row; 0 = none (Enter navigates).
     selection: usize,
-    /// Palette focus bloom: stamped when the palette opens; drives the
-    /// 120ms opacity+rise notify loop. Stopped on close.
-    bloom_clock: AnimClock,
+    /// The panel's entry: it fades in rising [`anim::PANEL_RISE`]. A close is
+    /// a cut, so this resets with it.
+    presence: anim::Presence,
     /// Production GPUI text input used by the command palette. Clipboard,
     /// selection, IME composition, cursor movement, mouse selection, and the
     /// blinking caret all stay inside the reusable component instead of being
@@ -87,6 +94,15 @@ fn palette_row(
             cx.notify();
         }
     }))
+}
+
+/// A space's dot beside its name: the tone its own armed rows wear
+/// ([`components::list_armed_fill`] there), so the colour you are about to
+/// switch into is the colour you saw.
+fn space_dot(space: &crate::state::Space) -> gpui::Div {
+    let (seed, chroma) = space.theme.manifold_seed();
+    let tone = crate::theme::IdentityRamp::resolve(seed, chroma).shaded;
+    div().flex_none().size(px(8.0)).rounded_full().bg(tone)
 }
 
 impl BrowserFrame {
@@ -163,7 +179,7 @@ impl PaletteView {
             mode: PaletteMode::Closed,
             input: String::new(),
             selection: 0,
-            bloom_clock: AnimClock::new(),
+            presence: anim::Presence::default(),
             palette_input,
             _input_subscription: input_subscription,
         }
@@ -200,10 +216,7 @@ impl PaletteView {
             // native left/right collapse and replacement behavior.
             window.dispatch_action(Box::new(SelectAll), cx);
         }
-        // §3.4 focus bloom: arm the open clock and a short notify loop that
-        // dies once the 120ms opacity+rise (and the 400ms solid-caret window)
-        // is spent.
-        self.start_bloom(cx);
+        self.presence.set(true, cx, |view| &view.presence);
         cx.notify();
     }
 
@@ -214,19 +227,11 @@ impl PaletteView {
     /// covers the reentrancy).
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.mode = PaletteMode::Closed;
-        // ⎋ is a scissor cut — no exit animation, just clear the bloom state.
-        self.bloom_clock.stop();
+        // ⎋ is a scissor cut: no exit animation.
+        self.presence = anim::Presence::default();
         self.bridge.emit(HostEvent::PaletteClosed);
         cx.emit(PaletteEvent::Closed);
         cx.notify();
-    }
-
-    /// Stamp the bloom clock and drive ~16ms notifies for the palette bloom,
-    /// alive only while the open animation (and the solid-caret window) is
-    /// still running.
-    fn start_bloom(&mut self, cx: &mut Context<Self>) {
-        self.bloom_clock
-            .start(cx, |view| view.bloom_clock.progress(420.0) < 1.0);
     }
 
     /// Keystrokes while the palette is open: ⎋ closes, ↑↓ arm a suggestion
@@ -264,18 +269,16 @@ impl PaletteView {
     fn palette_tab_suggestions(&self, input: &str) -> Vec<crate::state::Tab> {
         const MAX_SUGGESTIONS: usize = 5;
         let query = input.trim().to_lowercase();
-        if query.is_empty() {
-            return Vec::new();
-        }
         let state = self.state.borrow();
-        // Search the ACTIVE space's tabs only — the pre-swipe behavior
-        // (`state.tabs` now carries the whole profile, space-tagged).
-        // Searching across every space's tabs is a possible future
-        // improvement; it would need row badging so a cross-space match
-        // reads as "switches space" rather than a plain tab switch.
         let Some(active_space_id) = state.active_space_id else {
             return Vec::new();
         };
+        // Nothing typed yet (⌘L still holds the page's own address): the
+        // window's other spaces' open tabs, each row saying which space.
+        if query.is_empty() || (self.mode == PaletteMode::Navigate && input == state.url_text) {
+            return state.other_spaces_tabs(MAX_SUGGESTIONS);
+        }
+        // A typed query searches the active space's tabs.
         let mut scored: Vec<(u8, crate::state::Tab)> = state
             .today_tabs(active_space_id)
             .filter_map(|tab| {
@@ -306,9 +309,21 @@ impl PaletteView {
             .collect()
     }
 
+    /// Switch to a suggested tab, through the root when it lives in another
+    /// space.
+    fn choose_tab(&mut self, tab: &crate::state::Tab, cx: &mut Context<Self>) {
+        let target = tab.key.clone();
+        if self.state.borrow().active_space_id == Some(tab.space_id) {
+            self.bridge.emit(HostEvent::TabSelected { target });
+        } else {
+            cx.emit(PaletteEvent::SwitchToTab { space: tab.space_id, target });
+        }
+        self.close(cx);
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let (mode, input, selection) = (self.mode, self.input.clone(), self.selection);
-        if input.is_empty() {
+        if input.is_empty() && selection == 0 {
             self.close(cx);
             return;
         }
@@ -321,10 +336,7 @@ impl PaletteView {
             let ix = selection - 1;
             if ix < tabs {
                 if let Some(tab) = self.palette_tab_suggestions(&input).get(ix) {
-                    self.bridge.emit(HostEvent::TabSelected {
-                        target: tab.key.clone(),
-                    });
-                    self.close(cx);
+                    self.choose_tab(tab, cx);
                     return;
                 }
             } else if ix < tabs + auto {
@@ -507,7 +519,7 @@ impl PaletteView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(components::list_row_title(theme, &label, input, armed)),
+                                .child(components::list_row_title(theme, label, input, armed)),
                         )
                         // The same key the menu bar shows: both read the
                         // command table.
@@ -537,12 +549,10 @@ impl PaletteView {
         let suggestions = self.palette_tab_suggestions(input);
         let (tabs, auto, cmds) = self.arming_counts();
         let has_results = tabs + auto + cmds > 0;
-        // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
-        // the scrim fades in on the same eased t.
-        let bloom_e = eased_out_cubic(self.bloom_clock.progress(120.0));
-        let rise = px(-6.0 * (1.0 - bloom_e));
+        // The scrim fades in with the panel.
+        let visibility = self.presence.visibility();
         let mut overlay = components::dismiss_backdrop("palette-overlay")
-            .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
+            .bg(theme.overlay.alpha(theme.overlay.a * visibility))
             .flex()
             .flex_col()
             .items_center()
@@ -553,18 +563,11 @@ impl PaletteView {
                     this.close(cx);
                 }),
             );
-        overlay = overlay.child(
-            components::menu_surface(theme)
+        overlay = overlay.child(components::presented(
+            components::list_panel(theme, &self.overlay_glass)
                 .id("palette")
-                // Wide and quiet: half the window, never cramped, never a
-                // banner.
-                .w(gpui::relative(0.5))
-                .min_w(px(560.0))
-                .max_w(px(760.0))
-                .relative()
-                .top(rise)
                 // The panel is the SHARED menu glass exactly as menu_surface
-                // built it: dual-kawase 40px backdrop blur + saturation +
+                // built it: dual-kawase backdrop blur + saturation +
                 // the luminance clamp (the contrast-tested recipe). The old
                 // flat `palette_bg` tint + 20px blur overrides predated that
                 // recipe and let content behind the panel peer through.
@@ -573,18 +576,12 @@ impl PaletteView {
                 // cold embedded timer may deliver its next tick late; keep
                 // the palette visible on its first valid frame and reserve
                 // the bloom clock for decorative rise/scrim motion.
-                .rounded(theme.radius.lg)
                 .overflow_hidden()
                 // Clicks inside the palette must not reach the overlay's
                 // close-on-click handler.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
-                .child(overlay_glass::panel_probe(
-                    self.overlay_glass.clone(),
-                    overlay_glass::OverlayGlassSurface::Palette,
-                    theme.radius.lg,
-                ))
                 .child(components::search_field(
                     theme,
                     "palette-production-input",
@@ -598,6 +595,10 @@ impl PaletteView {
                 })
                 .when(!suggestions.is_empty(), |palette| {
                     let selection = self.selection;
+                    let (spaces, active_space) = {
+                        let state = self.state.borrow();
+                        (state.presented_spaces(), state.active_space_id)
+                    };
                     palette.child(
                         div()
                             .flex()
@@ -605,7 +606,10 @@ impl PaletteView {
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let arm = ix + 1;
                                 let armed = selection == arm;
-                                let target = tab.key.clone();
+                                let chosen = tab.clone();
+                                let elsewhere = spaces
+                                    .iter()
+                                    .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
                                 palette_row(
                                     theme,
                                     format!("palette-suggestion-{ix}"),
@@ -615,20 +619,24 @@ impl PaletteView {
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.bridge.emit(HostEvent::TabSelected {
-                                            target: target.clone(),
-                                        });
-                                        this.close(cx);
-                                    }),
+                                    cx.listener(move |this, _, _, cx| this.choose_tab(&chosen, cx)),
                                 )
                                 // The row's gap spaces it; no slot gutter on top.
                                 .child(components::FaviconSlot::for_tab(theme, tab).gutter(false))
                                 .child(components::list_row_title(theme, &tab.title, input, armed))
                                 .child(div().flex_1())
                                 // Always said, armed or not: Enter on this
-                                // row changes tabs, it does not load a page.
-                                .child(components::list_row_detail(theme, "Switch to Tab", armed).flex_none())
+                                // row changes tabs (and spaces), it does not
+                                // load a page.
+                                .children(elsewhere.map(space_dot))
+                                .child(
+                                    components::list_row_detail(
+                                        theme,
+                                        elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone()),
+                                        armed,
+                                    )
+                                    .flex_none(),
+                                )
                             })),
                     )
                 })
@@ -638,7 +646,9 @@ impl PaletteView {
                 // The list breathes as much below its last row as the armed
                 // fill is inset from the panel's sides.
                 .when(has_results, |palette| palette.pb(theme.space.md)),
-        );
+            &self.presence,
+            components::PanelAnchor::Below,
+        ));
         overlay
     }
 }

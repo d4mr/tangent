@@ -26,7 +26,9 @@ pub fn default_emoji(space_id: &uuid::Uuid) -> &'static str {
         "\u{1F98B}",
         "\u{1F349}",
     ];
-    DEFAULTS[space_id.as_bytes()[0] as usize % DEFAULTS.len()]
+    // The whole id, not one byte: ids that share a leading byte (sequential
+    // or test ids) must not all wear the same face.
+    DEFAULTS[(space_id.as_u128() % DEFAULTS.len() as u128) as usize]
 }
 
 pub fn parse(value: &str) -> SpaceIconValue<'_> {

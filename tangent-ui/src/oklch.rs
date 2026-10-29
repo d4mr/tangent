@@ -6,8 +6,8 @@
 //! every reachable color livable: darks near the gamut ceiling, mids forced
 //! dusty, lights creamy.
 //!
-//! Each SEED has exactly three continuous controls: hue `H` (degrees), depth
-//! `r` (puck radius -> lightness via [`puck_lightness`]) and saturation `s`
+//! Each SEED has exactly three continuous controls: hue `H` (degrees),
+//! lightness `L` (in [`PUCK_L_MIN`]..=[`PUCK_L_MAX`]) and saturation `s`
 //! (fraction of the allowed chroma budget). A theme carries a LIST of 1..=4
 //! such seeds: one seed paints a flat frame, N seeds paint a gradient through
 //! the seeds in listed order at implicit even offsets. The aesthetic guarantee
@@ -242,39 +242,11 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
     }
 }
 
-// --- The puck's depth curve --------------------------------------------------
+// --- The seed lightness band -------------------------------------------------
 
-/// Lightness reachable from the puck (center r=0 airy, edge r=1 deep).
+/// The lightness band a seed may take (airy to deep).
 pub const PUCK_L_MAX: f32 = 0.93;
 pub const PUCK_L_MIN: f32 = 0.17;
-
-fn smoothstep(r: f32) -> f32 {
-    let r = r.clamp(0.0, 1.0);
-    r * r * (3.0 - 2.0 * r)
-}
-
-/// `L(r) = 0.93 − 0.76·smoothstep(r)`: more angular travel in the two good
-/// bands, a rush through the awkward mids.
-pub fn puck_lightness(r: f32) -> f32 {
-    PUCK_L_MAX - (PUCK_L_MAX - PUCK_L_MIN) * smoothstep(r)
-}
-
-/// Inverse of [`puck_lightness`] — places the puck for a stored seed. Solves
-/// the smoothstep cubic by 20 bisection steps (monotone on 0..=1).
-pub fn puck_radius(l: f32) -> f32 {
-    let target = ((PUCK_L_MAX - l.clamp(PUCK_L_MIN, PUCK_L_MAX)) / (PUCK_L_MAX - PUCK_L_MIN))
-        .clamp(0.0, 1.0);
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..20 {
-        let mid = (lo + hi) * 0.5;
-        if smoothstep(mid) < target {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    (lo + hi) * 0.5
-}
 
 // --- The manifold seed & the harmony constraint -------------------------------
 //
@@ -607,17 +579,35 @@ pub fn worst_case_lc(surface_l: f32, alpha: f32, ink_l: f32) -> f32 {
 /// The space's identity color for focus rings / active dot / Save button: the
 /// seed's hue lifted to a legible lightness, chroma boosted 1.6× with a 0.10
 /// floor and a 0.9·gamut ceiling.
+///
+/// A near-neutral seed has no hue worth lifting: the floor would turn Linen's
+/// cream into a dull ochre on every primary button. Below [`ACCENT_NEUTRAL_C`]
+/// the accent is the theme's own ink instead (near-black on a light frame,
+/// near-white on a dark one), blended continuously across that band so dragging
+/// saturation never snaps the accent.
 pub fn accent(seed: Oklch, dark: bool) -> Oklch {
     let l = if dark { 0.72 } else { 0.46 };
     let c = (1.6 * seed.c)
         .max(0.10)
         .min(0.9 * gamut_max_chroma(l, seed.h_deg));
-    Oklch {
+    let colored = Oklch {
         l,
         c,
         h_deg: seed.h_deg,
-    }
+    };
+    let ink = Oklch {
+        l: if dark { 0.92 } else { 0.22 },
+        c: 0.0,
+        h_deg: seed.h_deg,
+    };
+    let (lo, hi) = ACCENT_NEUTRAL_C;
+    let t = ((seed.c - lo) / (hi - lo)).clamp(0.0, 1.0);
+    lerp(ink, colored, t * t * (3.0 - 2.0 * t))
 }
+
+/// The seed-chroma band across which [`accent`] moves from the theme's ink
+/// (at or below the low end) to the lifted seed hue (at or above the high).
+pub const ACCENT_NEUTRAL_C: (f32, f32) = (0.015, 0.035);
 
 // --- The identity ramp -------------------------------------------------------
 
@@ -817,25 +807,23 @@ mod tests {
         }
     }
 
-    /// §2: the L(r) sample mapping and its inverse.
+    /// A near-neutral seed's accent is the theme's ink, and the move to the
+    /// lifted hue is continuous: no saturation step snaps the accent.
     #[test]
-    fn puck_curve_matches_spec_table() {
-        let table: [(f32, f32); 7] = [
-            (0.0, 0.930),
-            (0.2, 0.851),
-            (0.4, 0.662),
-            (0.5, 0.550),
-            (0.6, 0.438),
-            (0.8, 0.249),
-            (1.0, 0.170),
-        ];
-        for (r, l) in table {
-            assert!(
-                (puck_lightness(r) - l).abs() < 0.001,
-                "L({r}) = {} != {l}",
-                puck_lightness(r)
-            );
-            assert!((puck_radius(l) - r).abs() < 0.002, "r({l}) != {r}");
+    fn neutral_seeds_take_the_ink_as_accent() {
+        for dark in [false, true] {
+            let at = |c: f32| accent(Oklch { l: 0.5, c, h_deg: 80.0 }, dark);
+            let ink = at(ACCENT_NEUTRAL_C.0);
+            assert!(ink.c < 1e-4, "neutral accent kept chroma {}", ink.c);
+            assert!((ink.l - if dark { 0.92 } else { 0.22 }).abs() < 1e-4);
+            assert!(at(ACCENT_NEUTRAL_C.1).c > 0.08, "the band's top is the lifted hue");
+            let mut prev = at(0.0);
+            for step in 1..=60 {
+                let next = at(step as f32 * 0.001);
+                let jump = (next.l - prev.l).abs() + (next.c - prev.c).abs();
+                assert!(jump < 0.06, "accent snapped by {jump} at c={}", step as f32 * 0.001);
+                prev = next;
+            }
         }
     }
 

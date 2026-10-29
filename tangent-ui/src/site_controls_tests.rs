@@ -1,4 +1,5 @@
-//! The site-controls push parses into typed facts (`site_controls_from_ffi`).
+//! The site-controls push parses into typed facts (`site_controls_from_ffi`),
+//! and the menu's events carry their opening.
 
 use super::*;
 
@@ -44,4 +45,18 @@ fn site_controls_parse_into_typed_facts_and_hostile_values_fail_closed() {
     assert!(!other.on && !other.settable && !other.in_use);
     assert_eq!(other.state, "Blocked by your organization");
     assert!(unsafe { site_controls_from_ffi(std::ptr::null()) }.is_none());
+}
+
+#[test]
+fn site_controls_carry_their_opening_and_a_tagged_control() {
+    use crate::host_event::{HostEvent, SiteControlAction};
+    assert_eq!(
+        HostEvent::SiteControlsOpened { generation: 7 }.to_json().unwrap(),
+        r#"{"type":"site_controls_opened","generation":7}"#
+    );
+    let control = HostEvent::SiteControl { generation: 7, control: SiteControlAction::Permission { row: 2 } };
+    assert_eq!(
+        control.to_json().unwrap(),
+        r#"{"type":"site_control","generation":7,"control":{"kind":"permission","row":2}}"#
+    );
 }

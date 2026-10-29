@@ -1113,7 +1113,7 @@ impl ThemePickerView {
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
             .child(
-                components::menu_surface(theme)
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.lg * 1.5)
                     .id("theme-picker")
                     .absolute()
                     .left(theme.space.md)
@@ -1123,14 +1123,8 @@ impl ThemePickerView {
                     .flex()
                     .flex_col()
                     .gap(theme.space.xl)
-                    .rounded(theme.radius.lg * 1.5)
                     // Clicks inside the popover must not reach the catcher.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(overlay_glass::panel_probe(
-                        self.overlay_glass.clone(),
-                        overlay_glass::OverlayGlassSurface::ThemePicker,
-                        theme.radius.lg * 1.5,
-                    ))
                     .child(self.render_picker_chip(space_theme, working, theme, cx))
                     .child(self.render_picker_field(space_theme, working, theme, cx))
                     .child(self.render_picker_dial(working.active_pos(), theme, cx))

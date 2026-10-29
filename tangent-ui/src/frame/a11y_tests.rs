@@ -71,7 +71,6 @@ fn mount(cx: &mut TestAppContext) -> &mut VisualTestContext {
                 is_audible: false,
                 is_muted: false,
                 split_group: 0,
-                is_reader: false,
                 space_id: SPACE,
             })
             .collect();
@@ -290,12 +289,11 @@ fn a_screen_reader_press_selects_a_tab_and_navigates(cx: &mut TestAppContext) {
 
 /// Every keyboard stop in the mounted window, in order. Forward is
 /// unavailable (nothing to go forward to), so it is not a stop.
-const STOPS: [&str; 10] = [
+const STOPS: [&str; 9] = [
     "Back",
     "Reload",
     "Copy link",
     "Address",
-    "Reader mode",
     "Site settings",
     "New Tab",
     "Alpha",

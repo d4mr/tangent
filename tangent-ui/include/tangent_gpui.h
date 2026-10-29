@@ -54,7 +54,7 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 88, align 8. */
+ * Layout (64-bit): size 80, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -70,11 +70,6 @@ typedef struct {
                                  * same side-by-side split carry the same
                                  * value so the sidebar renders them as a
                                  * grouped pair; 0 = not in any split */
-    bool is_reader;             /* tab is showing the distilled reader view
-                                 * (chrome-distiller:// URL); drives the
-                                 * URL-strip reader toggle's active state.
-                                 * Appended after split_group (append-only
-                                 * ABI). */
     uint8_t space_id[16];       /* owning space UUID bytes. The host pushes
                                  * the union of the displayed profile's
                                  * spaces' tabs (space swipe renders neighbor

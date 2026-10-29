@@ -181,7 +181,6 @@ pub enum HostEvent {
         target: TabTarget,
     },
     PipToggle,
-    ReaderToggle,
     ZoomReset,
 
     // --- History ---
@@ -519,6 +518,13 @@ pub enum HostEvent {
     TabSelected {
         target: TabTarget,
     },
+    /// Move the live tab into space `space_id` (the Library's Spaces
+    /// overview: a tab dropped on another space's column). The host's
+    /// cross-space move gateway decides; a space of another profile refuses.
+    TabMovedToSpace {
+        target: TabTarget,
+        space_id: String,
+    },
 }
 
 impl HostEvent {
@@ -553,23 +559,6 @@ mod tests {
             uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             uuid::Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
         )
-    }
-
-    #[test]
-    fn site_controls_carry_their_opening_and_a_tagged_control() {
-        assert_eq!(
-            HostEvent::SiteControlsOpened { generation: 7 }.to_json().unwrap(),
-            r#"{"type":"site_controls_opened","generation":7}"#
-        );
-        assert_eq!(
-            HostEvent::SiteControl {
-                generation: 7,
-                control: SiteControlAction::Permission { row: 2 },
-            }
-            .to_json()
-            .unwrap(),
-            r#"{"type":"site_control","generation":7,"control":{"kind":"permission","row":2}}"#
-        );
     }
 
     #[test]
@@ -612,6 +601,15 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"tab_selected","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        assert_eq!(
+            HostEvent::TabMovedToSpace {
+                target: tab_target(),
+                space_id: "22222222-2222-4222-8222-222222222222".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"tab_moved_to_space","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"space_id":"22222222-2222-4222-8222-222222222222"}"#
         );
         // Insertion points are anchors: the sibling's UUID, or an explicit null
         // for an append. The host refuses a missing field.

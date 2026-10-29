@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::host_event::HostEvent;
-use gpui_component::input::Input;
 
 /// The new-tab field's measure: wide enough for a long URL at its display
 /// size, narrow enough to read as one object in a 1440 pt window.
@@ -21,6 +20,7 @@ impl gpui::EventEmitter<LandingInputEvent> for LandingInputView {}
 pub(super) struct LandingInputView {
     theme: Rc<RefCell<Theme>>,
     bridge: HostBridge,
+    overlay_glass: super::overlay_glass::OverlayGlass,
     release_focus: FocusHandle,
     input: String,
     focused: bool,
@@ -32,6 +32,7 @@ impl LandingInputView {
     pub(super) fn new(
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: super::overlay_glass::OverlayGlass,
         release_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -65,6 +66,7 @@ impl LandingInputView {
         Self {
             theme,
             bridge,
+            overlay_glass,
             release_focus,
             input: String::new(),
             focused: false,
@@ -119,23 +121,21 @@ impl LandingInputView {
 impl Render for LandingInputView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        components::menu_surface(&theme)
+        components::menu_surface(&theme, &self.overlay_glass, theme.radius.lg * 1.5)
             .id("landing-new-tab")
             .w(px(LANDING_FIELD_W))
             .h(theme.space.xl * 3.5)
-            .rounded(theme.radius.lg * 1.5)
             .when(self.focused, |field| field.border_color(theme.accent.alpha(0.55)))
             .flex()
             .items_center()
             .px(theme.space.xl)
             .gap(theme.space.lg)
-            .text_size(theme.text.palette_input * 1.3)
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::icons::icon(
                 crate::icons::SEARCH,
-                theme.text.palette_input * 1.3,
+                components::field_text(&theme),
                 if self.focused {
                     theme.text_secondary
                 } else {
@@ -149,13 +149,7 @@ impl Render for LandingInputView {
                     .min_w_0()
                     .text_color(theme.text_primary)
                     .child(components::caret_follows_text())
-                    .child(
-                        Input::new(&self.input_state)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
+                    .child(components::field_input(&theme, &self.input_state)),
             )
     }
 }

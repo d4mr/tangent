@@ -33,7 +33,6 @@ pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
-pub(crate) mod transient;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
@@ -264,7 +263,6 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             is_audible: tab.is_audible,
             is_muted: tab.is_muted,
             split_group: tab.split_group,
-            is_reader: tab.is_reader,
             space_id: bytes_to_uuid(tab.space_id),
         })
     }
@@ -458,14 +456,9 @@ pub struct TabInfo {
     /// tab is not in any split. Appended last (natural alignment) to match the
     /// header's TangentTabInfo.
     pub split_group: u32,
-    /// True when the tab is showing the distilled reader view
-    /// (chrome-distiller:// URL). Drives the URL-strip reader toggle's active
-    /// state. Appended last, after split_group (natural alignment).
-    pub is_reader: bool,
     /// The owning space's UUID (16 bytes). The host pushes the union of the
     /// displayed profile's spaces' tabs so the space swipe can render
-    /// neighbor columns; renders filter to the active space. Appended last,
-    /// after is_reader (natural alignment).
+    /// neighbor columns; renders filter to the active space.
     pub space_id: [u8; 16],
     /// Runtime identity of the tab's owning Chromium Profile. This is the
     /// primitive profile half of live tab identity, not a conclusion derived
@@ -3238,8 +3231,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x970c_8458_dbea_0a78,
-    0x090b_0802_b997_e0d2,
+    0x7908_389b_9dde_5ccd,
+    0x61ea_5807_5375_0383,
     0x27e3_6b8f_ba46_3156,
     0x5731_c7f8_3385_202d,
 ];
@@ -3963,7 +3956,6 @@ mod scoped_identity_ingress_tests {
             is_audible: false,
             is_muted: false,
             split_group: 0,
-            is_reader: false,
             space_id: *uuid::Uuid::from_u128(0x5).as_bytes(),
             profile_key: profile.as_ptr(),
         }
@@ -4149,7 +4141,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 is_audible,
                 is_muted,
                 split_group,
-                is_reader,
                 space_id,
                 profile_key,
             });

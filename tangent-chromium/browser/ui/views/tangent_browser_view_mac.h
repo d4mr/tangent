@@ -53,10 +53,6 @@ struct GpuiTabInfo {
   // Non-zero id shared by the two tabs of a side-by-side split (0 = not split);
   // the GPUI sidebar draws same-group rows as an adjacent bracketed pair.
   uint32_t split_group = 0;
-  // Reader mode: this tab's visible URL is a chrome-distiller:// reading view.
-  // Appended after split_group (natural alignment); the Rust #[repr(C)]
-  // mirror matches.
-  bool is_reader = false;
   // Owning space UUID bytes. The push carries the union of the displayed
   // profile's spaces' tabs (the space swipe renders neighbor columns); GPUI
   // filters renders to the active space. Appended LAST (append-only ABI).
