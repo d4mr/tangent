@@ -24,6 +24,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
 #include "base/json/json_reader.h"
+#include "base/no_destructor.h"
 #include "base/json/json_writer.h"
 #include "base/path_service.h"
 #include "base/test/bind.h"
@@ -480,6 +481,23 @@ std::optional<base::DictValue> Indicators(const std::string& target_id) {
   return base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
 }
 
+// The indicators of a tab the test expects driven. A tab that is not
+// driven fails the test here and reads as having none. Each change is
+// logged once, so a failure's log shows what led to it.
+base::DictValue Shown(const std::string& target_id) {
+  std::optional<base::DictValue> shown = Indicators(target_id);
+  if (!shown) {
+    ADD_FAILURE() << target_id << " is not driven";
+    return base::DictValue();
+  }
+  static base::NoDestructor<std::string> last;
+  if (std::string now = shown->DebugString(); now != *last) {
+    LOG(WARNING) << "indicators " << now;
+    *last = std::move(now);
+  }
+  return std::move(*shown);
+}
+
 std::optional<gfx::RectF> RectAt(const base::DictValue& indicators,
                                  std::string_view key) {
   const base::DictValue* r = indicators.FindDict(key);
@@ -549,8 +567,8 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, IndicatorsFollowTheAgent) {
   ASSERT_TRUE(base::test::RunUntil([&] {
     return Indicators(target_id).has_value();
   })) << "a driven tab has no indicators";
-  EXPECT_FALSE(Indicators(target_id)->FindDict("cursor"));
-  EXPECT_FALSE(Indicators(target_id)->FindDict("element"));
+  EXPECT_FALSE(Shown(target_id).FindDict("cursor"));
+  EXPECT_FALSE(Shown(target_id).FindDict("element"));
 
   std::string page = kIndicatorPage;
   page.replace(page.find("$1"), 2,
@@ -564,15 +582,16 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, IndicatorsFollowTheAgent) {
   content::SimulateMouseClickAt(host->GetWebContents(), 0,
                                 blink::WebMouseEvent::Button::kLeft,
                                 gfx::Point(140, 70));
-  EXPECT_FALSE(Indicators(target_id)->FindDict("cursor"))
+  EXPECT_FALSE(Shown(target_id).FindDict("cursor"))
       << "the user's own click drew the agent's cursor";
 
   Click(client, session, 120, 60);
   EXPECT_TRUE(base::test::RunUntil([&] {
-    return RectAt(*Indicators(target_id), "element") ==
+    return RectAt(Shown(target_id), "element") ==
            gfx::RectF(100, 50, 80, 40);
-  })) << *Indicators(target_id);
-  const base::DictValue* cursor = Indicators(target_id)->FindDict("cursor");
+  })) << Shown(target_id);
+  const base::DictValue clicked = Shown(target_id);
+  const base::DictValue* cursor = clicked.FindDict("cursor");
   ASSERT_TRUE(cursor);
   EXPECT_EQ(cursor->FindDouble("x"), 120);
   EXPECT_EQ(cursor->FindDouble("y"), 60);
@@ -600,18 +619,18 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, IndicatorsFollowTheAgent) {
   // observer is the main frame's, and the frame is remote to it.
   Click(client, session, 350, 80);
   EXPECT_TRUE(base::test::RunUntil([&] {
-    return RectAt(*Indicators(target_id), "element") ==
+    return RectAt(Shown(target_id), "element") ==
            gfx::RectF(300, 50, 200, 100);
-  })) << *Indicators(target_id);
+  })) << Shown(target_id);
 
   // The focused field's selection, in view DIPs, inside the field.
   Evaluate(client, session, "field.focus(); field.select(); true");
   EXPECT_TRUE(base::test::RunUntil([&] {
     const std::optional<gfx::RectF> selection =
-        RectAt(*Indicators(target_id), "selection");
+        RectAt(Shown(target_id), "selection");
     return selection && gfx::RectF(10, 200, 200, 30).Contains(*selection) &&
            !selection->IsEmpty();
-  })) << *Indicators(target_id);
+  })) << Shown(target_id);
 
   base::DictValue detach;
   detach.Set("sessionId", session);
