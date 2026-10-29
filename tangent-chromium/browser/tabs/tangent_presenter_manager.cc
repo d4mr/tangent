@@ -43,9 +43,7 @@ Browser* ResolveLiveBrowser(
   return IsLiveBrowser(resolved) ? resolved : nullptr;
 }
 
-TangentPresenterManager::TangentPresenterManager()
-    : browser_factory_(base::BindRepeating(
-          &TangentPresenterManager::CreateInternalBrowser)) {}
+TangentPresenterManager::TangentPresenterManager() = default;
 
 TangentPresenterManager::~TangentPresenterManager() = default;
 
@@ -82,14 +80,6 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
   params.tangent_internal_browser_role = static_cast<int32_t>(role);
   params.tangent_space_id = space_id;
   return BrowserForInterface(CreateBrowserWindow(std::move(params)));
-}
-
-void TangentPresenterManager::SetBrowserFactoryForTesting(
-    BrowserFactory factory) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(hosts_.empty());
-  CHECK(factory);
-  browser_factory_ = std::move(factory);
 }
 
 uint64_t TangentPresenterManager::NextHandleValue() {
@@ -181,7 +171,7 @@ TangentPresenterManager::CreateSpaceBrowser(const std::string& space_id,
   }
 
   Browser* browser =
-      browser_factory_.Run(profile, InternalBrowserRole::kSpace, space_id);
+      CreateInternalBrowser(profile, InternalBrowserRole::kSpace, space_id);
   if (!browser || browser->GetProfile() != profile) {
     return std::nullopt;
   }
@@ -249,7 +239,7 @@ Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
     favorites_hosts_.erase(existing);
   }
 
-  Browser* browser = browser_factory_.Run(
+  Browser* browser = CreateInternalBrowser(
       profile, InternalBrowserRole::kFavoritesHost, std::string());
   if (!browser || browser->GetProfile() != profile ||
       GetInternalBrowserRole(browser->GetSessionID().id()) !=

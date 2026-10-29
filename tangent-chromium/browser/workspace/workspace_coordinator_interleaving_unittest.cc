@@ -340,9 +340,11 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
       return std::nullopt;
     }
     FavoriteLiveMoveReceipt receipt{
-        space_id, profile_key, tab_id, favorite,
-        static_cast<size_t>(std::distance(source.begin(), it)),
-        target.size(), {}, {}};
+        space_id, profile_key, tab_id, favorite, std::nullopt,
+        HostTabMoveReceipt{
+            profile_key, tab_id, -1, -1,
+            static_cast<size_t>(std::distance(source.begin(), it)),
+            target.size(), {}, {}}};
     source.erase(it);
     target.push_back(tab_id);
     favorite_ = favorite;
@@ -364,7 +366,7 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
     }
     source.erase(it);
     target.insert(target.begin() +
-                      std::min(receipt.source_index, target.size()),
+                      std::min(receipt.host_move.source_index, target.size()),
                   receipt.tab_id);
     favorite_ = !receipt.moved_to_favorite;
     return true;

@@ -112,17 +112,11 @@ struct FavoriteLiveMoveReceipt {
   ProfileKey profile_key;
   TabId tab_id;
   bool moved_to_favorite = false;
-  size_t source_index = 0;
-  size_t target_index = 0;
-  FavoriteHostSelectionReceipt source_selection;
-  FavoriteHostSelectionReceipt target_selection;
   // Exact destination incarnation when demotion prepared a previously
   // hostless space. It is not yet a committed WorkspaceState binding while
   // effects/rollback run.
   std::optional<HostHandle> prepared_space_host;
-  // Present on production receipts. Kept as a tail field so existing
-  // browser-free aggregate fixtures remain source-compatible.
-  std::optional<HostTabMoveReceipt> host_move;
+  HostTabMoveReceipt host_move;
 
   friend bool operator==(const FavoriteLiveMoveReceipt &,
                          const FavoriteLiveMoveReceipt &) = default;
@@ -136,11 +130,6 @@ struct SavedSpaceLiveMoveReceipt {
   SpaceId target_space_id;
   ProfileKey profile_key;
   TabId tab_id;
-  size_t source_index = 0;
-  size_t target_index = 0;
-  FavoriteHostSelectionReceipt source_selection;
-  FavoriteHostSelectionReceipt target_selection;
-  std::optional<HostTabMoveReceipt> host_move;
 };
 
 struct SavedSpaceLiveResolution {
@@ -513,8 +502,6 @@ struct PeekPlacementEffectReceipt {
   // projection to reconstruct a rectangle from a state being rolled back.
   std::optional<gfx::Rect> old_bounds;
   int old_corner_radius = 0;
-  std::optional<gfx::Rect> new_bounds;
-  int new_corner_radius = 0;
   bool old_verified = false;
   bool new_verified = false;
 };

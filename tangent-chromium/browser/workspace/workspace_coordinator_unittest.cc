@@ -505,8 +505,9 @@ public:
       return std::nullopt;
     }
     FavoriteLiveMoveReceipt receipt{
-        space_id,   profile_key,  tab_id,           favorite,
-        live_index, target_index, source_selection, target_selection};
+        space_id, profile_key, tab_id, favorite, std::nullopt,
+        HostTabMoveReceipt{profile_key, tab_id, -1, -1, live_index,
+                           target_index, source_selection, target_selection}};
     live_favorite = favorite;
     live_index = target_index;
     source_selection = {};
@@ -522,9 +523,9 @@ public:
       return false;
     }
     live_favorite = !receipt.moved_to_favorite;
-    live_index = receipt.source_index;
-    source_selection = receipt.source_selection;
-    target_selection = receipt.target_selection;
+    live_index = receipt.host_move.source_index;
+    source_selection = receipt.host_move.source_selection;
+    target_selection = receipt.host_move.target_selection;
     return true;
   }
 
@@ -582,20 +583,14 @@ public:
   std::optional<SavedSpaceLiveMoveReceipt> MoveSavedLiveInstanceBetweenSpaces(
       const SpaceId &source_space_id, const SpaceId &target_space_id,
       const ProfileKey &profile_key, const TabId &tab_id,
-      std::optional<size_t> requested_target_index) override {
+      std::optional<size_t>) override {
     calls.push_back("move_saved_space_live");
     if (!saved_space_move_success || !saved_live_space ||
         *saved_live_space != source_space_id || tab_id != row_tab_id) {
       return std::nullopt;
     }
-    SavedSpaceLiveMoveReceipt receipt{source_space_id,
-                                      target_space_id,
-                                      profile_key,
-                                      tab_id,
-                                      /*source_index=*/2,
-                                      requested_target_index.value_or(0),
-                                      {},
-                                      {}};
+    SavedSpaceLiveMoveReceipt receipt{source_space_id, target_space_id,
+                                      profile_key, tab_id};
     saved_live_space = target_space_id;
     return receipt;
   }

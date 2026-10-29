@@ -332,9 +332,6 @@ public:
   Browser *SpaceHostBrowser(const std::string &space_id) const;
   ResolvedTabTarget Resolve(const workspace::TabTarget &target) const;
   ResolvedSavedTarget Resolve(const workspace::SavedTarget &target) const;
-  bool IsCommittedPresentation(const std::string &viewport_id,
-                               const std::string &space_id,
-                               Browser *space_browser) const;
 
   // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is the
   // recorded product fact (may be empty when unset). DisplayedContents resolves

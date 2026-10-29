@@ -94,7 +94,6 @@ class DisplayContextRegistry {
   // routing gate on the target's own command controller, so the favorites
   // host must resolve here or every command routed to it would fail closed).
   DisplayContext ForOwner(Browser* owner_browser);
-  std::vector<DisplayContext> ForProfile(Profile* profile);
   std::vector<DisplayContext> All();
   // Current focus first, then historical activation rank descending; stable
   // registration order is only the tie-break for never-focused viewports.
