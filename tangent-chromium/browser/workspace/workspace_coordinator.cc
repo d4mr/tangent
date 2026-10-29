@@ -200,6 +200,15 @@ void WorkspaceCoordinator::AddSpaceForTesting(SpaceId space_id, ProfileKey profi
            std::move(callback));
 }
 
+void WorkspaceCoordinator::CreateDetachedSpace(SpaceSeed seed,
+                                               StatusCallback callback) {
+  const SpaceId scope = seed.id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateDetachedSpace,
+                         weak_factory_.GetWeakPtr(), std::move(seed),
+                         std::move(callback)),
+          scope);
+}
+
 void WorkspaceCoordinator::CreateSpaceForViewport(
     ViewportId viewport_id, uint64_t client_generation, SpaceSeed seed,
     CreateSpaceCallback callback) {
@@ -721,6 +730,19 @@ void WorkspaceCoordinator::ReduceAddSpaceForTesting(SpaceSeed seed,
                             WorkspaceState &candidate) {
                            return candidate.AddSpaceForTesting(std::move(seed),
                                                      profile_exists);
+                         },
+                         std::move(seed), profile_exists),
+                     std::move(callback));
+}
+
+void WorkspaceCoordinator::ReduceCreateDetachedSpace(SpaceSeed seed,
+                                                     StatusCallback callback) {
+  const bool profile_exists = profile_loader_->Exists(seed.profile_key);
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceSeed seed, bool profile_exists,
+                            WorkspaceState &candidate) {
+                           return candidate.CreateDetachedSpace(
+                               std::move(seed), profile_exists);
                          },
                          std::move(seed), profile_exists),
                      std::move(callback));

@@ -756,6 +756,9 @@ public:
   void AddSpaceForTesting(SpaceSeed seed, StatusCallback callback = {});
   void AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key,
                 StatusCallback callback = {});
+  // A space no viewport selects, persisted like any catalog edit: an agent
+  // client's space. Its host binds on first use.
+  void CreateDetachedSpace(SpaceSeed seed, StatusCallback callback = {});
   // Atomic create+select: validate/load profile, prepare Landing, then commit
   // catalog row and viewport in one WorkspaceState revision.
   void CreateSpaceForViewport(ViewportId viewport_id,
@@ -942,6 +945,7 @@ private:
                                CatalogOrigin origin,
                                StatusCallback callback);
   void ReduceAddSpaceForTesting(SpaceSeed seed, StatusCallback callback);
+  void ReduceCreateDetachedSpace(SpaceSeed seed, StatusCallback callback);
   // The one catalog-metadata transaction: reduce on a candidate, persist the
   // candidate when it changed, then install and publish.
   void RunCatalogMutation(base::OnceCallback<Status(WorkspaceState &)> reduce,

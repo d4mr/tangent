@@ -35,6 +35,7 @@
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -42,6 +43,7 @@
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -3419,6 +3421,91 @@ void TangentWorkspaceService::UnbindHost(const std::string &space_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->UnbindHost(SpaceId(space_id), expected_host,
                            std::move(callback));
+}
+
+void TangentWorkspaceService::CreateDetachedSpace(
+    const std::string &space_id, const std::string &profile_key,
+    const std::string &name, const std::string &icon,
+    StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const std::optional<workspace::DurableProfileKey> durable_profile =
+      workspace::DurableProfileKey::CreateExact(profile_key);
+  if (!durable_profile) {
+    if (callback) {
+      std::move(callback).Run(Status::kInvalidArgument);
+    }
+    return;
+  }
+  // The default space theme: one neutral seed, no grain, light appearance.
+  coordinator_->CreateDetachedSpace(
+      SpaceSeed{SpaceId(space_id), durable_profile->runtime_key(), name, icon,
+                {"#8a8f98"}, 0.0, 0, 0.0},
+      std::move(callback));
+}
+
+void TangentWorkspaceService::OpenTabInSpace(const std::string &space_id,
+                                             const GURL &url,
+                                             OpenTabCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!url.is_valid()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+  coordinator_->EnsureSpaceHost(
+      SpaceId(space_id),
+      base::BindOnce(
+          [](std::string space_id, GURL url, OpenTabCallback callback,
+             Status status) {
+            TangentWorkspaceService *service = GetInstance();
+            const std::optional<SpaceRecord> space =
+                service->FindSpace(space_id);
+            Browser *host = status == Status::kOk
+                                ? service->SpaceHostBrowser(space_id)
+                                : nullptr;
+            // The prepared host is a receipt: it must still be the space's,
+            // alive, and in the space's profile when the tab is added.
+            if (!space || !host || host->IsDeleteScheduled() ||
+                host->capabilities()->IsAttemptingToCloseBrowser() ||
+                ProfileRuntimeKey(host->GetProfile()) !=
+                    space->profile_key.value()) {
+              LOG(ERROR) << "Window-free open refused: space " << space_id
+                         << " has no live host in its profile";
+              std::move(callback).Run(std::nullopt);
+              return;
+            }
+            content::WebContents *contents = chrome::AddAndReturnTabAt(
+                host, url, /*index=*/-1, /*foreground=*/false);
+            if (!contents ||
+                Profile::FromBrowserContext(contents->GetBrowserContext()) !=
+                    host->GetProfile()) {
+              std::move(callback).Run(std::nullopt);
+              return;
+            }
+            const base::Uuid &tab_id = TangentTabId::GetOrCreate(contents);
+            std::move(callback).Run(
+                TabTarget{space->profile_key, TabId(tab_id.AsLowercaseString())});
+          },
+          space_id, url, std::move(callback)));
+}
+
+bool TangentWorkspaceService::CloseTab(const TabTarget &command) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ResolvedTabTarget target = Resolve(command);
+  if (!target) {
+    return false;
+  }
+  TabStripModel *model = target.host->tab_strip_model();
+  const int index = model->GetIndexOfWebContents(target.contents);
+  if (index == TabStripModel::kNoTab) {
+    return false;
+  }
+  // Detach before destruction, exactly as HandleTabClosed does: the host's
+  // deferred TabStripModel observer owns reconciling any viewport that was
+  // displaying the tab onto the next active tab or Landing.
+  model->CloseWebContentsAt(index,
+                            TabCloseTypes::CLOSE_USER_GESTURE |
+                                TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  return true;
 }
 
 void TangentWorkspaceService::EnsureSpaceHost(const std::string &space_id,

@@ -233,6 +233,32 @@ TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest, DetachedSpaceCommitsWithoutAViewportOrHost) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  const SpaceSeed seed = Seed(1, 2, "Claude", "phosphor:robot");
+
+  EXPECT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/false),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.CreateDetachedSpace(Seed(1, 2, ""), /*profile_exists=*/true),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.revision(), before);
+  ASSERT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/true),
+            Status::kOk);
+  EXPECT_EQ(state.revision(), before + 1);
+  EXPECT_EQ(state.CreateDetachedSpace(seed, /*profile_exists=*/true),
+            Status::kAlreadyExists);
+
+  const WorkspaceSnapshot snapshot = state.Snapshot();
+  ASSERT_EQ(snapshot.spaces.size(), 1u);
+  EXPECT_EQ(snapshot.spaces[0].name, "Claude");
+  EXPECT_FALSE(snapshot.spaces[0].host);
+  // No viewport moved: the user's view is not the agent's to change.
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
   WorkspaceState state;
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);

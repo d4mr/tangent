@@ -217,6 +217,26 @@ Status WorkspaceState::AddSpaceForTesting(SpaceId space_id, ProfileKey profile_k
                   /*profile_exists=*/true);
 }
 
+Status WorkspaceState::CreateDetachedSpace(SpaceSeed seed,
+                                           bool profile_exists) {
+  if (spaces_.contains(seed.id)) {
+    return Status::kAlreadyExists;
+  }
+  if (!IsValidNewSpace(seed) || !profile_exists) {
+    return Status::kInvalidArgument;
+  }
+  SpaceId id = seed.id;
+  spaces_.emplace(
+      id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
+                      std::move(seed.name), std::move(seed.icon),
+                      std::move(seed.theme_colors), seed.theme_grain,
+                      seed.theme_appearance, seed.theme_translucency,
+                      std::nullopt});
+  space_order_.push_back(std::move(id));
+  BumpRevision();
+  return Status::kOk;
+}
+
 Status WorkspaceState::CreateSpaceForViewport(
     SpaceSeed seed,
     bool profile_exists,
