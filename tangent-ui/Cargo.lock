@@ -5384,6 +5384,7 @@ dependencies = [
  "gpui-component",
  "gpui_macos",
  "gpui_wgpu",
+ "libc",
  "log",
  "objc2-core-foundation",
  "objc2-core-video",

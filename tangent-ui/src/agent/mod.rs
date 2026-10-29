@@ -11,7 +11,10 @@
 //! them by path without building the browser chrome.
 
 pub mod classify;
+pub mod pairing;
+pub mod peer;
 pub mod scrub;
+pub mod wire;
 
 #[cfg(test)]
 pub(crate) mod protocol;
