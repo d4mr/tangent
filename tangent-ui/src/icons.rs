@@ -86,6 +86,9 @@ pub const GLOBE: &str = "globe";
 /// app-window — "this tab is active in another window" indicator.
 pub const EXTERNAL: &str = "app-window";
 
+/// bot — "an agent is driving this tab" mark.
+pub const AGENT: &str = "bot";
+
 /// 🔊 — tab is playing audio (click to mute).
 pub const VOLUME_2: &str = "volume-2";
 /// 🔇 — tab is muted (click to unmute).
@@ -181,6 +184,9 @@ macro_rules! lucide {
 fn markup(name: &str) -> Option<&'static str> {
     Some(match name {
         CHEVRON_LEFT => lucide!(r#"<path d="m15 18-6-6 6-6"/>"#),
+        AGENT => lucide!(
+            r#"<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>"#
+        ),
         CHEVRON_RIGHT => lucide!(r#"<path d="m9 18 6-6-6-6"/>"#),
         CHEVRON_DOWN => lucide!(r#"<path d="m6 9 6 6 6-6"/>"#),
         // lucide: rotate-cw

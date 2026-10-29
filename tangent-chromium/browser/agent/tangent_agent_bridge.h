@@ -11,6 +11,7 @@
 
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
+#include "ui/gfx/geometry/rect_f.h"
 
 namespace tangent {
 
@@ -63,6 +64,12 @@ void AgentAnswerPairingGpuiMac(uint64_t prompt,
                                std::optional<std::string_view> profile_key,
                                bool sealed);
 uint64_t AgentPendingPromptGpuiMac();
+// The selection bounds of target_id's widget in view DIPs, or none.
+void AgentSelectionGpuiMac(std::string_view target_id,
+                           std::optional<gfx::RectF> bounds);
+// What the agent overlay draws for the tab of target_id, as JSON; empty
+// while no agent drives it.
+std::string AgentIndicatorsGpuiMac(std::string_view target_id);
 
 }  // namespace tangent
 

@@ -7,16 +7,18 @@
 //! client disconnected, every attach detached) instead of stopping event
 //! processing in any window.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::endpoint::{Config, ConnId, Effect, Endpoint, Input, Output, PairingPrompt, PromptId};
+use super::indicators::TabIndicators;
 use super::pairing::{Grant, HostIdentity, PairingStore};
 use super::peer;
 use super::wire::{self, Decoder};
@@ -53,12 +55,23 @@ pub trait Host: Send + 'static {
     fn effect(&self, effect: Effect);
 }
 
-/// What the chrome shows: prompts waiting for the user, and the grants
-/// settings lists. Updated by the core thread, read by the UI.
+/// What the chrome shows: prompts waiting for the user, the grants
+/// settings lists, and the indicators of every agent-driven tab (keyed by
+/// tab id). Updated by the core thread, read by the UI.
 #[derive(Default)]
 pub struct UiState {
     pub prompts: Vec<PairingPrompt>,
     pub grants: Vec<Grant>,
+    pub indicators: BTreeMap<String, TabIndicators>,
+}
+
+/// Bumped after every change to a [`UiState`] the chrome draws. The UI
+/// thread compares it once per frame, an atomic load, and repaints when it
+/// moved; the core thread never touches the chrome.
+pub static UI_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn changed() {
+    UI_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 pub struct Paths {
@@ -129,6 +142,7 @@ pub fn start(
     let ui = Arc::new(Mutex::new(UiState {
         prompts: Vec::new(),
         grants: store.grants().to_vec(),
+        indicators: BTreeMap::new(),
     }));
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
 
@@ -334,6 +348,8 @@ fn core_loop(
                 }
                 let mut ui = ui.lock().unwrap_or_else(|p| p.into_inner());
                 ui.prompts.clear();
+                ui.indicators.clear();
+                changed();
                 match PairingStore::load(store_path.clone()) {
                     Ok(store) => endpoint = Endpoint::new(reset_config.clone(), store),
                     Err(e) => {
@@ -377,10 +393,21 @@ fn route(output: Output, endpoint: &Endpoint, host: &dyn Host, ui: &Mutex<UiStat
             }
         }
         Output::Host(effect) => host.effect(effect),
-        Output::Prompt(prompt) => ui.lock().unwrap_or_else(|p| p.into_inner()).prompts.push(prompt),
-        Output::PromptDone(id) => remove_prompt(ui, id),
+        Output::Prompt(prompt) => {
+            ui.lock().unwrap_or_else(|p| p.into_inner()).prompts.push(prompt);
+            changed();
+        }
+        Output::PromptDone(id) => {
+            remove_prompt(ui, id);
+            changed();
+        }
+        Output::Indicators(indicators) => {
+            ui.lock().unwrap_or_else(|p| p.into_inner()).indicators = indicators;
+            changed();
+        }
         Output::Grants => {
             ui.lock().unwrap_or_else(|p| p.into_inner()).grants = endpoint.grants().to_vec();
+            changed();
         }
         Output::Log(line) => log::warn!("{line}"),
     }

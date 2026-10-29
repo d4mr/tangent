@@ -10,7 +10,8 @@ use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use super::endpoint::{Config, Effect, Input, OpenedTab};
+use super::endpoint::{Config, Effect, Input, OpenedTab, PairingPrompt};
+use super::indicators::{Rect, TabIndicators};
 use super::pairing::HostIdentity;
 use super::server::{self, Host, Paths, Server};
 use super::targets::TabFact;
@@ -180,6 +181,44 @@ pub fn closed(request: u64, ok: bool) {
 /// The user's answer to a pairing prompt (the chrome's prompt, or a test).
 pub fn answer_pairing(prompt: u64, profile: Option<String>, sealed: bool) {
     input(Input::PairingDecision { prompt, profile, sealed });
+}
+
+/// Chromium's selection bounds for a tab's widget, in view DIPs.
+pub fn selection(target_id: String, rect: Option<Rect>) {
+    input(Input::Selection { target_id, rect });
+}
+
+/// What the overlay draws for the tab whose contents is `target_id`, as
+/// JSON; `None` while no agent drives it.
+pub fn indicators_json(target_id: &str) -> Option<String> {
+    let server = SERVER.get()?;
+    let ui = server.ui();
+    let ui = ui.lock().unwrap_or_else(|p| p.into_inner());
+    let (tab_id, shown) = ui.indicators.iter().find(|(_, i)| i.target_id == target_id)?;
+    let mut value = serde_json::to_value(shown).ok()?;
+    value["tab_id"] = serde_json::Value::String(tab_id.clone());
+    Some(value.to_string())
+}
+
+/// Every agent-driven tab and what its indicators show, keyed by tab id.
+pub fn indicators() -> std::collections::BTreeMap<String, TabIndicators> {
+    SERVER
+        .get()
+        .map(|server| server.ui().lock().unwrap_or_else(|p| p.into_inner()).indicators.clone())
+        .unwrap_or_default()
+}
+
+/// The prompts waiting for the user, oldest first.
+pub fn prompts() -> Vec<PairingPrompt> {
+    SERVER
+        .get()
+        .map(|server| server.ui().lock().unwrap_or_else(|p| p.into_inner()).prompts.clone())
+        .unwrap_or_default()
+}
+
+/// Moves whenever anything the chrome draws from the endpoint changed.
+pub fn ui_generation() -> u64 {
+    server::UI_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The oldest prompt waiting for the user, or 0.

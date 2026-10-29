@@ -561,6 +561,8 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(agent_closed);
   TANGENT_GPUI_API_MEMBER(agent_answer_pairing);
   TANGENT_GPUI_API_MEMBER(agent_pending_prompt);
+  TANGENT_GPUI_API_MEMBER(agent_selection);
+  TANGENT_GPUI_API_MEMBER(agent_indicators);
 #undef TANGENT_GPUI_API_MEMBER
 };
 
@@ -823,6 +825,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(agent_closed),
       TANGENT_GPUI_SYMBOL(agent_answer_pairing),
       TANGENT_GPUI_SYMBOL(agent_pending_prompt),
+      TANGENT_GPUI_SYMBOL(agent_selection),
+      TANGENT_GPUI_SYMBOL(agent_indicators),
   };
 #undef TANGENT_GPUI_SYMBOL
 
@@ -867,7 +871,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x8368f505b3adca55ull, 0xcae3bc0a7da86836ull,
-        0x37f8bee10beb0e71ull, 0xb7f2fcf35b0f6e37ull,
+        0xc5a99c53b225ae95ull, 0xa6d147bf95e5b864ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -3034,6 +3038,38 @@ uint64_t AgentPendingPromptGpuiMac() {
     return 0;
   }
   return g_api.agent_pending_prompt();
+}
+
+void AgentSelectionGpuiMac(std::string_view target_id,
+                           std::optional<gfx::RectF> bounds) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::string target(target_id);
+  const gfx::RectF rect = bounds.value_or(gfx::RectF());
+  g_api.agent_selection(target.c_str(), bounds.has_value(), rect.x(), rect.y(),
+                        rect.width(), rect.height());
+}
+
+std::string AgentIndicatorsGpuiMac(std::string_view target_id) {
+  if (!GpuiBridgeReady()) {
+    return std::string();
+  }
+  const std::string target(target_id);
+  const size_t length = g_api.agent_indicators(target.c_str(), nullptr, 0);
+  if (length == 0) {
+    return std::string();
+  }
+  // The indicators can change between the two calls; a longer answer the
+  // second time is read again rather than truncated.
+  std::string json(length + 1, '\0');
+  const size_t written =
+      g_api.agent_indicators(target.c_str(), json.data(), json.size());
+  if (written != length) {
+    return AgentIndicatorsGpuiMac(target_id);
+  }
+  json.resize(written);
+  return json;
 }
 
 }  // namespace tangent

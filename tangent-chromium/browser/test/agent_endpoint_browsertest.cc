@@ -1,10 +1,11 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
-// Phase 1 of docs/agent-design.md §7, the Chromium half: the endpoint starts
-// with the bridge (BI-1), the window-free gateways never touch a viewport,
-// the sessions adapter holds and releases tabs, and a client on the real
-// socket drives a background tab while the user's view stays put.
+// The Chromium half of the agent endpoint: the endpoint starts with the bridge,
+// the window-free gateways never touch a viewport, the sessions adapter holds
+// and releases tabs, and a client on the real socket drives a background tab
+// while the user's view stays put.
+// The indicators the overlay draws follow the client's input.
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -15,8 +16,10 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/base64.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
@@ -47,6 +50,12 @@
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -191,6 +200,44 @@ class TangentAgentEndpointTest : public TangentBrowserTestBase {
     base::test::TestFuture<std::optional<TabTarget>> opened;
     service_->OpenTabInSpace(space_id, url, opened.GetCallback());
     return opened.Get();
+  }
+
+  // Pairs an unpaired client the way the pairing UI does, creates a tab at
+  // `url` and attaches a flat session to it: {target id, session id}.
+  std::pair<std::string, std::string> PairCreateAndAttach(SocketClient& client,
+                                                          const GURL& url) {
+    base::DictValue create;
+    create.Set("url", url.spec());
+    std::optional<base::DictValue> created;
+    {
+      bool answered = false;
+      base::RepeatingTimer answer;
+      answer.Start(FROM_HERE, base::Milliseconds(20),
+                   base::BindLambdaForTesting([&] {
+                     if (const uint64_t prompt = AgentPendingPromptGpuiMac();
+                         prompt && !answered) {
+                       AgentAnswerPairingGpuiMac(prompt, profile_key_,
+                                                 /*sealed=*/false);
+                       answered = true;
+                     }
+                   }));
+      created = client.Call("Target.createTarget", std::move(create));
+    }
+    const std::string* target_id =
+        created->FindStringByDottedPath("result.targetId");
+    EXPECT_TRUE(target_id) << *created;
+    if (!target_id) {
+      return {};
+    }
+    base::DictValue attach;
+    attach.Set("targetId", *target_id);
+    attach.Set("flatten", true);
+    base::DictValue attached =
+        client.Call("Target.attachToTarget", std::move(attach));
+    const std::string* session =
+        attached.FindStringByDottedPath("result.sessionId");
+    EXPECT_TRUE(session) << attached;
+    return {*target_id, session ? *session : std::string()};
   }
 
   std::string ViewportSpace() const {
@@ -421,6 +468,157 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, ClientDrivesABackgroundTab) {
   EXPECT_EQ(DisplayedTab(), displayed);
   const TangentInvariantResult invariants = TangentInvariants::Check();
   EXPECT_TRUE(invariants.ok()) << invariants.ToValue();
+}
+
+// What the overlay would draw for `target_id`, or none while no agent
+// drives it.
+std::optional<base::DictValue> Indicators(const std::string& target_id) {
+  const std::string json = AgentIndicatorsGpuiMac(target_id);
+  if (json.empty()) {
+    return std::nullopt;
+  }
+  return base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+}
+
+std::optional<gfx::RectF> RectAt(const base::DictValue& indicators,
+                                 std::string_view key) {
+  const base::DictValue* r = indicators.FindDict(key);
+  if (!r) {
+    return std::nullopt;
+  }
+  return gfx::RectF(r->FindDouble("x").value_or(-1),
+                    r->FindDouble("y").value_or(-1),
+                    r->FindDouble("width").value_or(-1),
+                    r->FindDouble("height").value_or(-1));
+}
+
+base::DictValue Evaluate(SocketClient& client,
+                         const std::string& session,
+                         const std::string& expression) {
+  base::DictValue params;
+  params.Set("expression", expression);
+  params.Set("awaitPromise", true);
+  base::DictValue reply =
+      client.Call("Runtime.evaluate", std::move(params), session);
+  EXPECT_FALSE(reply.FindDictByDottedPath("result.exceptionDetails")) << reply;
+  return reply;
+}
+
+void Click(SocketClient& client, const std::string& session, int x, int y) {
+  for (const char* type : {"mousePressed", "mouseReleased"}) {
+    base::DictValue params;
+    params.Set("type", type);
+    params.Set("x", x);
+    params.Set("y", y);
+    params.Set("button", "left");
+    params.Set("clickCount", 1);
+    base::DictValue reply =
+        client.Call("Input.dispatchMouseEvent", std::move(params), session);
+    EXPECT_FALSE(reply.FindDict("error")) << reply;
+  }
+}
+
+// The page the indicator tests drive: a green box at a known CSS rect, a
+// cross-site frame beside it, and a text field below. Zoom is 1, so CSS
+// pixels are view DIPs.
+constexpr char kIndicatorPage[] = R"js(new Promise(done => {
+  document.body.style.cssText = 'margin:0;background:#fff';
+  document.body.innerHTML =
+    '<div id=box style="position:absolute;left:100px;top:50px;' +
+    'width:80px;height:40px;background:rgb(0,128,0)"></div>' +
+    '<input id=field value="hello world" style="position:absolute;' +
+    'left:10px;top:200px;width:200px;height:30px">' +
+    '<iframe id=frame style="position:absolute;left:300px;top:50px;' +
+    'width:200px;height:100px;border:0"></iframe>';
+  frame.onload = () => done(true);
+  frame.src = '$1';
+}))js";
+
+// An agent's click puts the cursor where it clicked and outlines the element it
+// hit, a click inside a cross-site frame outlines the frame, the focused
+// field's selection is reported, the agent's screenshot holds none of it, and
+// the mark clears when the agent lets go.
+IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, IndicatorsFollowTheAgent) {
+  SocketClient client;
+  ASSERT_TRUE(client.Connect());
+  const auto [target_id, session] = PairCreateAndAttach(
+      client, embedded_test_server()->GetURL("a.test", "/title1.html"));
+  ASSERT_FALSE(session.empty());
+
+  // The tab is marked as driven from the attach on, with nothing to show.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return Indicators(target_id).has_value();
+  })) << "a driven tab has no indicators";
+  EXPECT_FALSE(Indicators(target_id)->FindDict("cursor"));
+  EXPECT_FALSE(Indicators(target_id)->FindDict("element"));
+
+  std::string page = kIndicatorPage;
+  page.replace(page.find("$1"), 2,
+               embedded_test_server()->GetURL("b.test", "/title1.html").spec());
+  Evaluate(client, session, page);
+
+  // Input that is not the client's moves nothing.
+  scoped_refptr<content::DevToolsAgentHost> host =
+      content::DevToolsAgentHost::GetForId(target_id);
+  ASSERT_TRUE(host && host->GetWebContents());
+  content::SimulateMouseClickAt(host->GetWebContents(), 0,
+                                blink::WebMouseEvent::Button::kLeft,
+                                gfx::Point(140, 70));
+  EXPECT_FALSE(Indicators(target_id)->FindDict("cursor"))
+      << "the user's own click drew the agent's cursor";
+
+  Click(client, session, 120, 60);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return RectAt(*Indicators(target_id), "element") ==
+           gfx::RectF(100, 50, 80, 40);
+  })) << *Indicators(target_id);
+  const base::DictValue* cursor = Indicators(target_id)->FindDict("cursor");
+  ASSERT_TRUE(cursor);
+  EXPECT_EQ(cursor->FindDouble("x"), 120);
+  EXPECT_EQ(cursor->FindDouble("y"), 60);
+
+  // The agent's own screenshot is the page alone: the box is solid green
+  // under the cursor and along the outline's edge.
+  base::DictValue shot = client.Call("Page.captureScreenshot", {}, session);
+  const std::string* png = shot.FindStringByDottedPath("result.data");
+  ASSERT_TRUE(png) << shot;
+  std::string bytes;
+  ASSERT_TRUE(base::Base64Decode(*png, &bytes));
+  const SkBitmap bitmap = gfx::PNGCodec::Decode(base::as_byte_span(bytes));
+  ASSERT_FALSE(bitmap.isNull());
+  const float scale = bitmap.width() / 1.0f /
+                      host->GetWebContents()->GetContainerBounds().width();
+  for (const gfx::Point& css : {gfx::Point(120, 60), gfx::Point(101, 51),
+                                gfx::Point(178, 88)}) {
+    EXPECT_EQ(bitmap.getColor(static_cast<int>(css.x() * scale),
+                              static_cast<int>(css.y() * scale)),
+              SkColorSetRGB(0, 128, 0))
+        << "overlay pixels at " << css.ToString();
+  }
+
+  // A click inside the cross-site frame outlines the frame element: the
+  // observer is the main frame's, and the frame is remote to it.
+  Click(client, session, 350, 80);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return RectAt(*Indicators(target_id), "element") ==
+           gfx::RectF(300, 50, 200, 100);
+  })) << *Indicators(target_id);
+
+  // The focused field's selection, in view DIPs, inside the field.
+  Evaluate(client, session, "field.focus(); field.select(); true");
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    const std::optional<gfx::RectF> selection =
+        RectAt(*Indicators(target_id), "selection");
+    return selection && gfx::RectF(10, 200, 200, 30).Contains(*selection) &&
+           !selection->IsEmpty();
+  })) << *Indicators(target_id);
+
+  base::DictValue detach;
+  detach.Set("sessionId", session);
+  client.Call("Target.detachFromTarget", std::move(detach));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return !Indicators(target_id).has_value();
+  })) << "the mark outlived the last session";
 }
 
 }  // namespace

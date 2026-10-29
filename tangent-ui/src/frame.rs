@@ -48,6 +48,7 @@ use gpui_component::input::{InputEvent, InputState};
 
 #[cfg(test)]
 mod a11y_tests;
+pub(crate) mod agent_overlay;
 mod anim;
 mod drag;
 mod drag_regions;
@@ -4318,6 +4319,9 @@ impl Render for BrowserFrame {
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
         let root = root.child(self.render_surfaces(window, cx));
+        // An agent's cursor, target and caret on this window's tab: paint
+        // only, over the page and its surfaces, under every chrome overlay.
+        let root = root.child(agent_overlay::layer(&self.state.borrow(), &self.theme));
         self.overlay_layers(
             root,
             draft_open,

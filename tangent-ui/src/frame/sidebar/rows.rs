@@ -482,6 +482,19 @@ impl SidebarView {
                     )),
             );
         }
+        if crate::frame::agent_overlay::is_driven(&tab.key) {
+            // An agent session is attached: how the user finds a background
+            // tab an agent is driving.
+            tab_element = tab_element.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .child(crate::icons::icon(crate::icons::AGENT, px(13.0), theme.accent)),
+            );
+        }
         // Audio indicator: persistent (not hover-gated) speaker for an audible
         // tab, slashed speaker for a muted one. Click toggles mute; it must
         // stop_propagation on mouse_down so the row's select+drag-arm handler

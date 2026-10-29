@@ -2202,6 +2202,7 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
             let Some(handle) = window_from(handle) else {
                 return false;
             };
+            frame::agent_overlay::follow_endpoint();
             // A host frame can arrive through a nested native run loop while
             // GPUI foreground work owns the AppCell. Skip that tick instead of
             // re-entering (which would panic and poison this window). This also
@@ -3000,8 +3001,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x8368_f505_b3ad_ca55,
     0xcae3_bc0a_7da8_6836,
-    0x37f8_bee1_0beb_0e71,
-    0xb7f2_fcf3_5b0f_6e37,
+    0xc5a9_9c53_b225_ae95,
+    0xa6d1_47bf_95e5_b864,
 ];
 
 #[cfg(test)]
@@ -4217,4 +4218,54 @@ pub unsafe extern "C" fn tangent_gpui_agent_answer_pairing(
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_pending_prompt() -> u64 {
     ffi_guard("tangent_gpui_agent_pending_prompt", || 0, agent::bridge::pending_prompt)
+}
+
+/// The selection bounds of the widget of `target_id`'s contents, in view
+/// DIPs, or none (`has_bounds` false). A fact C++ reads from Chromium.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_selection(
+    target_id: *const c_char,
+    has_bounds: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    ffi_guard("tangent_gpui_agent_selection", || (), || {
+        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+            return;
+        };
+        let finite = [x, y, width, height].iter().all(|v| v.is_finite());
+        let rect = (has_bounds && finite).then_some(agent::indicators::Rect { x, y, width, height });
+        agent::bridge::selection(target_id, rect);
+    })
+}
+
+/// What the agent overlay draws for the tab whose contents is `target_id`:
+/// JSON `{tab_id, target_id, cursor, element, selection}`, written to `out`
+/// NUL-terminated when it fits in `capacity`. Returns the JSON's length, or
+/// 0 while no agent drives that tab.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_indicators(
+    target_id: *const c_char,
+    out: *mut c_char,
+    capacity: usize,
+) -> usize {
+    ffi_guard("tangent_gpui_agent_indicators", || 0, || {
+        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+            return 0;
+        };
+        let Some(json) = agent::bridge::indicators_json(&target_id) else {
+            return 0;
+        };
+        if !out.is_null() && json.len() < capacity {
+            // SAFETY: the caller owns `capacity` writable bytes at `out`, and
+            // the JSON plus its NUL fits in them.
+            unsafe {
+                std::ptr::copy_nonoverlapping(json.as_ptr(), out.cast::<u8>(), json.len());
+                *out.add(json.len()) = 0;
+            }
+        }
+        json.len()
+    })
 }
