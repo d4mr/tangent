@@ -2314,8 +2314,10 @@ mod tests {
 mod draft_layout_tests {
     use super::super::test_window::{mount, tick, with_frame};
     use super::FTUX_ROW_HEIGHT;
-    use crate::state::{BROWSER, ProfileOption};
+    use crate::state::{BROWSER, ProfileOption, WindowState};
     use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     /// Top to bottom: each part must sit wholly below the one before it.
     const STACK: [&str; 9] = [
@@ -2341,8 +2343,10 @@ mod draft_layout_tests {
             .unwrap_or_else(|| panic!("{part} was not painted"))
     }
 
-    fn open_draft(cx: &mut TestAppContext) -> &mut VisualTestContext {
-        let (cx, _state) = mount(cx, |_| {});
+    fn open_draft(
+        cx: &mut TestAppContext,
+    ) -> (&mut VisualTestContext, Rc<RefCell<WindowState>>) {
+        let (cx, state) = mount(cx, |_| {});
         BROWSER.with(|browser| {
             let mut browser = browser.borrow_mut();
             browser.profiles = vec![ProfileOption {
@@ -2354,7 +2358,7 @@ mod draft_layout_tests {
         // The draft's entry slide is presentation; land it at once.
         cx.update(|_, cx| cx.set_reduce_motion(true));
         with_frame(cx, |frame, window, cx| frame.open_space_draft(window, cx));
-        cx
+        (cx, state)
     }
 
     fn resize_sidebar(cx: &mut VisualTestContext, width: f32) {
@@ -2365,12 +2369,24 @@ mod draft_layout_tests {
         tick(cx);
     }
 
-    fn assert_reflowed(cx: &mut VisualTestContext, width: f32) {
+    fn assert_reflowed(cx: &mut VisualTestContext, state: &RefCell<WindowState>, width: f32) {
         let column = bounds(cx, "space-ftux");
         assert!(
             (f32::from(column.size.width) - width).abs() < 0.5,
             "the draft column is {:?} wide in a {width}px sidebar",
             column.size.width
+        );
+        // The sidebar's clip and the page beside it follow the resize too:
+        // the column starts at the window edge, wholly shown.
+        assert_eq!(
+            state.borrow().effective_sidebar_width(),
+            px(width),
+            "the sidebar clip / page placement kept a stale width"
+        );
+        assert!(
+            f32::from(column.left()).abs() < 0.5,
+            "the draft column starts at {:?}, not the window edge, in a {width}px sidebar",
+            column.left()
         );
         for row in ROWS {
             let b = bounds(cx, row);
@@ -2417,20 +2433,20 @@ mod draft_layout_tests {
 
     #[gpui::test]
     fn the_draft_reflows_across_the_whole_resize_range(cx: &mut TestAppContext) {
-        let cx = open_draft(cx);
+        let (cx, state) = open_draft(cx);
         for width in [420.0, 160.0, 280.0] {
             resize_sidebar(cx, width);
-            assert_reflowed(cx, width);
+            assert_reflowed(cx, &state, width);
         }
     }
 
     #[gpui::test]
     fn a_short_window_scrolls_the_draft_instead_of_squishing_it(cx: &mut TestAppContext) {
-        let cx = open_draft(cx);
+        let (cx, state) = open_draft(cx);
         cx.simulate_resize(size(px(1400.0), px(420.0)));
         for width in [160.0, 420.0] {
             resize_sidebar(cx, width);
-            assert_reflowed(cx, width);
+            assert_reflowed(cx, &state, width);
         }
     }
 }
