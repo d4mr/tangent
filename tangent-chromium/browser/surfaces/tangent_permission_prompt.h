@@ -17,6 +17,10 @@ class WebContents;
 
 namespace tangent::surfaces {
 
+// The wire kind Tangent draws for a Chromium request type: the prompt's
+// icon and copy, and the site menu's row glyph.
+PermissionKind PermissionKindOf(permissions::RequestType type);
+
 // Tangent's permission prompt: Chromium's PermissionRequestManager keeps
 // every decision (batching, embargo, quiet-UI selection, one-time grants);
 // this adapter only publishes the batch as a surface fact and maps the user's

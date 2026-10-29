@@ -249,6 +249,34 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
+/* One permission row of the site menu (Rust: SitePermissionInfo): Chromium's
+ * PageInfo row, its strings verbatim. Layout (64-bit): size 24, align 8.
+ * Fields are append-only. */
+#define TANGENT_SITE_PERMISSION_ON       (1u << 0) /* PageInfoUI::IsToggleOn */
+#define TANGENT_SITE_PERMISSION_SETTABLE (1u << 1) /* the row has a toggle */
+#define TANGENT_SITE_PERMISSION_IN_USE   (1u << 2) /* the page uses it now */
+typedef struct {
+    uint32_t kind;              /* TangentPermissionKind wire value (glyph) */
+    uint32_t flags;             /* TANGENT_SITE_PERMISSION_* */
+    const char* title;          /* PermissionTypeToUIString */
+    const char* state;          /* PermissionStateToUIString or the reason
+                                 * Chromium blocks it automatically */
+} TangentSitePermissionInfo;
+
+/* The site menu's per-page facts (Rust: SiteControlsInfo), from one Chromium
+ * PageInfo session for the page the menu opened on. Layout (64-bit): size
+ * 40, align 8. Fields are append-only. */
+typedef struct {
+    uint64_t generation;        /* the opening's (site_controls_opened) */
+    const char* site;           /* PageInfo::GetSubjectNameForDisplay */
+    const TangentSitePermissionInfo* permissions;
+    size_t permission_count;
+    int32_t cookie_sites_allowed; /* -1 until Chromium has counted */
+    uint8_t security_level;     /* security_state::SecurityLevel */
+    uint8_t cookies;            /* 0 hidden, 1 third-party blocked, 2 allowed */
+    bool cookies_enforced;      /* policy/extension/setting owns the toggle */
+} TangentSiteControlsInfo;
+
 /* Owned surfaces. Which presentation of the window
  * holds the surface's tab (TangentSurfaceInfo::pane); append-only. PEEK is
  * the attached Peek's page, a native layer above the overlay: its surfaces
@@ -860,6 +888,11 @@ void tangent_gpui_window_set_sidebar_width(void* window, double width);
  * otherwise it is the window's displayed page. */
 void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
 
+/* Replace ONE window's site-menu facts. A push whose generation is not the
+ * window's current site-menu opening is dropped. */
+void tangent_gpui_window_set_site_controls(void* window,
+                                           const TangentSiteControlsInfo* info);
+
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */
 void tangent_gpui_window_set_local_hour(void* window, uint8_t hour);
@@ -988,10 +1021,13 @@ bool tangent_gpui_window_run_command(void* window, int32_t command);
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
 
-/* Close any GPUI-owned transient surface. Extension popups use this only
- * after Chromium's native popup has actually become visible, preserving the
- * originating tile as a stable visual anchor while the document loads. */
-void tangent_gpui_window_close_transient_ui(void* window);
+/* The extension action popup's page size in logical points while it shows;
+ * 0x0 once it closed by itself, or when
+ * the click opened none. The chrome draws the panel and answers
+ * extension_popup_placed with where the page goes. */
+void tangent_gpui_window_set_extension_popup(void* window,
+                                             float width,
+                                             float height);
 
 /* Start the inline space-rename editor for space_id (a UUID string; from
  * the space context menu's Rename command). The chrome seeds the buffer with the
@@ -1018,6 +1054,39 @@ void tangent_gpui_window_confirm_saved_folder_delete(void* window,
                                                      const char* folder_id,
                                                      const char* profile_key,
                                                      const char* space_id);
+/* tangent_gpui_window_confirm's questions. */
+#define TANGENT_CONFIRM_REMOVE_EXTENSION 0u /* words: the extension, then the
+                                             * extension that asked to remove
+                                             * it ("" or absent: the user
+                                             * did); flags: FLAG_REPORT */
+#define TANGENT_CONFIRM_RELOAD_FOR_EXTENSIONS 1u /* words: the extensions the
+                                                  * reload lets run */
+#define TANGENT_CONFIRM_CLOSE_WITH_DOWNLOADS 2u /* count: the downloads
+                                                 * closing cancels */
+/* A page's alert(), confirm(), prompt(). words: Chromium's title for the
+ * alerting frame, the message, then (a prompt) the field's starting text.
+ * confirm_answered carries a prompt's field as text. */
+#define TANGENT_CONFIRM_PAGE_ALERT 3u
+#define TANGENT_CONFIRM_PAGE_CONFIRM 4u
+#define TANGENT_CONFIRM_PAGE_PROMPT 5u
+#define TANGENT_CONFIRM_FLAG_REPORT (1u << 0) /* the Chrome Web Store can
+                                               * take a report */
+/* Chromium asks the user a question in this window: Tangent's one path for
+ * system alerts. The chrome asks in its own alert, a native sheet on this
+ * window, from the facts: question is a
+ * TANGENT_CONFIRM_*, words its word_count words, count and flags as that
+ * question says. A pressed button answers confirm_answered with id. False
+ * when nothing was presented. */
+bool tangent_gpui_window_confirm(void* window,
+                                 uint32_t id,
+                                 uint32_t question,
+                                 const char* const* words,
+                                 size_t word_count,
+                                 uint32_t count,
+                                 uint32_t flags);
+/* Takes question id's sheet down unanswered: Chromium no longer asks, or the
+ * window is closing. */
+void tangent_gpui_withdraw_confirm(uint32_t id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,

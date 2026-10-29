@@ -392,6 +392,30 @@ struct GpuiExtensionActionInfo {
   bool pinned = false;  // ToolbarActionsModel pin state
 };
 
+// The site menu's per-page facts (TangentSiteControls), all Chromium's:
+// PageInfo's permission rows, cookie controls and security level. Strings
+// are Chromium's localized text, shown verbatim.
+enum class GpuiSiteCookies : uint8_t { kHidden = 0, kBlocked, kAllowed };
+
+struct GpuiSitePermission {
+  uint32_t kind = 0;   // surfaces::PermissionKind wire value (row glyph)
+  std::string title;   // PageInfoUI::PermissionTypeToUIString
+  std::string state;   // PermissionStateToUIString, or the auto-block reason
+  bool on = false;     // PageInfoUI::IsToggleOn
+  bool settable = false;  // the stock row would show a toggle
+  bool in_use = false;    // the page is using it right now
+};
+
+struct GpuiSiteControls {
+  uint64_t generation = 0;  // the opening's, chosen by GPUI
+  std::string site;         // PageInfo::GetSubjectNameForDisplay
+  uint8_t security_level = 0;  // security_state::SecurityLevel
+  GpuiSiteCookies cookies = GpuiSiteCookies::kHidden;
+  bool cookies_enforced = false;  // policy/extension/setting owns the toggle
+  int32_t cookie_sites_allowed = -1;  // -1 until Chromium counts them
+  std::vector<GpuiSitePermission> permissions;
+};
+
 // One command-palette autocomplete row: omnibox history / search-suggestion /
 // URL-completion match. `kind`: 0 url, 1 search, 2 history. `url` is the exact
 // destination to navigate to when chosen.
@@ -563,6 +587,12 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
 // (100 = no indicator), and whether that page is the attached Peek's (its
 // indicator is the Peek bar's). GPUI shows a small pill when percent != 100.
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek);
+// Replace ONE window's site-menu facts (copied synchronously by Rust).
+void SetSiteControlsGpuiMac(uintptr_t handle, const GpuiSiteControls& controls);
+// Runs with the window handle and the facts after each site-controls push.
+void SetSiteControlsPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const GpuiSiteControls&)>
+        callback);
 // Runs with the window handle, percent and `on_peek` after each zoom push.
 void SetZoomPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback);
@@ -644,7 +674,9 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id);
 // menu, once per process. Retried by each new window until the bridge is
 // loaded and the main menu exists.
 void InstallCommandBindingsMac();
-void WindowCloseTransientUiGpuiMac(uintptr_t handle);
+// The open extension popup's page size; empty once it closed by itself, or
+// when the click opened none.
+void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
@@ -656,6 +688,31 @@ void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& folder_id,
                                      const std::string& profile_key,
                                      const std::string& space_id);
+// ConfirmGpuiMac's questions; mirror TANGENT_CONFIRM_* (static_asserted
+// equal in the .mm).
+enum class GpuiConfirm : uint32_t {
+  kRemoveExtension = 0,     // words: the extension, then the one that asked
+  kReloadForExtensions = 1,  // words: the extensions the reload lets run
+  kCloseWithDownloads = 2,   // count: the downloads closing cancels
+  // A page's dialogs. words: the frame's title, the message, then (a prompt)
+  // the field's starting text.
+  kPageAlert = 3,
+  kPageConfirm = 4,
+  kPagePrompt = 5,
+};
+// TANGENT_CONFIRM_FLAG_REPORT: the Chrome Web Store can take a report.
+inline constexpr uint32_t kGpuiConfirmFlagReport = 1u << 0;
+// Chromium asks the user `question` in this window: GPUI asks in Tangent's
+// own alert and answers confirm_answered with `id`. False when nothing was
+// presented.
+bool ConfirmGpuiMac(uintptr_t handle,
+                    uint32_t id,
+                    GpuiConfirm question,
+                    const std::vector<std::string>& words,
+                    uint32_t count,
+                    uint32_t flags);
+// Takes question `id`'s sheet down unanswered.
+void WithdrawConfirmGpuiMac(uint32_t id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 // `generation` echoes the palette_query the suggestions answer; GPUI drops a

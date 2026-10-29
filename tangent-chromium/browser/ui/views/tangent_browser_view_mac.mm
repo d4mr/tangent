@@ -506,6 +506,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_nav_state);
   TANGENT_GPUI_API_MEMBER(window_set_displayed_loading);
   TANGENT_GPUI_API_MEMBER(window_set_zoom);
+  TANGENT_GPUI_API_MEMBER(window_set_site_controls);
   TANGENT_GPUI_API_MEMBER(window_set_local_hour);
   TANGENT_GPUI_API_MEMBER(window_set_url_bar_color);
   TANGENT_GPUI_API_MEMBER(window_set_fullscreen);
@@ -522,6 +523,8 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_confirm_saved_folder_delete);
+  TANGENT_GPUI_API_MEMBER(window_confirm);
+  TANGENT_GPUI_API_MEMBER(withdraw_confirm);
   TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
@@ -531,7 +534,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(command_binding_count);
   TANGENT_GPUI_API_MEMBER(command_binding_at);
   TANGENT_GPUI_API_MEMBER(window_run_command);
-  TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
+  TANGENT_GPUI_API_MEMBER(window_set_extension_popup);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
   TANGENT_GPUI_API_MEMBER(window_clear_ghost);
   TANGENT_GPUI_API_MEMBER(window_set_empty);
@@ -617,6 +620,8 @@ TestHook<void(uintptr_t, int, bool)> g_run_command_callback_for_testing;
 TestHook<void(uintptr_t, int, bool)> g_zoom_push_callback_for_testing;
 TestHook<void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>
     g_surfaces_push_callback_for_testing;
+TestHook<void(uintptr_t, const GpuiSiteControls&)>
+    g_site_controls_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -802,6 +807,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_nav_state),
       TANGENT_GPUI_SYMBOL(window_set_displayed_loading),
       TANGENT_GPUI_SYMBOL(window_set_zoom),
+      TANGENT_GPUI_SYMBOL(window_set_site_controls),
       TANGENT_GPUI_SYMBOL(window_set_local_hour),
       TANGENT_GPUI_SYMBOL(window_set_url_bar_color),
       TANGENT_GPUI_SYMBOL(window_set_fullscreen),
@@ -818,6 +824,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
       TANGENT_GPUI_SYMBOL(window_confirm_saved_folder_delete),
+      TANGENT_GPUI_SYMBOL(window_confirm),
+      TANGENT_GPUI_SYMBOL(withdraw_confirm),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename),
@@ -827,7 +835,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(command_binding_count),
       TANGENT_GPUI_SYMBOL(command_binding_at),
       TANGENT_GPUI_SYMBOL(window_run_command),
-      TANGENT_GPUI_SYMBOL(window_close_transient_ui),
+      TANGENT_GPUI_SYMBOL(window_set_extension_popup),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
       TANGENT_GPUI_SYMBOL(window_clear_ghost),
       TANGENT_GPUI_SYMBOL(window_set_empty),
@@ -894,8 +902,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xe477f34b35193f29ull, 0x258a17d7d130015bull,
-        0xe1138181593be94full, 0xce423834a806b4d2ull,
+        0x7908389b9dde5ccdull, 0x61ea580753750383ull,
+        0x461643dff125b558ull, 0x436baf5d9b05db27ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2102,6 +2110,13 @@ void SetSurfacesPushCallbackForTesting(
   InstallTestHook(g_surfaces_push_callback_for_testing, std::move(callback));
 }
 
+void SetSiteControlsPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, const GpuiSiteControls&)>
+        callback) {
+  InstallTestHook(g_site_controls_push_callback_for_testing,
+                  std::move(callback));
+}
+
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
   InstallTestHook(g_run_command_callback_for_testing, std::move(callback));
@@ -2396,6 +2411,37 @@ void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
   RunTestHook(g_zoom_push_callback_for_testing, handle, percent, on_peek);
   g_api.window_set_zoom(reinterpret_cast<void*>(handle),
                         static_cast<int32_t>(percent), on_peek);
+}
+
+void SetSiteControlsGpuiMac(uintptr_t handle,
+                            const GpuiSiteControls& controls) {
+  if (!handle) {
+    return;
+  }
+  RunTestHook(g_site_controls_push_callback_for_testing, handle, controls);
+  // Points into `controls`, which outlives the call (Rust copies during it).
+  std::vector<TangentSitePermissionInfo> rows;
+  rows.reserve(controls.permissions.size());
+  for (const GpuiSitePermission& permission : controls.permissions) {
+    TangentSitePermissionInfo row;
+    row.kind = permission.kind;
+    row.flags = (permission.on ? TANGENT_SITE_PERMISSION_ON : 0u) |
+                (permission.settable ? TANGENT_SITE_PERMISSION_SETTABLE : 0u) |
+                (permission.in_use ? TANGENT_SITE_PERMISSION_IN_USE : 0u);
+    row.title = permission.title.c_str();
+    row.state = permission.state.c_str();
+    rows.push_back(row);
+  }
+  TangentSiteControlsInfo info;
+  info.generation = controls.generation;
+  info.site = controls.site.c_str();
+  info.permissions = rows.empty() ? nullptr : rows.data();
+  info.permission_count = rows.size();
+  info.cookie_sites_allowed = controls.cookie_sites_allowed;
+  info.security_level = controls.security_level;
+  info.cookies = static_cast<uint8_t>(controls.cookies);
+  info.cookies_enforced = controls.cookies_enforced;
+  g_api.window_set_site_controls(reinterpret_cast<void*>(handle), &info);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
@@ -2719,8 +2765,10 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
   return gfx::NativeViewAccessible(host_view);
 }
 
-void WindowCloseTransientUiGpuiMac(uintptr_t handle) {
-  CallWindow(handle, &TangentGpuiApi::window_close_transient_ui);
+void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size) {
+  CallWindow(handle, &TangentGpuiApi::window_set_extension_popup,
+             static_cast<float>(size.width()),
+             static_cast<float>(size.height()));
 }
 
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
@@ -2743,6 +2791,42 @@ void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& space_id) {
   CallWindow(handle, &TangentGpuiApi::window_confirm_saved_folder_delete,
              folder_id.c_str(), profile_key.c_str(), space_id.c_str());
+}
+
+static_assert(static_cast<uint32_t>(GpuiConfirm::kRemoveExtension) ==
+              TANGENT_CONFIRM_REMOVE_EXTENSION);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kReloadForExtensions) ==
+              TANGENT_CONFIRM_RELOAD_FOR_EXTENSIONS);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kCloseWithDownloads) ==
+              TANGENT_CONFIRM_CLOSE_WITH_DOWNLOADS);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPageAlert) ==
+              TANGENT_CONFIRM_PAGE_ALERT);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPageConfirm) ==
+              TANGENT_CONFIRM_PAGE_CONFIRM);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPagePrompt) ==
+              TANGENT_CONFIRM_PAGE_PROMPT);
+static_assert(kGpuiConfirmFlagReport == TANGENT_CONFIRM_FLAG_REPORT);
+
+bool ConfirmGpuiMac(uintptr_t handle,
+                    uint32_t id,
+                    GpuiConfirm question,
+                    const std::vector<std::string>& words,
+                    uint32_t count,
+                    uint32_t flags) {
+  std::vector<const char*> c_words;
+  for (const std::string& word : words) {
+    c_words.push_back(word.c_str());
+  }
+  return handle && g_api.window_confirm(
+                       reinterpret_cast<void*>(handle), id,
+                       static_cast<uint32_t>(question), c_words.data(),
+                       c_words.size(), count, flags);
+}
+
+void WithdrawConfirmGpuiMac(uint32_t id) {
+  if (GpuiBridgeReady()) {
+    g_api.withdraw_confirm(id);
+  }
 }
 
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {

@@ -33,6 +33,8 @@ pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
+#[cfg(target_os = "macos")]
+pub(crate) mod window_confirm;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
@@ -631,6 +633,76 @@ pub struct ExtensionActionInfo {
     pub icon_png_len: usize,
     pub badge: *const c_char,
     pub pinned: bool,
+}
+
+/// `TangentSitePermissionInfo`: two u32, two char* -- natural alignment.
+#[repr(C)]
+pub struct SitePermissionInfo {
+    pub kind: u32,
+    pub flags: u32,
+    pub title: *const c_char,
+    pub state: *const c_char,
+}
+
+pub const SITE_PERMISSION_ON: u32 = 1 << 0;
+pub const SITE_PERMISSION_SETTABLE: u32 = 1 << 1;
+pub const SITE_PERMISSION_IN_USE: u32 = 1 << 2;
+
+/// `TangentSiteControlsInfo`: a u64, two pointers, a length, an i32, two
+/// u8 and a bool -- natural alignment, NOT packed.
+#[repr(C)]
+pub struct SiteControlsInfo {
+    pub generation: u64,
+    pub site: *const c_char,
+    pub permissions: *const SitePermissionInfo,
+    pub permission_count: usize,
+    pub cookie_sites_allowed: i32,
+    pub security_level: u8,
+    pub cookies: u8,
+    pub cookies_enforced: bool,
+}
+
+#[cfg(test)]
+mod site_controls_tests;
+
+/// Copy one host push of site-menu facts. Host input is hostile: an unknown
+/// cookie state reads as no control, an unknown kind as `Other`, an unknown
+/// level as neutral.
+///
+/// # Safety
+/// `info` is null or points to a valid `SiteControlsInfo` whose strings and
+/// `permissions` (`permission_count` rows) are valid for the call.
+unsafe fn site_controls_from_ffi(info: *const SiteControlsInfo) -> Option<crate::state::SiteControls> {
+    use crate::state::{SiteControls, SiteCookies, SitePermission};
+    let info = unsafe { info.as_ref() }?;
+    let rows: &[SitePermissionInfo] = if info.permissions.is_null() || info.permission_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(info.permissions, info.permission_count) }
+    };
+    Some(SiteControls {
+        generation: info.generation,
+        site: unsafe { c_str_to_string(info.site) },
+        security_level: crate::state::SecurityLevel::from_host(info.security_level),
+        cookies: match info.cookies {
+            1 => SiteCookies::Blocked,
+            2 => SiteCookies::Allowed,
+            _ => SiteCookies::Hidden,
+        },
+        cookies_enforced: info.cookies_enforced,
+        cookie_sites_allowed: u32::try_from(info.cookie_sites_allowed).ok(),
+        permissions: rows
+            .iter()
+            .map(|row| SitePermission {
+                kind: crate::surfaces::PermissionKind::from_wire(row.kind),
+                title: unsafe { c_str_to_string(row.title) },
+                state: unsafe { c_str_to_string(row.state) },
+                on: row.flags & SITE_PERMISSION_ON != 0,
+                settable: row.flags & SITE_PERMISSION_SETTABLE != 0,
+                in_use: row.flags & SITE_PERMISSION_IN_USE != 0,
+            })
+            .collect(),
+    })
 }
 
 /// One per-kind entry of a [`SurfaceInfo`] row. Matches `TangentSurfaceItem`:
@@ -1804,6 +1876,18 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
+    /// Replace ONE window's site-menu facts (one Chromium PageInfo session for
+    /// the page the menu opened on). Stored whole; the menu renders a push
+    /// only while its generation is the menu's own opening.
+    fn tangent_gpui_window_set_site_controls(info: *const SiteControlsInfo) => |state| {
+        let controls = unsafe { site_controls_from_ffi(info) };
+        let changed = state.site_controls != controls;
+        state.site_controls = controls;
+        changed
+    }
+}
+
+ffi_window_setter! {
     /// Replace ONE window's command-palette autocomplete rows (history + search
     /// suggestions + URL completion). The host runs a Chromium
     /// `AutocompleteController` on each `palette_query` and pushes the top
@@ -2748,22 +2832,27 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
     )
 }
 
-/// Close any GPUI-owned transient surface. Extension popups use this only
-/// after Chromium's native popup has actually become visible, preserving the
-/// originating tile as a stable visual anchor while the document loads.
+/// The extension action popup's page size while it shows; 0×0 once it
+/// closed by itself, or when the click opened none (frame/extension_popup.rs).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_close_transient_ui(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
+    handle: *mut c_void,
+    width: f32,
+    height: f32,
+) {
     ffi_guard(
-        "tangent_gpui_window_close_transient_ui",
+        "tangent_gpui_window_set_extension_popup",
         || (),
         || {
             let Some(handle) = window_from(handle) else {
                 return;
             };
+            let page = (width > 0.0 && height > 0.0)
+                .then(|| gpui::size(gpui::px(width), gpui::px(height)));
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window
-                    .update(cx, |frame, _, cx| frame.close_transient_ui(cx))
+                    .update(cx, |frame, _, cx| frame.set_extension_popup(page, cx))
                     .ok();
             });
         },
@@ -2931,6 +3020,72 @@ pub unsafe extern "C" fn tangent_gpui_window_confirm_saved_folder_delete(
             },
         )
     }
+}
+
+/// Chromium asks the user a question in this window (remove an extension,
+/// reload for one, close with downloads running, a page's alert, confirm or
+/// prompt). The chrome asks in its own alert, a native sheet on this window,
+/// from the facts: `question` is a TANGENT_CONFIRM_*, `words` its `word_count`
+/// words, `count` and `flags` as that kind says. A pressed button answers
+/// confirm_answered with `id`. False when nothing was presented.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_confirm(
+    handle: *mut c_void,
+    id: u32,
+    question: u32,
+    words: *const *const c_char,
+    word_count: usize,
+    count: u32,
+    flags: u32,
+) -> bool {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_confirm",
+            || false,
+            || {
+                let Some(entry) = window_from(handle) else {
+                    return false;
+                };
+                let words = if words.is_null() {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(words, word_count)
+                        .iter()
+                        .map(|word| c_str_to_string(*word))
+                        .collect()
+                };
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(question) =
+                        window_confirm::Question::from_host(question, words, count, flags)
+                    else {
+                        log::warn!("tangent_gpui_window_confirm: unknown question {question}");
+                        return false;
+                    };
+                    // Presented outside every borrow: attaching a sheet moves
+                    // key status, which reaches the host and can call back in.
+                    window_confirm::ask(handle as usize as u64, &entry, id, &question)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (entry, id, question, words, count, flags);
+                    false
+                }
+            },
+        )
+    }
+}
+
+/// Takes question `id`'s sheet down unanswered: Chromium no longer asks, or
+/// the window is closing.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_withdraw_confirm(id: u32) {
+    ffi_guard("tangent_gpui_withdraw_confirm", || (), || {
+        #[cfg(target_os = "macos")]
+        window_confirm::withdraw(id);
+        #[cfg(not(target_os = "macos"))]
+        let _ = id;
+    })
 }
 
 /// Open the theme picker for the space named by a native Space menu. The host
@@ -3149,10 +3304,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xe477_f34b_3519_3f29,
-    0x258a_17d7_d130_015b,
-    0xe113_8181_593b_e94f,
-    0xce42_3834_a806_b4d2,
+    0x7908_389b_9dde_5ccd,
+    0x61ea_5807_5375_0383,
+    0x4616_43df_f125_b558,
+    0x436b_af5d_9b05_db27,
 ];
 
 #[cfg(test)]

@@ -116,6 +116,11 @@ enum class PermissionKind : uint32_t {
   kWebAppInstallation,
   kCapturedSurfaceControl,
   kIdentityProvider,
+  // Site settings no prompt asks for; only the site menu shows these.
+  kSound,
+  kPopups,
+  kJavaScript,
+  kAutoPictureInPicture,
   // Append only: the values cross the FFI; Rust mirrors the order in
   // PermissionKind::WIRE_ORDER (tests/surface_kinds.rs proves it).
 };

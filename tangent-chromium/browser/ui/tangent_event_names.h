@@ -18,6 +18,7 @@ namespace tangent::events {
 
 inline constexpr std::string_view kBrowserCommand = "browser_command";
 inline constexpr std::string_view kChromeFocusReleased = "chrome_focus_released";
+inline constexpr std::string_view kConfirmAnswered = "confirm_answered";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
@@ -26,6 +27,8 @@ inline constexpr std::string_view kDownloadsRemove = "downloads_remove";
 inline constexpr std::string_view kExtensionActionClicked = "extension_action_clicked";
 inline constexpr std::string_view kExtensionContextRequested = "extension_context_requested";
 inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled";
+inline constexpr std::string_view kExtensionPopupDismissed = "extension_popup_dismissed";
+inline constexpr std::string_view kExtensionPopupPlaced = "extension_popup_placed";
 inline constexpr std::string_view kExtensionsManage = "extensions_manage";
 inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
@@ -73,6 +76,8 @@ inline constexpr std::string_view kSavedTabRenamed = "saved_tab_renamed";
 inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
 inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
 inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
+inline constexpr std::string_view kSiteControl = "site_control";
+inline constexpr std::string_view kSiteControlsOpened = "site_controls_opened";
 inline constexpr std::string_view kSiteMenuGlass = "site_menu_glass";
 inline constexpr std::string_view kSiteSettingsRequested = "site_settings_requested";
 inline constexpr std::string_view kSpaceCreateCancelled = "space_create_cancelled";
@@ -100,9 +105,10 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 83> kAll = {
+inline constexpr std::array<std::string_view, 88> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
+    kConfirmAnswered,
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -111,6 +117,8 @@ inline constexpr std::array<std::string_view, 83> kAll = {
     kExtensionActionClicked,
     kExtensionContextRequested,
     kExtensionPinToggled,
+    kExtensionPopupDismissed,
+    kExtensionPopupPlaced,
     kExtensionsManage,
     kFavoriteDemoted,
     kFavoriteReordered,
@@ -158,6 +166,8 @@ inline constexpr std::array<std::string_view, 83> kAll = {
     kSavedTabUnloaded,
     kSidebarResizeEnded,
     kSidebarResizeStarted,
+    kSiteControl,
+    kSiteControlsOpened,
     kSiteMenuGlass,
     kSiteSettingsRequested,
     kSpaceCreateCancelled,

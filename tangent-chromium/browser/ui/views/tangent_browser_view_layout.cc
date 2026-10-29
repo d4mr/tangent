@@ -221,12 +221,9 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   };
   views::View* gpui_host_view = browser_view_->gpui_host();
   views::View* chrome_pane = browser_view_->chrome_pane();
-  views::View* extension_popup_anchor =
-      browser_view_->extension_popup_anchor();
   views::View* contents_container_view = browser_view_->contents_container();
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == chrome_pane ||
-        child == extension_popup_anchor ||
         child == contents_container_view || child == pane0 ||
         child == pane1 || child == peek_scrim ||
         (devtools && devtools->IsManagedView(child))) {

@@ -16,12 +16,20 @@
 //   - an infobar raised through Chromium's own factory (the tab's watcher,
 //     wired where TabHelpers creates the ContentInfoBarManager) becomes a
 //     surface, and its close button removes it;
+//   - the questions Chromium asks in a window ask in a native sheet on it,
+//     never Chromium's Views dialog: removing an extension (its menu's
+//     Remove, or uninstallSelf with a confirmation; Remove uninstalls,
+//     Cancel keeps it), reloading so an extension can run, and closing with
+//     downloads running;
 //   - every Tangent browser test runs with --tangent-strict-surfaces;
 //   - the surface audit reports a widget nobody owns (a check proven by
-//     failing on purpose) and stays quiet for a tolerated one, but not on a
-//     hidden host's window, where nobody sees it;
+//     failing on purpose), a dialog as soon as it is built, and stays quiet
+//     for a tolerated one, but not on a hidden host's window, where nobody
+//     sees it;
 //   - a surface on contents no window can ever show is reported and
-//     dismissed; one on a hidden space host's tab waits for a window.
+//     dismissed; one on a hidden space host's tab waits for a window;
+//   - an extension action's popup is Tangent's floating panel: its page
+//     shows in the window, above the GPUI chrome, never in a Views bubble.
 
 #include <memory>
 #include <optional>
@@ -29,11 +37,15 @@
 #include <variant>
 #include <vector>
 
+#import <AppKit/AppKit.h>
+
 #include "base/command_line.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/test/test_future.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -47,8 +59,12 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+#include "chrome/browser/ui/download_close_type.h"
+#include "chrome/browser/ui/extensions/reload_page_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
@@ -72,8 +88,17 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
+#include "extensions/browser/process_manager.h"
+#include "extensions/browser/view_type_utils.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/mojom/view_type.mojom.h"
+#include "extensions/test/test_extension_dir.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "extensions/browser/background_script_executor.h"
+#include "extensions/browser/extension_function.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
@@ -84,6 +109,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/tangent_profile_domain.h"
+#include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -94,6 +120,7 @@
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "ui/views/window/dialog_delegate.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -671,6 +698,139 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_FALSE(helper->find_ui_active());
 }
 
+// The extension popup's page: the open action popup's WebContents, if any.
+content::WebContents* ExtensionPopupPage(Profile* profile,
+                                         const extensions::ExtensionId& id) {
+  for (content::RenderFrameHost* frame :
+       extensions::ProcessManager::Get(profile)
+           ->GetRenderFrameHostsForExtension(id)) {
+    if (extensions::GetViewType(frame) ==
+        extensions::mojom::ViewType::kExtensionPopup) {
+      return content::WebContents::FromRenderFrameHost(frame);
+    }
+  }
+  return nullptr;
+}
+
+// Where `page` shows in `window`: its view's frame in the window's content
+// view, top-down, when the view is hosted in a layer that sorts above the
+// GPUI chrome (-tangentAboveOverlay) and is the content view's frontmost
+// subview. Empty otherwise (another window, a Views bubble, under GPUI).
+gfx::Rect FrameAboveTheChrome(content::WebContents* page, NSWindow* window) {
+  NSView* page_view = page ? page->GetNativeView().GetNativeNSView() : nil;
+  NSView* content = window.contentView;
+  if (!page_view || page_view.window != window || !content) {
+    return gfx::Rect();
+  }
+  NSView* layer = page_view;
+  while (layer && layer.superview != content) {
+    layer = layer.superview;
+  }
+  if (!layer || content.subviews.lastObject != layer ||
+      ![layer respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")]) {
+    return gfx::Rect();
+  }
+  const NSRect frame = [page_view convertRect:page_view.bounds toView:content];
+  return gfx::Rect(NSMinX(frame), NSHeight(content.bounds) - NSMaxY(frame),
+                   NSWidth(frame), NSHeight(frame));
+}
+
+// An extension action's popup is Tangent's floating panel: GPUI draws the glass
+// and places it, and the page shows in a layer above the GPUI chrome at that
+// place, in the window: never a Views bubble (which the strict audit refuses).
+// The page's window.close() closes it (the host's close path, which Escape also
+// takes), and so does GPUI's dismissal (a click outside it).
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionPopupIsATangentPanelInTheWindow) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  TangentBrowserView* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_NE(view, nullptr);
+  view->InitializeWorkspaceViewportForTesting();
+  ASSERT_TRUE(view->has_gpui_bridge());
+  Profile* profile = browser()->GetProfile();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string profile_key = ProfileRuntimeKey(profile);
+  service->EnsureCatalogInitialized(profile_key);
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::Status> created;
+  service->CreateDetachedSpace(space_id, profile_key, "Popup",
+                               "phosphor:planet", created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::Status::kOk);
+  base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+  service->OpenTabInSpace(space_id, GURL("data:text/html,<p>page</p>"),
+                          opened.GetCallback());
+  const std::optional<workspace::TabTarget> tab = opened.Get();
+  ASSERT_TRUE(tab);
+  base::test::TestFuture<workspace::SelectionOutcome> space_selected;
+  service->SelectSpace(view->viewport_id(), space_id,
+                       space_selected.GetCallback());
+  ASSERT_EQ(space_selected.Get(), workspace::SelectionOutcome::kCommitted);
+  base::test::TestFuture<workspace::TabSelectionOutcome> tab_selected;
+  service->SelectTab(view->viewport_id(), *tab, tab_selected.GetCallback());
+  ASSERT_EQ(tab_selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  ASSERT_TRUE(content::WaitForLoadStop(service->Resolve(*tab).contents));
+
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Vault",
+    "version": "1",
+    "manifest_version": 3,
+    "action": {"default_popup": "popup.html"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
+                "<!doctype html><style>html,body{margin:0;overflow:hidden}"
+                "body{width:240px;height:120px}</style><p>vault</p>");
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+          dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const std::string click = base::StrCat(
+      {R"({"type":"extension_action_clicked","id":")", extension->id(),
+       R"("})"});
+
+  // The click shows the page, at its own size, above the chrome, inside the
+  // window.
+  view->OnGpuiEvent(click);
+  content::WebContents* page = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    page = ExtensionPopupPage(profile, extension->id());
+    return page && FrameAboveTheChrome(page, window).size() ==
+                       gfx::Size(240, 120);
+  }));
+  const gfx::Rect shown = FrameAboveTheChrome(page, window);
+  EXPECT_TRUE(gfx::Rect(gfx::Size(NSWidth(window.contentView.bounds),
+                                  NSHeight(window.contentView.bounds)))
+                  .Contains(shown))
+      << shown.ToString();
+
+  // The page closes itself.
+  {
+    content::WebContentsDestroyedWatcher closed(page);
+    content::ExecuteScriptAsync(page, "window.close()");
+    closed.Wait();
+  }
+  EXPECT_EQ(ExtensionPopupPage(profile, extension->id()), nullptr);
+
+  // Opened again, GPUI's dismissal (a click outside it) closes it.
+  view->OnGpuiEvent(click);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    page = ExtensionPopupPage(profile, extension->id());
+    return page && !FrameAboveTheChrome(page, window).IsEmpty();
+  }));
+  {
+    content::WebContentsDestroyedWatcher closed(page);
+    view->OnGpuiEvent(R"({"type":"extension_popup_dismissed"})");
+    closed.Wait();
+  }
+  for (NSView* subview in window.contentView.subviews) {
+    EXPECT_FALSE([subview
+        respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")]);
+  }
+}
+
 class TangentPasswordSaveTest : public TangentOwnedSurfacesTest {
  protected:
   // Submits Chromium's test login form, then waits for the save prompt the
@@ -738,6 +898,179 @@ IN_PROC_BROWSER_TEST_F(TangentPasswordSaveTest,
   EXPECT_EQ(PasswordState(), password_manager::ui::PENDING_PASSWORD_STATE);
 }
 
+// Records how an uninstall confirmation closed.
+class UninstallDialogResult
+    : public extensions::ExtensionUninstallDialog::Delegate {
+ public:
+  void OnExtensionUninstallDialogClosed(bool did_start_uninstall,
+                                        const std::u16string& error) override {
+    closed_.SetValue(did_start_uninstall);
+  }
+  bool Wait() { return closed_.Get(); }
+
+ private:
+  base::test::TestFuture<bool> closed_;
+};
+
+class TangentWindowConfirmTest : public TangentOwnedSurfacesTest {
+ protected:
+  void SetUpOnMainThread() override {
+    TangentOwnedSurfacesTest::SetUpOnMainThread();
+    // The window gets its GPUI chrome, which presents the sheet, as a
+    // viewport does.
+    auto* view = views::AsViewClass<TangentBrowserView>(
+        BrowserView::GetBrowserViewForBrowser(browser()));
+    ASSERT_NE(view, nullptr);
+    view->InitializeWorkspaceViewportForTesting();
+    ASSERT_TRUE(view->has_gpui_bridge());
+  }
+
+  scoped_refptr<const extensions::Extension> LoadExtension() {
+    dir_.WriteManifest(R"({
+      "name": "Tangent Test Extension",
+      "version": "1",
+      "manifest_version": 3,
+      "background": {"service_worker": "worker.js"}
+    })");
+    dir_.WriteFile(FILE_PATH_LITERAL("worker.js"), "");
+    return extensions::ChromeTestExtensionLoader(browser()->GetProfile())
+        .LoadExtension(dir_.UnpackedPath());
+  }
+
+  gfx::NativeWindow Window() {
+    return BrowserView::GetBrowserViewForBrowser(browser())->GetNativeWindow();
+  }
+
+  bool Installed(const extensions::ExtensionId& id) {
+    return extensions::ExtensionRegistry::Get(browser()->GetProfile())
+        ->GetInstalledExtension(id);
+  }
+
+  // The confirmation the extension menu's Remove asks (TangentBrowserView's
+  // kExtensionMenuRemove: Create with the window, then ConfirmUninstall).
+  std::unique_ptr<extensions::ExtensionUninstallDialog> AskToRemove(
+      const extensions::Extension* extension,
+      UninstallDialogResult* result) {
+    auto dialog = extensions::ExtensionUninstallDialog::Create(
+        browser()->GetProfile(), Window(), result);
+    dialog->ConfirmUninstall(extension,
+                             extensions::UNINSTALL_REASON_USER_INITIATED,
+                             extensions::UNINSTALL_SOURCE_TOOLBAR_CONTEXT_MENU);
+    return dialog;
+  }
+
+ private:
+  extensions::TestExtensionDir dir_;
+};
+
+// Remove from the extension menu asks in a native sheet on the window that
+// asked (an NSAlert, docs/surfaces.md), never Chromium's Views dialog, which
+// strict surfaces would fail on. Remove uninstalls.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       RemoveAsksInASheetAndRemoveUninstalls) {
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+  UninstallDialogResult result;
+  auto dialog = AskToRemove(extension.get(), &result);
+  ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  EXPECT_TRUE(sheet_test::HasSheet(Window()));
+  EXPECT_NE(sheet_test::SheetText()->find(
+                "Remove \u201cTangent Test Extension\u201d?"),
+            std::string::npos)
+      << *sheet_test::SheetText();
+  ASSERT_TRUE(sheet_test::PressSheetButton("Remove"));
+  EXPECT_TRUE(result.Wait());
+  EXPECT_FALSE(Installed(extension->id()));
+  EXPECT_FALSE(sheet_test::SheetText());
+}
+
+// Cancel keeps the extension and reports the uninstall as not started.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest, CancelKeepsTheExtension) {
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+  UninstallDialogResult result;
+  auto dialog = AskToRemove(extension.get(), &result);
+  ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  ASSERT_TRUE(sheet_test::PressSheetButton("Cancel"));
+  EXPECT_FALSE(result.Wait());
+  EXPECT_TRUE(Installed(extension->id()));
+}
+
+// An owner that drops the dialog before an answer takes the sheet down, and
+// nothing is uninstalled.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       DroppingTheDialogWithdrawsTheSheet) {
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+  UninstallDialogResult result;
+  auto dialog = AskToRemove(extension.get(), &result);
+  ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  dialog.reset();
+  EXPECT_TRUE(base::test::RunUntil([] { return !sheet_test::SheetText(); }));
+  EXPECT_TRUE(Installed(extension->id()));
+}
+
+// chrome.management.uninstallSelf({showConfirmDialog: true}) asks through
+// the same sheet; Remove uninstalls the extension that asked.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       UninstallSelfAsksInASheet) {
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+  // The API asks only with a user gesture; a click in the extension's UI
+  // would carry one.
+  ExtensionFunction::ScopedUserGestureForTests gesture;
+  extensions::BackgroundScriptExecutor::ExecuteScriptAsync(
+      browser()->GetProfile(), extension->id(),
+      "chrome.management.uninstallSelf({showConfirmDialog: true});");
+  ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  EXPECT_NE(sheet_test::SheetText()->find("Tangent Test Extension"),
+            std::string::npos)
+      << *sheet_test::SheetText();
+  ASSERT_TRUE(sheet_test::PressSheetButton("Remove"));
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return !Installed(extension->id()); }));
+}
+
+// An extension that runs on click, whose scripts were blocked until the page
+// reloads, asks to reload in a native sheet (the extension button's click,
+// ExtensionActionRunner), never Chromium's Views dialog. Reload reloads.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       ReloadingForAnExtensionAsksInASheet) {
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+  extensions::ReloadPageDialogController controller(contents(),
+                                                    browser()->GetProfile());
+  content::TestNavigationObserver reloaded(contents());
+  controller.TriggerShow({extension.get()});
+  ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  EXPECT_NE(sheet_test::SheetText()->find("Tangent Test Extension"),
+            std::string::npos)
+      << *sheet_test::SheetText();
+  ASSERT_TRUE(sheet_test::PressSheetButton("Reload"));
+  reloaded.Wait();
+}
+
+// Closing the last Incognito window while downloads run asks in a native
+// sheet (UnloadController asks the window), never Chromium's Views dialog.
+// Keep Downloading keeps the window; Close Window closes it.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       ClosingWithDownloadsAsksInASheet) {
+  for (const bool close : {false, true}) {
+    base::test::TestFuture<bool> answer;
+    BrowserView::GetBrowserViewForBrowser(browser())
+        ->ConfirmBrowserCloseWithPendingDownloads(
+            2, DownloadCloseType::kLastWindowInIncognitoProfile,
+            answer.GetCallback());
+    ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+    EXPECT_NE(sheet_test::SheetText()->find("2 downloads"), std::string::npos)
+        << *sheet_test::SheetText();
+    ASSERT_TRUE(sheet_test::PressSheetButton(close ? "Close Window"
+                                                   : "Keep Downloading"));
+    EXPECT_EQ(answer.Get(), close);
+    ASSERT_TRUE(base::test::RunUntil([] { return !sheet_test::SheetText(); }));
+  }
+}
+
 // A views class nobody in Tangent owns or tolerates.
 class UnownedTestSurfaceView : public views::View {
   METADATA_HEADER(UnownedTestSurfaceView, views::View)
@@ -787,6 +1120,36 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_EQ(
       surfaces::SurfaceAudit::Classify(widget.get(), "PasswordSaveUpdateView"),
       surfaces::SurfaceDisposition::kUnowned);
+  widget->CloseNow();
+}
+
+// A dialog is judged when it is built: its show can wait on its parent or
+// anchor past the end of a test (Chromium's uninstall bubble waited for an
+// extensions container Tangent never shows), and strict must still fail it.
+// Showing it later does not count it again.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       AuditJudgesADialogWhenItIsBuilt) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  const std::string name = "UnownedTestSurfaceView";
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
+  const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
+  const int before = counts.contains(name) ? counts.at(name) : 0;
+
+  auto delegate = std::make_unique<views::DialogDelegate>();
+  delegate->SetContentsView(std::make_unique<UnownedTestSurfaceView>());
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  params.delegate = delegate.get();
+  params.bounds = gfx::Rect(0, 0, 40, 40);
+  auto widget = std::make_unique<views::Widget>();
+  widget->Init(std::move(params));
+  EXPECT_EQ(surfaces::SurfaceAudit::UnownedCountsForTesting().at(name),
+            before + 1);
+
+  widget->ShowInactive();
+  EXPECT_EQ(surfaces::SurfaceAudit::UnownedCountsForTesting().at(name),
+            before + 1);
   widget->CloseNow();
 }
 

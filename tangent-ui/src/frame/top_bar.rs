@@ -35,6 +35,9 @@ pub(super) enum TopBarEvent {
     /// slot of the nav cluster) was clicked: the parent runs the same
     /// animated toggle as the chrome button / Cmd+S.
     ToggleSidebar,
+    /// A pinned extension action was clicked: the root runs it, and its
+    /// popup hangs under the button, whose right edge is `right`.
+    RunExtensionAction { id: String, right: gpui::Pixels },
 }
 
 impl gpui::EventEmitter<TopBarEvent> for TopBar {}
@@ -112,7 +115,7 @@ pub(super) struct TopBar {
     /// oscillation), and briefly after (fade-out).
     pill_clock: AnimClock,
     pill_fade_out: Option<std::time::Instant>,
-    /// Display mirror of the root's `site_menu_open` (the overlay itself
+    /// Display mirror of the root's `site_menu.is_open()` (the overlay itself
     /// stays root-owned in menus.rs). The parent writes it on every
     /// open/close so the button shows held while the menu is up.
     site_menu_held: bool,
@@ -1571,9 +1574,8 @@ impl Render for TopBar {
                     ))
                     .children((zoom != 100).then(|| zoom_indicator(zoom, &theme, ink, cx)))
                     // Chromium-pinned extension actions sit immediately left
-                    // of the page-controls menu. The click rect uses the same
-                    // top-down window coordinates as menu-invoked actions, so
-                    // the host's existing movable Views anchor positions both.
+                    // of the page-controls menu; a popup hangs under the
+                    // button (frame/extension_popup.rs).
                     .children(pinned_actions.into_iter().map(|action| {
                         let id = action.id.clone();
                         let context_id = action.id.clone();
@@ -1593,16 +1595,12 @@ impl Render for TopBar {
                             .child(strip_plate("pinned-ext", theme.radius.sm, ink))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.bridge.emit(HostEvent::ExtensionActionClicked {
+                                    cx.emit(TopBarEvent::RunExtensionAction {
                                         id: id.clone(),
-                                        x: (f32::from(event.position.x) - button_size / 2.0)
+                                        right: (event.position.x + px(button_size / 2.0))
                                             .round(),
-                                        y: (f32::from(event.position.y) - button_size / 2.0)
-                                            .round(),
-                                        w: button_size,
-                                        h: button_size,
                                     });
                                 }),
                             )

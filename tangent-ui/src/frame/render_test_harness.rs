@@ -40,6 +40,7 @@ pub const SURFACES: &[&str] = &[
     "sidebar",
     "top_bar",
     "site_menu",
+    "extension_popup",
     "command_bar",
     "command_bar_typed",
     "peek",
@@ -66,6 +67,7 @@ pub const SURFACES: &[&str] = &[
 /// `--surface glass`: one render of each.
 pub const GLASS_SURFACES: &[&str] = &[
     "site_menu",
+    "extension_popup",
     "command_bar",
     "theme_picker",
     "profile_menu",
@@ -530,6 +532,46 @@ fn seed_browser(fixture: &Fixture, active_theme: &SpaceTheme) -> anyhow::Result<
     Ok(())
 }
 
+/// What the host would push for the menu's first opening (generation 1): a
+/// secure site with a few PageInfo rows (one in use, one Chromium-managed),
+/// third-party cookies, and four extensions (one pinned, one badged).
+fn seed_site_controls(state: &mut WindowState) {
+    use crate::state::{ExtensionAction, SecurityLevel, SiteControls, SiteCookies, SitePermission};
+    use crate::surfaces::PermissionKind;
+    let row = |kind, title: &str, state: &str, on, settable, in_use| SitePermission {
+        kind,
+        title: title.into(),
+        state: state.into(),
+        on,
+        settable,
+        in_use,
+    };
+    state.site_controls = Some(SiteControls {
+        generation: 1,
+        site: "docs.example.com".into(),
+        security_level: SecurityLevel::Secure,
+        cookies: SiteCookies::Blocked,
+        cookies_enforced: false,
+        cookie_sites_allowed: Some(2),
+        permissions: vec![
+            row(PermissionKind::Camera, "Camera", "Allowed", true, true, true),
+            row(PermissionKind::Notifications, "Notifications", "Blocked", false, true, false),
+            row(PermissionKind::Geolocation, "Location", "Blocked by your organization", false, false, false),
+        ],
+    });
+    state.extension_actions = ["uBlock Origin", "1Password", "Raindrop", "Grammarly"]
+        .iter()
+        .enumerate()
+        .map(|(n, title)| ExtensionAction {
+            id: format!("ext{n}"),
+            title: (*title).into(),
+            icon_png: Some(favicon(n + 3)),
+            badge: if n == 0 { "12".into() } else { String::new() },
+            pinned: n == 1,
+        })
+        .collect();
+}
+
 /// Open the named surface on the mounted frame, at the clock's "now".
 fn open_surface(
     surface: &str,
@@ -538,7 +580,13 @@ fn open_surface(
     cx: &mut Context<BrowserFrame>,
 ) {
     match surface {
-        "site_menu" => frame.toggle_site_menu(cx),
+        "site_menu" => {
+            frame.toggle_site_menu(cx);
+            seed_site_controls(&mut frame.state.borrow_mut());
+        }
+        "extension_popup" => {
+            frame.set_extension_popup(Some(gpui::size(gpui::px(320.0), gpui::px(240.0))), cx)
+        }
         "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),
         "library_downloads" => frame.open_library(LibrarySection::Downloads, window, cx),
@@ -852,8 +900,9 @@ thread_local! {
 /// The renderer every harness window draws with. gpui's Metal renderer skips
 /// `BackdropBlur`, while the product draws its overlay with wgpu, which
 /// copies the framebuffer under each blur batch, runs a dual-kawase pyramid
-/// over it and composites the graded result (gpui_wgpu `blur_backdrop`,
-/// shaders.wgsl `fs_backdrop_blur`). This renders the scene in slices cut at
+/// over it and replaces the pixels under it with the graded result
+/// (gpui_wgpu `blur_backdrop`, shaders.wgsl `fs_backdrop_cut` then
+/// `fs_backdrop_blur`). This renders the scene in slices cut at
 /// each blur's draw order and runs the same pyramid and grade on the CPU
 /// between slices, so every glass surface blurs exactly the GPUI pixels
 /// beneath it, whichever code drew it.
@@ -1064,7 +1113,7 @@ fn quad_sdf(x: f32, y: f32, blur: &BackdropBlur) -> f32 {
 
 /// One blur batch over `canvas`: the scratch copy, the pyramid, then each
 /// blur's graded composite (gpui_wgpu `backdrop_scratch`, `blur_backdrop`,
-/// `fs_backdrop_blur`).
+/// `fs_backdrop_cut`, `fs_backdrop_blur`).
 fn blur_backdrop(canvas: &mut RgbaImage, batch: &[BackdropBlur]) -> Vec<DrawnBlur> {
     let (canvas_width, canvas_height) = (canvas.width() as f32, canvas.height() as f32);
     let padded = |blur: &BackdropBlur| {
@@ -1170,16 +1219,20 @@ fn blur_backdrop(canvas: &mut RgbaImage, batch: &[BackdropBlur]) -> Vec<DrawnBlu
                     rgb.map(|value| value + (target - luma))
                 };
                 let rgb = rgb.map(|value| linear_to_srgb((value * blur.brightness).clamp(0.0, 1.0)));
-                let alpha = sample[3] * (0.5 - quad_sdf(px_, py, blur)).clamp(0.0, 1.0);
-                if alpha <= 0.0 {
+                let mask = (0.5 - quad_sdf(px_, py, blur)).clamp(0.0, 1.0);
+                if mask <= 0.0 {
                     continue;
                 }
+                // `fs_backdrop_cut` scales the frame by `1 - mask`, then the
+                // composite goes over it: the blur replaces its backdrop.
+                let alpha = sample[3] * mask;
+                let keep = (1.0 - mask) * (1.0 - alpha);
                 let pixel = canvas.get_pixel_mut(x, y);
                 for channel in 0..3 {
-                    let mixed = rgb[channel] * alpha * 255.0 + pixel.0[channel] as f32 * (1.0 - alpha);
+                    let mixed = rgb[channel] * alpha * 255.0 + pixel.0[channel] as f32 * keep;
                     pixel.0[channel] = mixed.round().clamp(0.0, 255.0) as u8;
                 }
-                pixel.0[3] = (alpha * 255.0 + pixel.0[3] as f32 * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+                pixel.0[3] = (alpha * 255.0 + pixel.0[3] as f32 * keep).round().clamp(0.0, 255.0) as u8;
             }
         }
         if x1 > x0 && y1 > y0 {
@@ -1349,6 +1402,8 @@ impl Render for PageMock {
 fn rounded_rect_coverage(x: f32, y: f32, rect: (f32, f32, f32, f32), radius: f32) -> f32 {
     let (left, top, w, h) = rect;
     let (right, bottom) = (left + w, top + h);
+    // A pill's "full" radius (the toast's) exceeds its half-height.
+    let radius = radius.min(w / 2.0).min(h / 2.0);
     if x < left || y < top || x > right || y > bottom {
         return 0.0;
     }

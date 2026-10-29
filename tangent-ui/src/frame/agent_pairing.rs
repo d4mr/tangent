@@ -50,7 +50,9 @@ pub(crate) fn alert(prompt: &PairingPrompt) -> Alert {
             prompt.executable.display()
         ),
         buttons: vec!["Don’t Allow".into(), "Allow".into()],
-        destructive: false,
+        destructive: None,
+        checkbox: None,
+        input: None,
     }
 }
 
@@ -152,7 +154,7 @@ fn present(prompt: &PairingPrompt) -> bool {
     SERIAL.set(serial);
     // SAFETY: the entry is live, so its host view is.
     let sheet = unsafe {
-        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |answer| answered(serial, id, answer))
+        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |reply| answered(serial, id, reply.map(|r| r.button)))
     };
     let Some(sheet) = sheet else {
         return false;
