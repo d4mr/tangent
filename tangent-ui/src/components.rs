@@ -484,7 +484,8 @@ pub(crate) fn list_row_title(theme: &Theme, text: &str, query: &str, armed: bool
     });
     div()
         .flex_none()
-        .max_w(px(480.0))
+        // Room is left for the detail beside it, at any panel width.
+        .max_w(gpui::relative(0.7))
         .min_w_0()
         .truncate()
         .child(gpui::StyledText::new(text).with_highlights(highlights))

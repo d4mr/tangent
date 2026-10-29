@@ -235,7 +235,7 @@ impl HistoryPanelView {
                 };
                 rows.push(
                     div()
-                        // On the rows' text edge: row inset plus row padding.
+                        // On the rows' leading edge: row inset plus row padding.
                         .px(theme.space.md + theme.space.lg)
                         .pt(theme.space.sm)
                         .pb(theme.space.xs)
@@ -246,7 +246,10 @@ impl HistoryPanelView {
                         .into_any_element(),
                 );
             }
-            let armed = selection == ix + 1;
+            // With nothing armed, Enter opens the first visit
+            // (`open_armed`), so the first visit looks armed: Enter always
+            // acts on the row that looks selected.
+            let armed = selection == ix + 1 || (selection == 0 && ix == 0);
             let url_open = entry.url.clone();
             let url_del = entry.url.clone();
             let host = entry.host.clone();
