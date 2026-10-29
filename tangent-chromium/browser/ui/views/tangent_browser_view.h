@@ -80,6 +80,7 @@ class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
 class TangentPaletteAutocompleteController;
+class PeekOverlayPresenter;
 class TangentPeekScrimView;
 class TransplantController;
 class ReadingListBridge;
@@ -588,6 +589,8 @@ class TangentBrowserView : public BrowserView,
   // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
   // controls); page-rect presses stay with the Peek's native web view.
   bool PeekChromeClaimsPoint(const gfx::Point& point) const;
+  // The transplant's Peek presenter while it holds an attached page, or null.
+  PeekOverlayPresenter* AttachedPeekPresenter() const;
 
   // TangentChromePane's keyboard edges, pushed to GPUI.
   void OnChromeKeyboard(bool held);
@@ -681,6 +684,8 @@ class TangentBrowserView : public BrowserView,
                             ProfileCreationContext context);
   static void OnProfileCreated(ProfileCreationContext context,
                                Profile* profile);
+  // Ends the in-flight creation and shows `error` on sheet `generation`.
+  void FailProfileCreation(uint64_t generation, const std::string& error);
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred

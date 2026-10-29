@@ -2457,27 +2457,26 @@ void TangentBrowserView::SetGpuiPeekBounds(const gfx::Rect& bounds,
   // store-only receipt froze the native view at attach-time geometry, so a
   // window resize or sidebar change moved GPUI's card and scrim hole while
   // the page stayed put.
-  if (transplant_controller_) {
-    PeekOverlayPresenter* presenter = transplant_controller_->peek_presenter();
-    if (presenter && presenter->is_attached() &&
-        (presenter->bounds() != bounds ||
-         presenter->corner_radius() != corner_radius)) {
-      presenter->SetBounds(presenter->target(), bounds, corner_radius);
-      InvalidateLayout();
-    }
+  PeekOverlayPresenter* presenter = AttachedPeekPresenter();
+  if (presenter && (presenter->bounds() != bounds ||
+                    presenter->corner_radius() != corner_radius)) {
+    presenter->SetBounds(presenter->target(), bounds, corner_radius);
+    InvalidateLayout();
   }
   UpdatePeekInputClaim();
 }
 
 bool TangentBrowserView::PeekChromeClaimsPoint(const gfx::Point& point) const {
+  const PeekOverlayPresenter* presenter = AttachedPeekPresenter();
+  return presenter && gpui_content_bounds_.Contains(point) &&
+         !presenter->bounds().Contains(point);
+}
+
+PeekOverlayPresenter* TangentBrowserView::AttachedPeekPresenter() const {
   PeekOverlayPresenter* presenter =
       transplant_controller_ ? transplant_controller_->peek_presenter()
                              : nullptr;
-  if (!presenter || !presenter->is_attached()) {
-    return false;
-  }
-  return gpui_content_bounds_.Contains(point) &&
-         !presenter->bounds().Contains(point);
+  return presenter && presenter->is_attached() ? presenter : nullptr;
 }
 
 void TangentBrowserView::UpdatePeekInputClaim() {
@@ -2488,14 +2487,9 @@ void TangentBrowserView::UpdatePeekInputClaim() {
   // controls are GPUI paint over it. The Peek PAGE needs no hole — its
   // native layer sits above the overlay and AppKit hit-tests it first
 
-  gfx::Rect outer;
-  PeekOverlayPresenter* presenter =
-      transplant_controller_ ? transplant_controller_->peek_presenter()
-                             : nullptr;
-  if (presenter && presenter->is_attached()) {
-    outer = gpui_content_bounds_;
-  }
-  SetPeekInputClaimGpuiMac(gpui_handle_, outer);
+  SetPeekInputClaimGpuiMac(gpui_handle_, AttachedPeekPresenter()
+                                             ? gpui_content_bounds_
+                                             : gfx::Rect());
 }
 
 void TangentBrowserView::OnPeekAttachmentChanged() {
@@ -2581,10 +2575,8 @@ TangentBrowserView::AttachedPeekPage() const {
   // Checked effect: the native presenter shows exactly this Peek. While it
   // does not (attach in flight or failed) the user sees the anchor, and page
   // commands stay with the anchor.
-  TransplantController* transplant = transplant_controller_.get();
-  PeekOverlayPresenter* presenter =
-      transplant ? transplant->peek_presenter() : nullptr;
-  if (!presenter || !presenter->is_attached()) {
+  PeekOverlayPresenter* presenter = AttachedPeekPresenter();
+  if (!presenter) {
     return std::nullopt;
   }
   const PeekAttachmentTarget& attached = presenter->target();
@@ -3196,10 +3188,8 @@ void TangentBrowserView::OnEventProfileCreateRequested(
   active_profile_creation_generation_ = sheet_generation;
   if (target_is_draft) {
     if (space_draft_generation_ != draft_generation) {
-      active_profile_creation_generation_.reset();
-      const std::string error = "This Space draft is no longer available.";
-      WindowSetProfileCreationResultGpuiMac(gpui_handle_, sheet_generation,
-                                            nullptr, nullptr, &error);
+      FailProfileCreation(sheet_generation,
+                          "This Space draft is no longer available.");
       return;
     }
     BeginProfileCreation(
@@ -3211,10 +3201,7 @@ void TangentBrowserView::OnEventProfileCreateRequested(
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(*rebind_space_id);
   if (!space || viewport_id_.empty()) {
-    active_profile_creation_generation_.reset();
-    const std::string error = "That Space is no longer available.";
-    WindowSetProfileCreationResultGpuiMac(gpui_handle_, sheet_generation,
-                                          nullptr, nullptr, &error);
+    FailProfileCreation(sheet_generation, "That Space is no longer available.");
     return;
   }
   BeginProfileCreation(name, RebindProfileCreationContext{
@@ -4727,12 +4714,9 @@ void TangentBrowserView::BeginProfileCreation(std::u16string name,
   const uint64_t generation = std::visit(
       [](const auto& value) { return value.sheet_generation; }, context);
   if (name.empty() || !profiles::IsProfileCreationAllowed()) {
-    view->active_profile_creation_generation_.reset();
-    const std::string error = name.empty()
-                                  ? "Enter a profile name."
-                                  : "Profile creation is disabled by policy.";
-    WindowSetProfileCreationResultGpuiMac(view->gpui_handle_, generation,
-                                          nullptr, nullptr, &error);
+    view->FailProfileCreation(
+        generation, name.empty() ? "Enter a profile name."
+                                 : "Profile creation is disabled by policy.");
     return;
   }
   ProfileManager::CreateMultiProfileAsync(
@@ -4755,10 +4739,8 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
     return;
   }
   if (!profile) {
-    view->active_profile_creation_generation_.reset();
-    const std::string error = "Couldn’t create that profile. Please try again.";
-    WindowSetProfileCreationResultGpuiMac(view->gpui_handle_, generation,
-                                          nullptr, nullptr, &error);
+    view->FailProfileCreation(
+        generation, "Couldn’t create that profile. Please try again.");
     return;
   }
 
@@ -4769,10 +4751,7 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
                 profile->GetPath())
           : nullptr;
   if (!entry || entry->IsOmitted() || entry->IsSigninRequired()) {
-    view->active_profile_creation_generation_.reset();
-    const std::string error = "The new profile isn’t available.";
-    WindowSetProfileCreationResultGpuiMac(view->gpui_handle_, generation,
-                                          nullptr, nullptr, &error);
+    view->FailProfileCreation(generation, "The new profile isn’t available.");
     return;
   }
   const std::string profile_key = profile->GetPath().BaseName().AsUTF8Unsafe();
@@ -4809,11 +4788,9 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
             }
             if (result.outcome == workspace::RebindOutcome::kNotCommitted ||
                 !result.profile_binding_committed) {
-              view->active_profile_creation_generation_.reset();
-              const std::string error =
-                  "The profile was created, but the Space couldn’t be moved.";
-              WindowSetProfileCreationResultGpuiMac(
-                  view->gpui_handle_, generation, nullptr, nullptr, &error);
+              view->FailProfileCreation(
+                  generation,
+                  "The profile was created, but the Space couldn’t be moved.");
               return;
             }
             const std::string notice =
@@ -4830,6 +4807,13 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
           },
           view->weak_factory_.GetWeakPtr(), rebind.sheet_generation,
           rebind.space_id, rebind.viewport_id, profile_key, profile_name));
+}
+
+void TangentBrowserView::FailProfileCreation(uint64_t generation,
+                                             const std::string& error) {
+  active_profile_creation_generation_.reset();
+  WindowSetProfileCreationResultGpuiMac(gpui_handle_, generation, nullptr,
+                                        nullptr, &error);
 }
 
 std::string TangentBrowserView::ActiveSpaceIdString() {
@@ -5625,12 +5609,9 @@ void TangentBrowserView::SyncPeeksToGpui() {
     if (record.phase == workspace::PeekPhase::kLive) {
       // A Live Peek is projected only against a verified attachment: the
       // presenter must hold exactly this record's contents.
-      PeekOverlayPresenter* presenter =
-          transplant_controller_ ? transplant_controller_->peek_presenter()
-                                 : nullptr;
+      PeekOverlayPresenter* presenter = AttachedPeekPresenter();
       const PeekAttachmentTarget* attached =
-          presenter && presenter->is_attached() ? &presenter->target()
-                                                : nullptr;
+          presenter ? &presenter->target() : nullptr;
       if (!attached || attached->home != host ||
           attached->contents != contents ||
           attached->generation != record.generation ||
