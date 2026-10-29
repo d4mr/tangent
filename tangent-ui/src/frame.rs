@@ -4018,12 +4018,11 @@ impl BrowserFrame {
         &mut self,
         empty_state: bool,
         draft_open: bool,
-        spaces: &[crate::state::Space],
         active_space_id: Option<uuid::Uuid>,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Inline Landing query text drives its frost depth/tile recession.
+        // Inline Landing query text drives its tile recession.
         // The modal palette is deliberately independent from the page.
         let landing_input = self.landing_input.read(cx).input_text().to_string();
         let mut layer = None;
@@ -4032,34 +4031,17 @@ impl BrowserFrame {
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
-            let space_name = spaces
+            // The active space's saved rows (the Landing's tiles).
+            let active_saved: Vec<crate::state::SavedTab> = self
+                .state
+                .borrow()
+                .saved_tabs
                 .iter()
-                .find(|s| Some(s.id) == active_space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (tabs, saved_tabs) = {
-                let state = self.state.borrow();
-                // Landing "recent tabs" show the ACTIVE space only —
-                // `state.tabs` is the whole profile's union, space-tagged.
-                let tabs: Vec<crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.today_tabs(id).cloned().collect())
-                    .unwrap_or_default();
-                (tabs, state.saved_tabs.clone())
-            };
-            // The active space's saved tabs (the landing page's Saved tiles).
-            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
-                .into_iter()
                 .filter(|saved| Some(saved.space_id()) == active_space_id)
+                .cloned()
                 .collect();
-            let landing = self.render_landing(
-                &tabs,
-                &active_saved,
-                &space_name,
-                &landing_input,
-                sidebar_width,
-                cx,
-            );
+            let landing =
+                self.render_landing(&active_saved, &landing_input, sidebar_width, cx);
             layer = Some(landing.into_any_element());
             // 16ms arrival clock, alive until the last tile settles (~400ms).
             let arriving = self.landing_clock.progress(400.0) < 1.0;
@@ -4502,7 +4484,6 @@ impl Render for BrowserFrame {
         if let Some(landing) = self.landing_layer(
             empty_state,
             draft_open,
-            &spaces,
             active_space_id,
             sidebar_width,
             cx,
