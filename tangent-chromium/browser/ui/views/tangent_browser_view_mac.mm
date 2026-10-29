@@ -445,37 +445,6 @@ static void LogContentViewOrder(NSView* content_view, const char* tag) {
 
 namespace tangent {
 
-GpuiTabInfo::GpuiTabInfo() = default;
-GpuiTabInfo::~GpuiTabInfo() = default;
-GpuiTabInfo::GpuiTabInfo(const GpuiTabInfo&) = default;
-GpuiTabInfo& GpuiTabInfo::operator=(const GpuiTabInfo&) = default;
-GpuiTabInfo::GpuiTabInfo(GpuiTabInfo&&) = default;
-GpuiTabInfo& GpuiTabInfo::operator=(GpuiTabInfo&&) = default;
-
-GpuiSpaceInfo::GpuiSpaceInfo() = default;
-GpuiSpaceInfo::~GpuiSpaceInfo() = default;
-GpuiSpaceInfo::GpuiSpaceInfo(const GpuiSpaceInfo&) = default;
-GpuiSpaceInfo& GpuiSpaceInfo::operator=(const GpuiSpaceInfo&) = default;
-
-GpuiSavedTabInfo::GpuiSavedTabInfo() = default;
-GpuiSavedTabInfo::~GpuiSavedTabInfo() = default;
-GpuiSavedTabInfo::GpuiSavedTabInfo(const GpuiSavedTabInfo&) = default;
-GpuiSavedTabInfo& GpuiSavedTabInfo::operator=(const GpuiSavedTabInfo&) =
-    default;
-GpuiSavedTabInfo::GpuiSavedTabInfo(GpuiSavedTabInfo&&) = default;
-GpuiSavedTabInfo& GpuiSavedTabInfo::operator=(GpuiSavedTabInfo&&) = default;
-
-GpuiExtensionActionInfo::GpuiExtensionActionInfo() = default;
-GpuiExtensionActionInfo::~GpuiExtensionActionInfo() = default;
-GpuiExtensionActionInfo::GpuiExtensionActionInfo(
-    const GpuiExtensionActionInfo&) = default;
-GpuiExtensionActionInfo& GpuiExtensionActionInfo::operator=(
-    const GpuiExtensionActionInfo&) = default;
-GpuiExtensionActionInfo::GpuiExtensionActionInfo(GpuiExtensionActionInfo&&) =
-    default;
-GpuiExtensionActionInfo& GpuiExtensionActionInfo::operator=(
-    GpuiExtensionActionInfo&&) = default;
-
 namespace {
 
 template <typename T>

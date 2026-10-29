@@ -41,13 +41,6 @@ struct GpuiSavedTabInfo;
 // Per-window tab projection row. A window receives the loaded profile domains
 // it may render; which tab is active is independently per-window.
 struct GpuiTabInfo {
-  GpuiTabInfo();
-  ~GpuiTabInfo();
-  GpuiTabInfo(const GpuiTabInfo&);
-  GpuiTabInfo& operator=(const GpuiTabInfo&);
-  GpuiTabInfo(GpuiTabInfo&&);
-  GpuiTabInfo& operator=(GpuiTabInfo&&);
-
   std::array<uint8_t, 16> id{};  // UUID bytes
   std::string title;
   std::string url;
@@ -272,11 +265,6 @@ void PerformHapticGpuiMac(const std::string& pattern);
 
 // Global space info for the GPUI spaces rail.
 struct GpuiSpaceInfo {
-  GpuiSpaceInfo();
-  ~GpuiSpaceInfo();
-  GpuiSpaceInfo(const GpuiSpaceInfo&);
-  GpuiSpaceInfo& operator=(const GpuiSpaceInfo&);
-
   std::array<uint8_t, 16> id{};
   std::string name;
   std::string icon;
@@ -312,13 +300,6 @@ void CatalogUnavailableGpuiMac(uintptr_t handle);
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
-  GpuiSavedTabInfo();
-  ~GpuiSavedTabInfo();
-  GpuiSavedTabInfo(const GpuiSavedTabInfo&);
-  GpuiSavedTabInfo& operator=(const GpuiSavedTabInfo&);
-  GpuiSavedTabInfo(GpuiSavedTabInfo&&);
-  GpuiSavedTabInfo& operator=(GpuiSavedTabInfo&&);
-
   std::array<uint8_t, 16> id{};  // saved_tab_guid bytes
   std::string title;
   std::string url;
@@ -409,13 +390,6 @@ struct GpuiReadingListEntryInfo {
 // row). `icon_png` is the action's rasterized icon (empty -> GPUI draws a
 // fallback glyph). `badge`/`has_popup` reflect the window's active-tab state.
 struct GpuiExtensionActionInfo {
-  GpuiExtensionActionInfo();
-  ~GpuiExtensionActionInfo();
-  GpuiExtensionActionInfo(const GpuiExtensionActionInfo&);
-  GpuiExtensionActionInfo& operator=(const GpuiExtensionActionInfo&);
-  GpuiExtensionActionInfo(GpuiExtensionActionInfo&&);
-  GpuiExtensionActionInfo& operator=(GpuiExtensionActionInfo&&);
-
   std::string id;     // extension/action id (== extension id)
   std::string title;  // action title (tooltip) or extension name fallback
   std::vector<uint8_t> icon_png;  // empty when none
