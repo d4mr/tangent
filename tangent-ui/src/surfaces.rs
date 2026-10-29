@@ -259,8 +259,6 @@ pub struct DownloadWarning {
     /// Chromium's order, primary first. Never empty: a warning nobody can
     /// answer does not parse.
     pub actions: Vec<DownloadAction>,
-    /// A deep scan is running.
-    pub scanning: bool,
 }
 
 /// A confirm infobar: Chromium's message, link and button labels. A missing
@@ -375,8 +373,6 @@ pub struct ChipEntry {
 pub struct ChipChoice {
     pub allow_label: String,
     pub block_label: String,
-    /// The allow choice is the site's setting now.
-    pub allowed: bool,
     /// The allow choice is the one selected.
     pub allow_selected: bool,
     /// Policy can fix the setting: then neither answer is offered.
@@ -402,7 +398,6 @@ pub struct ChipBubble {
 /// dismiss: it goes when Chromium's icon would.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentChip {
-    pub blocked: bool,
     /// The chip's words.
     pub tooltip: String,
     pub bubble: Option<ChipBubble>,

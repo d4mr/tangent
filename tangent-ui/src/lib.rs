@@ -774,11 +774,7 @@ const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
 /// `TANGENT_SURFACE_FLAG_AUTH_*`.
 const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
 const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
-/// `TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING`.
-const SURFACE_FLAG_DOWNLOAD_SCANNING: u32 = 1 << 0;
 /// `TANGENT_SURFACE_FLAG_CHIP_*`.
-const SURFACE_FLAG_CHIP_BLOCKED: u32 = 1 << 0;
-const SURFACE_FLAG_CHIP_ALLOWED: u32 = 1 << 1;
 const SURFACE_FLAG_CHIP_MODIFIABLE: u32 = 1 << 2;
 const SURFACE_FLAG_CHIP_OPEN: u32 = 1 << 3;
 const SURFACE_FLAG_CHIP_ALLOW_SELECTED: u32 = 1 << 4;
@@ -942,7 +938,6 @@ unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Down
         summary: summary?,
         detail,
         actions,
-        scanning: info.flags & SURFACE_FLAG_DOWNLOAD_SCANNING != 0,
     })
 }
 
@@ -1071,14 +1066,13 @@ unsafe fn content_chip_from_ffi(info: &SurfaceInfo) -> Option<surfaces::ContentC
     let title = unsafe { c_str_to_string(info.title) };
     let allow_label = unsafe { c_str_to_string(info.primary_label) };
     let block_label = unsafe { c_str_to_string(info.secondary_label) };
-    let blocked = info.flags & SURFACE_FLAG_CHIP_BLOCKED != 0;
     if info.flags & SURFACE_FLAG_CHIP_OPEN == 0 {
         let closed = items.next().is_none()
             && title.is_empty()
             && allow_label.is_empty()
             && block_label.is_empty()
-            && info.flags & !SURFACE_FLAG_CHIP_BLOCKED == 0;
-        return closed.then_some(surfaces::ContentChip { blocked, tooltip, bubble: None });
+            && info.flags == 0;
+        return closed.then_some(surfaces::ContentChip { tooltip, bubble: None });
     }
     let message = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_MESSAGE).map(|item| item.text);
     let mut entries = Vec::new();
@@ -1098,14 +1092,12 @@ unsafe fn content_chip_from_ffi(info: &SurfaceInfo) -> Option<surfaces::ContentC
         (false, false) => Some(surfaces::ChipChoice {
             allow_label,
             block_label,
-            allowed: info.flags & SURFACE_FLAG_CHIP_ALLOWED != 0,
             allow_selected: info.flags & SURFACE_FLAG_CHIP_ALLOW_SELECTED != 0,
             modifiable: info.flags & SURFACE_FLAG_CHIP_MODIFIABLE != 0,
         }),
         _ => return None,
     };
     Some(surfaces::ContentChip {
-        blocked,
         tooltip,
         bubble: Some(surfaces::ChipBubble { title, message, entries, choice, manage, done }),
     })
@@ -3326,7 +3318,7 @@ mod surface_ingress_tests {
             download_action(2, 0, c"Download dangerous file"),
         ];
         let SurfaceFacts::DownloadWarning(warning) =
-            unsafe { surface_from_ffi(&download_row(&items, SURFACE_FLAG_DOWNLOAD_SCANNING)) }
+            unsafe { surface_from_ffi(&download_row(&items, 0)) }
                 .expect("valid row")
                 .facts
         else {
@@ -3342,7 +3334,6 @@ mod surface_ingress_tests {
                 surfaces::DownloadAction { key: 2, label: "Download dangerous file".into(), prominent: false },
             ]
         );
-        assert!(warning.scanning);
 
         // The detail line is optional.
         let items = [
@@ -3355,7 +3346,6 @@ mod surface_ingress_tests {
             panic!("expected a download warning");
         };
         assert_eq!(warning.detail, None);
-        assert!(!warning.scanning);
     }
 
     fn password_row(items: &[SurfaceItemInfo], federation: &std::ffi::CStr) -> SurfaceInfo {
@@ -3595,9 +3585,8 @@ mod surface_ingress_tests {
     fn a_closed_content_chip_row_is_its_words_alone() {
         let items = [item(SURFACE_ITEM_CHIP_TOOLTIP, c"Pop-ups blocked on this page")];
         assert_eq!(
-            chip(&chip_row(&items, c"", c"", c"", SURFACE_FLAG_CHIP_BLOCKED)),
+            chip(&chip_row(&items, c"", c"", c"", 0)),
             Some(surfaces::ContentChip {
-                blocked: true,
                 tooltip: "Pop-ups blocked on this page".into(),
                 bubble: None,
             })
@@ -3607,7 +3596,7 @@ mod surface_ingress_tests {
         assert_eq!(chip(&chip_row(&more, c"", c"", c"", 0)), None);
         assert_eq!(chip(&chip_row(&items, c"Pop-ups blocked:", c"", c"", 0)), None);
         assert_eq!(chip(&chip_row(&items, c"", c"a", c"b", 0)), None);
-        assert_eq!(chip(&chip_row(&items, c"", c"", c"", SURFACE_FLAG_CHIP_ALLOWED)), None);
+        assert_eq!(chip(&chip_row(&items, c"", c"", c"", SURFACE_FLAG_CHIP_MODIFIABLE)), None);
     }
 
     #[test]
@@ -3619,14 +3608,10 @@ mod surface_ingress_tests {
             item(SURFACE_ITEM_CHIP_MANAGE, c"Manage"),
             item(SURFACE_ITEM_CHIP_DONE, c"Done"),
         ];
-        let flags = SURFACE_FLAG_CHIP_BLOCKED
-            | SURFACE_FLAG_CHIP_OPEN
-            | SURFACE_FLAG_CHIP_ALLOW_SELECTED
-            | SURFACE_FLAG_CHIP_MODIFIABLE;
+        let flags = SURFACE_FLAG_CHIP_OPEN | SURFACE_FLAG_CHIP_ALLOW_SELECTED | SURFACE_FLAG_CHIP_MODIFIABLE;
         assert_eq!(
             chip(&chip_row(&items, c"Pop-ups blocked:", c"Always allow", c"Continue blocking", flags)),
             Some(surfaces::ContentChip {
-                blocked: true,
                 tooltip: "Pop-ups blocked on this page".into(),
                 bubble: Some(surfaces::ChipBubble {
                     title: "Pop-ups blocked:".into(),
@@ -3638,7 +3623,6 @@ mod surface_ingress_tests {
                     choice: Some(surfaces::ChipChoice {
                         allow_label: "Always allow".into(),
                         block_label: "Continue blocking".into(),
-                        allowed: false,
                         allow_selected: true,
                         modifiable: true,
                     }),

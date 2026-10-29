@@ -490,10 +490,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   ASSERT_EQ(live.size(), 1u);
   const auto* facts = std::get_if<ContentChipFacts>(&live[0].facts);
   ASSERT_NE(facts, nullptr);
-  EXPECT_TRUE(facts->blocked);
   EXPECT_TRUE(facts->open);
   ASSERT_EQ(facts->entries.size(), 1u);
-  EXPECT_FALSE(facts->allowed);
 
   content::WebContentsAddedObserver opened;
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(

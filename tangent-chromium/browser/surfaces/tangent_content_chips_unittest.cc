@@ -95,7 +95,6 @@ TEST_F(TangentContentChipsTest, ABlockedPopUpIsAChipInChromiumsWords) {
   EXPECT_TRUE(Live().empty());
   Block("https://popup.test/1", &first_);
   ContentChipFacts facts = Facts();
-  EXPECT_TRUE(facts.blocked);
   EXPECT_FALSE(facts.tooltip.empty());
   // Closed: the chip's words alone.
   EXPECT_FALSE(facts.open);
@@ -113,7 +112,6 @@ TEST_F(TangentContentChipsTest, ABlockedPopUpIsAChipInChromiumsWords) {
   EXPECT_FALSE(facts.entries[0].title.empty());
   EXPECT_FALSE(facts.allow_label.empty());
   EXPECT_FALSE(facts.block_label.empty());
-  EXPECT_FALSE(facts.allowed);
   EXPECT_FALSE(facts.allow_selected);
   EXPECT_TRUE(facts.modifiable);
   EXPECT_FALSE(facts.manage_label.empty());
@@ -160,7 +158,6 @@ TEST_F(TangentContentChipsTest, TheRadioCommitsWhenTheBubbleCloses) {
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
   EXPECT_TRUE(Facts().allow_selected);
-  EXPECT_FALSE(Facts().allowed);
   EXPECT_NE(PopupSetting(), CONTENT_SETTING_ALLOW);
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kClose)));
   EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
