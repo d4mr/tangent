@@ -154,8 +154,11 @@ pub enum HostEvent {
     ExtensionsManage,
 
     // --- General ---
-    GeneralCommand {
-        command: &'static str,
+    /// A Chromium command id from the command table (`commands::Route::
+    /// Browser`): the host runs it through its one command funnel on the
+    /// displayed page's owner, as the command's menu item would.
+    BrowserCommand {
+        command: i32,
     },
     Haptic {
         pattern: HapticPattern,

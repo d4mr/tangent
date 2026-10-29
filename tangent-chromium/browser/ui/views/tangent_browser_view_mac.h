@@ -35,6 +35,7 @@ namespace tangent {
 class TangentBrowserView;
 enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
+struct ExtensionRefusalFact;
 struct GpuiSavedTabInfo;
 
 // Per-window tab projection row. A window receives the loaded profile domains
@@ -147,6 +148,10 @@ void SetProfilesPushCallbackForTesting(
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback);
+// Takes each extension refusal INSTEAD of GPUI while set: a browser test
+// observes the fact, and no native alert opens over its window.
+void SetExtensionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
 void SetCatalogUnreadablePushCallbackForTesting(
     base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
@@ -156,6 +161,10 @@ void SetSealPushCallbackForTesting(
 void SetPagePushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, const std::string&, uint8_t)>
         callback);
+// Runs with the window handle, command id and Rust's answer (claimed or not)
+// after each command the host offers to the command table.
+void SetRunCommandCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -245,8 +254,6 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
                                   const gfx::RectF& rect_top_down,
                                   double corner_radius);
 
-void WindowToggleSidebarGpuiMac(uintptr_t handle);
-
 // NSWindow key-state changed: gpui gates caret blink, hover states, and focus
 // visuals on window activity.
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
@@ -298,6 +305,9 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason);
 
+// Tangent refused an extension call. GPUI decides whether the user hears about
+// it; on macOS that is a native alert.
+void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
 // The saved Spaces catalog could not be read this launch. Process-global and
 // idempotent; GPUI owns the wording and every window shows it.
 void CatalogUnreadableGpuiMac();
@@ -650,9 +660,6 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
-// The "focus inactive dialog" command: the window's prompt cards take the
-// keyboard (a card never takes it by itself).
-void WindowFocusSurfacesGpuiMac(uintptr_t handle);
 // Views focus moved onto (`held`) or off the window's TangentChromePane;
 // GPUI enters or leaves its controls.
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
@@ -662,8 +669,14 @@ void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
 gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
     uintptr_t handle,
     gfx::NativeViewAccessible parent);
-// Cmd+1..9: forwards the bare ordinal (negative = last); GPUI resolves it.
-void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index);
+// Runs `command_id` in this window if Rust's command table claims it (Cmd+S,
+// Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, ...). False keeps Chromium's behaviour for
+// the id.
+bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id);
+// Installs the command table's key equivalents and menu items into the main
+// menu, once per process. Retried by each new window until the bridge is
+// loaded and the main menu exists.
+void InstallCommandBindingsMac();
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
