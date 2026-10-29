@@ -51,18 +51,18 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
   if (!view) {
     return;
   }
-  capturer_ = view->CreateVideoCapturer();
-  if (!capturer_) {
-    return;
-  }
-
   // Pixels must map 1:1 under the GPUI overlay: capture at the view's size in
   // physical pixels, hold that resolution constant, and disable both
-  // auto-throttling and resize damping.
+  // auto-throttling and resize damping. An unsized view (a page attached
+  // before its first layout) starts nothing; the next post-layout sync
+  // starts it.
   const gfx::Size size_in_pixels = gfx::ScaleToCeiledSize(
       view->GetViewBounds().size(), view->GetDeviceScaleFactor());
   if (size_in_pixels.IsEmpty()) {
-    capturer_.reset();
+    return;
+  }
+  capturer_ = view->CreateVideoCapturer();
+  if (!capturer_) {
     return;
   }
   capture_size_ = size_in_pixels;
@@ -75,6 +75,7 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
   // single plane, no YUV conversion, zero-copy into GPUI's Metal device.
   capturer_->SetFormat(media::PIXEL_FORMAT_ARGB);
 
+  target_ = contents->GetWeakPtr();
   capture_handle_ = contents->IncrementCapturerCount(
       gfx::Size(), /*stay_hidden=*/false, /*stay_awake=*/true,
       /*is_activity=*/false);
@@ -85,9 +86,9 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
           << size_in_pixels.ToString();
 }
 
-void TangentContentFrameCapturer::UpdateCaptureSize(
-    content::WebContents* contents) {
-  if (!capturer_ || !contents) {
+void TangentContentFrameCapturer::UpdateCaptureSize() {
+  content::WebContents* contents = target();
+  if (!contents) {
     return;
   }
   content::RenderWidgetHostView* view = contents->GetRenderWidgetHostView();
@@ -115,6 +116,7 @@ void TangentContentFrameCapturer::Stop() {
   }
   ReleaseInFlightFrames();
   capture_handle_.RunAndReset();
+  target_ = nullptr;
   if (was_capturing) {
     frame_callback_.Run(nullptr);
     VLOG(1) << "Tangent content-frame capture stopped";

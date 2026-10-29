@@ -935,12 +935,16 @@ class TangentBrowserView : public BrowserView,
   // over the web-content island too so the first outside click can dismiss it.
   bool gpui_transient_ui_open_ = false;
 
-  // Streams the active tab's composited frames (IOSurfaces) into GPUI while
-  // the site menu's glass surface is visible, so its backdrop blur samples
-  // live page pixels. Created lazily on first open; Stop()ed on close.
+  // Streams the displayed contents' composited frames (IOSurfaces) into GPUI
+  // while a glass overlay is visible, so its backdrop blur samples live page
+  // pixels. Created lazily on first open; Stop()ed on close.
   std::unique_ptr<TangentContentFrameCapturer> content_frame_capturer_;
+  // GPUI's last site_menu_glass visibility: the one overlay fact the capture
+  // projection reads.
+  bool overlay_glass_visible_ = false;
 
-  void StartContentFrameCapture();
+  // Points the capture at what the island shows (see the .cc).
+  void SyncContentFrameCapture();
   void StopContentFrameCapture();
   void OnContentFrameCaptured(IOSurfaceRef io_surface);
 
