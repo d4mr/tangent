@@ -44,6 +44,7 @@
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/window_controller_list.h"
@@ -106,16 +107,20 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/test_utils.h"
 #include "extensions/browser/api_test_utils.h"
+#include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -5644,8 +5649,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 // password-manager pop-outs and wallet prompts open popup windows.
-// A popup is a stock popup Browser (its own small window), never a space; a
-// normal window or a tab moved out of its space is refused.
+// A popup is a stock popup Browser (its own small window), never a space. A
+// normal window (a new space), a tab moved out of its space and an Incognito
+// window are refused with an error that says what to do, and nothing is
+// created.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        ExtensionWindowsCreateOpensPopupsAndRefusesSpaces) {
   const std::string space_id =
@@ -5672,26 +5679,264 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NE(type, nullptr);
   EXPECT_EQ(*type, "popup");
 
-  scoped_refptr<extensions::WindowsCreateFunction> normal =
-      base::MakeRefCounted<extensions::WindowsCreateFunction>();
-  normal->set_extension(extension);
-  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
-                   normal.get(), "[{\"url\":\"about:blank\"}]",
-                   browser()->GetProfile())
-                   .empty());
-
+  const auto refusal = [&](const std::string &args) {
+    scoped_refptr<extensions::WindowsCreateFunction> function =
+        base::MakeRefCounted<extensions::WindowsCreateFunction>();
+    function->set_extension(extension);
+    function->SetName("windows.create");
+    return extensions::api_test_utils::RunFunctionAndReturnError(
+        function.get(), args, browser()->GetProfile());
+  };
   const int host_count = host->tab_strip_model()->count();
-  scoped_refptr<extensions::WindowsCreateFunction> move =
-      base::MakeRefCounted<extensions::WindowsCreateFunction>();
-  move->set_extension(extension);
-  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
-                   move.get(),
-                   base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
-                                      LogicalIdOfHostTab(host, tab)),
-                   browser()->GetProfile())
-                   .empty());
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  const std::string spaces =
+      "Tangent windows are spaces, created from the Tangent window; nothing "
+      "was changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\"}]"), spaces);
+  EXPECT_EQ(refusal("[]"), spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            spaces);
+  EXPECT_EQ(refusal(base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
+                                       LogicalIdOfHostTab(host, tab))),
+            "Tangent tabs stay in their space; a popup window cannot take one; "
+            "nothing was changed.");
+  const std::string incognito =
+      "Tangent opens Incognito windows from the Tangent window; nothing was "
+      "changed.";
+  EXPECT_EQ(refusal("[{\"url\":\"about:blank\",\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"type\":\"popup\",\"url\":\"about:blank\","
+                    "\"incognito\":true}]"),
+            incognito);
+  EXPECT_EQ(refusal("[{\"url\":\"https://example.com/private/path?q=1\"}]"),
+            spaces);
+  EXPECT_FALSE(browser()->GetProfile()->HasPrimaryOTRProfile());
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // Each refusal is reported once, in order, with its kind, for GPUI to
+  // decide whether the user hears about it. A URL reaches the report as its
+  // origin only.
+  base::RunLoop().RunUntilIdle();
+  std::vector<ExtensionRefusalKind> kinds;
+  for (const ExtensionRefusalFact& fact : extension_refusals()) {
+    kinds.push_back(fact.kind);
+  }
+  EXPECT_EQ(kinds, (std::vector<ExtensionRefusalKind>{
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                       ExtensionRefusalKind::kPopupTakesTab,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kIncognitoWindow,
+                       ExtensionRefusalKind::kNewWindow,
+                   }));
+  ASSERT_FALSE(extension_refusals().empty());
+  const ExtensionRefusalFact& last = extension_refusals().back();
+  EXPECT_EQ(last.extension_id, extension->id());
+  EXPECT_EQ(last.api, "windows.create");
+  EXPECT_EQ(last.arguments_json, R"([{"url":"https://example.com"}])");
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// a real unpacked MV3 extension pops its vault out the way a password
+// manager does: its service worker calls chrome.windows.create({type:
+// "popup"}). As in Chrome, the popup is its own window holding the
+// extension page, the extension lists it as a "popup" window and can close
+// it, and no space changes. The same extension asking for a normal window
+// gets Tangent's refusal, and nothing changes.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionFixtureOpensPopupAndNormalWindows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  const int host_count = host->tab_strip_model()->count();
+
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Vault pop-out",
+    "version": "1",
+    "manifest_version": 3,
+    "background": {"service_worker": "worker.js"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "");
+  dir.WriteFile(FILE_PATH_LITERAL("vault.html"), "<title>vault</title>");
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ChromeTestExtensionLoader(browser()->GetProfile())
+          .LoadExtension(dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  const GURL vault = extension->GetResourceURL("vault.html");
+
+  base::Value created = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({type: "popup", url: "vault.html",
+                                width: 360, height: 600})
+           .then(w => chrome.test.sendScriptResult(
+                     {id: w.id, type: w.type}))
+           .catch(e => chrome.test.sendScriptResult({error: e.message}));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(created.is_dict()) << created;
+  ASSERT_EQ(created.GetDict().FindString("error"), nullptr) << created;
+  const std::optional<int> popup_id = created.GetDict().FindInt("id");
+  ASSERT_TRUE(popup_id);
+  EXPECT_EQ(*created.GetDict().FindString("type"), "popup");
+
+  // The popup is the stock extension popup Browser (an app popup named for
+  // the extension) showing the extension page.
+  BrowserWindowInterface *popup = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (BrowserWindowInterface *candidate : GetAllBrowserWindowInterfaces()) {
+      tabs::TabInterface *active = candidate->GetActiveTabInterface();
+      if (candidate->GetType() == BrowserWindowInterface::TYPE_APP_POPUP &&
+          active && active->GetContents()->GetVisibleURL() == vault) {
+        popup = candidate;
+      }
+    }
+    return popup != nullptr;
+  }));
+  content::WebContents *popup_contents =
+      popup->GetActiveTabInterface()->GetContents();
+  ASSERT_TRUE(content::WaitForLoadStop(popup_contents));
+
+  // The extension sees it among its windows, as a popup.
+  base::Value listed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.getAll({windowTypes: ["popup"]})
+               .then(ws => chrome.test.sendScriptResult(
+                         ws.filter(w => w.id == %d).map(w => w.type))))",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  ASSERT_TRUE(listed.is_list()) << listed;
+  ASSERT_EQ(listed.GetList().size(), 1u) << listed;
+  EXPECT_EQ(listed.GetList()[0], base::Value("popup"));
   EXPECT_EQ(host->tab_strip_model()->count(), host_count);
   ExpectSingle(space_id, tab, host);
+
+  // And closes it with windows.remove, as a pop-out's "dock" button does.
+  content::WebContentsDestroyedWatcher popup_closed(popup_contents);
+  base::Value removed = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      base::StringPrintf(
+          R"(chrome.windows.remove(%d)
+               .then(() => chrome.test.sendScriptResult("removed"))
+               .catch(e => chrome.test.sendScriptResult(e.message));)",
+          *popup_id),
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(removed, base::Value("removed"));
+  popup_closed.Wait();
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSingle(space_id, tab, host);
+
+  // A normal window would be a new space: refused, nothing created.
+  const size_t window_count = GetAllBrowserWindowInterfaces().size();
+  base::Value normal = extensions::BackgroundScriptExecutor::ExecuteScript(
+      browser()->GetProfile(), extension->id(),
+      R"(chrome.windows.create({url: "vault.html"})
+           .then(w => chrome.test.sendScriptResult("created"))
+           .catch(e => chrome.test.sendScriptResult(e.message));)",
+      extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  EXPECT_EQ(normal, base::Value("Tangent windows are spaces, created from the "
+                                "Tangent window; nothing was changed."));
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), window_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+
+  // The popup, its listing and its removal were not refusals; the normal
+  // window is reported once, as the extension's own call.
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(extension_refusals().size(), 1u);
+  const ExtensionRefusalFact& fact = extension_refusals()[0];
+  EXPECT_EQ(fact.kind, ExtensionRefusalKind::kNewWindow);
+  EXPECT_EQ(fact.extension_id, extension->id());
+  EXPECT_EQ(fact.extension_name, "Vault pop-out");
+  EXPECT_EQ(fact.extension_version, "1");
+  EXPECT_EQ(fact.api, "windows.create");
+  EXPECT_EQ(fact.arguments_json, R"([{"url":"vault.html"}])");
+  EXPECT_FALSE(fact.tangent_version.empty());
+  EXPECT_FALSE(fact.user_data_dir.empty());
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
+// tabs.create with no windowId targets the current window. While the
+// focused viewport's space has no host yet, that is still a real logical
+// window, so the tab waits for the host (the same materialization a
+// windowId gets) instead of failing with "no current window".
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateMaterializesTheCurrentHostlessSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/75, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"url\":\"%s\"}]", url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  ExpectSystemInvariants();
+}
+
+// The first tab of a hostless space a viewport shows is created and then
+// activated in that viewport, a coordinator transaction of its own. The
+// host's materialization receipt arrives from inside the coordinator's
+// reducer; if tabs.create continued there, the activation would find the
+// coordinator dispatching and fail as "busy". The receipt is posted, so the
+// call succeeds with the tab active. An explicit windowId, so this pins the
+// receipt's ordering apart from resolving the current window.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsCreateActivatesTheFirstTabOfAShownSpace) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/76, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  const int space_window = TangentExtensionApi::CurrentLogicalWindowId(
+      browser()->GetProfile(), /*include_incognito=*/false);
+  ASSERT_GT(space_window, 0);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
+  std::optional<base::Value> tab =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"url\":\"%s\"}]", space_window,
+                             url.spec().c_str()),
+          browser()->GetProfile());
+  ASSERT_TRUE(tab && tab->is_dict());
+  EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
+  EXPECT_EQ(tab->GetDict().FindBool("active"), true);
+  ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
   ExpectSystemInvariants();
 }
 

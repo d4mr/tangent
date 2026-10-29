@@ -819,10 +819,42 @@ pub struct BrowserState {
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,
+    /// Extension calls Tangent refused and what the user has been told
+    ///: the one writer of which refusal alerts exist. Which window
+    /// holds each is [`WindowState::extension_alerts`].
+    pub extension_refusals: crate::extension_refusals::ExtensionRefusals,
 }
 
 thread_local! {
     pub static BROWSER: RefCell<BrowserState> = RefCell::new(BrowserState::default());
+}
+
+impl WindowState {
+    /// The refusal alerts this window holds, oldest first.
+    pub fn extension_alerts(&self) -> &[crate::extension_refusals::AlertId] {
+        &self.extension_alerts
+    }
+
+    /// This window now holds `id`: its notice is presented here.
+    pub fn hold_extension_alert(&mut self, id: crate::extension_refusals::AlertId) {
+        if !self.extension_alerts.contains(&id) {
+            self.extension_alerts.push(id);
+        }
+    }
+
+    /// The user answered `id` ([OK], [Cancel], [Done]), or the window holding
+    /// it is going away: the window lets go of it, and the alert settles.
+    pub fn settle_extension_alert(&mut self, id: crate::extension_refusals::AlertId) {
+        self.extension_alerts.retain(|held| *held != id);
+        BROWSER.with(|browser| browser.borrow_mut().extension_refusals.dismiss(id));
+    }
+
+    /// The notice was never shown (no window would take the sheet): the
+    /// window lets go of it, and the alert goes without settling.
+    pub fn drop_unshown_extension_alert(&mut self, id: crate::extension_refusals::AlertId) {
+        self.extension_alerts.retain(|held| *held != id);
+        BROWSER.with(|browser| browser.borrow_mut().extension_refusals.forget_unshown(id));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -938,6 +970,11 @@ pub struct WindowState {
     /// Live owned surfaces on the tabs this window displays (host-pushed as a
     /// complete list).
     pub surfaces: Vec<crate::surfaces::Surface>,
+    /// The extension refusal alerts this window holds: their native
+    /// notice is on this window, or their feedback form is a card here.
+    /// Written only by [`WindowState::hold_extension_alert`] and
+    /// [`WindowState::settle_extension_alert`].
+    extension_alerts: Vec<crate::extension_refusals::AlertId>,
     /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
     pub zoom_percent: i32,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
@@ -1173,6 +1210,7 @@ impl WindowState {
             saved_tabs: Vec::new(),
             extension_actions: Vec::new(),
             surfaces: Vec::new(),
+            extension_alerts: Vec::new(),
             zoom_percent: 100,
             local_hour: 255,
             reading_list: Vec::new(),

@@ -448,6 +448,13 @@ impl WindowRegistry {
         self.slots.iter().filter_map(|(_, entry)| entry.as_ref())
     }
 
+    fn handles(&self) -> impl Iterator<Item = (u64, &WindowEntry)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (generation, entry))| Some((Self::encode(index, *generation), entry.as_ref()?)))
+    }
+
     fn encode(index: usize, generation: u32) -> u64 {
         ((generation as u64) << 32) | (index as u64 + 1)
     }
@@ -465,6 +472,17 @@ impl WindowRegistry {
 /// destroyed handles.
 pub fn window_entry(handle: u64) -> Option<WindowEntry> {
     WINDOWS.with(|windows| windows.borrow().get(handle))
+}
+
+/// The window an alert Tangent raises by itself attaches to, and its handle:
+/// the active window, else the first live one (Tangent is in the
+/// background, and the sheet waits there). `None` with no window.
+pub(crate) fn alert_window() -> Option<(u64, WindowEntry)> {
+    WINDOWS.with(|windows| {
+        let windows = windows.borrow();
+        let active = windows.handles().find(|(_, entry)| entry.window.is_active());
+        active.or_else(|| windows.handles().next()).map(|(handle, entry)| (handle, entry.clone()))
+    })
 }
 
 /// Chrome keyboard focus: Tab and Shift-Tab walk the chrome's tab
@@ -1827,6 +1845,12 @@ pub fn destroy_window(handle: u64) {
     };
     entry.state.borrow_mut().clear_callbacks();
     entry.window.clear_callbacks();
+    // The window's refusal alerts go with it: the user saw each notice, so
+    // each settles, and its call stays quiet for the session.
+    let held = entry.state.borrow().extension_alerts().to_vec();
+    for id in held {
+        entry.state.borrow_mut().settle_extension_alert(id);
+    }
     // The survivors' "viewed elsewhere" rows read this window's active tab,
     // which no longer exists.
     notify_all_windows();

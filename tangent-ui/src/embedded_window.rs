@@ -146,6 +146,16 @@ pub struct EmbeddedWindowInner {
 }
 
 impl EmbeddedWindowInner {
+    /// The host NSView this window draws into (live while the window is).
+    pub(crate) fn ns_view(&self) -> NonNull<c_void> {
+        self.ns_view.0
+    }
+
+    /// Whether the host last reported this window active.
+    pub(crate) fn is_active(&self) -> bool {
+        self.state.borrow().is_active
+    }
+
     /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
     /// by laying out and calling `PlatformWindow::draw`.
     ///

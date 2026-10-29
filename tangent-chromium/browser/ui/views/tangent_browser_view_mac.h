@@ -34,6 +34,7 @@ namespace tangent {
 class TangentBrowserView;
 enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
+struct ExtensionRefusalFact;
 struct GpuiSavedTabInfo;
 
 // Per-window tab projection row. A window receives the loaded profile domains
@@ -146,6 +147,10 @@ void SetProfilesPushCallbackForTesting(
 void SetProfileDeletionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
         callback);
+// Takes each extension refusal INSTEAD of GPUI while set: a browser test
+// observes the fact, and no native alert opens over its window.
+void SetExtensionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
 void SetCatalogUnreadablePushCallbackForTesting(
     base::RepeatingClosure callback);
 // Runs with the window handle after each seal reaches GPUI.
@@ -299,6 +304,9 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason);
 
+// Tangent refused an extension call. GPUI decides whether the user hears about
+// it; on macOS that is a native alert.
+void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
 // The saved Spaces catalog could not be read this launch. Process-global and
 // idempotent; GPUI owns the wording and every window shows it.
 void CatalogUnreadableGpuiMac();

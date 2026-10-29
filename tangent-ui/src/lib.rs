@@ -14,10 +14,14 @@ use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 
 pub mod agent;
+pub mod alerts;
 pub mod commands;
 pub mod components;
 pub mod embedded_platform;
 pub mod embedded_window;
+#[cfg(target_os = "macos")]
+pub mod extension_refusal_alert;
+pub mod extension_refusals;
 pub mod ffi;
 pub mod frame;
 pub mod generated;
@@ -1432,6 +1436,52 @@ pub unsafe extern "C" fn tangent_gpui_profile_deletion_refused(
                     });
                 });
                 frame::notify_all_windows();
+            },
+        )
+    }
+}
+
+/// Tangent refused an extension call. `kind` is a
+/// `TANGENT_EXTENSION_REFUSED_*` code; an unknown code or a missing
+/// extension id or API is dropped. `arguments_json` has URLs already reduced
+/// to origins. Whether and how the user hears about it is
+/// `extension_refusals`' decision; on macOS it is a native alert.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_extension_refused(
+    kind: u8,
+    extension_id: *const c_char,
+    extension_name: *const c_char,
+    extension_version: *const c_char,
+    api: *const c_char,
+    arguments_json: *const c_char,
+    tangent_version: *const c_char,
+    user_data_dir: *const c_char,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_extension_refused",
+            || (),
+            || {
+                let Some(kind) = crate::extension_refusals::RefusalKind::from_wire(kind) else {
+                    return;
+                };
+                let (Some(extension_id), Some(api)) = (non_empty(extension_id), non_empty(api)) else {
+                    return;
+                };
+                let refusal = crate::extension_refusals::ExtensionRefusal {
+                    kind,
+                    extension_name: non_empty(extension_name).unwrap_or_else(|| extension_id.clone()),
+                    extension_id,
+                    extension_version: c_str_to_string(extension_version),
+                    api,
+                    arguments: c_str_to_string(arguments_json),
+                    tangent_version: c_str_to_string(tangent_version),
+                    user_data_dir: c_str_to_string(user_data_dir).into(),
+                };
+                #[cfg(target_os = "macos")]
+                crate::extension_refusal_alert::report(refusal);
+                #[cfg(not(target_os = "macos"))]
+                drop(refusal);
             },
         )
     }
@@ -3029,8 +3079,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xf65a_af18_cf88_f87e,
     0x8134_a170_71dd_31a5,
-    0xe1b3_eec0_a154_9da2,
-    0xe75c_c5ad_4043_83c1,
+    0xb104_9a45_b87c_cd9f,
+    0xb5c3_a648_b4e1_d34b,
 ];
 
 #[cfg(test)]

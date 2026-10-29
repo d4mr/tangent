@@ -33,6 +33,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "tangent/browser/agent/tangent_agent_bridge.h"
 #include "tangent/browser/agent/tangent_agent_sessions.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -505,6 +506,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(set_spaces);
   TANGENT_GPUI_API_MEMBER(set_profiles);
   TANGENT_GPUI_API_MEMBER(profile_deletion_refused);
+  TANGENT_GPUI_API_MEMBER(extension_refused);
   TANGENT_GPUI_API_MEMBER(catalog_unreadable);
   TANGENT_GPUI_API_MEMBER(window_set_tabs);
   TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
@@ -602,6 +604,8 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
 base::NoDestructor<
     base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>>
     g_profile_deletion_refused_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(const ExtensionRefusalFact&)>>
+    g_extension_refused_push_callback_for_testing;
 base::NoDestructor<base::RepeatingClosure>
     g_catalog_unreadable_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
@@ -772,6 +776,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_spaces),
       TANGENT_GPUI_SYMBOL(set_profiles),
       TANGENT_GPUI_SYMBOL(profile_deletion_refused),
+      TANGENT_GPUI_SYMBOL(extension_refused),
       TANGENT_GPUI_SYMBOL(catalog_unreadable),
       TANGENT_GPUI_SYMBOL(window_set_tabs),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs),
@@ -878,7 +883,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
-        0xe1b3eec0a1549da2ull, 0xe75cc5ad404383c1ull,
+        0xb1049a45b87ccd9full, 0xb5c3a648b4e1d34bull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2103,6 +2108,12 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
   *g_profile_deletion_refused_push_callback_for_testing = std::move(callback);
 }
 
+void SetExtensionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback) {
+  CHECK_IS_TEST();
+  *g_extension_refused_push_callback_for_testing = std::move(callback);
+}
+
 void SetCatalogUnreadablePushCallbackForTesting(
     base::RepeatingClosure callback) {
   CHECK_IS_TEST();
@@ -2253,6 +2264,44 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
     g_profile_deletion_refused_push_callback_for_testing->Run(profile_key,
                                                              reason);
   }
+}
+
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kNewWindow) ==
+              TANGENT_EXTENSION_REFUSED_NEW_WINDOW);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kIncognitoWindow) ==
+              TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kPopupTakesTab) ==
+              TANGENT_EXTENSION_REFUSED_POPUP_TAKES_TAB);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kSplit) ==
+              TANGENT_EXTENSION_REFUSED_SPLIT);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kMultiSelection) ==
+              TANGENT_EXTENSION_REFUSED_MULTI_SELECTION);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kGroups) ==
+              TANGENT_EXTENSION_REFUSED_GROUPS);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kInsertion) ==
+              TANGENT_EXTENSION_REFUSED_INSERTION);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kDisplayedDiscard) ==
+              TANGENT_EXTENSION_REFUSED_DISPLAYED_DISCARD);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kFavoriteOrPeek) ==
+              TANGENT_EXTENSION_REFUSED_FAVORITE_OR_PEEK);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kMove) ==
+              TANGENT_EXTENSION_REFUSED_MOVE);
+static_assert(static_cast<uint8_t>(ExtensionRefusalKind::kUnresolved) ==
+              TANGENT_EXTENSION_REFUSED_UNRESOLVED);
+
+void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
+  if (*g_extension_refused_push_callback_for_testing) {
+    g_extension_refused_push_callback_for_testing->Run(fact);
+    return;
+  }
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.extension_refused(
+      static_cast<uint8_t>(fact.kind), fact.extension_id.c_str(),
+      fact.extension_name.c_str(), fact.extension_version.c_str(),
+      fact.api.c_str(), fact.arguments_json.c_str(),
+      fact.tangent_version.c_str(), fact.user_data_dir.value().c_str());
 }
 
 void CatalogUnreadableGpuiMac() {

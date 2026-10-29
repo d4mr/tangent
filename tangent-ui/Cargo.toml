@@ -44,6 +44,12 @@ gpui = { path = "../gpui-fork/crates/gpui", features = ["test-support"] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
 objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "objc2-core-foundation"] }
+# Tangent's own system alerts are real NSAlert sheets that GPUI presents in
+# its own words. Versions track gpui-fork.
+objc2 = "=0.6.4"
+block2 = "=0.6.2"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 
 # macOS 26+/27 dyld rejects dylibs whose LC_SYMTAB string pool is not 8-byte
 # aligned ("mis-aligned LINKEDIT string pool"). Cargo's release default

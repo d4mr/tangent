@@ -73,6 +73,7 @@ enum class TabSelectionOutcome;
 }  // namespace workspace
 
 enum class ProfileDeletionRefusal : uint8_t;
+struct ExtensionRefusalFact;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentSurfacesController;
@@ -284,6 +285,9 @@ class TangentBrowserView : public BrowserView,
   // every window shows the notice.
   static void ReportProfileDeletionRefused(const std::string& profile_key,
                                            ProfileDeletionRefusal reason);
+  // Tangent refused an extension call (ReportExtensionRefusal). GPUI decides
+  // whether the user hears about it.
+  static void ReportExtensionRefusal(ExtensionRefusalFact fact);
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
   // The profile this window's per-profile services are bound to (the reading

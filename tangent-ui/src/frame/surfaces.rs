@@ -22,6 +22,12 @@
 //! dismisses the card when it can be dismissed. The claim is derived from
 //! whether such a field is focused or the cursor is set, and released by
 //! Escape, an outside click, or the card going away.
+//!
+//! App cards: the same layer also draws cards Tangent raises itself
+//! ([`CardId::App`]), today an extension refusal's feedback form.
+//! They lead the leading pane's column and its keyboard order, share the
+//! cards' shell, arming and keyboard path, and answer into Rust state
+//! (`BROWSER`, the window's own state), never as a host event.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -29,9 +35,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Div, Focusable, Pixels, SharedString, Stateful, Subscription};
-use gpui_component::input::Input;
+use gpui_component::input::{Input, Textarea, TextareaState};
 
 use super::*;
+use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
@@ -120,11 +127,103 @@ impl FindField {
     }
 }
 
+/// Which card: one the host's surface list projects, or one Tangent raises
+/// itself, whose answers go to Rust state and never to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum CardId {
+    Surface(SurfaceId),
+    App(AppCardKey),
+}
+
+/// A card Tangent raises itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum AppCardKey {
+    /// An extension refusal's feedback form.
+    ExtensionFeedback(AlertId),
+}
+
+impl From<SurfaceId> for CardId {
+    fn from(id: SurfaceId) -> Self {
+        Self::Surface(id)
+    }
+}
+
+impl From<AppCardKey> for CardId {
+    fn from(key: AppCardKey) -> Self {
+        Self::App(key)
+    }
+}
+
+/// One feedback card as this window shows it, projected every render from
+/// the alerts the window holds and the refusal model's phase for each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FeedbackCard {
+    alert: AlertId,
+    extension_name: String,
+    /// What is saved besides the two answers, read-only.
+    context: String,
+    phase: AlertPhase,
+}
+
+impl FeedbackCard {
+    fn key(&self) -> AppCardKey {
+        AppCardKey::ExtensionFeedback(self.alert)
+    }
+
+    /// The form is up: the answer fields, [Save Report] and [Cancel].
+    fn asking(&self) -> bool {
+        matches!(self.phase, AlertPhase::Form | AlertPhase::SaveFailed(_))
+    }
+}
+
+/// A feedback card's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeedbackAnswer {
+    Save,
+    Cancel,
+    Done,
+}
+
+impl FeedbackAnswer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Save => "Save Report",
+            Self::Cancel => "Cancel",
+            Self::Done => "Done",
+        }
+    }
+}
+
+/// A feedback card's two answer fields. Like the auth fields, they hold the
+/// only copy of what the user typed until it is saved, and die with the
+/// form.
+pub(super) struct FeedbackFields {
+    trying: Entity<TextareaState>,
+    expected: Entity<TextareaState>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl FeedbackFields {
+    fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.trying.read(cx).focus_handle(cx).is_focused(window)
+            || self.expected.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn answers(&self, cx: &App) -> (String, String) {
+        (self.trying.read(cx).value().to_string(), self.expected.read(cx).value().to_string())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SurfacesUi {
-    /// When each displayed surface first rendered. Pruned to the live set
-    /// every render, so a surface that leaves and returns re-arms.
-    shown_at: HashMap<SurfaceId, Instant>,
+    /// When each displayed card first rendered (an app card also when its
+    /// buttons changed). Pruned to the live set every render, so a card
+    /// that leaves and returns re-arms.
+    shown_at: HashMap<CardId, Instant>,
+    /// This window's app cards, in render order; set every render.
+    app_cards: Vec<FeedbackCard>,
+    /// Each asking feedback card's fields, created on its first render.
+    feedback_fields: HashMap<AlertId, FeedbackFields>,
     /// Quiet surfaces the user opened into full cards.
     expanded: HashSet<SurfaceId>,
     /// Each device chooser's selected option keys, pruned every render to
@@ -150,9 +249,14 @@ impl SurfacesUi {
     /// Prunes presentation state to the live surfaces. Returns whether an auth
     /// or find card's fields went away (focus may have gone with them).
     fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
-        self.shown_at.retain(|id, _| live.iter().any(|s| s.id == *id));
+        let app_cards = &self.app_cards;
+        self.shown_at.retain(|id, _| match id {
+            CardId::Surface(id) => live.iter().any(|s| s.id == *id),
+            CardId::App(key) => app_cards.iter().any(|card| card.key() == *key),
+        });
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
-        let fields_before = self.auth_fields.len() + self.find_fields.len();
+        let fields_before = self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len();
+        self.feedback_fields.retain(|alert, _| app_cards.iter().any(|card| card.alert == *alert && card.asking()));
         self.auth_fields.retain(|id, _| {
             live.iter()
                 .any(|s| s.id == *id && matches!(s.facts, SurfaceFacts::HttpAuth(_)))
@@ -173,10 +277,25 @@ impl SurfacesUi {
             !keys.is_empty()
         });
         for surface in live {
-            self.shown_at.entry(surface.id).or_insert(now);
+            self.shown_at.entry(surface.id.into()).or_insert(now);
         }
         let cursor_lost = self.revalidate_cursor(live);
-        self.auth_fields.len() + self.find_fields.len() != fields_before || cursor_lost
+        self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len() != fields_before
+            || cursor_lost
+    }
+
+    /// Takes this render's app cards, before [`Self::reconcile`]. A new card
+    /// arms from now, and so does one whose buttons changed (the form became
+    /// "saved"): [Done] appears where [Save Report] was clicked.
+    fn set_app_cards(&mut self, cards: Vec<FeedbackCard>, now: Instant) {
+        for card in &cards {
+            let saved = |card: &FeedbackCard| matches!(card.phase, AlertPhase::Saved(_));
+            let was_saved = self.app_cards.iter().find(|old| old.alert == card.alert).map(saved);
+            if was_saved != Some(saved(card)) {
+                self.shown_at.insert(card.key().into(), now);
+            }
+        }
+        self.app_cards = cards;
     }
 
     /// Keeps the keyboard cursor on a live control: a control that went away
@@ -188,11 +307,7 @@ impl SurfacesUi {
         let Some(cursor) = self.key_cursor.clone() else {
             return false;
         };
-        let stops = live
-            .iter()
-            .find(|s| s.id == cursor.id)
-            .map(|s| key_stops(s, self))
-            .unwrap_or_default();
+        let stops = card_stops(cursor.id, live, self);
         self.key_cursor = if stops.contains(&cursor.stop) {
             Some(cursor)
         } else {
@@ -227,7 +342,8 @@ impl SurfacesUi {
     }
 
     /// Whether the keyboard cursor is on this control.
-    fn key_on(&self, id: SurfaceId, stop: &KeyStop) -> bool {
+    fn key_on(&self, id: impl Into<CardId>, stop: &KeyStop) -> bool {
+        let id = id.into();
         self.key_cursor.as_ref().is_some_and(|c| c.id == id && c.stop == *stop)
     }
 
@@ -251,9 +367,9 @@ impl SurfacesUi {
         self.selected.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    fn armed(&self, id: SurfaceId, now: Instant) -> bool {
+    fn armed(&self, id: impl Into<CardId>, now: Instant) -> bool {
         self.shown_at
-            .get(&id)
+            .get(&id.into())
             .is_some_and(|shown| now.saturating_duration_since(*shown) >= ARM_DELAY)
     }
 }
@@ -363,12 +479,17 @@ enum KeyStop {
     AuthField(usize),
     /// The auth card sends what its fields hold.
     SignIn,
+    /// The keyboard moves into a feedback card's field: 0 "what were you
+    /// trying to do", 1 "what did you expect".
+    FeedbackField(usize),
+    /// A feedback card's button.
+    Feedback(FeedbackAnswer),
 }
 
 /// Where the keyboard cursor is: one stop of one card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct KeyCursor {
-    id: SurfaceId,
+    id: CardId,
     stop: KeyStop,
 }
 
@@ -463,16 +584,54 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
     }
 }
 
+/// A feedback card's keyboard stops, in the order its controls render.
+fn feedback_stops(card: &FeedbackCard, ui: &SurfacesUi) -> Vec<KeyStop> {
+    if !card.asking() {
+        return vec![KeyStop::Feedback(FeedbackAnswer::Done)];
+    }
+    let mut stops = Vec::new();
+    if ui.feedback_fields.contains_key(&card.alert) {
+        stops.extend([KeyStop::FeedbackField(0), KeyStop::FeedbackField(1)]);
+    }
+    stops.extend([KeyStop::Feedback(FeedbackAnswer::Save), KeyStop::Feedback(FeedbackAnswer::Cancel)]);
+    stops
+}
+
+/// What Escape answers on a feedback card: [Cancel], or [Done] once saved.
+fn feedback_escape(stops: &[KeyStop]) -> Option<FeedbackAnswer> {
+    [FeedbackAnswer::Cancel, FeedbackAnswer::Done]
+        .into_iter()
+        .find(|&answer| stops.contains(&KeyStop::Feedback(answer)))
+}
+
+/// One card's keyboard stops; none for a card that is gone.
+fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
+    match id {
+        CardId::Surface(id) => {
+            live.iter().find(|s| s.id == id).map(|s| key_stops(s, ui)).unwrap_or_default()
+        }
+        CardId::App(AppCardKey::ExtensionFeedback(alert)) => ui
+            .app_cards
+            .iter()
+            .find(|card| card.alert == alert)
+            .map(|card| feedback_stops(card, ui))
+            .unwrap_or_default(),
+    }
+}
+
 /// Every keyboard stop of the window's cards, in the order they render: the
-/// leading pane's column, then the trailing pane's.
+/// leading pane's column (app cards first), then the trailing pane's.
 fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
-    [Pane::Leading, Pane::Trailing]
+    let app = ui.app_cards.iter().flat_map(|card| {
+        feedback_stops(card, ui).into_iter().map(|stop| KeyCursor { id: card.key().into(), stop })
+    });
+    let surfaces = [Pane::Leading, Pane::Trailing]
         .into_iter()
         .flat_map(|pane| live.iter().filter(move |s| s.pane == pane))
         .flat_map(|surface| {
-            key_stops(surface, ui).into_iter().map(|stop| KeyCursor { id: surface.id, stop })
-        })
-        .collect()
+            key_stops(surface, ui).into_iter().map(|stop| KeyCursor { id: surface.id.into(), stop })
+        });
+    app.chain(surfaces).collect()
 }
 
 fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
@@ -537,7 +696,15 @@ impl BrowserFrame {
             (state.surfaces.clone(), state.page_rect())
         };
         let now = Instant::now();
+        let app_cards = self.feedback_cards();
+        self.surfaces_ui.borrow_mut().set_app_cards(app_cards.clone(), now);
         let fields_dropped = self.surfaces_ui.borrow_mut().reconcile(&surfaces, now);
+        for card in app_cards.iter().filter(|card| card.asking()) {
+            if !self.surfaces_ui.borrow().feedback_fields.contains_key(&card.alert) {
+                let fields = self.new_feedback_fields(window, cx);
+                self.surfaces_ui.borrow_mut().feedback_fields.insert(card.alert, fields);
+            }
+        }
         for surface in &surfaces {
             if matches!(surface.facts, SurfaceFacts::HttpAuth(_))
                 && !self.surfaces_ui.borrow().auth_fields.contains_key(&surface.id)
@@ -559,11 +726,18 @@ impl BrowserFrame {
 
         let mut layer = div().absolute().inset_0();
         for pane in [Pane::Leading, Pane::Trailing] {
-            let cards: Vec<gpui::AnyElement> = surfaces
-                .iter()
-                .filter(|s| s.pane == pane)
-                .map(|surface| self.render_surface_card(surface, cx).into_any_element())
-                .collect();
+            let mut cards: Vec<gpui::AnyElement> = Vec::new();
+            if pane == Pane::Leading {
+                cards.extend(
+                    app_cards.iter().map(|card| self.render_feedback_card(card, cx).into_any_element()),
+                );
+            }
+            cards.extend(
+                surfaces
+                    .iter()
+                    .filter(|s| s.pane == pane)
+                    .map(|surface| self.render_surface_card(surface, cx).into_any_element()),
+            );
             if cards.is_empty() || card_w <= 0.0 {
                 continue;
             }
@@ -619,7 +793,7 @@ impl BrowserFrame {
     }
 
     /// Rings the control the keyboard cursor is on.
-    fn key_ring<E: Styled>(&self, id: SurfaceId, stop: &KeyStop, element: E) -> E {
+    fn key_ring<E: Styled>(&self, id: impl Into<CardId>, stop: &KeyStop, element: E) -> E {
         if self.surfaces_ui.borrow().key_on(id, stop) {
             element.border_2().border_color(self.theme.accent)
         } else {
@@ -628,13 +802,18 @@ impl BrowserFrame {
     }
 
     fn surface_card_shell(&self, id: SurfaceId, name: &str) -> Stateful<Div> {
+        self.card_shell(ElementId::Name(format!("surface-{name}-{}", id.0).into()))
+    }
+
+    /// Every card's frame, a surface's or an app card's.
+    fn card_shell(&self, id: ElementId) -> Stateful<Div> {
         let theme = &self.theme;
         components::menu_surface(theme)
             // Opaque: the page is a native layer under GPUI, so backdrop blur
             // has nothing to sample here and a tint would let page content
             // bleed through the copy.
             .bg(theme.palette_bg)
-            .id(ElementId::Name(format!("surface-{name}-{}", id.0).into()))
+            .id(id)
             .relative()
             .w_full()
             .p(theme.space.md)
@@ -1289,6 +1468,7 @@ impl BrowserFrame {
         ui.key_cursor.is_some()
             && !ui.auth_fields.values().any(|f| f.focused(window, cx))
             && !ui.find_fields.values().any(|f| f.focused(window, cx))
+            && !ui.feedback_fields.values().any(|f| f.focused(window, cx))
     }
 
     /// A key while the cards hold the keyboard through the cursor.
@@ -1310,13 +1490,20 @@ impl BrowserFrame {
             "escape" => {
                 let leave = {
                     let ui = self.surfaces_ui.borrow();
-                    ui.key_cursor.as_ref().and_then(|cursor| {
-                        let surface = live.iter().find(|s| s.id == cursor.id)?;
-                        escape_answer(&key_stops(surface, &ui)).map(|action| (cursor.id, action))
-                    })
+                    ui.key_cursor.as_ref().map(|cursor| (cursor.id, card_stops(cursor.id, &live, &ui)))
                 };
-                if let Some((id, action)) = leave {
-                    self.answer_surface(id, action, Vec::new(), window);
+                match leave {
+                    Some((CardId::Surface(id), stops)) => {
+                        if let Some(action) = escape_answer(&stops) {
+                            self.answer_surface(id, action, Vec::new(), window);
+                        }
+                    }
+                    Some((CardId::App(AppCardKey::ExtensionFeedback(alert)), stops)) => {
+                        if let Some(answer) = feedback_escape(&stops) {
+                            self.answer_feedback(alert, answer, window, cx);
+                        }
+                    }
+                    None => {}
                 }
                 self.release_surface_keyboard(window, cx);
             }
@@ -1331,12 +1518,19 @@ impl BrowserFrame {
         let Some(KeyCursor { id, stop }) = self.surfaces_ui.borrow().key_cursor.clone() else {
             return;
         };
+        let id = match id {
+            CardId::Surface(id) => id,
+            CardId::App(AppCardKey::ExtensionFeedback(alert)) => {
+                self.use_feedback_stop(alert, stop, window, cx);
+                return;
+            }
+        };
         match stop {
             KeyStop::Answer(action, choices) => self.answer_surface(id, action, choices, window),
             KeyStop::Expand => {
                 let mut ui = self.surfaces_ui.borrow_mut();
                 if ui.expanded.insert(id) {
-                    ui.shown_at.insert(id, Instant::now());
+                    ui.shown_at.insert(id.into(), Instant::now());
                 }
             }
             KeyStop::Toggle(key) => {
@@ -1360,6 +1554,34 @@ impl BrowserFrame {
                 self.sync_surface_keyboard(window, cx);
             }
             KeyStop::SignIn => self.submit_credentials(id, window, cx),
+            KeyStop::FeedbackField(_) | KeyStop::Feedback(_) => {}
+        }
+    }
+
+    /// Enter or Space on a feedback card's control.
+    fn use_feedback_stop(
+        &mut self,
+        alert: AlertId,
+        stop: KeyStop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match stop {
+            KeyStop::Feedback(answer) => self.answer_feedback(alert, answer, window, cx),
+            KeyStop::FeedbackField(index) => {
+                let input = {
+                    let mut ui = self.surfaces_ui.borrow_mut();
+                    ui.key_cursor = None;
+                    ui.feedback_fields.get(&alert).map(|fields| {
+                        if index == 0 { fields.trying.clone() } else { fields.expected.clone() }
+                    })
+                };
+                if let Some(input) = input {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                self.sync_surface_keyboard(window, cx);
+            }
+            _ => {}
         }
     }
 
@@ -1392,6 +1614,7 @@ impl BrowserFrame {
                 ui.key_cursor.is_some()
                     || ui.auth_fields.values().any(|f| f.focused(window, cx))
                     || ui.find_fields.values().any(|f| f.focused(window, cx))
+                    || ui.feedback_fields.values().any(|f| f.focused(window, cx))
             };
             if focused == this.surfaces_ui.borrow().keys_claimed {
                 return;
@@ -1874,6 +2097,191 @@ impl BrowserFrame {
     /// Chromium decided this request should not interrupt (abusive or
     /// unwanted-by-signal origins): a one-line card that opens into the full
     /// card on click.
+    /// This window's feedback cards: the refusal alerts it holds whose
+    /// notice was answered with [Send Feedback…], oldest first.
+    fn feedback_cards(&self) -> Vec<FeedbackCard> {
+        let held = self.state.borrow().extension_alerts().to_vec();
+        BROWSER.with(|browser| {
+            let refusals = &browser.borrow().extension_refusals;
+            held.into_iter()
+                .filter_map(|alert| {
+                    let refused = refusals.alert(alert)?;
+                    if refused.phase == AlertPhase::Notice {
+                        return None;
+                    }
+                    Some(FeedbackCard {
+                        alert,
+                        extension_name: refused.refusal.extension_name.clone(),
+                        context: refusals.report_for(alert, "", "")?.context_block(),
+                        phase: refused.phase.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn new_feedback_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> FeedbackFields {
+        let trying = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5));
+        let expected = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5));
+        let subscriptions = [&trying, &expected].map(|input| {
+            cx.subscribe_in(
+                input,
+                window,
+                |this: &mut BrowserFrame, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                        this.sync_surface_keyboard(window, cx);
+                    }
+                },
+            )
+        });
+        FeedbackFields { trying, expected, _subscriptions: subscriptions }
+    }
+
+    /// An extension refusal's feedback form: the two questions, the
+    /// read-only block of what is saved with them, [Save Report] and
+    /// [Cancel]. Once saved it says where, with [Done]. Tangent's own card,
+    /// never an imitation of the native notice that opened it.
+    fn render_feedback_card(&self, card: &FeedbackCard, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = &self.theme;
+        let key = card.key();
+        let heading = |text: String| div().pr(px(20.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(text);
+        let note = |text: String| div().text_size(px(TEXT_SMALL)).text_color(theme.text_muted).child(text);
+        let shell = self.card_shell(ElementId::Name(format!("app-feedback-{}", card.alert).into()));
+        if let AlertPhase::Saved(path) = &card.phase {
+            return shell
+                .child(heading("Report saved".into()))
+                .child(note(format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
+                .child(self.feedback_button(key, FeedbackAnswer::Done, true, cx));
+        }
+        let mut form = shell
+            .child(heading(format!("Send feedback about {}", card.extension_name)))
+            .child(note("Tell us what you needed, so we know what to support next.".into()));
+        let fields = self
+            .surfaces_ui
+            .borrow()
+            .feedback_fields
+            .get(&card.alert)
+            .map(|f| (f.trying.clone(), f.expected.clone()));
+        if let Some((trying, expected)) = fields {
+            let field = |label: &'static str, index: usize, input: Entity<TextareaState>| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.xs)
+                    .child(div().text_color(theme.text_secondary).child(label))
+                    .child(
+                        self.key_ring(
+                            key,
+                            &KeyStop::FeedbackField(index),
+                            div()
+                                .px(theme.space.sm)
+                                .py(theme.space.xs)
+                                .rounded(theme.radius.sm)
+                                .bg(theme.surface_hover)
+                                // A click in the field focuses it; it must
+                                // not reach the root's outside-click release.
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(Textarea::new(&input).appearance(false).bordered(false).w_full()),
+                        ),
+                    )
+            };
+            form = form
+                .child(field("What were you trying to do?", 0, trying))
+                .child(field("What did you expect to happen?", 1, expected));
+        }
+        form = form.child(note("Saved on this Mac with your answers; nothing is sent:".into())).child(
+            div()
+                .p(theme.space.sm)
+                .rounded(theme.radius.sm)
+                .bg(theme.surface_hover)
+                .text_size(px(TEXT_SMALL))
+                .text_color(theme.text_secondary)
+                .child(card.context.clone()),
+        );
+        if let AlertPhase::SaveFailed(error) = &card.phase {
+            form = form.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .text_size(px(TEXT_SMALL))
+                    .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
+                    .child(error.clone()),
+            );
+        }
+        form.child(
+            div()
+                .pt(theme.space.xs)
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .child(self.feedback_button(key, FeedbackAnswer::Save, true, cx))
+                .child(self.feedback_button(key, FeedbackAnswer::Cancel, false, cx)),
+        )
+    }
+
+    fn feedback_button(
+        &self,
+        key: AppCardKey,
+        answer: FeedbackAnswer,
+        primary: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let AppCardKey::ExtensionFeedback(alert) = key;
+        let id = ElementId::Name(format!("app-feedback-{alert}-{answer:?}").into());
+        let button = if primary {
+            components::primary_button(id, theme, true)
+        } else {
+            secondary_button(id, theme)
+        };
+        self.key_ring(key, &KeyStop::Feedback(answer), button)
+            .h(px(BUTTON_H))
+            .child(answer.label())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_feedback(alert, answer, window, cx);
+                }),
+            )
+    }
+
+    /// A feedback card's answer, into Rust state (never a host event).
+    /// Dropped, like a surface's, until the card is armed and the window
+    /// active. [Save Report] is the only path that writes a report.
+    fn answer_feedback(
+        &mut self,
+        alert: AlertId,
+        answer: FeedbackAnswer,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = AppCardKey::ExtensionFeedback(alert);
+        if !window.is_window_active() || !self.surfaces_ui.borrow().armed(key, Instant::now()) {
+            return;
+        }
+        match answer {
+            FeedbackAnswer::Save => {
+                let Some((trying, expected)) =
+                    self.surfaces_ui.borrow().feedback_fields.get(&alert).map(|f| f.answers(cx))
+                else {
+                    return;
+                };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis());
+                BROWSER.with(|browser| {
+                    browser.borrow_mut().extension_refusals.save(alert, &trying, &expected, now_ms)
+                });
+            }
+            FeedbackAnswer::Cancel | FeedbackAnswer::Done => {
+                self.state.borrow_mut().settle_extension_alert(alert);
+            }
+        }
+        cx.notify();
+    }
+
     fn render_quiet_permission(
         &self,
         id: SurfaceId,
@@ -1912,7 +2320,7 @@ impl BrowserFrame {
                     cx.stop_propagation();
                     let mut ui = this.surfaces_ui.borrow_mut();
                     if ui.expanded.insert(id) {
-                        ui.shown_at.insert(id, Instant::now());
+                        ui.shown_at.insert(id.into(), Instant::now());
                     }
                     drop(ui);
                     cx.notify();
@@ -2142,7 +2550,7 @@ mod tests {
         assert!(ui.focus_first(&live));
         assert_eq!(
             ui.key_cursor,
-            Some(KeyCursor { id: SurfaceId(1), stop: stop(SurfaceAction::Allow) })
+            Some(KeyCursor { id: SurfaceId(1).into(), stop: stop(SurfaceAction::Allow) })
         );
     }
 
@@ -2177,13 +2585,13 @@ mod tests {
         let live = [prompt_surface(2, Pane::Trailing, true), prompt_surface(1, Pane::Leading, true)];
         ui.reconcile(&live, Instant::now());
         assert!(ui.focus_first(&live));
-        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(1)));
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(CardId::Surface(SurfaceId(1))));
         ui.step(&live, true);
-        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(2)));
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(CardId::Surface(SurfaceId(2))));
         ui.step(&live, true);
-        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(1)), "wraps");
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(CardId::Surface(SurfaceId(1))), "wraps");
         ui.step(&live, false);
-        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(SurfaceId(2)), "back wraps");
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(CardId::Surface(SurfaceId(2))), "back wraps");
     }
 
     #[test]
@@ -2197,7 +2605,7 @@ mod tests {
         assert!(!ui.reconcile(&live, t0));
         assert_eq!(
             ui.key_cursor,
-            Some(KeyCursor { id: SurfaceId(1), stop: stop(SurfaceAction::Allow) })
+            Some(KeyCursor { id: SurfaceId(1).into(), stop: stop(SurfaceAction::Allow) })
         );
     }
 
@@ -2313,6 +2721,80 @@ mod tests {
                 KeyStop::Answer(SurfaceAction::Allow, Vec::new()),
             ]
         );
+    }
+
+    fn feedback_card(alert: AlertId, phase: AlertPhase) -> FeedbackCard {
+        FeedbackCard {
+            alert,
+            extension_name: "Tab Saver".into(),
+            context: "Tangent 0.9.0".into(),
+            phase,
+        }
+    }
+
+    fn app(alert: AlertId) -> CardId {
+        AppCardKey::ExtensionFeedback(alert).into()
+    }
+
+    #[test]
+    fn an_app_card_leads_the_keyboard_order() {
+        let mut ui = SurfacesUi::default();
+        let live = [prompt_surface(1, Pane::Leading, false)];
+        let t0 = Instant::now();
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Form)], t0);
+        ui.reconcile(&live, t0);
+        assert!(ui.focus_first(&live));
+        assert_eq!(
+            ui.key_cursor,
+            Some(KeyCursor { id: app(4), stop: KeyStop::Feedback(FeedbackAnswer::Save) })
+        );
+        ui.step(&live, true);
+        assert_eq!(
+            ui.key_cursor,
+            Some(KeyCursor { id: app(4), stop: KeyStop::Feedback(FeedbackAnswer::Cancel) })
+        );
+        ui.step(&live, true);
+        assert_eq!(ui.key_cursor.as_ref().map(|c| c.id), Some(CardId::Surface(SurfaceId(1))));
+        assert_eq!(
+            feedback_escape(&card_stops(app(4), &live, &ui)),
+            Some(FeedbackAnswer::Cancel),
+            "Escape on the form cancels it"
+        );
+    }
+
+    #[test]
+    fn a_saved_feedback_card_rearms_and_offers_only_done() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Form)], t0);
+        ui.reconcile(&[], t0);
+        assert!(!ui.armed(app(4), t0));
+        let t1 = t0 + ARM_DELAY;
+        assert!(ui.armed(app(4), t1));
+        // The same render again does not re-arm it.
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::SaveFailed("blank".into()))], t1);
+        assert!(ui.armed(app(4), t1));
+        // Saved: [Done] lands where [Save Report] was, so it re-arms.
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Saved("/x.json".into()))], t1);
+        ui.reconcile(&[], t1);
+        assert!(!ui.armed(app(4), t1));
+        assert!(ui.armed(app(4), t1 + ARM_DELAY));
+        let stops = card_stops(app(4), &[], &ui);
+        assert_eq!(stops, vec![KeyStop::Feedback(FeedbackAnswer::Done)]);
+        assert_eq!(feedback_escape(&stops), Some(FeedbackAnswer::Done));
+    }
+
+    #[test]
+    fn a_settled_feedback_card_releases_the_keyboard_and_its_arming() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Form)], t0);
+        ui.reconcile(&[], t0);
+        assert!(ui.focus_first(&[]));
+        ui.set_app_cards(Vec::new(), t0);
+        assert!(ui.reconcile(&[], t0), "the claim must be re-derived");
+        assert_eq!(ui.key_cursor, None);
+        assert!(ui.shown_at.is_empty());
     }
 
     #[test]
