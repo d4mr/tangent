@@ -609,10 +609,8 @@ class TangentBrowserView : public BrowserView,
 
   // The COMMITTED space this viewport presents — a pure read of the
   // workspace service's presentation map (empty until the first selection
-  // commits; callers fail closed) — and that space's profile (may differ
-  // from browser()->profile(); the viewport Browser is only a shell).
+  // commits; callers fail closed).
   std::string ActiveSpaceIdString();
-  Profile* ActiveSpaceProfile();
   // The startup selection candidate, read ONCE by FinishStartupInitialization:
   // the window's restored session SpaceId when it still names a durable space,
   // else the persisted catalog startup default. Not a runtime authority.

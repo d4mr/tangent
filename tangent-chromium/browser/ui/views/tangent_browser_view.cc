@@ -2658,17 +2658,6 @@ Browser* TangentBrowserView::EffectiveCommandBrowser() {
   return BrowserForInterface(browser());
 }
 
-Profile* TangentBrowserView::DisplayedProfile() {
-  const std::optional<workspace::SpaceRecord> space =
-      TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
-  Profile* profile = ActiveSpaceProfile();
-  if (!space || !profile ||
-      !ProfileOwnsRuntimeKey(profile, space->profile_key.value())) {
-    return nullptr;
-  }
-  return profile;
-}
-
 void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
   if (!gpui_handle_ || !transplant_controller_ || viewport_id_.empty()) {
     return;
@@ -4826,14 +4815,14 @@ std::string TangentBrowserView::ActiveSpaceIdString() {
   return TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id_);
 }
 
-Profile* TangentBrowserView::ActiveSpaceProfile() {
+Profile* TangentBrowserView::DisplayedProfile() {
   std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
   if (!space) {
     return nullptr;
   }
-  std::string own_key = ProfileRuntimeKey(browser()->GetProfile());
-  if (space->profile_key.value() == own_key) {
+  const std::string& key = space->profile_key.value();
+  if (ProfileOwnsRuntimeKey(browser()->GetProfile(), key)) {
     return browser()->GetProfile();
   }
   ProfileManager* manager = g_browser_process->profile_manager();
@@ -4841,11 +4830,12 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
   if (manager &&
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     const std::optional<workspace::DurableProfileKey> durable_profile =
-        workspace::DurableProfileKey::CreateExact(space->profile_key.value());
-    if (Profile* loaded = durable_profile
-                              ? manager->GetProfileByPath(user_data_dir.Append(
-                                    durable_profile->basename().path()))
-                              : nullptr) {
+        workspace::DurableProfileKey::CreateExact(key);
+    Profile* loaded = durable_profile
+                          ? manager->GetProfileByPath(user_data_dir.Append(
+                                durable_profile->basename().path()))
+                          : nullptr;
+    if (ProfileOwnsRuntimeKey(loaded, key)) {
       return loaded;
     }
   }
@@ -5805,9 +5795,8 @@ void TangentBrowserView::SyncExtensionActionsToGpui() {
   // Stage 0: the action strip shows the
   // DISPLAYED SPACE profile's extensions — on a transplanted cross-profile
   // space that is the foreign profile (its uBlock icon/badge/popup), NOT the
-  // window's home profile. ActiveSpaceProfile falls back to the window's own
-  // profile while the foreign profile is unloaded (identity-only, rule 3)
-  // and for same-profile spaces — identical behavior to before there.
+  // window's home profile. DisplayedProfile is null while the foreign
+  // profile is unloaded, and the window's own profile for same-profile spaces.
   Profile* profile = DisplayedProfile();
   ToolbarActionsModel* model =
       profile ? ToolbarActionsModel::Get(profile) : nullptr;
