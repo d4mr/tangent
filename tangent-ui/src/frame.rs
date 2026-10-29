@@ -61,6 +61,8 @@ mod overlay_glass;
 mod page_identity;
 mod palette;
 #[cfg(test)]
+mod anim_tests;
+#[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
 pub mod render_test_harness;
