@@ -326,6 +326,10 @@ pub(super) struct SidebarView {
     /// A dropped row settling from where its ghost was let go into its
     /// slot: the row's offset (px) from its place, springing to 0.
     today_settle: Option<(crate::state::TabKey, Spring)>,
+    /// How open each saved folder is (0..=100), springing toward this
+    /// window's collapse state so a folder's rows unfold and fold rather
+    /// than pop, and its chevron turns with them.
+    folder_open: std::collections::HashMap<crate::state::SavedKey, Spring>,
     /// Frame pump for the sidebar's springs ([`Self::pump_springs`]).
     motion_clock: AnimClock,
     /// Scroll state of the ACTIVE column's mid region — everything between
@@ -561,6 +565,7 @@ impl SidebarView {
             today_gaps: Vec::new(),
             today_lift: (None, Spring::at(0.0)),
             today_settle: None,
+            folder_open: std::collections::HashMap::new(),
             motion_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
@@ -1104,6 +1109,7 @@ impl SidebarView {
         !self.favorites_reveal.is_at_rest()
             || !self.today_lift.1.is_at_rest()
             || self.today_settle.is_some()
+            || self.folder_open.values().any(|open| !open.is_at_rest())
             || self.today_gaps.iter().any(|gap| !gap.is_at_rest())
     }
 
@@ -1237,6 +1243,52 @@ impl SidebarView {
                 // instead of reflowing it.
                 state.sidebar_width,
             )
+        };
+        // Folder motion (Active column only): each visible folder's spring
+        // follows its collapse; one that has just closed keeps the run it is
+        // folding away, read from the same walk with that folder open.
+        let mut folding: std::collections::HashMap<
+            crate::state::SavedKey,
+            Vec<(crate::state::VisibleSavedRow, crate::state::SavedTab)>,
+        > = std::collections::HashMap::new();
+        if interactive {
+            let now = std::time::Instant::now();
+            for (fact, folder) in visible_saved.iter().filter(|(fact, _)| fact.is_folder) {
+                let open = if fact.collapsed { 0.0 } else { 100.0 };
+                let spring = self
+                    .folder_open
+                    .entry(folder.key())
+                    .or_insert_with(|| Spring::at(open));
+                spring.set_target(open);
+                spring.step(now, LAYOUT_SPRING, cx.reduce_motion());
+                if fact.collapsed && spring.value() > 0.0 {
+                    let state = self.state.borrow();
+                    let run = space_id
+                        .map(|id| {
+                            state
+                                .saved_folder_run(id, &folder.key())
+                                .into_iter()
+                                .map(|row| (row, state.saved_tabs[row.index].clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    folding.insert(folder.key(), run);
+                }
+            }
+            self.pump_springs(cx);
+        }
+        // 0..=1 per folder; a display column (no springs) shows each at rest.
+        let openness: std::collections::HashMap<crate::state::SavedKey, f32> = self
+            .folder_open
+            .iter()
+            .map(|(key, open)| (key.clone(), open.value() / 100.0))
+            .collect();
+        let openness = |fact: &crate::state::VisibleSavedRow, folder: &crate::state::SavedTab| {
+            openness
+                .get(&folder.key())
+                .copied()
+                .filter(|_| interactive)
+                .unwrap_or(if fact.collapsed { 0.0 } else { 1.0 })
         };
         // Root-mirrored palette mode (the New Tab button's active state)
         // belongs to the window's REAL column; a display column is at rest.
@@ -1665,14 +1717,16 @@ impl SidebarView {
                             // shift right whole, keeping the shared gutter line
                             // per level.
                             let indent_step = f32::from(theme.space.md);
-                            for (ix, (fact, saved_tab)) in visible_saved.iter().enumerate() {
-                                if saved_insert_slot == Some(ix) {
-                                    rows.push(self.render_insert_line().into_any_element());
-                                }
+                            let row_h = f32::from(theme.metrics.sidebar_row_height);
+                            let entry = |this: &Self,
+                                         fact: &crate::state::VisibleSavedRow,
+                                         saved_tab: &crate::state::SavedTab,
+                                         cx: &mut Context<Self>|
+                             -> gpui::AnyElement {
                                 let row: gpui::AnyElement = if fact.is_folder {
-                                    self.render_saved_folder_row(
+                                    this.render_saved_folder_row(
                                         saved_tab,
-                                        fact.collapsed,
+                                        openness(fact, saved_tab),
                                         fact.child_count,
                                         saved_folder_target.as_ref().is_some_and(|target| {
                                             target.matches_key(&saved_tab.key())
@@ -1681,22 +1735,80 @@ impl SidebarView {
                                     )
                                     .into_any_element()
                                 } else {
-                                    self.render_saved_tab_row(saved_tab, cx).into_any_element()
+                                    this.render_saved_tab_row(saved_tab, cx).into_any_element()
                                 };
-                                let row = if fact.depth > 0 {
+                                if fact.depth > 0 {
                                     div()
                                         .pl(px(fact.depth as f32 * indent_step))
                                         .child(row)
                                         .into_any_element()
                                 } else {
                                     row
-                                };
+                                }
+                            };
+                            // A folder's run mid-motion, clipped to how open
+                            // the folder is so the rows below glide with it.
+                            let unfolding = |run: Vec<gpui::AnyElement>, count: usize, open: f32| {
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .h(px(count as f32 * row_h * open))
+                                    .overflow_hidden()
+                                    .opacity((open * 1.5).min(1.0))
+                                    .children(run)
+                                    .into_any_element()
+                            };
+                            let mut ix = 0;
+                            while let Some((fact, saved_tab)) = visible_saved.get(ix) {
+                                if saved_insert_slot == Some(ix) {
+                                    rows.push(self.render_insert_line().into_any_element());
+                                }
+                                let row = entry(self, fact, saved_tab, cx);
                                 rows.push(self.probed_row(
                                     super::drag::RowList::Saved,
                                     ix..ix + 1,
                                     0.0,
                                     row,
                                 ));
+                                ix += 1;
+                                if !fact.is_folder {
+                                    continue;
+                                }
+                                let open = openness(fact, saved_tab);
+                                if !fact.collapsed && open < 1.0 {
+                                    // Unfolding: its visible run follows it.
+                                    let end = ix
+                                        + visible_saved[ix..]
+                                            .iter()
+                                            .take_while(|(row, _)| row.depth > fact.depth)
+                                            .count();
+                                    let mut run = Vec::new();
+                                    for (jx, (fact, saved_tab)) in
+                                        visible_saved.iter().enumerate().take(end).skip(ix)
+                                    {
+                                        let row = entry(self, fact, saved_tab, cx);
+                                        run.push(self.probed_row(
+                                            super::drag::RowList::Saved,
+                                            jx..jx + 1,
+                                            0.0,
+                                            row,
+                                        ));
+                                    }
+                                    rows.push(unfolding(run, end - ix, open));
+                                    ix = end;
+                                } else if let Some(run) =
+                                    folding.get(&saved_tab.key()).filter(|_| open > 0.0)
+                                {
+                                    // Folding: the run it hid, display-only
+                                    // (no probes, so nothing drops on it).
+                                    let count = run.len();
+                                    let run = run
+                                        .iter()
+                                        .map(|(fact, saved_tab)| entry(self, fact, saved_tab, cx))
+                                        .collect();
+                                    rows.push(unfolding(run, count, open));
+                                }
                             }
                             if saved_insert_slot == Some(visible_saved.len()) {
                                 rows.push(self.render_insert_line().into_any_element());
@@ -1724,10 +1836,17 @@ impl SidebarView {
                                         saved_visibility
                                     };
                                     let row_height = f32::from(theme.metrics.sidebar_row_height);
+                                    // Content-sized at rest, so a folder's
+                                    // run can unfold inside it; the header's
+                                    // collapse clips it to its share.
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .h(px(row_height * visible_saved.len() as f32 * visibility))
+                                        .when(visibility < 1.0, |rows| {
+                                            rows.h(px(row_height
+                                                * visible_saved.len() as f32
+                                                * visibility))
+                                        })
                                         .opacity(visibility)
                                         .overflow_hidden()
                                         .children(rows)
@@ -3190,5 +3309,102 @@ mod drag_motion_tests {
         let (closing, next) = (gap(cx, 1), gap(cx, 3));
         assert!(closing > 0.0, "slot 1 snapped shut");
         assert!(next > 0.0, "slot 3 did not start opening");
+    }
+}
+
+#[cfg(test)]
+mod folder_motion_tests {
+    use super::super::drag::RowList;
+    use super::super::test_window::{SPACE, mount, tick, with_frame};
+    use crate::state::{ProfileKey, SavedTab, SavedTarget};
+    use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
+    use uuid::Uuid;
+
+    fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
+        SavedTab {
+            target: SavedTarget::new(ProfileKey::new("Default"), SPACE, Uuid::from_u128(id)),
+            title: format!("Saved {id}"),
+            url: if is_folder { String::new() } else { format!("https://saved-{id}.example/") },
+            favicon_png: None,
+            tab_key: None,
+            is_favorite: false,
+            favorite_index: 0,
+            icon: String::new(),
+            is_folder,
+            depth,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        }
+    }
+
+    fn row(cx: &mut VisualTestContext, ix: usize) -> Bounds<Pixels> {
+        cx.debug_bounds(Box::leak(format!("{:?}-row-{ix}", RowList::Saved).into_boxed_str()))
+            .unwrap_or_else(|| panic!("saved row {ix} was not painted"))
+    }
+
+    /// A folder holding two rows, then a row after it.
+    fn mounted(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (cx, _) = mount(cx, |state| {
+            state.saved_tabs = vec![
+                saved(100, true, 0),
+                saved(101, false, 1),
+                saved(102, false, 1),
+                saved(103, false, 0),
+            ];
+        });
+        tick(cx);
+        cx
+    }
+
+    fn toggle(cx: &mut VisualTestContext) {
+        with_frame(cx, |frame, _, _| {
+            let mut state = frame.state.borrow_mut();
+            let folder = state.saved_tabs[0].key();
+            if !state.collapsed_saved_folders.remove(&folder) {
+                state.collapsed_saved_folders.insert(folder);
+            }
+        });
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            tick(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_folder_folds_and_unfolds_its_rows_instead_of_popping(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        let open = [row(cx, 0), row(cx, 3)];
+        let shut_at = open[0].bottom();
+
+        // Closing: the row after the folder glides up, it does not jump.
+        toggle(cx);
+        let after = row(cx, 1).top();
+        assert!(
+            after > shut_at && after < open[1].top(),
+            "mid-fold, the next row is at {after:?} (shut {shut_at:?}, open {:?})",
+            open[1].top()
+        );
+        settle(cx);
+        assert_eq!(row(cx, 1).top(), shut_at);
+
+        // Opening: the same glide back down.
+        toggle(cx);
+        let after = row(cx, 3).top();
+        assert!(after > shut_at && after < open[1].top(), "mid-unfold at {after:?}");
+        settle(cx);
+        assert_eq!(row(cx, 3).top(), open[1].top());
+    }
+
+    #[gpui::test]
+    fn reduce_motion_folds_at_once(cx: &mut TestAppContext) {
+        let cx = mounted(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let shut_at = row(cx, 0).bottom();
+        toggle(cx);
+        assert_eq!(row(cx, 1).top(), shut_at);
     }
 }

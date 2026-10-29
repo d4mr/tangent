@@ -168,7 +168,7 @@ impl SidebarView {
     pub(super) fn render_saved_folder_row(
         &self,
         folder: &crate::state::SavedTab,
-        collapsed: bool,
+        openness: f32,
         child_count: usize,
         drop_target: bool,
         cx: &mut Context<Self>,
@@ -214,7 +214,8 @@ impl SidebarView {
             }),
         )
         // Leading slot: chevron on the row-favicon axis (16px + md gutter),
-        // pointing right when collapsed — the "there's more here" tell.
+        // pointing right when collapsed — the "there's more here" tell — and
+        // turning down with the folder's opening.
         .child(
             div()
                 .flex()
@@ -222,15 +223,12 @@ impl SidebarView {
                 .justify_center()
                 .size(px(16.0))
                 .mr(theme.space.md)
-                .child(crate::icons::icon(
-                    if collapsed {
-                        crate::icons::CHEVRON_RIGHT
-                    } else {
-                        crate::icons::CHEVRON_DOWN
-                    },
-                    px(13.0),
-                    theme.text_muted,
-                )),
+                .child(
+                    crate::icons::icon(crate::icons::CHEVRON_RIGHT, px(13.0), theme.text_muted)
+                        .with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                            openness / 4.0,
+                        ))),
+                ),
         );
         if !folder.icon.is_empty() {
             row = row.child(

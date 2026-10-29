@@ -1513,6 +1513,25 @@ impl WindowState {
         visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
     }
 
+    /// The rows `folder` shows when open (its nested folders' own collapse
+    /// kept): what a folder that has just closed folds away.
+    pub fn saved_folder_run(&self, id: Uuid, folder: &SavedKey) -> Vec<VisibleSavedRow> {
+        let mut collapsed = self.collapsed_saved_folders.clone();
+        collapsed.remove(folder);
+        let rows = visible_saved_rows(&self.saved_tabs, id, &collapsed);
+        let Some(at) = rows
+            .iter()
+            .position(|row| row.is_folder && self.saved_tabs[row.index].key() == *folder)
+        else {
+            return Vec::new();
+        };
+        rows[at + 1..]
+            .iter()
+            .take_while(|row| row.depth > rows[at].depth)
+            .copied()
+            .collect()
+    }
+
     /// A saved folder's title and how many rows its subtree holds, read from
     /// this window's projection (the host pushes each space depth-first, so
     /// the subtree is the run of deeper rows after the folder). `None` when
