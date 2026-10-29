@@ -647,6 +647,25 @@ impl SidebarView {
             .into_any_element()
     }
 
+    /// A row's title, or the inline editor while that row's rename is open.
+    fn row_title(
+        &self,
+        renaming: bool,
+        editor_ink: gpui::Hsla,
+        title_ink: gpui::Hsla,
+        title: impl IntoElement,
+    ) -> gpui::AnyElement {
+        if renaming {
+            return self.rename_editor(editor_ink);
+        }
+        div()
+            .flex_1()
+            .truncate()
+            .text_color(title_ink)
+            .child(title)
+            .into_any_element()
+    }
+
     /// Tear down the inline rename. On commit, emit the target's typed rename
     /// event with the editor's text (the host applies it). Key routing
     /// follows the window's keyboard claim.

@@ -1112,16 +1112,31 @@ impl ThemePickerView {
                                     .child("Space theme"),
                             )
                             .child(
-                                components::icon_button(
-                                    "theme-picker-close",
-                                    crate::icons::X,
-                                    theme,
-                                    true,
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.close(cx)),
-                                ),
+                                div()
+                                    .id("theme-picker-close")
+                                    .group("icon-btn")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.0))
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .active(|style| style.bg(theme.surface_active))
+                                    .child(
+                                        crate::icons::icon(
+                                            crate::icons::X,
+                                            px(16.0),
+                                            theme.text_secondary,
+                                        )
+                                        .group_hover("icon-btn", |style| {
+                                            style.text_color(theme.text_primary)
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.close(cx)),
+                                    ),
                             ),
                     )
                     .child(self.render_picker_appearance(space_theme, theme, cx))

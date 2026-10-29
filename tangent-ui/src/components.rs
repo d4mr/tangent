@@ -832,46 +832,6 @@ impl RenderOnce for FaviconSlot {
     }
 }
 
-/// Square icon button (nav arrows, reload, row close). `enabled == false`
-/// renders inert: disabled ink, no hover, default cursor — callers should
-/// also skip attaching a listener.
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    icon_name: &'static str,
-    theme: &Theme,
-    enabled: bool,
-) -> Stateful<Div> {
-    // One shared group name is safe: groups push/pop on a paint-time stack, so
-    // each button's icon resolves group_hover to its own button.
-    let group = "icon-btn";
-    let color = if enabled {
-        theme.text_secondary
-    } else {
-        theme.text_disabled
-    };
-    let mut glyph = crate::icons::icon(icon_name, px(16.0), color);
-    if enabled {
-        glyph = glyph.group_hover(group, |style| style.text_color(theme.text_primary));
-    }
-    let button = div()
-        .id(id)
-        .group(group)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(28.0))
-        .rounded(theme.radius.sm)
-        .child(glyph);
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.surface_hover))
-            .active(|style| style.bg(theme.surface_active))
-    } else {
-        button
-    }
-}
-
 /// A quieter 20px icon button (P1-6) for annotations that shouldn't out-weigh
 /// the text they sit beside (e.g. the space-header hover affordances).
 pub fn icon_button_small(
@@ -914,7 +874,7 @@ pub fn row_control(
         .child(crate::icons::icon(icon_name, px(13.0), ink))
 }
 
-/// Like [`icon_button`] but inked from the URL strip's resolved contrast colors
+/// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 pub fn icon_button_ink(
     id: impl Into<ElementId>,
@@ -924,6 +884,8 @@ pub fn icon_button_ink(
     enabled: bool,
     ink: crate::theme::StripInk,
 ) -> Stateful<Div> {
+    // One shared group name is safe: groups push/pop on a paint-time stack, so
+    // each button's icon resolves group_hover to its own button.
     let group = "icon-btn";
     // Available navigation is deliberately stronger than surrounding strip
     // furniture; unavailable navigation recedes enough to read inert at a

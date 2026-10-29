@@ -4085,13 +4085,7 @@ impl BrowserFrame {
         // History browse panel (palette's bigger sibling): a child entity
         // that renders Empty while closed, mounted unconditionally at the
         // panel's z-position; its open bloom rides the entity's own clock.
-        // (The old render-side reconcile for `open_library`'s silent mirror
-        // clear is gone: the `open_library` delegate force-closes the panel
-        // through the entity directly — library.rs.)
         root = root.child(self.history_panel.clone());
-
-        // (The library slide clock and the account popover moved into the
-        // sidebar view — both are sidebar-scoped surfaces now.)
 
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never

@@ -15,7 +15,7 @@
 //! `text_color`, so the artwork colors are irrelevant: paths use solid black
 //! (`black`) purely to produce full coverage, and the real color comes from the
 //! theme token passed to [`icon`]. That also means hover recolor works by
-//! refining the svg's own `text_color` (see `components::icon_button`, which
+//! refining the svg's own `text_color` (see `components::icon_button_ink`, which
 //! drives it via `group_hover`).
 //!
 //! ## Source

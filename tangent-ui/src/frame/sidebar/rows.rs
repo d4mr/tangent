@@ -102,17 +102,12 @@ impl SidebarView {
             .borrow()
             .rename()
             .is_some_and(|rename| rename.is_saved(&saved.key(), false));
-        if renaming {
-            row = row.child(self.rename_editor(theme.text_primary));
-        } else {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(theme.ink(row_title_role(is_active, !is_loaded, false)))
-                    .child(title),
-            );
-        }
+        row = row.child(self.row_title(
+            renaming,
+            theme.text_primary,
+            theme.ink(row_title_role(is_active, !is_loaded, false)),
+            title,
+        ));
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
         // the row stays); "✕" removes an UNLOADED one from saved.
         row = row.child(
@@ -260,17 +255,12 @@ impl SidebarView {
             .borrow()
             .rename()
             .is_some_and(|rename| rename.is_saved(&folder_id, true));
-        if renaming {
-            row = row.child(self.rename_editor(theme.text_primary));
-        } else {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(theme.ink(row_title_role(drop_target, false, false)))
-                    .child(title),
-            );
-        }
+        row = row.child(self.row_title(
+            renaming,
+            theme.text_primary,
+            theme.ink(row_title_role(drop_target, false, false)),
+            title,
+        ));
         // Trailing descendant count, quiet — the collapse affordance's scale.
         if child_count > 0 {
             row = row.child(
@@ -451,17 +441,12 @@ impl SidebarView {
             .borrow()
             .rename()
             .is_some_and(|rename| rename.is_tab(&tab.key));
-        if renaming_tab {
-            tab_element = tab_element.child(self.rename_editor(theme.ink(InkRole::RowTitleActive)));
-        } else {
-            tab_element = tab_element.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(theme.ink(row_title_role(is_active, false, viewed_elsewhere)))
-                    .child(title),
-            );
-        }
+        tab_element = tab_element.child(self.row_title(
+            renaming_tab,
+            theme.ink(InkRole::RowTitleActive),
+            theme.ink(row_title_role(is_active, false, viewed_elsewhere)),
+            title,
+        ));
         if viewed_elsewhere && !is_active {
             // Compact icon indicator (no wrapping text): this tab is the active
             // tab of another window.

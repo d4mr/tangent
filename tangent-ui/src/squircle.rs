@@ -284,7 +284,7 @@ pub fn palette_stroke(radius: Pixels, width: Pixels, colors: Vec<Hsla>) -> Div {
 /// [`plate`] that is only painted while `group` is hovered — the squircle
 /// replacement for `.hover(|s| s.bg(..))`. The group must be set on the
 /// hoverable ancestor (the row/tile itself); the shared-name paint-stack
-/// scoping rule applies (see `components::icon_button`).
+/// scoping rule applies (see `components::icon_button_ink`).
 pub fn hover_plate(
     group: impl Into<SharedString>,
     radius: Pixels,
