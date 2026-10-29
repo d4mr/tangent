@@ -67,19 +67,110 @@ pub(super) struct PaletteView {
     _input_subscription: gpui::Subscription,
 }
 
-/// One 34px palette row: an open-tab match, a suggestion or a command.
-fn palette_row(theme: &Theme, id: String) -> gpui::Stateful<gpui::Div> {
+/// One palette row: an open-tab match, a suggestion or a command.
+///
+/// There is one highlight, never two: the pointer arms the row it MOVES over
+/// (a list re-laying out under a resting pointer arms nothing), so the
+/// keyboard and the mouse share a single selection and Enter always acts on
+/// the row that looks selected. `arm` is the row's selection index.
+fn palette_row(
+    theme: &Theme,
+    id: String,
+    arm: usize,
+    armed: bool,
+    cx: &mut Context<PaletteView>,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(ElementId::Name(id.into()))
         .flex()
         .items_center()
-        .gap(theme.space.sm)
-        .h(px(34.0))
-        .mx(theme.space.xs)
+        .gap(theme.space.md)
+        .h(px(36.0))
+        .mx(theme.space.sm)
         .px(px(10.0))
-        .rounded(theme.radius.sm)
+        .rounded(theme.radius.md)
         .cursor_pointer()
         .text_size(theme.text.sidebar_row)
+        .text_color(if armed {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        })
+        .when(armed, |row| row.bg(theme.surface_active))
+        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+            if this.selection != arm {
+                this.selection = arm;
+                cx.notify();
+            }
+        }))
+}
+
+/// A row's leading 16px slot: a glyph centred where a favicon would sit, so
+/// every title in the list starts on one edge.
+fn row_glyph(theme: &Theme, glyph: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(16.0))
+        .child(crate::icons::icon(glyph, px(14.0), theme.text_muted))
+}
+
+/// A row's title, with the typed query picked out where it occurs: the eye
+/// lands on why this row matched.
+fn row_title(theme: &Theme, text: &str, query: &str) -> impl IntoElement {
+    let text: gpui::SharedString = text.to_owned().into();
+    let highlights = match_range(&text, query).map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                color: Some(theme.text_primary),
+                font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                ..Default::default()
+            },
+        )
+    });
+    div()
+        .flex_none()
+        .max_w(px(320.0))
+        .min_w_0()
+        .truncate()
+        .child(gpui::StyledText::new(text).with_highlights(highlights))
+}
+
+/// The muted text after a title (a host, "Search").
+fn row_detail(theme: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(theme.text.section_header)
+        .text_color(theme.text_muted)
+        .child(text.into())
+}
+
+/// The armed row's trailing return glyph: what Enter will do, said where it
+/// will happen.
+fn return_hint(theme: &Theme) -> impl IntoElement {
+    crate::icons::icon(crate::icons::CORNER_DOWN_LEFT, px(12.0), theme.text_muted)
+}
+
+/// Where `query` first occurs in `text`, ignoring case. `None` when it does
+/// not, or when lowercasing moved byte offsets (a highlight must land on the
+/// characters it names, or not at all).
+fn match_range(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let start = lower.find(&query)?;
+    let end = start + query.len();
+    (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
 }
 
 impl BrowserFrame {
@@ -386,6 +477,7 @@ impl PaletteView {
         // ↑↓ arming continues past the open-tab matches into these rows.
         let tab_count = self.palette_tab_suggestions(&self.input).len();
         let selection = self.selection;
+        let query = self.input.clone();
         Some(
             div()
                 .flex()
@@ -395,15 +487,18 @@ impl PaletteView {
                 .border_color(theme.border)
                 .children(suggestions.into_iter().enumerate().map(|(ix, sug)| {
                     use crate::state::PaletteSuggestionKind::*;
-                    let (glyph, hint) = match sug.kind {
-                        Search => (crate::icons::SEARCH, "Search"),
-                        History => (crate::icons::ROTATE_CW, "History"),
-                        Url => (crate::icons::GLOBE, ""),
+                    // The glyph says what the row does; the detail says where
+                    // it goes. A search names its engine's verb, a page its
+                    // host.
+                    let (glyph, detail) = match sug.kind {
+                        Search => (crate::icons::SEARCH, "Search".to_string()),
+                        History => (crate::icons::HISTORY, format_url(&sug.url)),
+                        Url => (crate::icons::GLOBE, format_url(&sug.url)),
                     };
                     let url = sug.url.clone();
-                    let is_armed = selection == tab_count + ix + 1;
-                    let mut row = palette_row(theme, format!("palette-sug-{ix}"))
-                        .text_color(theme.text_secondary)
+                    let arm = tab_count + ix + 1;
+                    let armed = selection == arm;
+                    palette_row(theme, format!("palette-sug-{ix}"), arm, armed, cx)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -414,42 +509,10 @@ impl PaletteView {
                                 this.close(cx);
                             }),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .max_w(px(300.0))
-                                .text_color(theme.text_primary)
-                                .child(sug.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(theme.text.section_header)
-                                .text_color(theme.text_muted)
-                                .child(if hint.is_empty() {
-                                    format_url(&sug.url)
-                                } else {
-                                    hint.to_string()
-                                }),
-                        );
-                    if is_armed {
-                        row = row.bg(theme.surface_active).text_color(theme.text_primary);
-                    } else {
-                        row = row.hover(|s| s.bg(theme.surface_hover));
-                    }
-                    row
+                        .child(row_glyph(theme, glyph))
+                        .child(row_title(theme, &sug.title, &query))
+                        .child(row_detail(theme, detail))
+                        .when(armed, |row| row.child(return_hint(theme)))
                 }))
                 .into_any_element(),
         )
@@ -524,34 +587,25 @@ impl PaletteView {
                         .palette
                         .map_or(crate::icons::SEARCH, |entry| entry.glyph);
                     let key = row.key.map(crate::commands::Key::glyphs);
-                    // Armed when ↑↓ walked here, or — with no arming
-                    // active — when the query IS this command (strong
+                    // Armed when ↑↓ or the pointer walked here, or — with
+                    // nothing armed — when the query IS this command (strong
                     // match), so Enter's target is always visible.
-                    let armed = selection == arm_base + ix + 1
-                        || (selection == 0 && strong == Some(command));
-                    palette_row(theme, format!("palette-cmd-{ix}"))
-                        .text_color(if armed {
-                            theme.text_primary
-                        } else {
-                            theme.text_secondary
-                        })
-                        .when(armed, |row| row.bg(theme.surface_active))
-                        .hover(|s| s.bg(theme.surface_hover))
+                    let arm = arm_base + ix + 1;
+                    let armed = selection == arm || (selection == 0 && strong == Some(command));
+                    palette_row(theme, format!("palette-cmd-{ix}"), arm, armed, cx)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.run_command(command, cx);
                             }),
                         )
+                        .child(row_glyph(theme, glyph))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
+                                .flex_1()
+                                .min_w_0()
+                                .child(row_title(theme, &label, input)),
                         )
-                        .child(div().flex_1().child(label))
                         // The same key the menu bar shows: both read the
                         // command table.
                         .children(key.map(|key| {
@@ -560,6 +614,7 @@ impl PaletteView {
                                 .text_color(theme.text_muted)
                                 .child(key)
                         }))
+                        .when(armed, |row| row.child(return_hint(theme)))
                 }))
                 .into_any_element(),
         )
@@ -644,52 +699,38 @@ impl PaletteView {
                             .border_t_1()
                             .border_color(theme.border)
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
-                                let is_armed = selection == ix + 1;
+                                let arm = ix + 1;
+                                let armed = selection == arm;
                                 let target = tab.key.clone();
-                                let mut row =
-                                    palette_row(theme, format!("palette-suggestion-{ix}"))
-                                        .text_color(theme.text_secondary)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.bridge.emit(HostEvent::TabSelected {
-                                                    target: target.clone(),
-                                                });
-                                                this.close(cx);
-                                            }),
-                                        )
-                                        .child(components::FaviconSlot::for_tab(theme, tab))
-                                        .child(
-                                            div()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .flex_none()
-                                                .max_w(px(260.0))
-                                                .child(tab.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_size(theme.text.section_header)
-                                                .text_color(theme.text_muted)
-                                                .child(format_url(&tab.url)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(theme.text.section_header)
-                                                .text_color(theme.text_muted)
-                                                .child("Switch to Tab"),
-                                        );
-                                if is_armed {
-                                    row =
-                                        row.bg(theme.surface_active).text_color(theme.text_primary);
-                                } else {
-                                    row = row.hover(|s| s.bg(theme.surface_hover));
-                                }
-                                row
+                                palette_row(
+                                    theme,
+                                    format!("palette-suggestion-{ix}"),
+                                    arm,
+                                    armed,
+                                    cx,
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.bridge.emit(HostEvent::TabSelected {
+                                            target: target.clone(),
+                                        });
+                                        this.close(cx);
+                                    }),
+                                )
+                                .child(components::FaviconSlot::for_tab(theme, tab))
+                                .child(row_title(theme, &tab.title, input))
+                                .child(row_detail(theme, format_url(&tab.url)))
+                                // Always said, armed or not: Enter on this
+                                // row changes tabs, it does not load a page.
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(theme.text.section_header)
+                                        .text_color(theme.text_muted)
+                                        .child("Switch to Tab"),
+                                )
+                                .when(armed, |row| row.child(return_hint(theme)))
                             })),
                     )
                 })
@@ -721,7 +762,8 @@ impl PaletteView {
                                 crate::icons::icon(name, px(11.0), theme.text_muted)
                             };
                             let mut hints = div().flex().items_center().gap(theme.space.lg);
-                            if !suggestions.is_empty() {
+                            let (tabs, auto, cmds) = self.arming_counts();
+                            if tabs + auto + cmds > 0 {
                                 hints = hints.child(
                                     div()
                                         .flex()
@@ -773,5 +815,26 @@ impl Render for PaletteView {
         let input = self.input.clone();
         self.render_command_palette(self.mode, &input, &theme, cx)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_range;
+
+    #[test]
+    fn the_typed_query_is_found_whatever_its_case() {
+        assert_eq!(match_range("GitHub Issues", "hub"), Some(3..6));
+        assert_eq!(match_range("GitHub Issues", "  ISS "), Some(7..10));
+        assert_eq!(match_range("GitHub", ""), None);
+        assert_eq!(match_range("GitHub", "lab"), None);
+    }
+
+    /// A highlight must land on the characters it names. Where lowercasing
+    /// changes byte lengths the offsets no longer line up, so there is none.
+    #[test]
+    fn no_highlight_where_case_folding_moves_the_bytes() {
+        assert_eq!(match_range("İstanbul guide", "guide"), None);
+        assert_eq!(match_range("café menu", "menu"), Some(6..10));
     }
 }
