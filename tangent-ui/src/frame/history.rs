@@ -223,9 +223,9 @@ impl HistoryPanelView {
             if bucket != last_bucket {
                 last_bucket = bucket;
                 let label = match bucket {
-                    0 => "TODAY".to_string(),
-                    1 => "YESTERDAY".to_string(),
-                    n => format!("{n} DAYS AGO"),
+                    0 => "Today".to_string(),
+                    1 => "Yesterday".to_string(),
+                    n => format!("{n} days ago"),
                 };
                 rows.push(
                     div()
@@ -252,11 +252,6 @@ impl HistoryPanelView {
             } else {
                 entry.title.clone()
             };
-            let mono = host
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
             // The command bar's row language (components::list_row): the
             // pointer arms the row it moves over, so keyboard and mouse share
             // the one highlight, and the armed row is the solid fill.
@@ -281,24 +276,9 @@ impl HistoryPanelView {
                         this.close(cx);
                     }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(16.0))
-                        .rounded_full()
-                        .bg(if armed {
-                            components::list_armed_ink().opacity(0.16)
-                        } else {
-                            theme.surface_hover
-                        })
-                        .text_size(theme.text.section_header)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(components::list_row_quiet(theme, armed))
-                        .child(mono),
-                )
+                // A visit carries no favicon (a host fact it lacks), so it
+                // wears the command bar's page glyph, not a made-up monogram.
+                .child(components::list_row_glyph(theme, crate::icons::GLOBE, armed))
                 .child(components::list_row_title(theme, &title, &panel.input, armed))
                 .child(components::list_row_detail(theme, host, armed).flex_1())
                 .child(
@@ -344,9 +324,8 @@ impl HistoryPanelView {
                 )
             })
             .child(components::presented(
-                components::menu_surface(theme)
+                components::list_panel(theme)
                     .id("history-panel")
-                    .w(px(560.0))
                     .max_h(px(480.0))
                     .flex()
                     .flex_col()

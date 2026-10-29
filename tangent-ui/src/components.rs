@@ -404,6 +404,15 @@ pub fn field_text(theme: &Theme) -> gpui::Pixels {
     theme.text.palette_input * 1.3
 }
 
+/// The command bar's and History's panel: menu glass at one measure, half
+/// the window, never cramped, never a banner.
+pub(crate) fn list_panel(theme: &Theme) -> Div {
+    menu_surface(theme)
+        .w(gpui::relative(0.5))
+        .min_w(px(560.0))
+        .max_w(px(760.0))
+}
+
 /// Height and type of a [`list_row`]: generous, so a pointer or a glance
 /// lands without aiming.
 const LIST_ROW_HEIGHT: f32 = 44.0;
