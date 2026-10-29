@@ -2509,19 +2509,20 @@ impl BrowserFrame {
         promote: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = self.theme.clone();
+        let (disc, disc_hover, ink) = self.theme.peek_control();
         let target = peek.clone();
         div()
             .id(ElementId::Name(
                 format!("peek-{name}-{}", peek.generation).into(),
             ))
-            .size(px(30.0))
+            .size(px(28.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.radius.sm)
+            .rounded_full()
+            .bg(disc)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.surface_hover))
+            .hover(move |style| style.bg(disc_hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -2529,7 +2530,7 @@ impl BrowserFrame {
                     this.begin_peek_close(&target, promote, cx);
                 }),
             )
-            .child(crate::icons::icon(glyph, px(15.0), theme.text_secondary))
+            .child(crate::icons::icon(glyph, px(14.0), ink))
     }
 
     /// The Peek card and its margin controls.
@@ -2764,7 +2765,7 @@ impl BrowserFrame {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(theme.space.xs)
+                    .gap(theme.space.lg)
                     .child(self.peek_margin_control(&peek, "dismiss", crate::icons::X, false, cx))
                     .child(self.peek_margin_control(
                         &peek,
@@ -3172,9 +3173,7 @@ pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<gpui::Hsl
 }
 
 pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> gpui::Hsla {
-    let mut scrim = theme.frame_color_at(0.5);
-    scrim.a = 0.72 * recede.clamp(0.0, 1.0);
-    scrim
+    theme.scrim_base().alpha(0.72 * recede.clamp(0.0, 1.0))
 }
 
 /// Pack an Hsla as `0xAARRGGBB` (the `scrim_argb` field of

@@ -1286,6 +1286,25 @@ impl Theme {
             },
         ]
     }
+
+    /// The Peek scrim's colour before its recede alpha: the frame's own hue,
+    /// with chroma and lightness capped so a saturated frame does not tint the
+    /// page behind a Peek, and dark on a light space too.
+    pub fn scrim_base(&self) -> Hsla {
+        let frame = Oklch::from_hsla(self.frame_color_at(0.5));
+        Oklch {
+            l: frame.l.min(0.24),
+            c: frame.c.min(0.024),
+            h_deg: frame.h_deg,
+        }
+        .to_hsla()
+    }
+
+    pub fn peek_control(&self) -> (Hsla, Hsla, Hsla) {
+        let hue = Oklch::from_hsla(self.frame_base).h_deg;
+        let disc = |l: f32| Oklch { l, c: 0.012, h_deg: hue }.to_hsla();
+        (disc(0.17), disc(0.26), hsla(0.0, 0.0, 0.96, 1.0))
+    }
 }
 
 // --- The gradient contract ---------------------------------------------------
