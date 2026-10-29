@@ -17,6 +17,9 @@ fn main() {
 
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--compose") {
+        return compose(&args);
+    }
     let flag = |name: &str| {
         args.iter()
             .position(|arg| arg == name)
@@ -60,6 +63,30 @@ fn run() -> anyhow::Result<()> {
         full: args.iter().any(|arg| arg == "--full"),
     };
     for path in render_harness::run(request)? {
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// `render_surface --compose BEFORE_DIR AFTER_DIR --out DIR [--labels A B]`:
+/// one before | after sheet per PNG name in both directories.
+fn compose(args: &[String]) -> anyhow::Result<()> {
+    let [_, before, after, rest @ ..] = args else {
+        anyhow::bail!("usage: render_surface --compose BEFORE_DIR AFTER_DIR --out DIR [--labels A B]");
+    };
+    let position = |name: &str| rest.iter().position(|arg| arg == name);
+    let Some(out) = position("--out").and_then(|index| rest.get(index + 1)) else {
+        anyhow::bail!("--compose needs --out DIR");
+    };
+    let labels = match position("--labels") {
+        Some(index) => match (rest.get(index + 1), rest.get(index + 2)) {
+            (Some(first), Some(second)) => [first.clone(), second.clone()],
+            _ => anyhow::bail!("--labels takes two values"),
+        },
+        None => ["before".into(), "after".into()],
+    };
+    let written = render_harness::compose(before.as_ref(), after.as_ref(), labels, out.as_ref())?;
+    for path in written {
         println!("{}", path.display());
     }
     Ok(())
