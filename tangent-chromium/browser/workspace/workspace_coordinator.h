@@ -361,9 +361,9 @@ struct PresentationReplaceResult {
 
 struct RebindViewportReceipt {
   ViewportId viewport_id;
-  // Rebinding to a fresh profile-bound host targets logical Landing. This
-  // field records that fail-closed state; `native_verified` separately proves
-  // whether the old native attachment was actually removed.
+  // True when the viewport ends on Landing: the carried host had no tab it
+  // could take, or the rebind failed closed. `native_verified` separately
+  // proves the native effect landed.
   bool landing_presented = false;
   bool native_verified = false;
 
@@ -1131,7 +1131,11 @@ private:
   // A Peek whose original navigation was consumed (CANCEL_AND_IGNORE) is
   // about to be retired without ever showing: reroute its URL into the
   // claimant viewport's committed space so the click is not lost.
-  void RecoverConsumedPeekNavigation(const PeekRecord &record);
+  // `placement` is where the Peek's anchor was shown when it was consumed: a
+  // caller that commits first resolves it beforehand, since the commit may
+  // have changed the anchor (an unfavorited anchor is no longer a placement).
+  void RecoverConsumedPeekNavigation(const PeekRecord &record,
+                                     std::optional<PeekPlacement> placement);
   void ReduceCompletePeekOpening(PeekTarget target,
                                  PeekResponseDecision decision);
   void ReduceDismissPeek(PeekCommandTarget target,

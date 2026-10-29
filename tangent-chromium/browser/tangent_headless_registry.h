@@ -80,6 +80,12 @@ bool IsInternalBrowser(const BrowserWindowInterface* browser);
 bool IsEphemeralViewportBrowser(const BrowserWindowInterface* browser);
 bool IsTangentLogicalBrowser(const BrowserWindowInterface* browser);
 
+// The one rule for whether a browser's tabs may still be presented: false
+// once its deletion is scheduled or its close is committed. A browser that is
+// only asking beforeunload (a quit in progress) can still cancel and keeps
+// every tab, so it stays presentable. Null-safe (a null browser is closed).
+bool IsCloseCommitted(const BrowserWindowInterface* browser);
+
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_TANGENT_HEADLESS_REGISTRY_H_

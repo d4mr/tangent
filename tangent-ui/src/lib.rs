@@ -1437,6 +1437,25 @@ pub unsafe extern "C" fn tangent_gpui_profile_deletion_refused(
     }
 }
 
+/// The saved Spaces catalog could not be read this launch. One-way for the
+/// process (a repeat is a no-op): every window's top bar shows it until the
+/// next launch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_catalog_unreadable() {
+    ffi_guard(
+        "tangent_gpui_catalog_unreadable",
+        || (),
+        || {
+            let changed = BROWSER.with(|browser| {
+                !std::mem::replace(&mut browser.borrow_mut().catalog_unreadable, true)
+            });
+            if changed {
+                frame::notify_all_windows();
+            }
+        },
+    )
+}
+
 /// Replace one window's singular Peek projection. Null clears only projection;
 /// it destroys no logical Peek.
 #[unsafe(no_mangle)]
@@ -3010,8 +3029,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xf65a_af18_cf88_f87e,
     0x8134_a170_71dd_31a5,
-    0xc814_4b00_b781_8b43,
-    0x97ac_6181_c468_4289,
+    0xe1b3_eec0_a154_9da2,
+    0xe75c_c5ad_4043_83c1,
 ];
 
 #[cfg(test)]

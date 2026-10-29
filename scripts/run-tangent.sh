@@ -4,6 +4,10 @@
 # Usage:
 #   ./scripts/run-tangent.sh            # restore/open the dev profile normally
 #   ./scripts/run-tangent.sh <url>      # launch with a url
+#   ./scripts/run-tangent.sh --snapshot SNAPSHOT [url]
+#       # launch the app in a build snapshot (build-chromium.sh --snapshot)
+#       # with the GPUI dylib cloned into it, so a visual check needs neither
+#       # the build lock nor the shared tree to keep serving this checkout
 #
 # Logs to /tmp/chromium.log (tail -f it in another terminal).
 set -euo pipefail
@@ -15,8 +19,21 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$SCRIPT_DIR/lib/chromium-tree.sh"
 tangent_chromium_tree "$PROJECT_ROOT"
 OUT_DIR="$CHROMIUM_SRC/out/Tangent"
-APP="$OUT_DIR/Tangent.app/Contents/MacOS/Tangent"
 DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+SNAPSHOT=""
+if [ "${1:-}" = "--snapshot" ]; then
+    if [ "$#" -lt 2 ]; then
+        echo "Usage: $0 --snapshot SNAPSHOT [url]" >&2
+        exit 2
+    fi
+    # Refuses a snapshot another checkout built (scripts/lib/build_snapshot.py).
+    SNAPSHOT="$(python3 "$SCRIPT_DIR/lib/build_snapshot.py" resolve \
+        --checkout "$PROJECT_ROOT" "$2")"
+    OUT_DIR="$SNAPSHOT"
+    DYLIB="$(python3 "$SCRIPT_DIR/lib/build_snapshot.py" field "$SNAPSHOT" dylib)"
+    shift 2
+fi
+APP="$OUT_DIR/Tangent.app/Contents/MacOS/Tangent"
 
 if [ ! -f "$APP" ]; then
     echo "ERROR: Chromium not built yet ($APP missing)" >&2
@@ -26,10 +43,12 @@ fi
 # Every checkout shares one tree and one out/Tangent. The app there is the
 # last checkout built; launching it with THIS checkout's dylib would pair one
 # checkout's C++ with another's Rust across an ABI nobody built together.
+# A snapshot carries its own pairing (its manifest and its cloned dylib).
 SERVED="$(readlink "$CHROMIUM_SRC/tangent" || true)"
-if [ "$SERVED" != "$PROJECT_ROOT/tangent-chromium" ]; then
+if [ -z "$SNAPSHOT" ] && [ "$SERVED" != "$PROJECT_ROOT/tangent-chromium" ]; then
     echo "ERROR: the shared Chromium tree serves ${SERVED%/tangent-chromium}, not this checkout." >&2
     echo "       Build from here first: ./scripts/build-chromium.sh chrome" >&2
+    echo "       (or launch a snapshot of your own build: --snapshot SNAPSHOT)" >&2
     exit 1
 fi
 
@@ -39,9 +58,11 @@ fi
 # Tangent state, so a person can't tell which one a window belongs to. Never
 # create that ambiguous state. Multiple windows inside ONE
 # running Tangent process still work normally (File > New Window / Cmd+N).
-RUNNING_PIDS="$(pgrep -f "^${APP}([[:space:]]|$)" || true)"
+# Any build in the shared tree counts -- out/Tangent or a snapshot -- since
+# they would contend for the same dev profile's process singleton.
+RUNNING_PIDS="$(pgrep -f "^$CHROMIUM_SRC/out/[^/]+/Tangent\.app/Contents/MacOS/Tangent([[:space:]]|$)" || true)"
 if [ -n "$RUNNING_PIDS" ]; then
-    echo "ERROR: this Tangent build is already running (PID(s): ${RUNNING_PIDS//$'\n'/, })." >&2
+    echo "ERROR: a Tangent build from the shared tree is already running (PID(s): ${RUNNING_PIDS//$'\n'/, })." >&2
     echo "       Quit every window from that build before launching the dev profile." >&2
     exit 1
 fi
