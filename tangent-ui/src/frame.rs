@@ -79,7 +79,8 @@ mod top_bar;
 mod underlay;
 
 pub(crate) use anim::{
-    AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out, motion_progress,
+    AnimClock, Spring, SpringConfig, eased_in_cubic, eased_out_cubic,
+    eased_spring_out, motion_progress,
 };
 pub(crate) use space_ftux::ProfileCreationTarget;
 pub(crate) use underlay::UnderlayFacts;

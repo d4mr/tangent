@@ -304,6 +304,13 @@ pub(super) struct SidebarView {
     pub(super) illustration_hovered: bool,
     pub(super) illustration_hover_started: std::time::Instant,
     pub(super) illustration_clock: AnimClock,
+    /// The illustration's centre card pop (scale, 1 at rest) and the
+    /// icon+theme identity it last showed — an edit to either pops it.
+    pub(super) illustration_pop: Spring,
+    pub(super) illustration_card: Option<(Option<u64>, String)>,
+    /// The draft's profile-info glyph is under the pointer (its explanation
+    /// shows, row-wide, above the profile row).
+    pub(super) draft_profile_info_hovered: bool,
     /// Scroll state of the ACTIVE column's mid region — everything between
     /// the fixed space-header row and the fixed spaces rail (saved rows,
     /// reading list, divider, New Tab, the Today list) scrolls as ONE
@@ -526,6 +533,9 @@ impl SidebarView {
             illustration_hover_started: std::time::Instant::now()
                 - std::time::Duration::from_millis(220),
             illustration_clock: AnimClock::new(),
+            illustration_pop: Spring::at(1.0),
+            illustration_card: None,
+            draft_profile_info_hovered: false,
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
