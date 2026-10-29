@@ -47,6 +47,9 @@ pub const SURFACES: &[&str] = &[
     "cards_more",
     "drag_ghost",
     "history",
+    "history_close",
+    "row_press",
+    "row_hover_out",
 ];
 
 /// What the caller asked for (parsed by the example's `main`).
@@ -571,8 +574,27 @@ fn open_surface(
             drop(state);
             cx.notify();
         }
+        // Opened before the clock starts (see `run`); t=0 is the close.
+        "history_close" => frame.history_panel.update(cx, |panel, cx| panel.force_close(cx)),
         _ => {}
     }
+}
+
+/// Where the pointer scripts of `row_press` / `row_hover_out` aim: the
+/// fourth tab row of the default fixture ("Pull request #482"), and a spot
+/// of empty sidebar below the list.
+const ROW_POINT: (f32, f32) = (100.0, 344.0);
+const EMPTY_SIDEBAR_POINT: (f32, f32) = (100.0, 700.0);
+
+fn pointer(cx: &mut VisualTestAppContext, mounted: &Mounted, (x, y): (f32, f32), down: bool) {
+    let position = gpui::point(px(x), px(y));
+    let window: gpui::AnyWindowHandle = mounted.frame.into();
+    if down {
+        cx.simulate_mouse_down(window, position, MouseButton::Left, gpui::Modifiers::default());
+    } else {
+        cx.simulate_mouse_move(window, position, None, gpui::Modifiers::default());
+    }
+    cx.run_until_parked();
 }
 
 /// The page cards (`frame::surfaces`): every kind, in both panes' columns.
@@ -720,6 +742,7 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
             Some((0.0, 0.0, (sidebar + 80.0).max(380.0), state.height as f32))
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),
+        "row_press" | "row_hover_out" => Some((0.0, 236.0, sidebar.min(200.0), 220.0)),
         _ => None,
     }
 }
@@ -1050,6 +1073,28 @@ pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
         clock.advance(500);
         tick(&mut clock.cx, &mounted)?;
         let surface = request.surface.clone();
+        if surface == "history_close" {
+            clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
+                if let Some(root) = window.root::<BrowserFrame>().flatten() {
+                    root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
+                }
+            })?;
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(400);
+            tick(&mut clock.cx, &mounted)?;
+        }
+        // Pointer scripts rest the pointer on the row first, so the open
+        // instant is the press (or the leave), not the hover.
+        if matches!(surface.as_str(), "row_press" | "row_hover_out") {
+            pointer(&mut clock.cx, &mounted, ROW_POINT, false);
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(300);
+            tick(&mut clock.cx, &mounted)?;
+            match surface.as_str() {
+                "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
+                _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
+            }
+        }
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
                 root.update(cx, |frame, cx| open_surface(&surface, frame, window, cx));
