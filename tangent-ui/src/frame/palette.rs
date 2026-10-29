@@ -67,12 +67,22 @@ pub(super) struct PaletteView {
     _input_subscription: gpui::Subscription,
 }
 
+/// The input line: large enough to read from across the desk, the one place
+/// the bar raises its voice besides the armed row.
+const INPUT_HEIGHT: f32 = 56.0;
+const INPUT_TEXT: f32 = 20.0;
+/// Result rows: generous, so a pointer or a glance lands without aiming.
+const ROW_HEIGHT: f32 = 44.0;
+const ROW_TEXT: f32 = 15.0;
+
 /// One palette row: an open-tab match, a suggestion or a command.
 ///
 /// There is one highlight, never two: the pointer arms the row it MOVES over
 /// (a list re-laying out under a resting pointer arms nothing), so the
 /// keyboard and the mouse share a single selection and Enter always acts on
-/// the row that looks selected. `arm` is the row's selection index.
+/// the row that looks selected. `arm` is the row's selection index. The armed
+/// row is the bar's one colour: a solid fill in the space's own colour
+/// ([`armed_fill`]), inset from the panel edge; everything else stays quiet.
 fn palette_row(
     theme: &Theme,
     id: String,
@@ -84,19 +94,20 @@ fn palette_row(
         .id(ElementId::Name(id.into()))
         .flex()
         .items_center()
-        .gap(theme.space.md)
-        .h(px(36.0))
-        .mx(theme.space.sm)
-        .px(px(10.0))
-        .rounded(theme.radius.md)
+        .gap(theme.space.lg)
+        .h(px(ROW_HEIGHT))
+        .mx(theme.space.md)
+        .px(theme.space.lg)
+        .rounded(theme.radius.lg)
         .cursor_pointer()
-        .text_size(theme.text.sidebar_row)
+        .text_size(px(ROW_TEXT))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
-            theme.text_primary
+            armed_ink()
         } else {
             theme.text_secondary
         })
-        .when(armed, |row| row.bg(theme.surface_active))
+        .when(armed, |row| row.bg(armed_fill(theme)))
         .on_mouse_move(cx.listener(move |this, _, _, cx| {
             if this.selection != arm {
                 this.selection = arm;
@@ -105,55 +116,73 @@ fn palette_row(
         }))
 }
 
+/// The armed row's fill: the space's `shaded` identity tone. Every theme
+/// resolves it at one lightness (`oklch::IDENTITY_RAMP_L`), so [`armed_ink`]
+/// reads on it in all of them; `accent` is tuned to be ink on the chrome and
+/// is too pale under white text in the dark themes.
+fn armed_fill(theme: &Theme) -> gpui::Hsla {
+    theme.identity.shaded
+}
+
+fn armed_ink() -> gpui::Hsla {
+    gpui::hsla(0.0, 0.0, 0.98, 1.0)
+}
+
+/// Secondary ink on a row: muted, or the armed ink softened when the row is
+/// armed (muted grey on a saturated fill reads as dirt).
+fn row_quiet(theme: &Theme, armed: bool) -> gpui::Hsla {
+    if armed {
+        armed_ink().opacity(0.72)
+    } else {
+        theme.text_muted
+    }
+}
+
 /// A row's leading 16px slot: a glyph centred where a favicon would sit, so
 /// every title in the list starts on one edge.
-fn row_glyph(theme: &Theme, glyph: &'static str) -> impl IntoElement {
+fn row_glyph(theme: &Theme, glyph: &'static str, armed: bool) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(16.0))
-        .child(crate::icons::icon(glyph, px(14.0), theme.text_muted))
+        .child(crate::icons::icon(glyph, px(16.0), row_quiet(theme, armed)))
 }
 
 /// A row's title, with the typed query picked out where it occurs: the eye
-/// lands on why this row matched.
-fn row_title(theme: &Theme, text: &str, query: &str) -> impl IntoElement {
+/// lands on why this row matched. On the armed fill the whole title already
+/// wears the accent's ink, so the match is carried by weight alone.
+fn row_title(theme: &Theme, text: &str, query: &str, armed: bool) -> impl IntoElement {
     let text: gpui::SharedString = text.to_owned().into();
     let highlights = match_range(&text, query).map(|range| {
         (
             range,
             gpui::HighlightStyle {
-                color: Some(theme.text_primary),
-                font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                color: (!armed).then_some(theme.text_primary),
+                font_weight: Some(gpui::FontWeight::BOLD),
                 ..Default::default()
             },
         )
     });
     div()
         .flex_none()
-        .max_w(px(320.0))
+        .max_w(px(480.0))
         .min_w_0()
         .truncate()
         .child(gpui::StyledText::new(text).with_highlights(highlights))
 }
 
-/// The muted text after a title (a host, "Search").
-fn row_detail(theme: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {
+/// The quiet text after a title or at a row's end: a host, a shortcut,
+/// "Switch to Tab".
+fn row_detail(theme: &Theme, text: impl Into<gpui::SharedString>, armed: bool) -> gpui::Div {
     div()
-        .flex_1()
         .min_w_0()
         .truncate()
-        .text_size(theme.text.section_header)
-        .text_color(theme.text_muted)
+        .text_size(theme.text.sidebar_row)
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_color(row_quiet(theme, armed))
         .child(text.into())
-}
-
-/// The armed row's trailing return glyph: what Enter will do, said where it
-/// will happen.
-fn return_hint(theme: &Theme) -> impl IntoElement {
-    crate::icons::icon(crate::icons::CORNER_DOWN_LEFT, px(12.0), theme.text_muted)
 }
 
 /// Where `query` first occurs in `text`, ignoring case. `None` when it does
@@ -482,18 +511,15 @@ impl PaletteView {
             div()
                 .flex()
                 .flex_col()
-                .py(theme.space.xs)
-                .border_t_1()
-                .border_color(theme.border)
                 .children(suggestions.into_iter().enumerate().map(|(ix, sug)| {
                     use crate::state::PaletteSuggestionKind::*;
-                    // The glyph says what the row does; the detail says where
-                    // it goes. A search names its engine's verb, a page its
-                    // host.
+                    // The glyph says what the row does; a page also says
+                    // where it goes. A search needs no caption: its glyph
+                    // and its words are the whole story.
                     let (glyph, detail) = match sug.kind {
-                        Search => (crate::icons::SEARCH, "Search".to_string()),
-                        History => (crate::icons::HISTORY, format_url(&sug.url)),
-                        Url => (crate::icons::GLOBE, format_url(&sug.url)),
+                        Search => (crate::icons::SEARCH, None),
+                        History => (crate::icons::HISTORY, Some(format_url(&sug.url))),
+                        Url => (crate::icons::GLOBE, Some(format_url(&sug.url))),
                     };
                     let url = sug.url.clone();
                     let arm = tab_count + ix + 1;
@@ -509,10 +535,9 @@ impl PaletteView {
                                 this.close(cx);
                             }),
                         )
-                        .child(row_glyph(theme, glyph))
-                        .child(row_title(theme, &sug.title, &query))
-                        .child(row_detail(theme, detail))
-                        .when(armed, |row| row.child(return_hint(theme)))
+                        .child(row_glyph(theme, glyph, armed))
+                        .child(row_title(theme, &sug.title, &query, armed))
+                        .children(detail.map(|detail| row_detail(theme, detail, armed).flex_1()))
                 }))
                 .into_any_element(),
         )
@@ -577,9 +602,6 @@ impl PaletteView {
             div()
                 .flex()
                 .flex_col()
-                .py(theme.space.xs)
-                .border_t_1()
-                .border_color(theme.border)
                 .children(matches.into_iter().enumerate().map(|(ix, command)| {
                     let row = crate::commands::row(command);
                     let label = row.label_str();
@@ -599,22 +621,16 @@ impl PaletteView {
                                 this.run_command(command, cx);
                             }),
                         )
-                        .child(row_glyph(theme, glyph))
+                        .child(row_glyph(theme, glyph, armed))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(row_title(theme, &label, input)),
+                                .child(row_title(theme, &label, input, armed)),
                         )
                         // The same key the menu bar shows: both read the
                         // command table.
-                        .children(key.map(|key| {
-                            div()
-                                .text_size(theme.text.section_header)
-                                .text_color(theme.text_muted)
-                                .child(key)
-                        }))
-                        .when(armed, |row| row.child(return_hint(theme)))
+                        .children(key.map(|key| row_detail(theme, key, armed).flex_none()))
                 }))
                 .into_any_element(),
         )
@@ -629,17 +645,17 @@ impl PaletteView {
         cx.emit(PaletteEvent::RunCommand(command));
     }
 
-    /// A tab's leading favicon slot for the suggestion rows — thin adapter
-    /// over [`components::FaviconSlot`], resolving the host-pushed PNG through
-    /// this view's own decode cache.
+    /// The open bar: the input, then open-tab matches, host suggestions and
+    /// commands under one hairline.
     fn render_command_palette(
         &self,
-        mode: PaletteMode,
         input: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let suggestions = self.palette_tab_suggestions(input);
+        let (tabs, auto, cmds) = self.arming_counts();
+        let has_results = tabs + auto + cmds > 0;
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
         // the scrim fades in on the same eased t.
         let bloom_e = eased_out_cubic(self.bloom_clock.progress(120.0));
@@ -659,7 +675,11 @@ impl PaletteView {
         overlay = overlay.child(
             components::menu_surface(theme)
                 .id("palette")
-                .w(px(560.0))
+                // Wide and quiet: half the window, never cramped, never a
+                // banner.
+                .w(gpui::relative(0.5))
+                .min_w(px(560.0))
+                .max_w(px(760.0))
                 .relative()
                 .top(rise)
                 // The panel is the SHARED menu glass exactly as menu_surface
@@ -688,16 +708,21 @@ impl PaletteView {
                     theme,
                     "palette-production-input",
                     &self.palette_input,
+                    px(INPUT_HEIGHT),
+                    px(INPUT_TEXT),
                 ))
+                // One hairline, under the input, and only over results. The
+                // sections below run on without rules: their glyphs already
+                // say which is which.
+                .when(has_results, |palette| {
+                    palette.child(div().h(px(1.0)).mb(theme.space.md).bg(theme.border))
+                })
                 .when(!suggestions.is_empty(), |palette| {
                     let selection = self.selection;
                     palette.child(
                         div()
                             .flex()
                             .flex_col()
-                            .py(theme.space.xs)
-                            .border_t_1()
-                            .border_color(theme.border)
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let arm = ix + 1;
                                 let armed = selection == arm;
@@ -718,87 +743,22 @@ impl PaletteView {
                                         this.close(cx);
                                     }),
                                 )
-                                .child(components::FaviconSlot::for_tab(theme, tab))
-                                .child(row_title(theme, &tab.title, input))
-                                .child(row_detail(theme, format_url(&tab.url)))
+                                // The row's gap spaces it; no slot gutter on top.
+                                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false))
+                                .child(row_title(theme, &tab.title, input, armed))
+                                .child(div().flex_1())
                                 // Always said, armed or not: Enter on this
                                 // row changes tabs, it does not load a page.
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(theme.text.section_header)
-                                        .text_color(theme.text_muted)
-                                        .child("Switch to Tab"),
-                                )
-                                .when(armed, |row| row.child(return_hint(theme)))
+                                .child(row_detail(theme, "Switch to Tab", armed).flex_none())
                             })),
                     )
                 })
                 .children(self.render_palette_autocomplete(theme, cx))
                 // Command actions (New Space / Toggle Sidebar / Copy URL).
                 .children(self.render_palette_commands(input, theme, cx))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .h(px(28.0))
-                        .px(px(14.0))
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_color(theme.text_muted)
-                        .child(match mode {
-                            PaletteMode::Navigate => "Navigate",
-                            PaletteMode::NewTab => "New Tab",
-                            PaletteMode::Closed => "",
-                        })
-                        .child({
-                            // Key hints as Lucide glyphs (icons.rs), not
-                            // unicode text: 11px icons on the section-header
-                            // hint size, icon→label gaps from the spacing
-                            // scale. Escape has no lucide glyph — it stays a
-                            // small "esc" word on the same hint size.
-                            let hint_icon = |name: &'static str| {
-                                crate::icons::icon(name, px(11.0), theme.text_muted)
-                            };
-                            let mut hints = div().flex().items_center().gap(theme.space.lg);
-                            let (tabs, auto, cmds) = self.arming_counts();
-                            if tabs + auto + cmds > 0 {
-                                hints = hints.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(theme.space.sm)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(theme.space.xs)
-                                                .child(hint_icon(crate::icons::ARROW_UP))
-                                                .child(hint_icon(crate::icons::ARROW_DOWN)),
-                                        )
-                                        .child("Select"),
-                                );
-                            }
-                            hints = hints.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.space.sm)
-                                    .child(hint_icon(crate::icons::CORNER_DOWN_LEFT))
-                                    .child("Go"),
-                            );
-                            hints = hints.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.space.sm)
-                                    .child(div().text_size(theme.text.section_header).child("esc"))
-                                    .child("Close"),
-                            );
-                            hints
-                        }),
-                ),
+                // The list breathes as much below its last row as the armed
+                // fill is inset from the panel's sides.
+                .when(has_results, |palette| palette.pb(theme.space.md)),
         );
         overlay
     }
@@ -813,14 +773,27 @@ impl Render for PaletteView {
         // listeners built below.
         let theme = self.theme.borrow().clone();
         let input = self.input.clone();
-        self.render_command_palette(self.mode, &input, &theme, cx)
+        self.render_command_palette(&input, &theme, cx)
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::match_range;
+    use super::{armed_fill, armed_ink, match_range};
+    use crate::theme::{PRESETS, Theme, relative_luminance};
+
+    /// The armed row is the bar's one colour moment, so its words must read
+    /// on it in every space: WCAG AA for body text, in all twelve presets.
+    #[test]
+    fn the_armed_row_reads_in_every_preset() {
+        let ink = relative_luminance(armed_ink());
+        for preset in PRESETS {
+            let fill = relative_luminance(armed_fill(&Theme::resolve(&preset.space_theme())));
+            let contrast = (ink + 0.05) / (fill + 0.05);
+            assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);
+        }
+    }
 
     #[test]
     fn the_typed_query_is_found_whatever_its_case() {

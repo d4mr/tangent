@@ -341,18 +341,21 @@ pub fn caret_follows_text() -> impl IntoElement {
 }
 
 /// The search glyph and a borderless input: the palette's location field and
-/// the landing's new-tab field.
+/// the landing's new-tab field. The glyph sits as far in from the side as
+/// from the top, whatever the row's `height`.
 pub fn search_field(
     theme: &Theme,
     id: &'static str,
     input: &gpui::Entity<gpui_component::input::InputState>,
+    height: Pixels,
+    text_size: Pixels,
 ) -> impl IntoElement + use<> {
     div()
         .flex()
         .items_center()
-        .h(px(48.0))
-        .px(px(14.0))
-        .text_size(theme.text.palette_input)
+        .h(height)
+        .px((height - px(18.0)) / 2.0)
+        .text_size(text_size)
         .child(
             div()
                 .flex()

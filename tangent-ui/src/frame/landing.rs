@@ -131,6 +131,8 @@ impl Render for LandingInputView {
                 &theme,
                 "landing-production-input",
                 &self.input_state,
+                px(48.0),
+                theme.text.palette_input,
             ))
             .child(
                 div()
