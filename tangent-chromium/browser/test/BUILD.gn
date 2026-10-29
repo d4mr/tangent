@@ -47,6 +47,8 @@ source_set("browser_tests") {
     "//components/password_manager/core/common",
     "//components/permissions",
     "//components/permissions:test_support",
+    "//components/prefs",
+    "//components/safe_browsing/core/common:safe_browsing_prefs",
     "//components/security_state/core",
     "//components/sessions",
     "//components/split_tabs",

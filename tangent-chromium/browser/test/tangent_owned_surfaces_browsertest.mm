@@ -31,6 +31,7 @@
 
 #include "base/command_line.h"
 #include "base/run_loop.h"
+#include "base/test/test_future.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
@@ -41,8 +42,8 @@
 #include "chrome/browser/ui/login/login_handler.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
-#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
@@ -55,6 +56,8 @@
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/permissions/fake_usb_chooser_controller.h"
+#include "components/prefs/pref_service.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
@@ -79,11 +82,15 @@
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/view.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "url/gurl.h"
@@ -302,8 +309,13 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       contents(), surface.id,
       SurfaceAnswer(Credentials{u"basicuser", u"secret"})));
   EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
-  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
   EXPECT_TRUE(LoginHandler::GetAllLoginHandlersForTest().empty());
+  // The auth card is gone. What remains is Chromium's offer to save the
+  // credentials just typed, which the stock password bubble makes after a
+  // basic-auth sign-in too.
+  const std::vector<Surface> after = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(after.size(), 1u);
+  EXPECT_TRUE(std::holds_alternative<PasswordSaveFacts>(after[0].facts));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest, HttpAuthCancelEndsTheRequest) {
@@ -364,9 +376,15 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 }
 
 // Starts a download of a file type Chromium holds as dangerous without a user
-// gesture, from the active tab, and returns its warning card's facts.
+// gesture, from the active tab, and returns its warning card's facts. Safe
+// Browsing is off so the file type alone decides, as in Chromium's own
+// DownloadTest.DangerousFileWithSBDisabledBeforeStart: with it on, the
+// service's verdict on the test file is safe and nothing is held.
 DownloadWarningFacts AwaitDangerousDownload(content::WebContents* contents,
                                             const GURL& url) {
+  Profile::FromBrowserContext(contents->GetBrowserContext())
+      ->GetPrefs()
+      ->SetBoolean(prefs::kSafeBrowsingEnabled, false);
   SurfaceWaiter waiter(contents);
   contents->GetController().LoadURL(url, content::Referrer(),
                                     ui::PAGE_TRANSITION_LINK, std::string());
@@ -515,34 +533,77 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
+// Cmd+F is IDC_FIND executed on the window, the path its accelerator takes:
+// Tangent routes it (BrowserForUnhandledCommand) to the Browser that holds the
+// tab the window displays, and that Browser's FindBarController opens the bar.
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                        FindInPageIsASurfaceDrivenByChromiumsController) {
   surfaces::SurfaceAudit::EnsureStarted();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(),
-      GURL("data:text/html,<p>apple banana apple cherry apple</p>")));
-  auto find_facts = [this]() -> std::optional<FindFacts> {
-    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+
+  // A window that displays no space has no tab for Cmd+F: the command is
+  // dropped, no find bar is made, and nothing is registered.
+  chrome::ExecuteCommand(browser(), IDC_FIND);
+  EXPECT_FALSE(FindBarController::From(browser())->HasFindBar());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+
+  // The window displays a space showing the page.
+  TangentBrowserView* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_NE(view, nullptr);
+  view->InitializeWorkspaceViewportForTesting();
+  ASSERT_TRUE(view->has_gpui_bridge());
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string profile_key = ProfileRuntimeKey(browser()->GetProfile());
+  service->EnsureCatalogInitialized(profile_key);
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::Status> created;
+  service->CreateDetachedSpace(space_id, profile_key, "Find",
+                               "phosphor:planet", created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::Status::kOk);
+  base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+  service->OpenTabInSpace(
+      space_id, GURL("data:text/html,<p>apple banana apple cherry apple</p>"),
+      opened.GetCallback());
+  const std::optional<workspace::TabTarget> tab = opened.Get();
+  ASSERT_TRUE(tab);
+  base::test::TestFuture<workspace::SelectionOutcome> space_selected;
+  service->SelectSpace(view->viewport_id(), space_id,
+                       space_selected.GetCallback());
+  ASSERT_EQ(space_selected.Get(), workspace::SelectionOutcome::kCommitted);
+  base::test::TestFuture<workspace::TabSelectionOutcome> tab_selected;
+  service->SelectTab(view->viewport_id(), *tab, tab_selected.GetCallback());
+  ASSERT_EQ(tab_selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  const TangentWorkspaceService::ResolvedTabTarget resolved =
+      service->Resolve(*tab);
+  ASSERT_TRUE(resolved);
+  content::WebContents* const page = resolved.contents;
+  Browser* const host = resolved.host;
+  ASSERT_EQ(service->DisplayedContents(view->viewport_id()), page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+
+  auto find_facts = [page]() -> std::optional<FindFacts> {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(page);
     if (live.size() != 1u) {
       return std::nullopt;
     }
     const auto* facts = std::get_if<FindFacts>(&live[0].facts);
     return facts ? std::optional<FindFacts>(*facts) : std::nullopt;
   };
-  auto answer = [this](SurfaceAnswer answer) {
-    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+  auto answer = [page](SurfaceAnswer answer) {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(page);
     return live.size() == 1u &&
-           TangentTabSurfaces::Dispatch(contents(), live[0].id, answer);
+           TangentTabSurfaces::Dispatch(page, live[0].id, answer);
   };
 
-  // Cmd+F: Chromium's own command, through the Browser's FindBarController.
-  SurfaceWaiter waiter(contents());
+  // Cmd+F, now that the window displays a tab.
+  SurfaceWaiter waiter(page);
   chrome::ExecuteCommand(browser(), IDC_FIND);
   waiter.Wait();
   ASSERT_TRUE(find_facts());
   EXPECT_GT(find_facts()->focus_serial, 0u);
   find_in_page::FindTabHelper* helper =
-      find_in_page::FindTabHelper::FromWebContents(contents());
+      find_in_page::FindTabHelper::FromWebContents(page);
   EXPECT_TRUE(helper->find_ui_active());
 
   // Typing searches the page; Chromium's final count comes back as facts.
@@ -563,12 +624,12 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 
   // The bar Chromium drives is Tangent's: the stock FindBarHost lives in a
   // widget of its own, Tangent's has none.
-  EXPECT_EQ(FindBarController::From(browser())->find_bar()->GetHostWidget(),
+  EXPECT_EQ(FindBarController::From(host)->find_bar()->GetHostWidget(),
             nullptr);
 
   // Close (and Escape) end Chromium's session; the card goes with it.
   ASSERT_TRUE(answer(SurfaceAction::kDismiss));
-  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(page).empty());
   EXPECT_FALSE(helper->find_ui_active());
 }
 
