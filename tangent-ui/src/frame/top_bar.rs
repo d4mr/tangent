@@ -762,6 +762,17 @@ impl TopBar {
     }
 }
 
+/// A strip control's hover plate. A press on it is an impulse that springs
+/// back by itself, so a mouse-up the host never forwards cannot leave a fill
+/// stuck on, as `.active()` did.
+fn strip_plate(
+    group: &'static str,
+    radius: gpui::Pixels,
+    ink: crate::theme::StripInk,
+) -> crate::squircle::StatePlate {
+    crate::squircle::hover_plate(group, radius, Some(ink.hover_fill), None)
+}
+
 fn zoom_indicator(
     zoom: i32,
     theme: &Theme,
@@ -770,6 +781,8 @@ fn zoom_indicator(
 ) -> impl IntoElement {
     div()
         .id("zoom-indicator")
+        .group("zoom-indicator")
+        .relative()
         .role(gpui::Role::Button)
         .aria_label(format!("Zoom {zoom}%, reset"))
         .flex()
@@ -781,8 +794,8 @@ fn zoom_indicator(
         .cursor_pointer()
         .text_size(theme.text.section_header)
         .text_color(ink.muted)
-        .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-        .active(move |s| s.bg(ink.active_fill))
+        .hover(move |s| s.text_color(ink.text))
+        .child(strip_plate("zoom-indicator", theme.radius.sm, ink))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, _| {
@@ -1026,7 +1039,7 @@ impl Render for TopBar {
                             &theme,
                             true,
                             ink,
-                            0.0,
+                            None,
                         ),
                         components::activation(cx, |_, _, cx| cx.emit(TopBarEvent::ToggleSidebar)),
                     )
@@ -1054,7 +1067,9 @@ impl Render for TopBar {
                         &theme,
                         enabled,
                         ink,
-                        if enabled { lean } else { 0.0 },
+                        (enabled && lean != 0.0).then(|| {
+                            Transformation::translate(gpui::point(px(lean), px(0.0)))
+                        }),
                     );
                     if !enabled {
                         return button;
@@ -1117,41 +1132,21 @@ impl Render for TopBar {
                     active_is_loading,
                     self.load_started_at.map(|at| at.elapsed().as_secs_f32()),
                 );
-                let group = "icon-btn";
-                let reload_ink = if reload_enabled {
-                    ink.text.alpha(0.78)
-                } else {
-                    theme.text_disabled
-                };
-                let mut glyph = crate::icons::icon(
+                let mut reload = components::icon_button_ink(
+                    "nav-reload",
+                    if show_stop { "Stop" } else { "Reload" },
                     if show_stop {
                         crate::icons::X
                     } else {
                         crate::icons::ROTATE_CW
                     },
-                    px(16.0),
-                    reload_ink,
+                    &theme,
+                    reload_enabled,
+                    ink,
+                    reload_angle
+                        .filter(|angle| *angle != 0.0)
+                        .map(|angle| Transformation::rotate(percentage(angle / 360.0))),
                 );
-                if reload_enabled {
-                    glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
-                }
-                if let Some(reload_angle) = reload_angle.filter(|angle| *angle != 0.0) {
-                    glyph = glyph.with_transformation(Transformation::rotate(percentage(
-                        reload_angle / 360.0,
-                    )));
-                }
-                let mut reload = div()
-                    .id("nav-reload")
-                    .role(gpui::Role::Button)
-                    .aria_label(if show_stop { "Stop" } else { "Reload" })
-                    .aria_disabled(!reload_enabled)
-                    .group(group)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.0))
-                    .rounded(theme.radius.sm)
-                    .child(glyph);
                 if reload_enabled {
                     let verb = if show_stop {
                         NavVerb::Stop
@@ -1164,15 +1159,12 @@ impl Render for TopBar {
                         components::activation(cx, move |this, _, _| this.emit_nav(verb)),
                     );
                     reload = reload
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(ink.hover_fill))
-                        .active(move |style| style.bg(ink.active_fill))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 if show_stop {
                                     // The X stops, and a stop does not twirl:
-                                    // the held fill is its acknowledgement.
+                                    // the plate's press acknowledges it.
                                     this.emit_nav(NavVerb::Stop);
                                     return;
                                 }
@@ -1247,6 +1239,10 @@ impl Render for TopBar {
                             // target (opens the palette); the flex_1 dead
                             // space either side of it drags the window.
                             .relative()
+                            .children(
+                                url_interactive
+                                    .then(|| strip_plate("url-pill", theme.radius.full, ink)),
+                            )
                             .child(drag_regions::drag_region_probe(
                                 self.drag_regions.clone(),
                                 drag_regions::DragProbe::UrlPill,
@@ -1277,13 +1273,12 @@ impl Render for TopBar {
                                     // above handles the empty-URL frames where
                                     // this button is not built.
                                     .relative()
+                                    .child(strip_plate(group, theme.radius.xs, ink))
                                     .child(drag_regions::drag_region_probe(
                                         self.drag_regions.clone(),
                                         drag_regions::DragProbe::CopyButton,
                                     ))
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(ink.hover_fill))
-                                    .active(move |style| style.bg(ink.active_fill))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1326,6 +1321,8 @@ impl Render for TopBar {
                                 };
                                 let mut chip = div()
                                     .id("site-marker")
+                                    .group("site-marker")
+                                    .relative()
                                     .opacity(content_opacity)
                                     .flex()
                                     .flex_none()
@@ -1334,6 +1331,9 @@ impl Render for TopBar {
                                     .h(px(18.0))
                                     .px(px(2.0))
                                     .rounded(theme.radius.xs)
+                                    .children(marker_interactive.then(|| {
+                                        strip_plate("site-marker", theme.radius.xs, ink)
+                                    }))
                                     .child(crate::icons::icon(glyph, COPY_GLYPH, color))
                                     .children(marker.label().map(|words| {
                                         div()
@@ -1344,8 +1344,6 @@ impl Render for TopBar {
                                 if marker_interactive {
                                     chip = chip
                                         .cursor_pointer()
-                                        .hover(move |style| style.bg(ink.hover_fill))
-                                        .active(move |style| style.bg(ink.active_fill))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(
@@ -1445,8 +1443,7 @@ impl Render for TopBar {
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-                                .active(move |s| s.bg(ink.active_fill))
+                                .hover(move |s| s.text_color(ink.text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _, _, cx| {
@@ -1513,7 +1510,7 @@ impl Render for TopBar {
                                 &theme,
                                 true,
                                 ink,
-                                0.0,
+                                None,
                             )
                             .aria_toggled(if reader_active {
                                 gpui::Toggled::True
@@ -1551,6 +1548,7 @@ impl Render for TopBar {
                             .id(ElementId::Name(format!("pinned-ext-{}", action.id).into()))
                             .role(gpui::Role::Button)
                             .aria_label(action.title.clone())
+                            .group("pinned-ext")
                             .relative()
                             .flex()
                             .items_center()
@@ -1558,8 +1556,7 @@ impl Render for TopBar {
                             .size(px(button_size))
                             .rounded(theme.radius.sm)
                             .cursor_pointer()
-                            .hover(move |style| style.bg(ink.hover_fill))
-                            .active(move |style| style.bg(ink.active_fill))
+                            .child(strip_plate("pinned-ext", theme.radius.sm, ink))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1624,7 +1621,7 @@ impl Render for TopBar {
                                 &theme,
                                 true,
                                 ink,
-                                0.0,
+                                None,
                             )
                             .aria_expanded(self.site_menu_held),
                             components::activation(cx, |_, _, cx| {
