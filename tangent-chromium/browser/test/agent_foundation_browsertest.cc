@@ -18,6 +18,7 @@
 #include "base/process/process.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
@@ -73,6 +74,7 @@ constexpr char kFrame[] = R"(<!doctype html>
 // One second of rAF, then the worst of twenty 10 ms timers. The rAF window is
 // timed by a timer, so a page with no frames still answers (late, when
 // throttled), and the negative control measures instead of hanging.
+// $1 is the number of 10 ms timer samples the drift is the worst of.
 constexpr char kMeasure[] = R"((async () => {
   const t0 = performance.now();
   let frames = 0;
@@ -83,7 +85,7 @@ constexpr char kMeasure[] = R"((async () => {
   open = false;
   const fps = frames * 1000 / (performance.now() - t0);
   let drift = 0;
-  for (let n = 0; n < 20; n++) {
+  for (let n = 0; n < $1; n++) {
     const t = performance.now();
     await new Promise(r => setTimeout(r, 10));
     drift = Math.max(drift, performance.now() - t - 10);
@@ -221,9 +223,16 @@ class TangentAgentFoundationTest : public TangentBrowserTestBase {
     return reply ? std::move(*reply) : base::DictValue();
   }
 
-  Measurement Measure(content::WebContents* contents) {
+  // A throttled tab runs each timer sample after up to a second, so a
+  // measurement of one takes few samples.
+  Measurement Measure(content::WebContents* contents, int drift_samples = 20) {
     Measurement m;
-    const std::string json = content::EvalJs(contents, kMeasure).ExtractString();
+    const std::string json =
+        content::EvalJs(contents, base::ReplaceStringPlaceholders(
+                                      kMeasure,
+                                      {base::NumberToString(drift_samples)},
+                                      nullptr))
+            .ExtractString();
     std::optional<base::DictValue> dict =
         base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
     EXPECT_TRUE(dict) << json;
@@ -271,7 +280,7 @@ IN_PROC_BROWSER_TEST_F(TangentAgentFoundationTest, HeldHiddenTabRendersAsForegro
   ASSERT_TRUE(contents);
   ASSERT_EQ(contents->GetVisibility(), content::Visibility::HIDDEN);
 
-  const Measurement unheld = Measure(contents);
+  const Measurement unheld = Measure(contents, /*drift_samples=*/2);
   Record("unheld", unheld);
   EXPECT_EQ(unheld.visibility, "hidden");
   EXPECT_LT(unheld.fps, 5.0) << "a hidden tab is expected to produce no frames";

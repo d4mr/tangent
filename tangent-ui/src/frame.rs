@@ -48,6 +48,8 @@ use gpui_component::input::{InputEvent, InputState};
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_pairing;
+pub(crate) mod agent_overlay;
 mod anim;
 mod drag;
 mod drag_regions;
@@ -1880,6 +1882,8 @@ pub fn destroy_window(handle: u64) {
     // The survivors' "viewed elsewhere" rows read this window's active tab,
     // which no longer exists.
     notify_all_windows();
+    // A pairing sheet on this window is asked again in another.
+    agent_pairing::window_destroyed(handle);
     // The underlay dies with its window: take it out of the shared slot
     // (clones of the entry see `None` from here on), silence its callbacks,
     // and remove both gpui windows under one app update.
@@ -4481,6 +4485,9 @@ impl Render for BrowserFrame {
         // Owned surfaces (permission prompts and the like) belong to the
         // page: over it, under every chrome overlay.
         let root = root.child(self.render_surfaces(window, cx));
+        // An agent's cursor, target and caret on this window's tab: paint
+        // only, over the page and its surfaces, under every chrome overlay.
+        let root = root.child(agent_overlay::layer(&self.state.borrow(), &self.theme));
         self.overlay_layers(
             root,
             draft_open,

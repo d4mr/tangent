@@ -1125,6 +1125,23 @@ void tangent_gpui_agent_answer_pairing(uint64_t prompt,
 /* The oldest pairing prompt waiting for an answer, or 0. */
 uint64_t tangent_gpui_agent_pending_prompt(void);
 
+/* The selection bounds (caret or text selection) of the widget of
+ * target_id's contents, in view DIPs; has_bounds false clears them. */
+void tangent_gpui_agent_selection(const char* target_id,
+                                  bool has_bounds,
+                                  double x,
+                                  double y,
+                                  double width,
+                                  double height);
+
+/* What the agent overlay draws for the tab whose contents is target_id:
+ * JSON {tab_id, target_id, cursor, element, selection}, written to out
+ * NUL-terminated when it fits in capacity. Returns the JSON's length, or 0
+ * while no agent drives that tab. */
+size_t tangent_gpui_agent_indicators(const char* target_id,
+                                     char* out,
+                                     size_t capacity);
+
 /* The host's keyboard focus moved onto (held) or off the window's chrome: its
  * pane cycling reached the chrome, or the page or another pane took the
  * keyboard. Entering resumes on the control that had focus, else the first. */

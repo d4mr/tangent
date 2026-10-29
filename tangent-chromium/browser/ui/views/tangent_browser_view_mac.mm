@@ -583,6 +583,8 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(agent_closed);
   TANGENT_GPUI_API_MEMBER(agent_answer_pairing);
   TANGENT_GPUI_API_MEMBER(agent_pending_prompt);
+  TANGENT_GPUI_API_MEMBER(agent_selection);
+  TANGENT_GPUI_API_MEMBER(agent_indicators);
   TANGENT_GPUI_API_MEMBER(window_set_chrome_keyboard);
 #undef TANGENT_GPUI_API_MEMBER
 };
@@ -853,6 +855,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(agent_closed),
       TANGENT_GPUI_SYMBOL(agent_answer_pairing),
       TANGENT_GPUI_SYMBOL(agent_pending_prompt),
+      TANGENT_GPUI_SYMBOL(agent_selection),
+      TANGENT_GPUI_SYMBOL(agent_indicators),
       TANGENT_GPUI_SYMBOL(window_set_chrome_keyboard),
   };
 #undef TANGENT_GPUI_SYMBOL
@@ -898,7 +902,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
-        0xbb288f042bfcbb28ull, 0x1165e8c5bd26cbe6ull,
+        0x722abb5ae2bf62c0ull, 0xd4dbb4d5bbcc8961ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -3331,6 +3335,38 @@ uint64_t AgentPendingPromptGpuiMac() {
     return 0;
   }
   return g_api.agent_pending_prompt();
+}
+
+void AgentSelectionGpuiMac(std::string_view target_id,
+                           std::optional<gfx::RectF> bounds) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::string target(target_id);
+  const gfx::RectF rect = bounds.value_or(gfx::RectF());
+  g_api.agent_selection(target.c_str(), bounds.has_value(), rect.x(), rect.y(),
+                        rect.width(), rect.height());
+}
+
+std::string AgentIndicatorsGpuiMac(std::string_view target_id) {
+  if (!GpuiBridgeReady()) {
+    return std::string();
+  }
+  const std::string target(target_id);
+  const size_t length = g_api.agent_indicators(target.c_str(), nullptr, 0);
+  if (length == 0) {
+    return std::string();
+  }
+  // The indicators can change between the two calls; a longer answer the
+  // second time is read again rather than truncated.
+  std::string json(length + 1, '\0');
+  const size_t written =
+      g_api.agent_indicators(target.c_str(), json.data(), json.size());
+  if (written != length) {
+    return AgentIndicatorsGpuiMac(target_id);
+  }
+  json.resize(written);
+  return json;
 }
 
 }  // namespace tangent

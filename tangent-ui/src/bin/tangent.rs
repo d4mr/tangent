@@ -10,7 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,7 +65,7 @@ struct Cdp {
 }
 
 impl Cdp {
-    fn connect(socket: &PathBuf) -> Result<Self, String> {
+    fn connect(socket: &Path) -> Result<Self, String> {
         // The published path is a link to a socket in a short private
         // directory; sun_path cannot hold most user-data paths.
         let stream = UnixStream::connect(socket_target(socket)).map_err(|e| {
