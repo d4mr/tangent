@@ -1602,6 +1602,12 @@ impl BrowserFrame {
         match event {
             // The palette, the menu bar and the keyboard share one executor.
             palette::PaletteEvent::RunCommand(command) => self.run_command(*command, window, cx),
+            palette::PaletteEvent::SwitchToTab { space, target } => {
+                self.request_space_switch(*space, Some(cx));
+                self.emit(HostEvent::TabSelected {
+                    target: target.clone(),
+                });
+            }
             // The root paints the New Tab button's active
             // state — a child notify alone doesn't dirty it.
             palette::PaletteEvent::Changed => cx.notify(),
