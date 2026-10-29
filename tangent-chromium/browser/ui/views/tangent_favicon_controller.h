@@ -7,7 +7,6 @@
 #include <array>
 #include <map>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -44,14 +43,6 @@ class TangentBrowserView;
 // opaque pixels.
 std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
                                              bool dark_background);
-
-inline std::string FaviconCacheKey(std::string_view profile_key,
-                                   std::string_view host) {
-  std::string key(profile_key);
-  key.push_back('\0');
-  key.append(host);
-  return key;
-}
 
 // Hi-res favicon supply for one Tangent window's GPUI pushes, split off
 // TangentBrowserView (the ReadingListBridge shape: owned unique_ptr, raw_ptr

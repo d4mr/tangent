@@ -2,7 +2,6 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
-#include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 
 #include <cstdint>
@@ -90,11 +89,6 @@ TEST(TangentImageIngestTest, EncodeRefusesGuardedRejects) {
   no_pixels.setInfo(SkImageInfo::MakeN32Premul(16, 16));
   EXPECT_TRUE(
       EncodeBitmapForIngest(no_pixels, ImageIngestKind::kMediaArtwork).empty());
-}
-
-TEST(TangentImageIngestTest, FaviconCacheKeysIncludeTheProfileNamespace) {
-  EXPECT_NE(FaviconCacheKey("Profile A", "private.example"),
-            FaviconCacheKey("Profile B", "private.example"));
 }
 
 TEST(TangentImageIngestTest, CustomTitleKeysIncludeTheProfileNamespace) {
