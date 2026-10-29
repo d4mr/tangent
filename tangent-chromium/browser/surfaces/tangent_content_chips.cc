@@ -154,10 +154,20 @@ class ContentChip : public SurfaceClient,
     Publish();
   }
 
-  // The tab went out of sight: the stock bubble closes (and commits).
+  // The tab went out of sight: the stock bubble closes (and commits), and
+  // as its widget's Close does, after the current task: the tab is hidden
+  // from inside the bubble model's own calls (choosing a pop-up opens it in
+  // front), which must not outlive their model.
   void Hide() {
-    Close();
-    Publish();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<ContentChip> chip) {
+                         if (chip) {
+                           chip->Close();
+                           chip->Publish();
+                         }
+                       },
+                       weak_factory_.GetWeakPtr()));
   }
 
   // Lets go of Chromium's models while the tab's other helpers still exist,
@@ -171,7 +181,13 @@ class ContentChip : public SurfaceClient,
   void OnListItemAdded(const ContentSettingBubbleModel::ListItem&) override {
     Publish();
   }
-  void OnListItemRemovedAt(int) override { Publish(); }
+  // The model tells its owner before it erases the item; publish once it
+  // has.
+  void OnListItemRemovedAt(int) override {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ContentChip::Publish, weak_factory_.GetWeakPtr()));
+  }
   int GetSelectedRadioOption() override { return selected_; }
   // Only the quiet-permission bubble asks to be closed; no chip here is one.
   void CloseBubble() override {}
@@ -327,6 +343,7 @@ class ContentChip : public SurfaceClient,
   base::WeakPtr<content::Page> page_;
   int selected_ = 0;
   ScopedSurface surface_;
+  base::WeakPtrFactory<ContentChip> weak_factory_{this};
 };
 
 // The tab's owned chips.
