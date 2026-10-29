@@ -3336,6 +3336,58 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+// a window whose tab another window took shows RemoteActive. Its URL
+// bar used to keep the lost tab's URL, because only an empty-state space
+// cleared it and RemoteActive is not one.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AWindowThatLostItsTabClearsItsUrlBar) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab_id =
+      AddTab(host, /*foreground=*/true, GURL("data:text/html,lost-tab"));
+  content::WebContents *contents =
+      host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  SelectSpace(space_id);
+  SelectTab(tab_id);
+  ExpectSingle(space_id, tab_id, host);
+
+  std::vector<std::pair<uintptr_t, std::string>> pushes;
+  SetUrlTextPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<std::pair<uintptr_t, std::string>> *out, uintptr_t handle,
+         const std::string &url) { out->emplace_back(handle, url); },
+      &pushes));
+  view_->SyncTabsToGpui();
+  ASSERT_EQ(pushes.size(), 1u);
+  const uintptr_t handle = pushes.front().first;
+  ASSERT_FALSE(pushes.front().second.empty());
+
+  TangentBrowserView *taker = AddViewport();
+  base::test::TestFuture<SelectionOutcome> taker_space;
+  service_->SelectSpace(taker->viewport_id(), space_id,
+                        taker_space.GetCallback());
+  ASSERT_EQ(taker_space.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> taken;
+  service_->SelectTab(taker->viewport_id(), TabTarget(tab_id),
+                      taken.GetCallback());
+  ASSERT_EQ(taken.Get(), TabSelectionOutcome::kSelected);
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(view_->ProjectCommittedSurfaceForTesting(),
+            TangentBrowserView::CommittedSurface::kRemoteActive);
+
+  pushes.clear();
+  view_->SyncTabsToGpui();
+  const auto own = std::ranges::find_if(
+      pushes, [&](const auto &push) { return push.first == handle; });
+  ASSERT_NE(own, pushes.end());
+  EXPECT_EQ(own->second, std::string());
+
+  SetUrlTextPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        IncognitoViewportCreatesAndClosesASplit) {
   Browser *incognito =
