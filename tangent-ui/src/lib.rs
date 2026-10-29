@@ -457,6 +457,9 @@ pub struct PeekInfo {
     /// Appended LAST (append-only ABI).
     pub origin_snapshot_png: *const u8,
     pub origin_snapshot_png_len: usize,
+    /// `security_state::SecurityLevel` of the Peek's visible entry, describing
+    /// `url`; see the header. Appended LAST (append-only ABI).
+    pub security_level: u8,
 }
 
 /// A Reading List entry from the host. Matches `TangentReadingListEntryInfo`:
@@ -1378,6 +1381,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek(window: *mut c_void, info:
                             info.origin_snapshot_png,
                             info.origin_snapshot_png_len,
                         ),
+                        security_level: crate::state::SecurityLevel::from_host(info.security_level),
                     })
                 };
                 let changed = {
@@ -2378,15 +2382,12 @@ ffi_window_setter! {
                 crate::state::ProfileKey::new(c_str_to_string(profile_key)),
                 bytes_to_uuid(id),
             );
-            state.active_tab_id = Some(tab_key.clone());
-            if let Some(url) = state
-                .tabs
-                .iter()
-                .find(|tab| tab.key == tab_key)
-                .map(|tab| tab.url.clone())
-            {
-                state.url_text = url;
-            }
+            // The bar's URL is NOT copied from the row here: only
+            // `tangent_gpui_window_set_page` writes it, together with the
+            // security level of that same page (the host pushes it right
+            // after this selection). A row's URL beside the previous page's
+            // level would put a lock next to the wrong address.
+            state.active_tab_id = Some(tab_key);
         }
         true
     }
@@ -2427,12 +2428,15 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Set the URL bar text for this window (e.g. during navigation).
-    fn tangent_gpui_window_set_url_text(url: *const c_char) => |state| {
+    /// Set the page this window's top bar names: its visible URL and the
+    /// `security_state::SecurityLevel` Chromium reports for that same entry.
+    /// The only writer of either, so the two always describe one page.
+    fn tangent_gpui_window_set_page(url: *const c_char, security_level: u8) => |state| {
         if url.is_null() {
             return;
         }
         state.url_text = c_str_to_string(url);
+        state.security_level = crate::state::SecurityLevel::from_host(security_level);
         true
     }
 }
@@ -2906,7 +2910,7 @@ pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void)
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.11.0\0";
+        static VERSION: &[u8] = b"0.12.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -2915,10 +2919,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xc1e6_0dcf_1aa8_9760,
-    0x4530_2f2b_f088_9a4d,
-    0x746d_50e8_49e9_453e,
-    0x44a0_f8ea_3064_8557,
+    0x8368_f505_b3ad_ca55,
+    0xcae3_bc0a_7da8_6836,
+    0x6689_19de_9114_cc92,
+    0x7d32_5703_e5bb_ec41,
 ];
 
 #[cfg(test)]
@@ -3773,6 +3777,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 strip_color_rgba,
                 origin_snapshot_png,
                 origin_snapshot_png_len,
+                security_level,
             });
             abi_struct!(ReadingListEntryInfo {
                 url,

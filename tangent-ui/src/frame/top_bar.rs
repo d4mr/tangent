@@ -17,8 +17,9 @@
 //! mirrors the site menu's open state into [`TopBar::set_site_menu_held`] so
 //! the button shows pressed while the overlay is up.
 
+use super::page_identity::{PageIdentity, SiteMarker, project_page_identity};
 use super::*;
-use crate::host_event::HostEvent;
+use crate::host_event::{AnchorRect, HostEvent, PageInfoSubject};
 
 /// Events the bar emits to its parent frame (`cx.subscribe_in` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -113,9 +114,14 @@ pub(super) struct TopBar {
 }
 
 struct TopBarProjection {
-    url_text: String,
-    /// The whole URL, for assistive technology; `url_text` is the trimmed
-    /// host the pill shows.
+    /// The pill's label and security marker for the page this bar names.
+    page: PageIdentity,
+    /// Whether clicking the marker opens page info. Only the window bar's:
+    /// a Peek's bar offers no verbs on the page behind it, and its page info
+    /// would need the Peek's identity on the request.
+    marker_interactive: bool,
+    /// The whole URL, for assistive technology; the pill shows the trimmed
+    /// `page.label`.
     address: String,
     can_go_back: bool,
     can_go_forward: bool,
@@ -184,7 +190,8 @@ fn project_top_bar(
         // the preview act on the page behind it.
         let Some(peek) = state.peek.as_ref() else {
             return TopBarProjection {
-                url_text: String::new(),
+                page: PageIdentity::EMPTY,
+                marker_interactive: false,
                 address: String::new(),
                 can_go_back: false,
                 can_go_forward: false,
@@ -201,7 +208,8 @@ fn project_top_bar(
             };
         };
         return TopBarProjection {
-            url_text: format_url(&peek.url),
+            page: project_page_identity(&peek.url, peek.security_level),
+            marker_interactive: false,
             address: peek.url.clone(),
             can_go_back: peek.can_go_back,
             can_go_forward: peek.can_go_forward,
@@ -219,7 +227,8 @@ fn project_top_bar(
     }
     if draft_open {
         return TopBarProjection {
-            url_text: String::new(),
+            page: PageIdentity::EMPTY,
+            marker_interactive: false,
             address: String::new(),
             can_go_back: false,
             can_go_forward: false,
@@ -241,16 +250,17 @@ fn project_top_bar(
         .as_ref()
         .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
     TopBarProjection {
-        url_text: if state.empty_state {
-            String::new()
+        page: if state.empty_state {
+            PageIdentity::EMPTY
         } else {
-            format_url(&state.url_text)
+            project_page_identity(&state.url_text, state.security_level)
         },
         address: if state.empty_state {
             String::new()
         } else {
             state.url_text.clone()
         },
+        marker_interactive: true,
         can_go_back: state.can_go_back,
         can_go_forward: state.can_go_forward,
         zoom: state.zoom_percent,
@@ -667,7 +677,8 @@ impl Render for TopBar {
             )
         };
         let TopBarProjection {
-            url_text,
+            page,
+            marker_interactive,
             address,
             can_go_back,
             can_go_forward,
@@ -682,6 +693,10 @@ impl Render for TopBar {
             url_interactive,
             reload_enabled,
         } = projection;
+        let PageIdentity {
+            label: url_text,
+            marker,
+        } = page;
 
         // A draft has no page feedback. Drop any in-flight pill/spin/copy
         // animation immediately, while consuming the host epochs privately so
@@ -1020,8 +1035,8 @@ impl Render for TopBar {
                             //
                             // It writes the FULL url (WindowState.url_text —
                             // the same source the palette's "Copy Current URL"
-                            // uses; the pill shows the format_url-trimmed
-                            // host), then morphs link→check and raises the
+                            // uses; the pill shows page_identity's short
+                            // label), then morphs link→check and raises the
                             // toast.
                             .children((!url_text.is_empty()).then(|| {
                                 let group = "copy-link";
@@ -1095,6 +1110,72 @@ impl Render for TopBar {
                                             )),
                                     ),
                                 }
+                            }))
+                            // The security marker sits directly before the
+                            // label it qualifies. Words for the two warnings
+                            // (a glyph alone is easy to miss and says nothing
+                            // about why); the window bar's opens page info for
+                            // the page that bar names, hung from the marker.
+                            .children(marker.map(|marker| {
+                                let (glyph, color) = match marker {
+                                    SiteMarker::Secure => (crate::icons::LOCK, ink.muted),
+                                    SiteMarker::File => (crate::icons::FILE, ink.muted),
+                                    SiteMarker::NotSecure => {
+                                        (crate::icons::TRIANGLE_ALERT, ink.muted)
+                                    }
+                                    SiteMarker::Dangerous => {
+                                        (crate::icons::TRIANGLE_ALERT, ink.text)
+                                    }
+                                };
+                                let mut chip = div()
+                                    .id("site-marker")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .h(px(18.0))
+                                    .px(px(2.0))
+                                    .rounded(theme.radius.xs)
+                                    .child(crate::icons::icon(glyph, COPY_GLYPH, color))
+                                    .children(marker.label().map(|words| {
+                                        div()
+                                            .text_size(theme.text.url_text)
+                                            .text_color(color)
+                                            .child(words)
+                                    }));
+                                if marker_interactive {
+                                    chip = chip
+                                        .cursor_pointer()
+                                        .hover(move |style| style.bg(ink.hover_fill))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    // Inside the pill: keep the
+                                                    // click from opening the
+                                                    // palette underneath.
+                                                    cx.stop_propagation();
+                                                    const SIDE: f32 = 18.0;
+                                                    this.bridge.emit(
+                                                        HostEvent::SiteSettingsRequested {
+                                                            page: Some(PageInfoSubject::Window),
+                                                            anchor: Some(AnchorRect {
+                                                                x: (f32::from(event.position.x)
+                                                                    - SIDE / 2.0)
+                                                                    .round(),
+                                                                y: (f32::from(event.position.y)
+                                                                    - SIDE / 2.0)
+                                                                    .round(),
+                                                                w: SIDE,
+                                                                h: SIDE,
+                                                            }),
+                                                        },
+                                                    );
+                                                },
+                                            ),
+                                        );
+                                }
+                                chip
                             }))
                             .child({
                                 // The address as assistive technology reads
@@ -1432,7 +1513,7 @@ impl Render for TopBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{TopBarSource, project_top_bar};
+    use super::{PageIdentity, TopBarSource, project_top_bar};
     use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
@@ -1474,7 +1555,7 @@ mod tests {
         });
 
         let page = project_top_bar(&state, false, TopBarSource::Window);
-        assert_eq!(page.url_text, "tangent.place");
+        assert_eq!(page.page.label, "tangent.place");
         assert!(page.can_go_back && page.can_go_forward);
         assert_eq!(page.zoom, 175);
         assert!(page.active_is_loading);
@@ -1482,7 +1563,8 @@ mod tests {
         assert_eq!(page.pinned_actions.len(), 1);
 
         let draft = project_top_bar(&state, true, TopBarSource::Window);
-        assert!(draft.url_text.is_empty());
+        assert_eq!(draft.page, PageIdentity::EMPTY);
+        assert!(!draft.marker_interactive);
         assert!(!draft.can_go_back);
         assert!(!draft.can_go_forward);
         assert_eq!(draft.zoom, 100);

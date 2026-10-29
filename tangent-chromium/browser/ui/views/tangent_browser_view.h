@@ -718,8 +718,9 @@ class TangentBrowserView : public BrowserView,
   // its BookmarkModel folder. Plain tabs return false so Chrome's default
   // close runs.
   bool MaybeUnloadPersistentTabOnClose();
-  // Opens Chrome's PageInfo bubble anchored at the top bar's site controls.
-  void HandleSiteSettingsRequested();
+  // Opens Chrome's PageInfo bubble for the page the request names, anchored
+  // at the sender's rect (the bar's security marker) or the site controls.
+  void HandleSiteSettingsRequested(const base::DictValue& event);
   // Persists a space theme edit ({space_id, colors[], grain, appearance})
   // into the registry and fans the rail refresh out to every window.
   void HandleSpaceThemeChanged(const base::DictValue& event);
@@ -1037,6 +1038,11 @@ class TangentBrowserView : public BrowserView,
   bool last_loading_ = false;
   class DisplayedLoadingObserver;
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
+  // Re-run the page projections when the security level of the page the
+  // window bar names, or the projected Peek's, changes without a navigation.
+  class PageSecurityObserver;
+  std::unique_ptr<PageSecurityObserver> window_page_security_observer_;
+  std::unique_ptr<PageSecurityObserver> peek_page_security_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
   // The per-profile extension toolbar model this window observes for action

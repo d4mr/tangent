@@ -192,7 +192,10 @@ impl BrowserFrame {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.close_transient_ui(cx);
-                                this.emit(HostEvent::SiteSettingsRequested);
+                                this.emit(HostEvent::SiteSettingsRequested {
+                                    page: None,
+                                    anchor: None,
+                                });
                             }),
                         ),
                     ),
