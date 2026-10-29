@@ -17,7 +17,7 @@
 //! mirrors the site menu's open state into [`TopBar::set_site_menu_held`] so
 //! the button shows pressed while the overlay is up.
 
-use super::page_identity::{PageIdentity, SiteMarker, project_page_identity};
+use super::page_identity::{ADDRESS_PLACEHOLDER, PageIdentity, SiteMarker, project_page_identity};
 use super::*;
 use crate::host_event::{AnchorRect, HostEvent, PageInfoSubject};
 
@@ -137,6 +137,10 @@ struct TopBarProjection {
     sidebar_collapsed: bool,
     pinned_actions: Vec<crate::state::ExtensionAction>,
     page_actions_visible: bool,
+    /// Whether the centre names anything at all. Not on an empty space:
+    /// Landing's own field is the one place to type there, and the bar
+    /// saying "Search or enter address" above it said it twice.
+    url_shown: bool,
     url_interactive: bool,
     reload_enabled: bool,
 }
@@ -158,6 +162,7 @@ impl TopBarProjection {
             sidebar_collapsed: false,
             pinned_actions: Vec::new(),
             page_actions_visible: false,
+            url_shown: true,
             url_interactive: false,
             reload_enabled: false,
         }
@@ -368,6 +373,7 @@ fn project_top_bar(
             .cloned()
             .collect(),
         page_actions_visible: true,
+        url_shown: !state.empty_state,
         url_interactive: true,
         reload_enabled: true,
     }
@@ -838,6 +844,7 @@ impl Render for TopBar {
             sidebar_collapsed,
             pinned_actions,
             page_actions_visible,
+            url_shown,
             url_interactive,
             reload_enabled,
         } = projection;
@@ -1216,7 +1223,7 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child({
+                    .children(url_shown.then(|| {
                         let mut url_bar = div()
                             .id("url-bar")
                             .group("url-pill")
@@ -1376,7 +1383,7 @@ impl Render for TopBar {
                                     .id("url-text")
                                     .role(gpui::Role::TextInput)
                                     .aria_label("Address")
-                                    .aria_placeholder("Search or enter address")
+                                    .aria_placeholder(ADDRESS_PLACEHOLDER)
                                     .min_w(px(0.0))
                                     .truncate()
                                     .opacity(content_opacity)
@@ -1392,7 +1399,7 @@ impl Render for TopBar {
                                         })
                                     })
                                     .child(if url_text.is_empty() {
-                                        "Search or enter address".to_string()
+                                        ADDRESS_PLACEHOLDER.to_string()
                                     } else {
                                         url_text.clone()
                                     });
@@ -1448,7 +1455,7 @@ impl Render for TopBar {
                                 );
                         }
                         url_bar
-                    }),
+                    })),
             )
             // With no right cluster (the Peek bar: no page actions), an
             // invisible mirror of the nav cluster keeps the URL centred in
@@ -1754,6 +1761,17 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+    }
+
+    /// On an empty space the centre is blank: Landing's field below is the
+    /// one place to type, so the bar names no page and offers no field.
+    #[test]
+    fn an_empty_space_leaves_the_centre_blank() {
+        let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        state.url_text = "https://tangent.place/".into();
+        assert!(project_top_bar(&state, false, TopBarSource::Window).url_shown);
+        state.empty_state = true;
+        assert!(!project_top_bar(&state, false, TopBarSource::Window).url_shown);
     }
 
     /// The zoom the host pushes is the page the viewport shows: the

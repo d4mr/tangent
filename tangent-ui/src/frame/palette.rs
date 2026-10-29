@@ -241,7 +241,7 @@ impl PaletteView {
         cx: &mut Context<Self>,
     ) -> Self {
         let palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or search…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(super::page_identity::ADDRESS_PLACEHOLDER));
         let input_subscription = cx.subscribe(
             &palette_input,
             |this: &mut PaletteView, input, event, cx| match event {
@@ -298,14 +298,8 @@ impl PaletteView {
             String::new()
         };
         self.state.borrow_mut().palette_suggestions.clear();
-        let placeholder = match mode {
-            PaletteMode::Navigate => "Enter URL or search…",
-            PaletteMode::NewTab => "New tab URL…",
-            PaletteMode::Closed => "",
-        };
         let initial_value = self.input.clone();
         self.palette_input.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
             input.set_value(initial_value, window, cx);
             input.focus(window, cx);
         });

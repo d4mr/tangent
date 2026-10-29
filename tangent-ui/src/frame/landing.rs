@@ -37,7 +37,7 @@ impl LandingInputView {
         cx: &mut Context<Self>,
     ) -> Self {
         let input_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(super::page_identity::ADDRESS_PLACEHOLDER));
         let input_subscription = cx.subscribe_in(
             &input_state,
             window,
