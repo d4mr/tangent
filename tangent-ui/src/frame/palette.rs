@@ -12,6 +12,7 @@
 //! the root can run.
 
 use super::*;
+use crate::commands::Command;
 use crate::host_event::HostEvent;
 use gpui_component::input::{Input, InputEvent, InputState, SelectAll};
 
@@ -26,156 +27,11 @@ pub(super) enum PaletteEvent {
     /// focus frost with input length, so a child notify alone is not enough —
     /// the root must repaint too.
     Changed,
-    /// A cross-region palette command was chosen. The view has ALREADY
-    /// closed itself — palette_closed must reach the host before any command
-    /// that re-grabs key focus — and the root executes the command via
-    /// [`BrowserFrame::run_palette_command`].
-    RunCommand(RootCommand),
-}
-
-/// Every palette command, in rank order. The label is presentation only:
-/// dispatch matches on the variant, so no command can go silent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PaletteCommand {
-    NewSpace,
-    ToggleSidebar,
-    CopyCurrentUrl,
-    AddToReadingList,
-    History,
-    Downloads,
-    PictureInPicture,
-    Settings,
-    Extensions,
-}
-
-/// The commands only the root can run: they touch root-owned regions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RootCommand {
-    NewSpace,
-    ToggleSidebar,
-    CopyCurrentUrl,
-    History,
-    Downloads,
-}
-
-/// Where one command runs.
-enum CommandRoute {
-    Host(HostEvent),
-    Root(RootCommand),
-}
-
-impl PaletteCommand {
-    const ALL: [PaletteCommand; 9] = [
-        PaletteCommand::NewSpace,
-        PaletteCommand::ToggleSidebar,
-        PaletteCommand::CopyCurrentUrl,
-        PaletteCommand::AddToReadingList,
-        PaletteCommand::History,
-        PaletteCommand::Downloads,
-        PaletteCommand::PictureInPicture,
-        PaletteCommand::Settings,
-        PaletteCommand::Extensions,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            PaletteCommand::NewSpace => "New Space",
-            PaletteCommand::ToggleSidebar => "Toggle Sidebar",
-            PaletteCommand::CopyCurrentUrl => "Copy Current URL",
-            PaletteCommand::AddToReadingList => "Add to Reading List",
-            PaletteCommand::History => "History",
-            PaletteCommand::Downloads => "Downloads",
-            PaletteCommand::PictureInPicture => "Picture in Picture",
-            PaletteCommand::Settings => "Settings",
-            PaletteCommand::Extensions => "Extensions",
-        }
-    }
-
-    /// Search words, space separated, lowercase.
-    fn keywords(self) -> &'static str {
-        match self {
-            PaletteCommand::NewSpace => "new space create workspace",
-            PaletteCommand::ToggleSidebar => "toggle sidebar hide show panel",
-            PaletteCommand::CopyCurrentUrl => "copy url link address",
-            PaletteCommand::AddToReadingList => "reading list read later save article",
-            PaletteCommand::History => "history visited recent browsing back",
-            PaletteCommand::Downloads => "downloads files library saved disk",
-            PaletteCommand::PictureInPicture => "pip video pop out floating picture",
-            PaletteCommand::Settings => {
-                "settings preferences options configure passwords autofill privacy"
-            }
-            PaletteCommand::Extensions => "extensions addons manage install",
-        }
-    }
-
-    fn glyph(self) -> &'static str {
-        match self {
-            PaletteCommand::NewSpace => crate::icons::PLUS,
-            PaletteCommand::ToggleSidebar => crate::icons::PANEL_LEFT,
-            PaletteCommand::CopyCurrentUrl => crate::icons::LINK,
-            PaletteCommand::AddToReadingList => crate::icons::BOOKMARK_PLUS,
-            PaletteCommand::History => crate::icons::HISTORY,
-            PaletteCommand::Downloads => crate::icons::SQUARE_LIBRARY,
-            PaletteCommand::PictureInPicture => crate::icons::PIP,
-            PaletteCommand::Settings => crate::icons::SETTINGS,
-            PaletteCommand::Extensions => crate::icons::PUZZLE,
-        }
-    }
-
-    /// Commands that write a durable record; a sealed window does not offer
-    /// them.
-    fn writes_durable(self) -> bool {
-        matches!(
-            self,
-            PaletteCommand::NewSpace | PaletteCommand::AddToReadingList
-        )
-    }
-
-    fn route(self) -> CommandRoute {
-        match self {
-            PaletteCommand::NewSpace => CommandRoute::Root(RootCommand::NewSpace),
-            PaletteCommand::ToggleSidebar => CommandRoute::Root(RootCommand::ToggleSidebar),
-            PaletteCommand::CopyCurrentUrl => CommandRoute::Root(RootCommand::CopyCurrentUrl),
-            PaletteCommand::History => CommandRoute::Root(RootCommand::History),
-            PaletteCommand::Downloads => CommandRoute::Root(RootCommand::Downloads),
-            // Host adds the active tab's URL+title to the profile's ReadingList.
-            PaletteCommand::AddToReadingList => CommandRoute::Host(HostEvent::ReadingListAdd),
-            PaletteCommand::PictureInPicture => CommandRoute::Host(HostEvent::PipToggle),
-            // Chromium's own WebUI pages carry the deep settings surface; the
-            // host resolves these through the same navigate path as typed URLs.
-            PaletteCommand::Settings => CommandRoute::Host(HostEvent::Navigate {
-                target: "new_tab",
-                input: "chrome://settings".into(),
-            }),
-            PaletteCommand::Extensions => CommandRoute::Host(HostEvent::Navigate {
-                target: "new_tab",
-                input: "chrome://extensions".into(),
-            }),
-        }
-    }
-
-    /// The query matches this command: its label or keywords contain it.
-    fn matches(self, query_lc: &str) -> bool {
-        query_lc.is_empty()
-            || self.label().to_lowercase().contains(query_lc)
-            || self.keywords().contains(query_lc)
-    }
-
-    /// The query IS one of the keywords, or a prefix of the label.
-    fn strongly_matches(self, query_lc: &str) -> bool {
-        self.keywords()
-            .split_whitespace()
-            .any(|word| word == query_lc)
-            || self.label().to_lowercase().starts_with(query_lc)
-    }
-}
-
-/// The commands a window offers, in rank order.
-fn offered_commands(refuses_durable: bool) -> Vec<PaletteCommand> {
-    PaletteCommand::ALL
-        .into_iter()
-        .filter(|command| !(refuses_durable && command.writes_durable()))
-        .collect()
+    /// A command was chosen. The view has ALREADY closed itself —
+    /// palette_closed must reach the host before any command that re-grabs
+    /// key focus — and the root runs it through [`BrowserFrame::run_command`],
+    /// the one executor the menu bar and the keyboard reach too.
+    RunCommand(Command),
 }
 
 impl gpui::EventEmitter<PaletteEvent> for PaletteView {}
@@ -241,34 +97,6 @@ impl BrowserFrame {
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette.update(cx, |palette, cx| palette.close(cx));
         cx.notify();
-    }
-
-    /// Execute a cross-region palette command — the arms that touch
-    /// root-owned regions (sidebar animation, history panel entity, library,
-    /// clipboard). Reached via [`PaletteEvent::RunCommand`]; the
-    /// view already closed itself BEFORE emitting (palette_closed must fire
-    /// before any command that re-grabs key focus), so this must not close
-    /// again — a second close would emit a duplicate palette_closed.
-    pub(super) fn run_palette_command(
-        &mut self,
-        command: RootCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match command {
-            RootCommand::NewSpace => self.open_space_draft(window, cx),
-            RootCommand::ToggleSidebar => self.toggle_sidebar_animated(cx),
-            RootCommand::CopyCurrentUrl => {
-                let url = self.state.borrow().url_text.clone();
-                if !url.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                }
-            }
-            RootCommand::History => self.open_history_panel(window, cx),
-            RootCommand::Downloads => {
-                self.open_library(crate::state::LibrarySection::Downloads, window, cx)
-            }
-        }
     }
 }
 
@@ -622,10 +450,11 @@ impl PaletteView {
         )
     }
 
-    /// A "strong" command match: the query IS one of a command's keywords, or
-    /// a prefix of its label. Strong matches outrank search — Enter runs the
-    /// command instead of navigating (papercut: "pip" used to Google "pip").
-    fn strong_command_match(&self, input: &str) -> Option<PaletteCommand> {
+    /// A "strong" command match: the query is one of a command's own names
+    /// (`PaletteEntry::names`). Strong matches outrank search — Enter runs the
+    /// command instead of navigating (papercut: "pip" used to Google "pip") —
+    /// and nothing weaker does, so everyday words still search.
+    fn strong_command_match(&self, input: &str) -> Option<Command> {
         let q = input.trim().to_lowercase();
         if q.is_empty() {
             return None;
@@ -635,14 +464,14 @@ impl PaletteView {
             .find(|command| command.strongly_matches(&q))
     }
 
-    fn offered_commands(&self) -> Vec<PaletteCommand> {
-        offered_commands(self.state.borrow().seal.refuses_durable())
+    fn offered_commands(&self) -> Vec<Command> {
+        crate::commands::palette_commands(self.state.borrow().seal.refuses_durable())
     }
 
     /// Commands matching the query — the EXACT filter
     /// `render_palette_commands` renders, shared so the ↑↓ arming index and
     /// the rendered rows can never disagree.
-    fn filtered_commands(&self, input: &str) -> Vec<PaletteCommand> {
+    fn filtered_commands(&self, input: &str) -> Vec<Command> {
         let q = input.trim().to_lowercase();
         self.offered_commands()
             .into_iter()
@@ -684,8 +513,12 @@ impl PaletteView {
                 .border_t_1()
                 .border_color(theme.border)
                 .children(matches.into_iter().enumerate().map(|(ix, command)| {
-                    let label = command.label();
-                    let glyph = command.glyph();
+                    let row = crate::commands::row(command);
+                    let label = row.label_str();
+                    let glyph = row
+                        .palette
+                        .map_or(crate::icons::SEARCH, |entry| entry.glyph);
+                    let key = row.key.map(crate::commands::Key::glyphs);
                     // Armed when ↑↓ walked here, or — with no arming
                     // active — when the query IS this command (strong
                     // match), so Enter's target is always visible.
@@ -724,22 +557,26 @@ impl PaletteView {
                                 .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
                         )
                         .child(div().flex_1().child(label))
+                        // The same key the menu bar shows: both read the
+                        // command table.
+                        .children(key.map(|key| {
+                            div()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child(key)
+                        }))
                 }))
                 .into_any_element(),
         )
     }
 
-    /// Dispatch a palette command, then close the palette. Host commands
-    /// emit here; root commands (sidebar, history panel, library, clipboard)
-    /// go to the root via [`PaletteEvent::RunCommand`].
-    fn run_command(&mut self, command: PaletteCommand, cx: &mut Context<Self>) {
+    /// Close the palette, then hand the command to the root's one executor
+    /// ([`PaletteEvent::RunCommand`]).
+    fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // Close FIRST so palette_closed is ordered before any command emitted
         // through the shared bridge FIFO.
         self.close(cx);
-        match command.route() {
-            CommandRoute::Host(event) => self.bridge.emit(event),
-            CommandRoute::Root(root) => cx.emit(PaletteEvent::RunCommand(root)),
-        }
+        cx.emit(PaletteEvent::RunCommand(command));
     }
 
     /// A tab's leading favicon slot for the suggestion rows — thin adapter
@@ -1003,42 +840,5 @@ impl Render for PaletteView {
         let input = self.input.clone();
         self.render_command_palette(self.mode, &input, &theme, cx)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::{CommandRoute, PaletteCommand, offered_commands};
-
-    /// commands were matched by English label with a `_ => {}` arm, so
-    /// a renamed label went silently dead. Each variant now routes, and the
-    /// labels stay distinct so a click names one command.
-    #[test]
-    fn every_command_routes_and_labels_are_distinct() {
-        let mut labels: Vec<&str> = PaletteCommand::ALL.iter().map(|c| c.label()).collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), PaletteCommand::ALL.len());
-        for command in PaletteCommand::ALL {
-            match command.route() {
-                CommandRoute::Host(_) | CommandRoute::Root(_) => {}
-            }
-        }
-    }
-
-    #[test]
-    fn a_sealed_window_offers_no_durable_command() {
-        let sealed = offered_commands(true);
-        assert!(!sealed.contains(&PaletteCommand::NewSpace));
-        assert!(!sealed.contains(&PaletteCommand::AddToReadingList));
-        assert!(sealed.contains(&PaletteCommand::PictureInPicture));
-        assert_eq!(offered_commands(false).len(), PaletteCommand::ALL.len());
-    }
-
-    #[test]
-    fn a_keyword_strongly_matches_its_command() {
-        assert!(PaletteCommand::PictureInPicture.strongly_matches("pip"));
-        assert!(PaletteCommand::History.strongly_matches("hist"));
-        assert!(!PaletteCommand::History.strongly_matches("story"));
     }
 }

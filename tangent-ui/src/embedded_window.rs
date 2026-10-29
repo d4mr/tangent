@@ -151,6 +151,11 @@ impl EmbeddedWindowInner {
         self.ns_view.0
     }
 
+    /// Whether the host last reported this window active.
+    pub(crate) fn is_active(&self) -> bool {
+        self.state.borrow().is_active
+    }
+
     /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
     /// by laying out and calling `PlatformWindow::draw`.
     ///

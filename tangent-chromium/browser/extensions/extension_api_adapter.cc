@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
@@ -35,8 +36,11 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_function.h"
 #include "extensions/common/constants.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/extension_topology.h"
+#include "tangent/browser/extensions/space_proxy_metadata_cache.h"
 #include "tangent/browser/extensions/tangent_tab_list_gateway.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -686,34 +690,20 @@ WindowController* ProxyControllerForWindow(
   return nullptr;
 }
 
-// Last-proxy window metadata per space, so a committed-viewport-less
-// (background) space keeps reporting its last proxy's bounds/state. Presentation METADATA only —
-// never membership, order, or selection, which stay derived.
-struct CachedProxyMetadata {
-  bool always_on_top = false;
-  gfx::Rect bounds;
-  std::string state;
-};
-
-std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
-  static base::NoDestructor<std::map<std::string, CachedProxyMetadata>> cache;
+SpaceProxyMetadataCache& ProxyMetadataCache() {
+  static base::NoDestructor<SpaceProxyMetadataCache> cache;
   return *cache;
 }
 
-// Records `space_key`'s last proxy metadata and drops every entry whose
-// space has left the catalog, so the cache never outgrows the live spaces.
+// Records `space_key`'s last proxy metadata, bounded by the catalog.
 void RecordProxyMetadata(const std::string& space_key,
-                         CachedProxyMetadata metadata) {
-  std::map<std::string, CachedProxyMetadata>& cache = SpaceProxyMetadataCache();
+                         ProxyMetadata metadata) {
   std::set<std::string> live;
   for (const workspace::SpaceRecord& record :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     live.insert(record.id.value());
   }
-  std::erase_if(cache, [&live](const auto& entry) {
-    return !live.contains(entry.first);
-  });
-  cache[space_key] = std::move(metadata);
+  ProxyMetadataCache().Record(space_key, std::move(metadata), live);
 }
 
 }  // namespace
@@ -1193,9 +1183,14 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
             Browser* host = status == workspace::Status::kOk
                                 ? LiveSpaceHostById(space_id)
                                 : nullptr;
-            std::move(callback).Run(
-                host &&
-                ProfileOwnsRuntimeKey(host->GetProfile(), profile_key));
+            // The coordinator runs this inside its reducer, where a
+            // synchronous transaction (activating the new tab) is refused
+            // as busy. The caller re-resolves the window when it runs.
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(std::move(callback),
+                               host && ProfileOwnsRuntimeKey(host->GetProfile(),
+                                                             profile_key)));
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;
@@ -1225,20 +1220,39 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
-                                                   bool popup,
-                                                   bool moves_tab,
-                                                   std::string* error) {
-  if (!profile || (popup && !moves_tab)) {
+bool TangentExtensionApi::ShouldRejectWindowCreate(
+    const ExtensionFunction& function,
+    bool popup,
+    bool moves_tab,
+    bool incognito,
+    std::string* error) {
+  Profile* profile = Profile::FromBrowserContext(function.browser_context());
+  std::string_view refusal;
+  ExtensionRefusalKind kind;
+  if (!profile) {
+    return false;
+  } else if (incognito && !profile->IsOffTheRecord()) {
+    refusal =
+        "Tangent opens Incognito windows from the Tangent window; nothing was "
+        "changed.";
+    kind = ExtensionRefusalKind::kIncognitoWindow;
+  } else if (!popup) {
+    refusal =
+        "Tangent windows are spaces, created from the Tangent window; nothing "
+        "was changed.";
+    kind = ExtensionRefusalKind::kNewWindow;
+  } else if (moves_tab) {
+    refusal =
+        "Tangent tabs stay in their space; a popup window cannot take one; "
+        "nothing was changed.";
+    kind = ExtensionRefusalKind::kPopupTakesTab;
+  } else {
     return false;
   }
   if (error) {
-    *error = moves_tab
-                 ? "Tangent tabs stay in their space; windows.create cannot "
-                   "move a tab into a new window."
-                 : "Tangent windows are spaces; extensions can create popup "
-                   "windows but not normal browser windows.";
+    *error = std::string(refusal);
   }
+  ReportExtensionRefusal(function, kind);
   return true;
 }
 
@@ -1405,7 +1419,7 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
   if (WindowController* controller = ProxyControllerForWindow(*logical)) {
     // Physical proxy: the focused-most viewport committed to the space.
     ui::BaseWindow* window = controller->window();
-    CachedProxyMetadata metadata;
+    ProxyMetadata metadata;
     metadata.always_on_top =
         window->GetZOrderLevel() == ui::ZOrderLevel::kFloatingWindow;
     metadata.bounds = window->IsMinimized() ? window->GetRestoredBounds()
@@ -1421,18 +1435,18 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
     value.Set("height", metadata.bounds.height());
     value.Set("state", metadata.state);
     RecordProxyMetadata(space_key, std::move(metadata));
-  } else if (auto cached = SpaceProxyMetadataCache().find(space_key);
-             cached != SpaceProxyMetadataCache().end()) {
+  } else if (const ProxyMetadata* cached = ProxyMetadataCache().Find(space_key);
+             cached) {
     // A committed-viewport-less (background) space reports its last proxy's
     // bounds with focused=false. A space never yet
     // presented by any viewport reports no bounds, like an ownerless window
     // today.
-    value.Set("alwaysOnTop", cached->second.always_on_top);
-    value.Set("left", cached->second.bounds.x());
-    value.Set("top", cached->second.bounds.y());
-    value.Set("width", cached->second.bounds.width());
-    value.Set("height", cached->second.bounds.height());
-    value.Set("state", cached->second.state);
+    value.Set("alwaysOnTop", cached->always_on_top);
+    value.Set("left", cached->bounds.x());
+    value.Set("top", cached->bounds.y());
+    value.Set("width", cached->bounds.width());
+    value.Set("height", cached->bounds.height());
+    value.Set("state", cached->state);
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);

@@ -1037,6 +1037,12 @@ EDITS = [
         "  return command_updater_->IsCommandEnabled(id);\n"
         "}\n",
         "bool BrowserCommandController::SupportsCommand(int id) const {\n"
+        "  // Tangent's own commands (Rust's command table) run in its chrome,\n"
+        "  // and only a Browser with one supports them.\n"
+        "  if (tangent::IsTangentOwnCommand(id)) {\n"
+        "    return tangent::RunsTangentCommands(\n"
+        "        tangent::BrowserForInterface(browser_));\n"
+        "  }\n"
         "  // Route command capability through the displayed owner too; callers may\n"
         "  // consult support/enablement without attempting execution.\n"
         "  Browser* const browser = tangent::BrowserForInterface(browser_);\n"
@@ -1053,6 +1059,10 @@ EDITS = [
         "}\n"
         "\n"
         "bool BrowserCommandController::IsCommandEnabled(int id) const {\n"
+        "  if (tangent::IsTangentOwnCommand(id)) {\n"
+        "    return tangent::RunsTangentCommands(\n"
+        "        tangent::BrowserForInterface(browser_));\n"
+        "  }\n"
         "  Browser* const browser = tangent::BrowserForInterface(browser_);\n"
         "  Browser* command_browser = tangent::BrowserForUnhandledCommand(browser, id);\n"
         "  if (!command_browser) {\n"
@@ -1080,6 +1090,10 @@ EDITS = [
         "  Browser* const browser = tangent::BrowserForInterface(browser_);\n"
         "  if (tangent::MaybeHandleBrowserCommand(browser, id)) {\n"
         "    return true;\n"
+        "  }\n"
+        "  // A Tangent command no Tangent window took has no Chromium meaning.\n"
+        "  if (tangent::IsTangentOwnCommand(id)) {\n"
+        "    return false;\n"
         "  }\n"
         "\n"
         "  Browser* command_browser = tangent::BrowserForUnhandledCommand(browser, id);\n"
@@ -3211,8 +3225,16 @@ EDITS = [
         "  // A hostless Tangent space is still a real logical window. Creating\n"
         "  // its first tab waits for the sole checked host-materialization\n"
         "  // transaction instead of falling through to a visible stock window.\n"
-        "  const int requested_window_id = create_properties.window_id.value_or(\n"
+        "  // No windowId means the current logical window, resolved now so the\n"
+        "  // tab lands in that space even if focus moves while its host is made.\n"
+        "  int requested_window_id = create_properties.window_id.value_or(\n"
         "      extension_misc::kCurrentWindowId);\n"
+        "  if (requested_window_id == extension_misc::kCurrentWindowId) {\n"
+        "    requested_window_id =\n"
+        "        tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
+        "            Profile::FromBrowserContext(browser_context()),\n"
+        "            include_incognito_information());\n"
+        "  }\n"
         "  if (!browser && !opener &&\n"
         "      tangent::TangentExtensionApi::MaterializeLogicalWindow(\n"
         "          Profile::FromBrowserContext(browser_context()),\n"
@@ -3448,13 +3470,14 @@ EDITS = [
         "  // Whether this function has responded.\n"
         "  bool did_respond() const {\n",
         "  // Tangent: records `error` as the response of the function whose Run()\n"
-        "  // is on the stack (the first refusal wins). Returns false when no\n"
-        "  // function is running, so the caller can log the refusal instead.\n"
-        "  static bool RecordEmbedderRefusal(std::string error);\n"
+        "  // is on the stack (the first refusal wins) and returns that function.\n"
+        "  // Returns null when no function is running, so the caller can log the\n"
+        "  // refusal instead.\n"
+        "  static ExtensionFunction* RecordEmbedderRefusal(std::string error);\n"
         "\n"
         "  // Whether this function has responded.\n"
         "  bool did_respond() const {\n",
-        "static bool RecordEmbedderRefusal(std::string error);",
+        "static ExtensionFunction* RecordEmbedderRefusal(std::string error);",
     ),
     (
         "extensions/browser/extension_function.h",
@@ -3486,19 +3509,17 @@ EDITS = [
         "}  // namespace\n"
         "\n"
         "// static\n"
-        "bool ExtensionFunction::RecordEmbedderRefusal(std::string error) {\n"
+        "ExtensionFunction* ExtensionFunction::RecordEmbedderRefusal(\n"
+        "    std::string error) {\n"
         "  ExtensionFunction* const running = RunningFunctionForEmbedderRefusal();\n"
-        "  if (!running) {\n"
-        "    return false;\n"
-        "  }\n"
-        "  if (!running->embedder_refusal_) {\n"
+        "  if (running && !running->embedder_refusal_) {\n"
         "    running->embedder_refusal_ = std::move(error);\n"
         "  }\n"
-        "  return true;\n"
+        "  return running;\n"
         "}\n"
         "\n"
         "ExtensionFunction::ResponseAction ExtensionFunction::RunWithValidation() {\n",
-        "bool ExtensionFunction::RecordEmbedderRefusal(std::string error) {\n",
+        "ExtensionFunction* ExtensionFunction::RecordEmbedderRefusal(\n",
     ),
     (
         "extensions/browser/extension_function.cc",
@@ -4560,9 +4581,10 @@ EDITS = [
     # Logical windows are spaces. windows.create may make a popup/panel
     # window (a stock popup Browser with a stock frame, the same home as a
     # page's window.open popup: password-manager pop-outs, wallet prompts).
-    # A normal window, or moving a tab out of its space, is refused before
-    # stock code creates a Browser. Bounds/focus mutation of a space window
-    # has no defined Tangent transition and is refused below.
+    # A normal window, a tab moved out of its space, or an Incognito window
+    # is refused before stock code changes anything (an Incognito request
+    # creates the OTR profile further down). Bounds/focus mutation of a space
+    # window has no defined Tangent transition and is refused below.
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
@@ -4575,15 +4597,18 @@ EDITS = [
         "         params->create_data->type == windows::CreateType::kPanel);\n"
         "    const bool tangent_moves_tab =\n"
         "        params->create_data && params->create_data->tab_id.has_value();\n"
+        "    const bool tangent_incognito =\n"
+        "        params->create_data &&\n"
+        "        params->create_data->incognito.value_or(false);\n"
         "    std::string tangent_error;\n"
         "    if (tangent::TangentExtensionApi::ShouldRejectWindowCreate(\n"
-        "            Profile::FromBrowserContext(browser_context()),\n"
-        "            tangent_popup, tangent_moves_tab, &tangent_error)) {\n"
+        "            *this, tangent_popup, tangent_moves_tab, tangent_incognito,\n"
+        "            &tangent_error)) {\n"
         "      return RespondNow(Error(std::move(tangent_error)));\n"
         "    }\n"
         "  }\n\n"
         "  DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||\n",
-        "tangent_popup, tangent_moves_tab, &tangent_error)) {",
+        "*this, tangent_popup, tangent_moves_tab, tangent_incognito,",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",

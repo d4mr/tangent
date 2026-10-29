@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -72,6 +73,7 @@ enum class TabSelectionOutcome;
 }  // namespace workspace
 
 enum class ProfileDeletionRefusal : uint8_t;
+struct ExtensionRefusalFact;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentSurfacesController;
@@ -289,6 +291,9 @@ class TangentBrowserView : public BrowserView,
   // every regular viewport that has finished starting shows Tangent's alert
   // (the rest show it as they finish).
   static void SurfaceCatalogAuthorityFailureInEveryWindow();
+  // Tangent refused an extension call (ReportExtensionRefusal). GPUI decides
+  // whether the user hears about it.
+  static void ReportExtensionRefusal(ExtensionRefusalFact fact);
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
   // The profile this window's per-profile services are bound to (the reading
@@ -363,6 +368,17 @@ class TangentBrowserView : public BrowserView,
   // shortcuts, and programmatic dispatch). Returns true when handled.
   bool HandleBrowserCommand(int command_id);
 
+  // Whether Tangent's own commands (Rust's command table) can run from this
+  // view: it, or the visible viewport it redirects an internal owner's
+  // commands to, has a GPUI chrome. Chromium's controller supports and
+  // enables Tangent's ids only where this holds.
+  bool RunsTangentCommands();
+
+  // Test-only: observes the type of every GPUI event a TangentBrowserView
+  // dispatches to its handler, so a test can see a GPUI surface open.
+  static void SetGpuiEventObserverForTesting(
+      base::RepeatingCallback<void(std::string_view type)> observer);
+
   // Window-drag dead zones: HTCAPTION for points inside the GPUI-computed
   // zones, which BridgedContentView translates into a native AppKit window
   // drag (kDraggableBackground -> hitTest nil) — the PWA app-region: drag
@@ -404,7 +420,6 @@ class TangentBrowserView : public BrowserView,
   // separation is what keeps Cmd-D/Cmd-W from admitting Peek into ordinary
   // saved/tab gateways.
   content::WebContents* EffectivePageWebContents();
-  Browser* EffectivePageCommandBrowser();
 
   // Browser whose TabStripModel physically holds
   // EffectiveActiveWebContents() (the displayed context's contents_host):
@@ -534,6 +549,9 @@ class TangentBrowserView : public BrowserView,
   friend class TangentMediaController;
   std::optional<workspace::PeekCommandTarget>
   AttachedPeekCommandTarget() const;
+  // The view that runs Tangent's commands for this one: itself when it has a
+  // GPUI chrome, the visible viewport for an internal owner, else nullptr.
+  TangentBrowserView* TangentCommandTarget();
   void InitializeWorkspaceViewport(bool allow_missing_gpui_for_testing = false);
   bool InitGpuiBridge();
   CommittedSurface ProjectCommittedSurface() const;
@@ -809,7 +827,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
-  void OnEventGeneralCommand(const base::DictValue& event);
+  void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);

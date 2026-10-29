@@ -1120,13 +1120,6 @@ impl SidebarView {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpaceSwitchSource {
-    Rail,
-    Swipe,
-    Library,
-}
-
 impl BrowserFrame {
     pub(crate) fn open_profile_creation(
         &mut self,
@@ -1491,7 +1484,6 @@ impl BrowserFrame {
     pub(crate) fn request_space_switch(
         &mut self,
         target: uuid::Uuid,
-        _source: SpaceSwitchSource,
         cx: Option<&mut Context<Self>>,
     ) {
         let selects_current = self.state.borrow().active_space_id == Some(target);

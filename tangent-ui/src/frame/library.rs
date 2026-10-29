@@ -1173,7 +1173,6 @@ impl SidebarView {
                         cx.listener(move |this, _, _, cx| {
                             cx.emit(SidebarEvent::RequestSpaceSwitch {
                                 space_id: space_uuid,
-                                source: space_ftux::SpaceSwitchSource::Library,
                             });
                             this.close_downloads_panel(cx);
                         }),

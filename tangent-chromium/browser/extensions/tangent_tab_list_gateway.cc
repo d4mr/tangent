@@ -19,6 +19,7 @@
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_function.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
@@ -75,19 +76,24 @@ TangentTabListGateway::~TangentTabListGateway() {
 
 // static
 void TangentTabListGateway::RefuseForeignInsertion() {
-  Refuse(ClassifyTabListMutation(TabListOwner::kSpaceHost,
-                                 TabListMutation::kInsertWebContents,
-                                 /*tab_is_displayed=*/false)
-             .refusal);
+  const TabListVerdict verdict = ClassifyTabListMutation(
+      TabListOwner::kSpaceHost, TabListMutation::kInsertWebContents,
+      /*tab_is_displayed=*/false);
+  Refuse(verdict.refusal_kind, verdict.refusal);
 }
 
 // static
-void TangentTabListGateway::Refuse(std::string_view refusal) {
-  if (!ExtensionFunction::RecordEmbedderRefusal(std::string(refusal))) {
+void TangentTabListGateway::Refuse(ExtensionRefusalKind kind,
+                                   std::string_view refusal) {
+  ExtensionFunction* function =
+      ExtensionFunction::RecordEmbedderRefusal(std::string(refusal));
+  if (!function) {
     LOG(ERROR) << "Tangent refused a hidden-host tab mutation outside any "
                   "extension function: "
                << refusal;
+    return;
   }
+  ReportExtensionRefusal(*function, kind);
 }
 
 TabListDisposition TangentTabListGateway::Classify(TabListMutation mutation,
@@ -95,7 +101,7 @@ TabListDisposition TangentTabListGateway::Classify(TabListMutation mutation,
   const TabListVerdict verdict =
       ClassifyTabListMutation(owner_, mutation, tab && IsDisplayed(tab));
   if (verdict.disposition == TabListDisposition::kRefuse) {
-    Refuse(verdict.refusal);
+    Refuse(verdict.refusal_kind, verdict.refusal);
   }
   return verdict.disposition;
 }
@@ -117,14 +123,14 @@ bool TangentTabListGateway::ActivateThroughWorkspace(tabs::TabInterface* tab) {
   const std::optional<bool> activated = TangentExtensionApi::ActivateLogicalTab(
       contents, tab_strip_->profile(), /*include_incognito=*/true, &error);
   if (!activated) {
-    Refuse(kUnresolved);
+    Refuse(ExtensionRefusalKind::kUnresolved, kUnresolved);
     return false;
   }
   if (!*activated) {
     if (error.empty()) {
-      Refuse(kUnresolved);
+      Refuse(ExtensionRefusalKind::kUnresolved, kUnresolved);
     } else {
-      Refuse(error);
+      Refuse(ExtensionRefusalKind::kUnresolved, error);
     }
     return false;
   }
@@ -420,7 +426,7 @@ void TangentTabListGateway::MoveTabToWindow(tabs::TabHandle tab,
   const base::Uuid* tab_id = contents ? TangentTabId::Get(contents) : nullptr;
   if (!source || source->role != InternalBrowserRole::kSpace || !target ||
       target->role != InternalBrowserRole::kSpace || !tab_id) {
-    Refuse(kMoveTarget);
+    Refuse(ExtensionRefusalKind::kMove, kMoveTarget);
     return;
   }
   const ExtensionTopologyMutationBarrier barrier;
@@ -433,7 +439,8 @@ void TangentTabListGateway::MoveTabToWindow(tabs::TabHandle tab,
                   : std::make_optional(
                         static_cast<size_t>(destination_index)));
   if (outcome != workspace::ExternalSavedRowMoveOutcome::kCommitted) {
-    Refuse(outcome == workspace::ExternalSavedRowMoveOutcome::kClaimedByViewport
+    Refuse(ExtensionRefusalKind::kMove,
+           outcome == workspace::ExternalSavedRowMoveOutcome::kClaimedByViewport
                ? std::string_view("A displayed Tangent tab cannot be moved; "
                                   "nothing was changed.")
                : std::string_view("Tangent could not move the tab; nothing "

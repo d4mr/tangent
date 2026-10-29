@@ -6,6 +6,8 @@
 
 #include <string_view>
 
+#include "tangent/browser/extensions/extension_refusal.h"
+
 namespace tangent {
 
 // Every mutation TabListInterface offers, one entry per pure virtual (two for
@@ -64,6 +66,9 @@ struct TabListVerdict {
   TabListDisposition disposition;
   // Set exactly when `disposition` is kRefuse.
   std::string_view refusal;
+  // Which refusal, as the user may hear about it (ReportExtensionRefusal).
+  // Meaningful exactly when `disposition` is kRefuse.
+  ExtensionRefusalKind refusal_kind = ExtensionRefusalKind::kUnresolved;
 };
 
 // The one classification of a mutation reaching a Tangent logical Browser.
