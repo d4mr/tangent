@@ -674,7 +674,9 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id);
 // menu, once per process. Retried by each new window until the bridge is
 // loaded and the main menu exists.
 void InstallCommandBindingsMac();
-void WindowCloseTransientUiGpuiMac(uintptr_t handle);
+// The open extension popup's page size; empty once it closed by itself, or
+// when the click opened none.
+void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
@@ -686,6 +688,31 @@ void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& folder_id,
                                      const std::string& profile_key,
                                      const std::string& space_id);
+// ConfirmGpuiMac's questions; mirror TANGENT_CONFIRM_* (static_asserted
+// equal in the .mm).
+enum class GpuiConfirm : uint32_t {
+  kRemoveExtension = 0,     // words: the extension, then the one that asked
+  kReloadForExtensions = 1,  // words: the extensions the reload lets run
+  kCloseWithDownloads = 2,   // count: the downloads closing cancels
+  // A page's dialogs. words: the frame's title, the message, then (a prompt)
+  // the field's starting text.
+  kPageAlert = 3,
+  kPageConfirm = 4,
+  kPagePrompt = 5,
+};
+// TANGENT_CONFIRM_FLAG_REPORT: the Chrome Web Store can take a report.
+inline constexpr uint32_t kGpuiConfirmFlagReport = 1u << 0;
+// Chromium asks the user `question` in this window: GPUI asks in Tangent's
+// own alert and answers confirm_answered with `id`. False when nothing was
+// presented.
+bool ConfirmGpuiMac(uintptr_t handle,
+                    uint32_t id,
+                    GpuiConfirm question,
+                    const std::vector<std::string>& words,
+                    uint32_t count,
+                    uint32_t flags);
+// Takes question `id`'s sheet down unanswered.
+void WithdrawConfirmGpuiMac(uint32_t id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 // `generation` echoes the palette_query the suggestions answer; GPUI drops a

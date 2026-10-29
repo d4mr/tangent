@@ -33,6 +33,8 @@ pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
+#[cfg(target_os = "macos")]
+pub(crate) mod window_confirm;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
@@ -2830,22 +2832,27 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
     )
 }
 
-/// Close any GPUI-owned transient surface. Extension popups use this only
-/// after Chromium's native popup has actually become visible, preserving the
-/// originating tile as a stable visual anchor while the document loads.
+/// The extension action popup's page size while it shows; 0×0 once it
+/// closed by itself, or when the click opened none (frame/extension_popup.rs).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_close_transient_ui(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
+    handle: *mut c_void,
+    width: f32,
+    height: f32,
+) {
     ffi_guard(
-        "tangent_gpui_window_close_transient_ui",
+        "tangent_gpui_window_set_extension_popup",
         || (),
         || {
             let Some(handle) = window_from(handle) else {
                 return;
             };
+            let page = (width > 0.0 && height > 0.0)
+                .then(|| gpui::size(gpui::px(width), gpui::px(height)));
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window
-                    .update(cx, |frame, _, cx| frame.close_transient_ui(cx))
+                    .update(cx, |frame, _, cx| frame.set_extension_popup(page, cx))
                     .ok();
             });
         },
@@ -3013,6 +3020,72 @@ pub unsafe extern "C" fn tangent_gpui_window_confirm_saved_folder_delete(
             },
         )
     }
+}
+
+/// Chromium asks the user a question in this window (remove an extension,
+/// reload for one, close with downloads running, a page's alert, confirm or
+/// prompt). The chrome asks in its own alert, a native sheet on this window,
+/// from the facts: `question` is a TANGENT_CONFIRM_*, `words` its `word_count`
+/// words, `count` and `flags` as that kind says. A pressed button answers
+/// confirm_answered with `id`. False when nothing was presented.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_confirm(
+    handle: *mut c_void,
+    id: u32,
+    question: u32,
+    words: *const *const c_char,
+    word_count: usize,
+    count: u32,
+    flags: u32,
+) -> bool {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_confirm",
+            || false,
+            || {
+                let Some(entry) = window_from(handle) else {
+                    return false;
+                };
+                let words = if words.is_null() {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(words, word_count)
+                        .iter()
+                        .map(|word| c_str_to_string(*word))
+                        .collect()
+                };
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(question) =
+                        window_confirm::Question::from_host(question, words, count, flags)
+                    else {
+                        log::warn!("tangent_gpui_window_confirm: unknown question {question}");
+                        return false;
+                    };
+                    // Presented outside every borrow: attaching a sheet moves
+                    // key status, which reaches the host and can call back in.
+                    window_confirm::ask(handle as usize as u64, &entry, id, &question)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (entry, id, question, words, count, flags);
+                    false
+                }
+            },
+        )
+    }
+}
+
+/// Takes question `id`'s sheet down unanswered: Chromium no longer asks, or
+/// the window is closing.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_withdraw_confirm(id: u32) {
+    ffi_guard("tangent_gpui_withdraw_confirm", || (), || {
+        #[cfg(target_os = "macos")]
+        window_confirm::withdraw(id);
+        #[cfg(not(target_os = "macos"))]
+        let _ = id;
+    })
 }
 
 /// Open the theme picker for the space named by a native Space menu. The host
@@ -3233,8 +3306,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x7908_389b_9dde_5ccd,
     0x61ea_5807_5375_0383,
-    0x27e3_6b8f_ba46_3156,
-    0x5731_c7f8_3385_202d,
+    0x4616_43df_f125_b558,
+    0x436b_af5d_9b05_db27,
 ];
 
 #[cfg(test)]

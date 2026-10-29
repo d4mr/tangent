@@ -38,6 +38,7 @@ TANGENT_GPUI_EVENT_HANDLER(kSavedFolderIconChanged,
                            OnEventSavedFolderIconChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderDeleteConfirmed,
                            OnEventSavedFolderDeleteConfirmed)
+TANGENT_GPUI_EVENT_HANDLER(kConfirmAnswered, OnEventConfirmAnswered)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderRenamed, OnEventSavedFolderRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabRenamed, OnEventSavedTabRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabMovedToFolder,
@@ -85,6 +86,9 @@ TANGENT_GPUI_EVENT_HANDLER(kSiteControlsOpened, OnEventSiteControlsOpened)
 TANGENT_GPUI_EVENT_HANDLER(kSiteControl, OnEventSiteControl)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
                            HandleExtensionActionClicked)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupPlaced, OnEventExtensionPopupPlaced)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupDismissed,
+                           OnEventExtensionPopupDismissed)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)

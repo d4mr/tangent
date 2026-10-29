@@ -29,6 +29,7 @@
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/surfaces/tangent_extension_popup.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -36,7 +37,6 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
-#include "ui/views/view_tracker.h"
 
 #include <IOSurface/IOSurfaceRef.h>
 
@@ -106,7 +106,8 @@ class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
                            public GpuiEventSink,
                            public zoom::ZoomObserver,
-                           public ToolbarActionsModel::Observer {
+                           public ToolbarActionsModel::Observer,
+                           public surfaces::ExtensionPopupPanel::Owner {
   METADATA_HEADER(TangentBrowserView, BrowserView)
 
  public:
@@ -117,7 +118,6 @@ class TangentBrowserView : public BrowserView,
 
   views::View* gpui_host() { return gpui_host_; }
   views::View* chrome_pane();
-  views::View* extension_popup_anchor() { return extension_popup_anchor_; }
 
   // The per-viewport native-attachment controller. The workspace service's
   // presentation backend drives it for every checked attach/detach; the view
@@ -556,6 +556,13 @@ class TangentBrowserView : public BrowserView,
   // card on the searched tab. No stock FindBarHost widget is ever created.
   std::unique_ptr<FindBar> CreateFindBar() override;
 
+  // Closing the last Incognito window while downloads run asks in Tangent's
+  // own alert (surfaces::WindowConfirmation), never Chromium's Views dialog.
+  void ConfirmBrowserCloseWithPendingDownloads(
+      int download_count,
+      DownloadCloseType dialog_type,
+      base::OnceCallback<void(bool)> callback) override;
+
   // Keep sidebar titles live (BrowserView only syncs on strip mutations).
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
@@ -772,6 +779,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
   void OnEventSavedFolderDeleteConfirmed(const base::DictValue& event);
+  void OnEventConfirmAnswered(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);
@@ -846,16 +854,16 @@ class TangentBrowserView : public BrowserView,
   void OnEventSurfaceAction(const base::DictValue& event);
   void OnEventInputClaims(const base::DictValue& event);
 
-  // Runs an extension action clicked in the GPUI strip: ExtensionActionRunner::
-  // RunAction on the active tab, then (if it returns kShowPopup or the action
-  // HasPopup) shows the extension popup as a native Views bubble. `event` is
-  // the extension_action_clicked payload; its x/y/w/h carry the clicked GPUI
-  // action button's window-local logical-px rect, used to anchor the popup
-  // directly under the button.
+  // Runs an extension action clicked in the GPUI chrome: ExtensionActionRunner::
+  // RunAction on the displayed tab, then (if it returns kShowPopup or the
+  // action HasPopup) opens its popup as Tangent's panel (extension_popup_).
   void HandleExtensionActionClicked(const base::DictValue& event);
-  void OnExtensionPopupShown(extensions::ExtensionHost* popup_host);
-  // Closes the currently-open extension action popup, if any (toggle / Escape).
-  void CloseExtensionPopup();
+  // GPUI placed the popup's page, or dismissed the popup.
+  void OnEventExtensionPopupPlaced(const base::DictValue& event);
+  void OnEventExtensionPopupDismissed(const base::DictValue& event);
+  // surfaces::ExtensionPopupPanel::Owner:
+  void ExtensionPopupSized(const gfx::Size& size) override;
+  void ExtensionPopupClosed(bool page_had_focus) override;
 
   // Space context menu (Task 3).
   // Runs `model` as a context menu at the cursor; this view's
@@ -906,22 +914,12 @@ class TangentBrowserView : public BrowserView,
   raw_ptr<TangentChromePane> chrome_pane_ = nullptr;
   raw_ptr<TangentPagePane> page_pane_ = nullptr;
 
-  // Invisible Views anchor whose bounds mirror the clicked GPUI extension
-  // tile. Supplying this before ExtensionPopup construction avoids showing a
-  // whole-window-anchored bubble and moving it afterward.
-  raw_ptr<views::View> extension_popup_anchor_ = nullptr;
-
   // The native Peek scrim layer (owned by the view tree; see peek_scrim()).
   // Created in AddedToWidget after the transplant and dock endpoints.
   raw_ptr<TangentPeekScrimView> peek_scrim_ = nullptr;
 
-  // The open extension action popup (ExtensionPopup is a View). ViewTracker
-  // auto-nulls when the popup Widget/View is destroyed, so the raw handle can
-  // never dangle. `extension_popup_action_id_` is the action whose popup is
-  // showing, for click-to-toggle. Only set on Mac (the only GPUI path).
-  views::ViewTracker extension_popup_tracker_;
-  std::string extension_popup_action_id_;
-  base::TimeTicks extension_popup_started_;
+  // The open extension action popup.
+  std::unique_ptr<surfaces::ExtensionPopupPanel> extension_popup_;
   gfx::Rect gpui_content_bounds_;
   std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
   std::optional<PeekPresentationReceipt> gpui_peek_presentation_;

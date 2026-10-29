@@ -85,7 +85,7 @@ pub enum PageInfoSubject {
 }
 
 /// Where a host-drawn bubble hangs from: window-local logical points with a
-/// TOP-LEFT origin, the basis of [`HostEvent::ExtensionActionClicked`]'s rect.
+/// TOP-LEFT origin.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AnchorRect {
     pub x: f32,
@@ -150,11 +150,20 @@ pub enum HostEvent {
     // --- Extensions ---
     ExtensionActionClicked {
         id: String,
+    },
+    /// Where the open extension popup's page goes (frame/extension_popup.rs):
+    /// its painted rect, window-local logical points with a TOP-LEFT origin,
+    /// and its corner radius. Sent when it changes.
+    ExtensionPopupPlaced {
         x: f32,
         y: f32,
         w: f32,
         h: f32,
+        radius: f32,
     },
+    /// An outside click (or any other close of the transient UI) closed the
+    /// extension popup, shown or loading.
+    ExtensionPopupDismissed,
     ExtensionContextRequested {
         id: String,
     },
@@ -316,6 +325,18 @@ pub enum HostEvent {
     SavedFolderIconChanged {
         target: SavedTarget,
         value: String,
+    },
+    /// The user answered question `id` in Tangent's alert
+    /// (`tangent_gpui_window_confirm`): `confirmed` when they went ahead
+    /// (Remove, Reload, Close Window, OK). `checked` is the alert's checkbox
+    /// and `text` its field (a page's prompt), set only when confirmed.
+    /// `text` is never logged.
+    ConfirmAnswered {
+        id: u32,
+        confirmed: bool,
+        checked: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     /// The user confirmed deleting a saved folder and everything inside it,
     /// in Tangent's alert (`tangent_gpui_window_confirm_saved_folder_delete`).
@@ -785,6 +806,18 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_folder_icon_changed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"value":"phosphor:folder"}"#
+        );
+        assert_eq!(
+            HostEvent::ConfirmAnswered { id: 7, confirmed: true, checked: false, text: None }
+                .to_json()
+                .unwrap(),
+            r#"{"type":"confirm_answered","id":7,"confirmed":true,"checked":false}"#
+        );
+        assert_eq!(
+            HostEvent::ConfirmAnswered { id: 7, confirmed: true, checked: false, text: Some("A\"da".into()) }
+                .to_json()
+                .unwrap(),
+            r#"{"type":"confirm_answered","id":7,"confirmed":true,"checked":false,"text":"A\"da"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderDeleteConfirmed {

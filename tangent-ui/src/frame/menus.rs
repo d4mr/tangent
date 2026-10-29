@@ -16,7 +16,7 @@ use super::*;
 use crate::host_event::{HostEvent, SiteControlAction};
 use crate::state::{SecurityLevel, SiteControls, SiteCookies};
 use crate::surfaces::PermissionKind;
-use gpui::{AnyElement, Div, Hsla, Pixels, SharedString, Stateful};
+use gpui::{AnyElement, Div, Hsla, SharedString, Stateful};
 
 /// 1px border + 12px padding leave 276px: four 63px keys with 8px gaps, or
 /// six 41px tiles with 6px gaps, edge to edge on whole pixels.
@@ -416,36 +416,12 @@ impl BrowserFrame {
         let theme = &self.theme;
         let pending = self.extension_pending_id.as_deref() == Some(action.id.as_str());
         let title = if action.title.is_empty() { String::from("Extension") } else { action.title.clone() };
-        // The tile's laid-out window bounds anchor the popup (pointer or
-        // keyboard alike); recorded by this render's prepaint.
-        let bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>> = Rc::default();
-        let probe = bounds.clone();
         let id = action.id.clone();
-        // The menu stays up, the tile spinning, until the popup shows: the
-        // host then closes it (or at once when there is no popup).
-        let tile = tile(
-            format!("site-ext-{id}"),
-            title,
-            theme,
-            cx,
-            move |this, _, cx| {
-                let Some(bounds) = bounds.get() else { return };
-                this.extension_pending_id = Some(id.clone());
-                cx.notify();
-                this.emit(HostEvent::ExtensionActionClicked {
-                    id: id.clone(),
-                    x: f32::from(bounds.origin.x).round(),
-                    y: f32::from(bounds.origin.y).round(),
-                    w: f32::from(bounds.size.width).round(),
-                    h: f32::from(bounds.size.height).round(),
-                });
-            },
-        )
-        .child(
-            gpui::canvas(move |b, _, _| probe.set(Some(b)), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
+        // The menu stays up, the tile spinning, until the popup shows and
+        // takes its place (or at once when there is no popup).
+        let tile = tile(format!("site-ext-{id}"), title, theme, cx, move |this, _, cx| {
+            this.run_extension_action(id.clone(), None, cx)
+        })
         // Its items act on the page or open pages, so the site menu closes
         // before the native menu runs.
         .on_mouse_down(

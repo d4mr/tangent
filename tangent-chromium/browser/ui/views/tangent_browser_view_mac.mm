@@ -523,6 +523,8 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
   TANGENT_GPUI_API_MEMBER(window_confirm_saved_folder_delete);
+  TANGENT_GPUI_API_MEMBER(window_confirm);
+  TANGENT_GPUI_API_MEMBER(withdraw_confirm);
   TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
   TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
@@ -532,7 +534,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(command_binding_count);
   TANGENT_GPUI_API_MEMBER(command_binding_at);
   TANGENT_GPUI_API_MEMBER(window_run_command);
-  TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
+  TANGENT_GPUI_API_MEMBER(window_set_extension_popup);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
   TANGENT_GPUI_API_MEMBER(window_clear_ghost);
   TANGENT_GPUI_API_MEMBER(window_set_empty);
@@ -822,6 +824,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker),
       TANGENT_GPUI_SYMBOL(window_confirm_saved_folder_delete),
+      TANGENT_GPUI_SYMBOL(window_confirm),
+      TANGENT_GPUI_SYMBOL(withdraw_confirm),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename),
@@ -831,7 +835,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(command_binding_count),
       TANGENT_GPUI_SYMBOL(command_binding_at),
       TANGENT_GPUI_SYMBOL(window_run_command),
-      TANGENT_GPUI_SYMBOL(window_close_transient_ui),
+      TANGENT_GPUI_SYMBOL(window_set_extension_popup),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
       TANGENT_GPUI_SYMBOL(window_clear_ghost),
       TANGENT_GPUI_SYMBOL(window_set_empty),
@@ -899,7 +903,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x7908389b9dde5ccdull, 0x61ea580753750383ull,
-        0x27e36b8fba463156ull, 0x5731c7f83385202dull,
+        0x461643dff125b558ull, 0x436baf5d9b05db27ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2761,8 +2765,10 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
   return gfx::NativeViewAccessible(host_view);
 }
 
-void WindowCloseTransientUiGpuiMac(uintptr_t handle) {
-  CallWindow(handle, &TangentGpuiApi::window_close_transient_ui);
+void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size) {
+  CallWindow(handle, &TangentGpuiApi::window_set_extension_popup,
+             static_cast<float>(size.width()),
+             static_cast<float>(size.height()));
 }
 
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
@@ -2785,6 +2791,42 @@ void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& space_id) {
   CallWindow(handle, &TangentGpuiApi::window_confirm_saved_folder_delete,
              folder_id.c_str(), profile_key.c_str(), space_id.c_str());
+}
+
+static_assert(static_cast<uint32_t>(GpuiConfirm::kRemoveExtension) ==
+              TANGENT_CONFIRM_REMOVE_EXTENSION);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kReloadForExtensions) ==
+              TANGENT_CONFIRM_RELOAD_FOR_EXTENSIONS);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kCloseWithDownloads) ==
+              TANGENT_CONFIRM_CLOSE_WITH_DOWNLOADS);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPageAlert) ==
+              TANGENT_CONFIRM_PAGE_ALERT);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPageConfirm) ==
+              TANGENT_CONFIRM_PAGE_CONFIRM);
+static_assert(static_cast<uint32_t>(GpuiConfirm::kPagePrompt) ==
+              TANGENT_CONFIRM_PAGE_PROMPT);
+static_assert(kGpuiConfirmFlagReport == TANGENT_CONFIRM_FLAG_REPORT);
+
+bool ConfirmGpuiMac(uintptr_t handle,
+                    uint32_t id,
+                    GpuiConfirm question,
+                    const std::vector<std::string>& words,
+                    uint32_t count,
+                    uint32_t flags) {
+  std::vector<const char*> c_words;
+  for (const std::string& word : words) {
+    c_words.push_back(word.c_str());
+  }
+  return handle && g_api.window_confirm(
+                       reinterpret_cast<void*>(handle), id,
+                       static_cast<uint32_t>(question), c_words.data(),
+                       c_words.size(), count, flags);
+}
+
+void WithdrawConfirmGpuiMac(uint32_t id) {
+  if (GpuiBridgeReady()) {
+    g_api.withdraw_confirm(id);
+  }
 }
 
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {

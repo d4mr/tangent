@@ -40,6 +40,7 @@ pub const SURFACES: &[&str] = &[
     "sidebar",
     "top_bar",
     "site_menu",
+    "extension_popup",
     "command_bar",
     "command_bar_typed",
     "peek",
@@ -66,6 +67,7 @@ pub const SURFACES: &[&str] = &[
 /// `--surface glass`: one render of each.
 pub const GLASS_SURFACES: &[&str] = &[
     "site_menu",
+    "extension_popup",
     "command_bar",
     "theme_picker",
     "profile_menu",
@@ -581,6 +583,9 @@ fn open_surface(
         "site_menu" => {
             frame.toggle_site_menu(cx);
             seed_site_controls(&mut frame.state.borrow_mut());
+        }
+        "extension_popup" => {
+            frame.set_extension_popup(Some(gpui::size(gpui::px(320.0), gpui::px(240.0))), cx)
         }
         "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),

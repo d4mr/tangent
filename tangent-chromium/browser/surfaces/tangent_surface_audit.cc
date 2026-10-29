@@ -98,6 +98,14 @@ std::string_view KindName(const SurfaceFacts& facts) {
       facts);
 }
 
+// A dialog or bubble: Chromium builds one only to show it, and its show
+// can be deferred (a sheet waits for its parent, a bubble for its anchor),
+// so it is judged when built.
+bool IsDialog(views::Widget* widget) {
+  views::WidgetDelegate* delegate = widget->widget_delegate();
+  return delegate && delegate->AsDialogDelegate();
+}
+
 // The surface name the audit uses for `widget`: the class of its contents
 // view, refined past generic containers.
 std::string SurfaceNameOf(views::Widget* widget) {
@@ -125,8 +133,20 @@ void SurfaceAudit::EnsureStarted() {
 }
 
 SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
+  observer_.set_initialized_callback(base::BindRepeating(
+      [](SurfaceAudit* audit, views::Widget* widget) {
+        if (IsDialog(widget)) {
+          audit->Judge(widget);
+        }
+      },
+      base::Unretained(this)));
   observer_.set_shown_callback(base::BindRepeating(
-      &SurfaceAudit::OnWidgetShown, base::Unretained(this)));
+      [](SurfaceAudit* audit, views::Widget* widget) {
+        if (!IsDialog(widget)) {
+          audit->Judge(widget);
+        }
+      },
+      base::Unretained(this)));
   TangentTabSurfaces::AddObserver(this);
 }
 
@@ -154,7 +174,7 @@ SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
   return SurfaceDisposition::kUnowned;
 }
 
-void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
+void SurfaceAudit::Judge(views::Widget* widget) {
   const std::string name = SurfaceNameOf(widget);
   switch (Classify(widget, name)) {
     case SurfaceDisposition::kFrame:

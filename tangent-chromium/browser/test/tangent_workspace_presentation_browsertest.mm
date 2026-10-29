@@ -103,6 +103,7 @@
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/javascript_dialogs/app_modal_dialog_view.h"
+#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/security_state/core/security_state.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -140,6 +141,7 @@
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
@@ -234,6 +236,48 @@ std::optional<std::string> ReadOptionalFile(const base::FilePath &path) {
   std::string contents;
   CHECK(base::ReadFileToString(path, &contents));
   return contents;
+}
+
+// The label or field, at any depth under `view`, that shows exactly `text`.
+bool ViewSays(NSView *view, NSString *text) {
+  if ([view isKindOfClass:[NSTextField class]] &&
+      [[(NSTextField *)view stringValue] isEqualToString:text]) {
+    return true;
+  }
+  for (NSView *child in view.subviews) {
+    if (ViewSays(child, text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The button titled `title` at any depth under `view`, or nil.
+NSButton *ButtonTitled(NSView *view, NSString *title) {
+  if ([view isKindOfClass:[NSButton class]] &&
+      [[(NSButton *)view title] isEqualToString:title]) {
+    return (NSButton *)view;
+  }
+  for (NSView *child in view.subviews) {
+    if (NSButton *button = ButtonTitled(child, title)) {
+      return button;
+    }
+  }
+  return nil;
+}
+
+// The editable text field at any depth under `view`, or nil.
+NSTextField *EditableField(NSView *view) {
+  if ([view isKindOfClass:[NSTextField class]] &&
+      [(NSTextField *)view isEditable]) {
+    return (NSTextField *)view;
+  }
+  for (NSView *child in view.subviews) {
+    if (NSTextField *field = EditableField(child)) {
+      return field;
+    }
+  }
+  return nil;
 }
 
 class SplitChangeRecorder : public TabStripModelObserver {
@@ -1151,40 +1195,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       workspace::SavedId(folder_id->AsLowercaseString())};
 
   NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  const auto says = [](NSView *view, NSString *text, auto &self) -> bool {
-    if ([view isKindOfClass:[NSTextField class]] &&
-        [[(NSTextField *)view stringValue] isEqualToString:text]) {
-      return true;
-    }
-    for (NSView *child in view.subviews) {
-      if (self(child, text, self)) {
-        return true;
-      }
-    }
-    return false;
-  };
   const auto alert_sheet = [&]() -> NSWindow * {
     NSWindow *sheet = window.attachedSheet;
-    return sheet && says(sheet.contentView,
-                         @"Delete “Recipes” and the 2 items inside it?", says)
+    return sheet && ViewSays(sheet.contentView,
+                             @"Delete “Recipes” and the 2 items inside it?")
                ? sheet
                : nil;
   };
   const auto press = [&](NSString *title) {
-    const auto find = [](NSView *view, NSString *title,
-                         auto &self) -> NSButton * {
-      if ([view isKindOfClass:[NSButton class]] &&
-          [[(NSButton *)view title] isEqualToString:title]) {
-        return (NSButton *)view;
-      }
-      for (NSView *child in view.subviews) {
-        if (NSButton *button = self(child, title, self)) {
-          return button;
-        }
-      }
-      return nil;
-    };
-    NSButton *button = find(alert_sheet().contentView, title, find);
+    NSButton *button = ButtonTitled(alert_sheet().contentView, title);
     ASSERT_NE(button, nil) << base::SysNSStringToUTF8(title);
     [button performClick:nil];
   };
@@ -1209,6 +1228,118 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       [&] { return !bridge->GetFolderInfo(space, *folder_id); }))
       << "Delete did not delete the folder";
   EXPECT_FALSE(window.attachedSheet);
+  ExpectSystemInvariants();
+}
+
+// A page's alert(), confirm() and prompt() are native sheets on the window that
+// shows its tab, in Chromium's words, and each button tells the page what the
+// user chose. The sheet taking key from the window does not switch the user
+// away from the tab.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       JavaScriptDialogsAreNativeSheetsThatAnswerThePage) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, /*foreground=*/true, GURL("data:text/html,<p>page</p>"));
+  content::WebContents *contents =
+      host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  SelectSpace(space_id);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return GetLastActiveBrowserWindowInterfaceWithAnyProfile() == browser();
+  })) << "the viewport showing the tab must be the last active browser";
+
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto sheet_saying = [&](NSString *text) -> NSWindow * {
+    NSWindow *sheet = window.attachedSheet;
+    return sheet && ViewSays(sheet.contentView, text) ? sheet : nil;
+  };
+  const auto ask = [&](const std::string &script, NSString *text) {
+    content::ExecuteScriptAsync(contents, script);
+    ASSERT_TRUE(base::test::RunUntil([&] { return sheet_saying(text); }))
+        << "the page's dialog never reached the window as a sheet";
+    EXPECT_EQ(views::Widget::GetWidgetForNativeWindow(
+                  gfx::NativeWindow(sheet_saying(text))),
+              nullptr)
+        << "the dialog is a Views dialog, not a native one";
+  };
+  const auto answer = [&](NSString *text, NSString *button_title,
+                          const std::u16string &title) {
+    content::TitleWatcher watcher(contents, title);
+    NSButton *button = ButtonTitled(sheet_saying(text).contentView,
+                                    button_title);
+    ASSERT_NE(button, nil) << base::SysNSStringToUTF8(button_title);
+    [button performClick:nil];
+    EXPECT_EQ(watcher.WaitAndGetTitle(), title);
+    ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }));
+  };
+
+  ask("document.title = String(confirm('Sure?'))", @"Sure?");
+  // The sheet holds key; Chromium hears the window go inactive and asks
+  // whether the tab is still foremost. It is: the dialog stays.
+  [sheet_saying(@"Sure?") makeKeyWindow];
+  javascript_dialogs::TabModalDialogManager::FromWebContents(contents)
+      ->BrowserActiveStateChanged();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(sheet_saying(@"Sure?"))
+      << "the sheet taking key cancelled the confirm";
+  answer(@"Sure?", @"Cancel", u"false");
+
+  ask("document.title = String(confirm('Really?'))", @"Really?");
+  answer(@"Really?", @"OK", u"true");
+
+  ask("document.title = 'got ' + prompt('Name?', 'Ada')", @"Name?");
+  NSTextField *field = EditableField(sheet_saying(@"Name?").contentView);
+  ASSERT_NE(field, nil) << "a prompt has a field";
+  EXPECT_NSEQ(field.stringValue, @"Ada");
+  field.stringValue = @"Love\"lace";
+  answer(@"Name?", @"OK", u"got Love\"lace");
+
+  ask("document.title = 'got ' + prompt('Again?')", @"Again?");
+  answer(@"Again?", @"Cancel", u"got null");
+
+  ask("alert('Hello'); document.title = 'read'", @"Hello");
+  EXPECT_EQ(ButtonTitled(sheet_saying(@"Hello").contentView, @"Cancel"), nil)
+      << "an alert has nothing to cancel";
+  EXPECT_EQ(EditableField(sheet_saying(@"Hello").contentView), nil);
+  answer(@"Hello", @"OK", u"read");
+  ExpectSystemInvariants();
+}
+
+// Closing a tab whose page shows an alert() takes the dialog and its sheet with
+// it. The dialog closes as the tab is deleted, before its contents go, as the
+// stock dialog's window does: TabModalDialogManager logs the dismissal against
+// contents that must still be there. A hidden tab's confirm is closed earlier
+// (HandleTabSwitchAway), but an alert is only answered there and stays, so
+// closing its tab must not reach that log through destroyed contents (DevTools'
+// Target.closeTarget takes this path).
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ClosingATabEndsItsJavaScriptDialogSheet) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, /*foreground=*/true, GURL("data:text/html,<p>page</p>"));
+  content::WebContents *contents =
+      host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+  SelectSpace(space_id);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return GetLastActiveBrowserWindowInterfaceWithAnyProfile() == browser();
+  }));
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  content::ExecuteScriptAsync(contents, "alert('Leaving?')");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window.attachedSheet &&
+           ViewSays(window.attachedSheet.contentView, @"Leaving?");
+  })) << "the page's dialog never reached the window as a sheet";
+
+  content::WebContentsDestroyedWatcher destroyed(contents);
+  contents->ClosePage();
+  destroyed.Wait();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }))
+      << "the closed tab's dialog left its sheet behind";
   ExpectSystemInvariants();
 }
 
