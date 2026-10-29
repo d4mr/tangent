@@ -42,6 +42,10 @@ pub const SURFACES: &[&str] = &[
     "space_create",
     "theme_picker",
     "landing",
+    "cards",
+    "cards_more",
+    "drag_ghost",
+    "history",
 ];
 
 /// What the caller asked for (parsed by the example's `main`).
@@ -457,6 +461,48 @@ fn open_surface(
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),
         "space_create" => frame.open_space_draft(window, cx),
         "theme_picker" => frame.open_theme_picker_for_space(space_id(0), cx),
+        "cards" | "cards_more" => {
+            frame.state.borrow_mut().surfaces = fixture_cards(surface == "cards_more");
+            cx.notify();
+        }
+        "drag_ghost" => {
+            let state = frame.state.borrow();
+            let tab = &state.tabs[3];
+            let mut drag = frame.drag_ui.borrow_mut();
+            drag.tab_drag = Some(crate::state::TabDrag {
+                identity: crate::state::DragIdentity::Live(tab.key.clone()),
+                title: tab.title.clone(),
+                favicon_png: tab.favicon_png.clone(),
+                source: crate::state::DragSource::List,
+                started_at: gpui::point(px(120.0), px(400.0)),
+                position: gpui::point(px(150.0), px(330.0)),
+                active: true,
+            });
+            drag.drag_insert_slot = Some(1);
+            drop((drag, state));
+            cx.notify();
+        }
+        "history" => {
+            frame.open_history_panel(window, cx);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64);
+            let mut state = frame.state.borrow_mut();
+            state.history_midnight_unix_sec = now - 3600 * 5;
+            state.history = state
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(n, tab)| crate::state::HistoryEntry {
+                    url: tab.url.clone(),
+                    title: tab.title.clone(),
+                    host: tab.url.split('/').nth(2).unwrap_or_default().into(),
+                    visit_time_unix_sec: now - n as i64 * 3 * 3600,
+                })
+                .collect();
+            drop(state);
+            cx.notify();
+        }
         "peek" => {
             let mut state = frame.state.borrow_mut();
             let anchor = state.active_tab_id.clone();
@@ -486,6 +532,142 @@ fn open_surface(
         }
         _ => {}
     }
+}
+
+/// The page cards (`frame::surfaces`): every kind, in both panes' columns.
+fn fixture_cards(more: bool) -> Vec<crate::surfaces::Surface> {
+    use crate::surfaces::*;
+    let button = |key, label: &str, prominent| SurfaceButton { key, label: label.into(), prominent };
+    let permission = |quiet| {
+        SurfaceFacts::Permission(PermissionPrompt {
+            origin: "meet.example.com".into(),
+            embedding_origin: None,
+            requests: [PermissionKind::Camera, PermissionKind::Microphone]
+                .map(|kind| PermissionRequest { kind, chromium_name: String::new() })
+                .to_vec(),
+            allow_once_available: true,
+            quiet,
+        })
+    };
+    let leading: Vec<SurfaceFacts>;
+    let trailing: Vec<SurfaceFacts>;
+    if more {
+        leading = vec![
+            permission(true),
+            SurfaceFacts::PasswordSave(PasswordSave {
+                title: "Save password?".into(),
+                origin: "accounts.example.com".into(),
+                username: Some("ada@example.com".into()),
+                federation: None,
+                actions: vec![button(1, "Save", true), button(2, "Never", false)],
+            }),
+            SurfaceFacts::ContentChip(ContentChip {
+                tooltip: "Pop-ups blocked".into(),
+                bubble: Some(ChipBubble {
+                    title: "Pop-ups blocked:".into(),
+                    message: None,
+                    entries: vec![ChipEntry { key: 1, title: "https://ads.example.com/promo".into() }],
+                    choice: Some(ChipChoice {
+                        allow_label: "Always allow pop-ups from news.example.com".into(),
+                        block_label: "Continue blocking".into(),
+                        allow_selected: false,
+                        modifiable: true,
+                    }),
+                    manage: Some("Manage".into()),
+                    done: Some("Done".into()),
+                }),
+            }),
+        ];
+        trailing = vec![
+            SurfaceFacts::DeviceChooser(DeviceChooser {
+                title: "studio.example.com wants to pair".into(),
+                options: ["Slim Keyboard", "Desk Mouse", "Studio Display"]
+                    .iter()
+                    .enumerate()
+                    .map(|(n, label)| ChooserOption {
+                        key: n as u64 + 1,
+                        label: (*label).into(),
+                        connected: n == 0,
+                        paired: n == 1,
+                        signal: Some(4 - n as u8),
+                    })
+                    .collect(),
+                empty_text: "No compatible devices found".into(),
+                ok_label: "Pair".into(),
+                cancel_label: "Cancel".into(),
+                multiple: false,
+                choosable: true,
+                ok_without_choice: false,
+                rescan: true,
+                searching: true,
+                adapter: ChooserAdapter::Ready,
+            }),
+            SurfaceFacts::DownloadWarning(DownloadWarning {
+                file_name: "installer.dmg".into(),
+                summary: "This file may be dangerous".into(),
+                detail: Some("Tangent blocked it because it is rarely downloaded.".into()),
+                actions: vec![button(1, "Delete", true), button(2, "Keep", false)],
+            }),
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                name: "Readwise".into(),
+                title: "Add \"Readwise Highlighter\"?".into(),
+                permissions: vec![ExtensionPermission {
+                    message: "Read and change your data on all websites".into(),
+                    details: Vec::new(),
+                }],
+                accept_label: Some("Add extension".into()),
+                abort_label: "Cancel".into(),
+                icon_png: Some(favicon(8)),
+            }),
+        ];
+    } else {
+        leading = vec![
+            SurfaceFacts::Find(Find {
+                text: "tangent".into(),
+                text_serial: 1,
+                focus_serial: 0,
+                result: Some(FindResult { matches: 12, active: 3 }),
+                final_update: true,
+            }),
+            permission(false),
+            SurfaceFacts::InfoBar(InfoBar {
+                title: None,
+                message: "Tangent isn't your default browser".into(),
+                link: None,
+                ok_label: Some("Set as default".into()),
+                cancel_label: None,
+                closeable: true,
+            }),
+        ];
+        trailing = vec![
+            SurfaceFacts::SadTab(SadTab {
+                title: "Aw, Snap!".into(),
+                message: "Something went wrong while displaying this webpage.".into(),
+                advice: Vec::new(),
+                error_code: "Error code: SIGKILL".into(),
+                button_label: "Reload".into(),
+                link: "Learn more".into(),
+            }),
+            SurfaceFacts::HttpAuth(HttpAuth {
+                origin: "https://intranet.example.com".into(),
+                proxy: false,
+                not_private: true,
+                saved: None,
+            }),
+        ];
+    }
+    let pane = |pane| move |(n, facts)| (pane, n, facts);
+    leading
+        .into_iter()
+        .enumerate()
+        .map(pane(Pane::Leading))
+        .chain(trailing.into_iter().enumerate().map(pane(Pane::Trailing)))
+        .map(|(pane, n, facts)| Surface {
+            id: SurfaceId(if pane == Pane::Leading { 1 } else { 11 } + n as u64),
+            pane,
+            facts,
+        })
+        .collect()
 }
 
 /// The surface's default crop in window points.
