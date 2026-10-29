@@ -112,6 +112,9 @@ pub struct FixtureTab {
     pub loading: bool,
     #[serde(default)]
     pub audible: bool,
+    /// Index into `spaces`; the first space is the active one.
+    #[serde(default)]
+    pub space: usize,
 }
 
 #[derive(Deserialize, Clone)]
@@ -134,6 +137,7 @@ impl Default for Fixture {
             url: url.into(),
             loading: false,
             audible: false,
+            space: 0,
         };
         Self {
             width: 1440.0,
@@ -155,6 +159,12 @@ impl Default for Fixture {
                 tab("Weekend in Lisbon — Maps", "https://maps.example.com/lisbon"),
                 tab("A very long article title that will certainly need to elide in the sidebar", "https://longform.example.org/article"),
                 FixtureTab { audible: true, ..tab("Lo-fi beats to build to", "https://music.example.com/live") },
+                // Only the Library's Spaces overview shows the other spaces.
+                FixtureTab { space: 1, ..tab("Groceries — Notes", "https://notes.example.com/groceries") },
+                FixtureTab { space: 1, ..tab("Flights to Lisbon", "https://flights.example.com/lis") },
+                FixtureTab { space: 1, ..tab("Apartment listings", "https://homes.example.com/search") },
+                FixtureTab { space: 2, ..tab("The Shape of Design", "https://books.example.com/shape") },
+                FixtureTab { space: 2, ..tab("On the Design of Tools — Essay", "https://essays.example.org/tools") },
             ],
             active_tab: 1,
             downloads: [
@@ -382,7 +392,7 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
                 is_muted: false,
                 split_group: 0,
                 is_reader: false,
-                space_id: space_id(0),
+                space_id: space_id(tab.space.min(fixture.spaces.len().saturating_sub(1))),
             })
             .collect()
     };
