@@ -63,7 +63,7 @@ mod palette;
 #[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
-pub mod render_harness;
+pub mod render_test_harness;
 mod sections;
 mod sidebar;
 mod space_ftux;

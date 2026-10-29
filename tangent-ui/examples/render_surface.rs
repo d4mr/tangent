@@ -3,7 +3,7 @@
 //! `render-harness` feature and injects the deterministic clock.
 
 use std::path::PathBuf;
-use tangent_ui::frame::render_harness::{self, Request, SURFACES};
+use tangent_ui::frame::render_test_harness::{self as render_harness, Request, SURFACES};
 
 const USAGE: &str = "usage: render_surface <surface> --out DIR [--state fixture.json] \
 [--theme Midnight,Linen,...] [--frames N --dt MS] [--settle MS] [--crop x,y,w,h | --full]";
