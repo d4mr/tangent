@@ -56,6 +56,10 @@ fi
 
 echo "Using Xcode at: $DEVELOPER_DIR"
 echo "Using Rust at: $RUSTC"
-# Lowered priority, like build-chromium.sh; tangent-ui/.cargo/config.toml caps
+# Lowered priority, like build-chromium.sh: nice, plus the macOS utility QoS
+# clamp only with TANGENT_BUILD_QOS=utility. tangent-ui/.cargo/config.toml caps
 # the job count for every cargo command run in this crate.
-exec nice -n 10 taskpolicy -c utility "$CARGO_BIN" build "$@"
+if [ "${TANGENT_BUILD_QOS:-}" = "utility" ]; then
+    exec nice -n 10 taskpolicy -c utility "$CARGO_BIN" build "$@"
+fi
+exec nice -n 10 "$CARGO_BIN" build "$@"
