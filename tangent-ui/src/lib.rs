@@ -335,16 +335,6 @@ macro_rules! ffi_window_setter {
     ) => {
         $(#[$attr])*
         #[unsafe(no_mangle)]
-        // No `unsafe` body wrapper: edition 2024 stops an `unsafe fn` body
-        // being implicitly unsafe, and this macro performs no unsafe
-        // operation -- `window_from` validates the handle. Marking the whole
-        // body would re-hide exactly what the edition change exists to expose.
-        // No body-wide `unsafe`: edition 2024 stops an `unsafe fn` body being
-        // implicitly unsafe, and this macro itself performs no unsafe
-        // operation -- `window_from` validates the handle. Invocations whose
-        // own body dereferences a raw pointer mark that operation themselves,
-        // which is exactly what the edition change is for. Wrapping the whole
-        // body would hide those again.
         // Edition 2024 stops an `unsafe fn` body being implicitly unsafe, so
         // the body is wrapped here. It cannot be more precise than this: some
         // invocations dereference a raw pointer in their own `$body` and need
