@@ -2178,7 +2178,7 @@ impl Render for SidebarView {
                     // The clock's last tick (the one that reads landed)
                     // still notifies, so the frame that drains at `>= 1.0`
                     // always renders: one duration for both legs.
-                    Some(lib) => lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) < 1.0,
+                    Some(lib) => lib.leg_progress(anim::PANEL_ENTER_MS) < 1.0,
                     None => false,
                 }
             };
@@ -2190,7 +2190,7 @@ impl Render for SidebarView {
                         .borrow()
                         .library
                         .as_ref()
-                        .map(|lib| lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) < 1.0)
+                        .map(|lib| lib.leg_progress(anim::PANEL_ENTER_MS) < 1.0)
                         .unwrap_or(false)
                 });
             }
@@ -2242,11 +2242,11 @@ impl Render for SidebarView {
                     // exists (the root's inner wrapper widens to it —
                     // frame.rs): the strip must slide the full layer width
                     // to clear the clip, and the slide rides the same
-                    // LIBRARY_SLIDE_MS clock as the width ease in
+                    // `anim::PANEL_ENTER_MS` clock as the width ease in
                     // `effective_sidebar_width`, so strip exit and island
                     // reflow arrive together.
                     let w = f32::from(s.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
-                    let slide_ms = crate::state::LIBRARY_SLIDE_MS;
+                    let slide_ms = anim::PANEL_ENTER_MS;
                     match s.library.as_ref() {
                         Some(lib) => match lib.closing {
                             // t>=1 never renders: the root's top-of-

@@ -567,7 +567,6 @@ pub struct HistoryPanel {
     pub input: String,
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
-    pub opened_at: std::time::Instant,
 }
 
 /// One row in the Downloads library panel (per-profile DownloadManager,
@@ -680,12 +679,6 @@ pub enum LibrarySection {
 /// LIBRARY_MIN_WIDTH)`, never narrower than this and never narrower than the
 /// sidebar.
 pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
-
-/// One clock for every leg of the Library open/close animation: the width
-/// ease in [`WindowState::effective_sidebar_width`], the strip's slide
-/// (frame/sidebar.rs `lib_shift`), and the root's exit drain (frame.rs) all
-/// pace against this so the island reflow and the slide arrive together.
-pub const LIBRARY_SLIDE_MS: f32 = 160.0;
 
 #[derive(Clone, Debug)]
 pub struct LibraryState {
@@ -1810,14 +1803,16 @@ impl WindowState {
         // sidebar it replaces. The width is TIME-DERIVED, like the strip
         // slide it accompanies (frame/sidebar.rs `lib_shift`): opening eases
         // `from_width -> target` and closing eases back toward the plain
-        // sidebar width on the same LIBRARY_SLIDE_MS ease-out clock, so the
-        // island reflow rides the exact mechanism the collapse ease uses (a
-        // width that changes every frame + per-frame report_content_bounds
-        // from the root render) and never snaps. The close leg lands exactly
+        // sidebar width on `anim::PANEL_ENTER_MS` (one clock for the width,
+        // the strip's slide and the exit drain), so the island reflow rides
+        // the exact mechanism the collapse ease uses (a width that changes
+        // every frame + per-frame report_content_bounds from the root
+        // render) and never snaps. The close leg lands exactly
         // on the non-library width the drain reveals at t = 1.
         if let Some(lib) = &self.library {
             let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let e = crate::frame::eased_out_cubic(lib.leg_progress(LIBRARY_SLIDE_MS));
+            let slide = lib.leg_progress(crate::frame::anim::PANEL_ENTER_MS);
+            let e = crate::frame::eased_out_cubic(slide);
             let width = match lib.closing {
                 None => lib.from_width + (target - lib.from_width) * e,
                 Some(_) => {

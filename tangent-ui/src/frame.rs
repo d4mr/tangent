@@ -50,7 +50,7 @@ use gpui_component::input::{InputEvent, InputState};
 mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
-mod anim;
+pub(crate) mod anim;
 mod drag;
 mod drag_regions;
 mod history;
@@ -61,6 +61,8 @@ mod menus;
 mod overlay_glass;
 mod page_identity;
 mod palette;
+#[cfg(test)]
+mod anim_tests;
 #[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
@@ -3310,7 +3312,7 @@ impl BrowserFrame {
             let mut s = self.state.borrow_mut();
             let (done, animating) = match s.library.as_ref() {
                 Some(lib) => {
-                    let landed = lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) >= 1.0;
+                    let landed = lib.leg_progress(anim::PANEL_ENTER_MS) >= 1.0;
                     match lib.closing {
                         Some(_) => (landed, !landed),
                         None => (false, !landed),
