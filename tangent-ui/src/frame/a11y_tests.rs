@@ -458,3 +458,28 @@ fn tab_still_walks_the_chrome_after_the_focused_control_goes_away(cx: &mut TestA
     cx.simulate_keystrokes("tab");
     assert_eq!(focused_label(cx), "Reload");
 }
+
+/// ⌘L then Enter on the untouched address goes to that address. The bar
+/// lists another space's tab under it, but nothing is armed until a key is.
+#[gpui::test]
+fn enter_on_the_untouched_address_goes_to_it(cx: &mut TestAppContext) {
+    let cx = mount(cx);
+    let home = Uuid::from_u128(0x40e);
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        let space = Space { id: home, name: "Home".into(), ..browser.spaces[0].clone() };
+        browser.spaces.push(space);
+    });
+    let frame = cx.update(|window, _| window.root::<BrowserFrame>()).flatten().expect("the root view is the BrowserFrame");
+    frame.update_in(cx, |frame, window, cx| {
+        let elsewhere = Tab { key: tab_key(9), space_id: home, ..frame.bridge.state.borrow().tabs[0].clone() };
+        frame.bridge.state.borrow_mut().tabs.push(elsewhere);
+        frame.open_palette(PaletteMode::Navigate, window, cx)
+    });
+    cx.run_until_parked();
+    take_events();
+    cx.simulate_keystrokes("enter");
+    let events = take_events();
+    assert!(events.iter().any(|event| event.contains("\"type\":\"navigate\"") && event.contains(URL)), "{events:?}");
+    assert!(!events.iter().any(|event| event.contains("tab_selected")), "{events:?}");
+}

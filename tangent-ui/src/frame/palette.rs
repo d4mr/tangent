@@ -61,7 +61,7 @@ pub(super) struct PaletteView {
     /// [`InputEvent::Change`] subscription so render/submit never need to
     /// read the input entity.
     input: String,
-    /// Armed switch-to-tab suggestion row; 0 = none (Enter navigates).
+    /// The row ↑↓ or the pointer armed; 0 = none picked ([`Self::armed`]).
     selection: usize,
     /// The panel's entry: it fades in rising [`anim::PANEL_RISE`]. A close is
     /// a cut, so this resets with it.
@@ -80,7 +80,8 @@ pub(super) struct PaletteView {
 /// There is one highlight, never two: the pointer arms the row it MOVES over
 /// (a list re-laying out under a resting pointer arms nothing), so the
 /// keyboard and the mouse share a single selection and Enter always acts on
-/// the row that looks selected. `arm` is the row's selection index.
+/// the row that looks selected, and a click does what Enter on it does
+/// ([`PaletteView::activate`]). `arm` is the row's selection index.
 fn palette_row(
     theme: &Theme,
     id: String,
@@ -88,20 +89,21 @@ fn palette_row(
     armed: bool,
     cx: &mut Context<PaletteView>,
 ) -> gpui::Stateful<gpui::Div> {
-    components::list_row(theme, id, armed).on_mouse_move(cx.listener(move |this, _, _, cx| {
-        if this.selection != arm {
-            this.selection = arm;
-            cx.notify();
-        }
-    }))
+    components::list_row(theme, id, armed)
+        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+            if this.selection != arm {
+                this.selection = arm;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| _ = this.activate(arm, cx)))
 }
 
-/// A space's dot beside its name: the tone its own armed rows wear
+/// A space's dot beside its name: the plate its own armed rows wear
 /// ([`components::list_armed_fill`] there), so the colour you are about to
 /// switch into is the colour you saw.
 fn space_dot(space: &crate::state::Space) -> gpui::Div {
-    let (seed, chroma) = space.theme.manifold_seed();
-    let tone = crate::theme::IdentityRamp::resolve(seed, chroma).shaded;
+    let tone = components::list_armed_fill(&Theme::resolve(&space.theme));
     div().flex_none().size(px(8.0)).rounded_full().bg(tone)
 }
 
@@ -324,46 +326,9 @@ impl PaletteView {
             self.close(cx);
             return;
         }
-        // An armed row acts instead of navigating, mirroring its click
-        // handler: tab rows switch, autocomplete rows load their exact URL,
-        // command rows run. Ranges follow the visual section order (see
-        // `arming_counts`).
-        if selection > 0 {
-            let (tabs, auto, cmds) = self.arming_counts();
-            let ix = selection - 1;
-            if ix < tabs {
-                if let Some(tab) = self.palette_tab_suggestions(&input).get(ix) {
-                    self.choose_tab(tab, cx);
-                    return;
-                }
-            } else if ix < tabs + auto {
-                let armed_autocomplete = self
-                    .state
-                    .borrow()
-                    .palette_suggestions
-                    .get(ix - tabs)
-                    .map(|sug| sug.url.clone());
-                if let Some(url) = armed_autocomplete {
-                    let target = if mode == PaletteMode::NewTab {
-                        "new_tab"
-                    } else {
-                        "current"
-                    };
-                    self.bridge
-                        .emit(HostEvent::PaletteSuggestionChosen { url, target });
-                    self.close(cx);
-                    return;
-                }
-            } else if ix < tabs + auto + cmds {
-                let command = self
-                    .filtered_commands(&input)
-                    .into_iter()
-                    .nth(ix - tabs - auto);
-                if let Some(command) = command {
-                    self.run_command(command, cx);
-                    return;
-                }
-            }
+        // An armed row acts instead of navigating, as its click does.
+        if selection > 0 && self.activate(selection, cx) {
+            return;
         }
         // A strong command match outranks search: "pip" runs Picture in
         // Picture, it doesn't Google pip.
@@ -379,6 +344,28 @@ impl PaletteView {
         self.close(cx);
     }
 
+    /// Act on row `arm` (1-based, in `arming_counts`' visual order) as a
+    /// click on it and Enter on it both do: a tab switches, a host
+    /// suggestion loads its exact URL, a command runs. False when no row
+    /// has that index.
+    fn activate(&mut self, arm: usize, cx: &mut Context<Self>) -> bool {
+        let ((tabs, auto, _), ix, input) = (self.arming_counts(), arm - 1, self.input.clone());
+        if ix < tabs {
+            let Some(tab) = self.palette_tab_suggestions(&input).get(ix).cloned() else { return false };
+            self.choose_tab(&tab, cx);
+        } else if ix < tabs + auto {
+            let Some(url) = self.state.borrow().palette_suggestions.get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
+            let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
+            self.bridge.emit(HostEvent::PaletteSuggestionChosen { url, target });
+            self.close(cx);
+        } else if let Some(command) = self.filtered_commands(&input).into_iter().nth(ix - tabs - auto) {
+            self.run_command(command, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Host omnibox autocomplete rows (history / search / URL completion),
     /// rendered below the open-tab matches. Picking one navigates to its exact
     /// URL via `palette_suggestion_chosen`.
@@ -388,11 +375,9 @@ impl PaletteView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let suggestions = self.state.borrow().palette_suggestions.clone();
-        let new_tab_mode = self.mode == PaletteMode::NewTab;
         if suggestions.is_empty() {
             return None;
         }
-        let target = if new_tab_mode { "new_tab" } else { "current" };
         // ↑↓ arming continues past the open-tab matches into these rows.
         let tab_count = self.palette_tab_suggestions(&self.input).len();
         let selection = self.armed();
@@ -411,20 +396,9 @@ impl PaletteView {
                         History => (crate::icons::HISTORY, Some(format_url(&sug.url))),
                         Url => (crate::icons::GLOBE, Some(format_url(&sug.url))),
                     };
-                    let url = sug.url.clone();
                     let arm = tab_count + ix + 1;
                     let armed = selection == arm;
                     palette_row(theme, format!("palette-sug-{ix}"), arm, armed, cx)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.bridge.emit(HostEvent::PaletteSuggestionChosen {
-                                    url: url.clone(),
-                                    target,
-                                });
-                                this.close(cx);
-                            }),
-                        )
                         .child(components::list_row_glyph(theme, glyph, armed))
                         .child(components::list_row_title(theme, &sug.title, &query, armed))
                         .children(detail.map(|detail| components::list_row_detail(theme, detail, armed).flex_1()))
@@ -475,12 +449,14 @@ impl PaletteView {
 
     /// The row Enter acts on, which is the one that looks selected: the row
     /// the keyboard or pointer picked, else a command the query names
-    /// outright, else the first. Only an empty list arms nothing.
+    /// outright, else the first. Nothing is armed for an empty list, or while
+    /// ⌘L still holds the page's own address: Enter goes to that address.
     fn armed(&self) -> usize {
         let (tabs, auto, cmds) = self.arming_counts();
         let strong = self.strong_command_match(&self.input)
             .and_then(|command| self.filtered_commands(&self.input).iter().position(|c| *c == command));
         match self.selection {
+            0 if self.mode == PaletteMode::Navigate && !self.input.is_empty() && self.input == self.state.borrow().url_text => 0,
             0 => strong.map_or(usize::from(tabs + auto + cmds > 0), |ix| tabs + auto + ix + 1),
             picked => picked,
         }
@@ -514,12 +490,6 @@ impl PaletteView {
                     let arm = arm_base + ix + 1;
                     let armed = selection == arm;
                     palette_row(theme, format!("palette-cmd-{ix}"), arm, armed, cx)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.run_command(command, cx);
-                            }),
-                        )
                         .child(components::list_row_glyph(theme, glyph, armed))
                         .child(
                             div()
@@ -612,7 +582,6 @@ impl PaletteView {
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let arm = ix + 1;
                                 let armed = selection == arm;
-                                let chosen = tab.clone();
                                 let elsewhere = spaces
                                     .iter()
                                     .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
@@ -622,10 +591,6 @@ impl PaletteView {
                                     arm,
                                     armed,
                                     cx,
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| this.choose_tab(&chosen, cx)),
                                 )
                                 // The row's gap spaces it; no slot gutter on top.
                                 .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
