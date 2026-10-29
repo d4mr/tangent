@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_SESSION_TANGENT_WINDOW_TAG_CONTROLLER_H_
 
 #include <map>
+#include <optional>
 #include <string>
 
 #include "base/memory/raw_ptr.h"
@@ -34,6 +35,10 @@ namespace tangent {
 //                                         each profile's session is already
 //                                         per-profile);
 //   tangent.space_uuid == <uuid>       -> a kSpace host's immutable SpaceId.
+//   tangent.viewport_space == <uuid>|"" -> a visible viewport shell (no role)
+//                                         and the durable SpaceId it last
+//                                         committed, "" for none. It changes;
+//                                         the last write wins.
 //
 // Writers: TangentWindowTagController (live write when the browser becomes
 // tracked) and the rebuild re-emit in SessionServiceBase::
@@ -47,6 +52,10 @@ inline constexpr char kSessionWindowRoleKey[] = "tangent.role";
 inline constexpr char kSessionWindowRoleSpaceValue[] = "space";
 inline constexpr char kSessionWindowRoleFavoritesValue[] = "favorites";
 inline constexpr char kSessionWindowSpaceUuidKey[] = "tangent.space_uuid";
+// Spelled out again in components/sessions (load pruning), which cannot
+// depend on Tangent; keep the two in step.
+inline constexpr char kSessionWindowViewportSpaceKey[] =
+    "tangent.viewport_space";
 
 // The session file is external data: it can be truncated or written by an
 // older build, so one parser decides what a restored window is. A record is
@@ -56,19 +65,50 @@ inline constexpr char kSessionWindowSpaceUuidKey[] = "tangent.space_uuid";
 // be adopted nor shown, and admitting it would reach the identity CHECKs in
 // RegisterInternalBrowser on every launch.
 struct RestoredWindowIdentity {
-  enum class Kind { kOrdinary, kSpaceHost, kFavoritesHost, kMalformed };
+  enum class Kind {
+    kOrdinary,
+    kSpaceHost,
+    kFavoritesHost,
+    // A visible viewport shell. It holds no tabs and is restored for its window
+    // and the space it showed.
+    kViewport,
+    kMalformed,
+  };
   Kind kind = Kind::kOrdinary;
-  // A valid lowercase UUID iff `kind == kSpaceHost`; empty otherwise.
+  // A valid lowercase UUID iff `kind == kSpaceHost`; for kViewport, a valid
+  // lowercase UUID or empty (it showed no space); empty otherwise.
   std::string space_id;
 };
 RestoredWindowIdentity ParseRestoredWindowIdentity(
     const std::map<std::string, std::string>& extra_data);
 
-// Any session-tagged window, including a malformed one. The
+// Any session-tagged hidden window, including a malformed record. The
 // session_restore.cc hidden-window gates key off this: tagged records never
-// count as (or get promoted to) visible startup windows.
+// count as (or get promoted to) visible startup windows. A viewport shell is
+// visible and is not one.
 bool IsTangentInternalSessionWindow(
     const std::map<std::string, std::string>& extra_data);
+
+// The one writer of a viewport shell's session SpaceId, called from the
+// workspace projection sink when the viewport's committed space changes.
+// `space_id` is the durable committed SpaceId, or empty for none. Writes only
+// on change; a no-op for an Incognito shell (it has no SessionService) and for
+// internal hosts.
+void RecordViewportSessionSpace(Browser* shell, const std::string& space_id);
+// The last value written for `shell`, for the command-log rebuild re-emit.
+std::optional<std::string> ViewportSessionSpace(
+    const BrowserWindowInterface* shell);
+// Drops the writer's memo when the shell's Browser goes away.
+void ForgetViewportSessionSpace(SessionID shell_id);
+
+// Restore seam for a viewport shell: called by SessionRestoreImpl for a
+// restored tabless viewport record, once its Browser exists. Hands the
+// SpaceId to the workspace service for the shell's startup selection and
+// records it into the new session, so the window keeps it until its first
+// commit.
+void RestoreViewportShell(
+    const std::map<std::string, std::string>& extra_data,
+    Browser* browser);
 
 // The restore hand-over seam: called by SessionRestoreImpl for each restored
 // window after its tabs exist. Untagged windows are ignored. Space hosts are

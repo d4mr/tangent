@@ -15,6 +15,10 @@ class Browser;
 class BrowserWindowInterface;
 class Profile;
 
+namespace content {
+class WebContents;
+}
+
 namespace tangent {
 
 // Offers a browser command to the GPUI chrome before Chrome's default
@@ -64,8 +68,42 @@ bool ShouldKeepEmptyWindowOpen(Browser* browser);
 // Product rule (docs/tab-model.md): a space host must never keep the process
 // alive. SessionService has already persisted these tabs; skipping unload
 // events gives crash-restore data-loss semantics, which stock Chromium
-// accepts. Consulted by UnloadController at every unload-decision seam.
+// accepts. Consulted by UnloadController at every unload-decision seam,
+// except while a ScopedQuitBeforeUnloadScan is alive.
 bool ShouldSkipUnloadEventsOnClose(const Browser* browser);
+
+// Quit runs beforeunload for every tab that has one, tabs in hidden spaces
+// included. UnloadController::
+// RunBeforeUnloadForShutdown builds its beforeunload set inside this scope,
+// so a hidden host's tabs enter it; each is then put through
+// PresentHiddenTabForBeforeUnload before its handler runs. Outside quit the
+// hidden-host gate above still holds.
+class ScopedQuitBeforeUnloadScan {
+ public:
+  ScopedQuitBeforeUnloadScan();
+  ScopedQuitBeforeUnloadScan(const ScopedQuitBeforeUnloadScan&) = delete;
+  ScopedQuitBeforeUnloadScan& operator=(const ScopedQuitBeforeUnloadScan&) =
+      delete;
+  ~ScopedQuitBeforeUnloadScan();
+};
+
+enum class BeforeUnloadPresentation {
+  // The tab is in a visible window (or is no hidden host's): run its handler.
+  kDispatch,
+  // A window is being moved to show the tab; `resume` runs once it settled,
+  // and UnloadController asks again.
+  kDeferred,
+  // No window can show the tab (a Peek host, no window open, or the move
+  // did not land): close it without its handler, as before.
+  kSkip,
+};
+
+// The one gateway for a hidden tab's beforeunload at quit. Asked by
+// UnloadController::ProcessPendingTabs before each DispatchBeforeUnload.
+BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
+    Browser* browser,
+    content::WebContents* contents,
+    base::OnceClosure resume);
 
 // The profile-deletion gateway, asked first by
 // DeleteProfileHelper::MaybeScheduleProfileForDeletion, the one function

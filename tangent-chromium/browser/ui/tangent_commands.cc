@@ -192,8 +192,28 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
          tangent_view->has_gpui_bridge();
 }
 
+namespace {
+int g_quit_before_unload_scans = 0;
+}  // namespace
+
+ScopedQuitBeforeUnloadScan::ScopedQuitBeforeUnloadScan() {
+  ++g_quit_before_unload_scans;
+}
+
+ScopedQuitBeforeUnloadScan::~ScopedQuitBeforeUnloadScan() {
+  --g_quit_before_unload_scans;
+}
+
+BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
+    Browser *browser, content::WebContents *contents,
+    base::OnceClosure resume) {
+  return TangentWorkspaceService::GetInstance()
+      ->PresentHiddenTabForBeforeUnload(browser, contents, std::move(resume));
+}
+
 bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
-  if (!browser || !IsInternalBrowser(browser)) {
+  if (!browser || !IsInternalBrowser(browser) ||
+      g_quit_before_unload_scans > 0) {
     return false;
   }
   // Decision point: this internal Browser's tabs close without beforeunload/
