@@ -271,11 +271,9 @@ impl BrowserFrame {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.close_transient_ui(cx);
-                            this.emit(HostEvent::GeneralCommand {
-                                command: "devtools",
-                            });
+                            this.run_command(crate::commands::Command::DeveloperTools, window, cx);
                         }),
                     ),
                 )
@@ -284,9 +282,9 @@ impl BrowserFrame {
                     menu_row("menu-find", "Find in Page", crate::icons::SEARCH, theme)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.close_transient_ui(cx);
-                                this.emit(HostEvent::GeneralCommand { command: "find" });
+                                this.run_command(crate::commands::Command::FindInPage, window, cx);
                             }),
                         ),
                 )

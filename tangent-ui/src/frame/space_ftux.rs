@@ -1125,6 +1125,7 @@ pub(crate) enum SpaceSwitchSource {
     Rail,
     Swipe,
     Library,
+    Keyboard,
 }
 
 impl BrowserFrame {

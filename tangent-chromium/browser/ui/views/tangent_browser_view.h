@@ -801,7 +801,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
-  void OnEventGeneralCommand(const base::DictValue& event);
+  void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);

@@ -27,6 +27,12 @@ namespace tangent {
 // command execution. Returns true when Tangent handled the command.
 bool MaybeHandleBrowserCommand(Browser* browser, int command_id);
 
+// True for an id in Tangent's own command block (Rust's command table,
+// tangent_gpui.h TANGENT_COMMAND_TANGENT_*): Cmd+S, Cmd+Shift+J, Ctrl+1..9.
+// Chromium never defines these, so its controller supports and enables them
+// for a Tangent window, and never executes them itself.
+bool IsTangentOwnCommand(int command_id);
+
 // Resolves the Browser that should execute a command Tangent did not consume.
 // A visible Tangent window is only the physical shell while it displays a
 // cross-profile transplant; tab/page/profile commands belong to the hidden

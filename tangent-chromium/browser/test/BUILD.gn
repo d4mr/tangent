@@ -5,9 +5,14 @@
 # TangentBrowserView and internal-host code. Workspace/restore coverage requires
 # a live GPUI bridge and fails at fixture setup when the dylib cannot be loaded.
 
+import("//tangent/sources.gni")
+
 source_set("browser_tests") {
   testonly = true
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+
+  # The command table's ids (TANGENT_COMMAND_*) come from tangent_gpui.h.
+  include_dirs = tangent_ui_include_dirs
 
   sources = [
     "agent_endpoint_browsertest.cc",
@@ -60,6 +65,7 @@ source_set("browser_tests") {
     "//testing/gtest",
     "//ui/base",
     "//ui/base:test_support",
+    "//ui/events:test_support",
     "//ui/views",
     "//url",
   ]

@@ -16,6 +16,7 @@
 
 namespace tangent::events {
 
+inline constexpr std::string_view kBrowserCommand = "browser_command";
 inline constexpr std::string_view kChromeFocusReleased = "chrome_focus_released";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
@@ -28,7 +29,6 @@ inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled"
 inline constexpr std::string_view kExtensionsManage = "extensions_manage";
 inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
-inline constexpr std::string_view kGeneralCommand = "general_command";
 inline constexpr std::string_view kHaptic = "haptic";
 inline constexpr std::string_view kHistoryClosed = "history_closed";
 inline constexpr std::string_view kHistoryDelete = "history_delete";
@@ -102,6 +102,7 @@ inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
 inline constexpr std::array<std::string_view, 84> kAll = {
+    kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
     kDownloadsOpen,
@@ -114,7 +115,6 @@ inline constexpr std::array<std::string_view, 84> kAll = {
     kExtensionsManage,
     kFavoriteDemoted,
     kFavoriteReordered,
-    kGeneralCommand,
     kHaptic,
     kHistoryClosed,
     kHistoryDelete,

@@ -2284,6 +2284,12 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
     }
     return false;
   }
+  // Rust's command table is the one list of Tangent commands. Every id it
+  // claims (Cmd+S, Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, Cmd+T, Cmd+L, ...) runs
+  // there; the cases below are host transactions on Chromium state.
+  if (WindowRunCommandGpuiMac(gpui_handle_, command_id)) {
+    return true;
+  }
   switch (command_id) {
     case IDC_RESTORE_TAB: {
       // Space-scoped reopen. TabRestoreService recency is per-profile and
@@ -2295,38 +2301,6 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       RestoreMostRecentClosedEntryForSpace(viewport_id_);
       return true;
     }
-    case IDC_NEW_TAB:
-      WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);
-      return true;
-    case IDC_FOCUS_LOCATION:
-      WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/0);
-      return true;
-    case IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY:
-      // Cmd+Opt+Shift+A: the keyboard path to a prompt card. The stock
-      // command would focus a stock bubble on a hidden host.
-      WindowFocusSurfacesGpuiMac(gpui_handle_);
-      return true;
-    case IDC_SAVE_PAGE:
-      WindowToggleSidebarGpuiMac(gpui_handle_);
-      return true;
-    case IDC_SELECT_TAB_0:
-    case IDC_SELECT_TAB_1:
-    case IDC_SELECT_TAB_2:
-    case IDC_SELECT_TAB_3:
-    case IDC_SELECT_TAB_4:
-    case IDC_SELECT_TAB_5:
-    case IDC_SELECT_TAB_6:
-    case IDC_SELECT_TAB_7:
-      // Cmd+1..8: the Nth tab as the sidebar lays it out. The order is a
-      // GPUI fact (favourites grid, then Today), so only the ordinal crosses;
-      // GPUI answers with the selection event a click would send.
-      WindowSelectVisibleTabGpuiMac(gpui_handle_,
-                                    command_id - IDC_SELECT_TAB_0);
-      return true;
-    case IDC_SELECT_LAST_TAB:
-      // Cmd+9: the last tab in the sidebar's order.
-      WindowSelectVisibleTabGpuiMac(gpui_handle_, -1);
-      return true;
     case IDC_OPEN_FILE:
       // Cmd+O while a Peek is attached promotes it to a real tab (the same
       // command the Peek's margin control emits); the stock open-file dialog
@@ -3782,30 +3756,25 @@ void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
   }
 }
 
-void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
-  if (const std::string* command = event.FindString("command")) {
-    if (*command == "copy_url") {
-      if (content::WebContents* contents = EffectivePageWebContents()) {
-        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
-        writer.WriteText(
-            base::UTF8ToUTF16(TangentDisplayUrl(contents->GetVisibleURL())));
-      }
-    } else if (*command == "find") {
-      if (Browser* owner = EffectivePageCommandBrowser()) {
-        chrome::ExecuteCommand(owner, IDC_FIND);
-      }
-    } else if (*command == "devtools") {
-      if (Browser* owner = EffectivePageCommandBrowser()) {
-        // Use Chromium's regular command funnel, identical to Cmd+Option+I.
-        // BrowserForUnhandledCommand keeps this on the displayed tab's
-        // physical owner (space or favorites host); the DevTools controller
-        // forces that internal owner into an independent undocked window.
-        chrome::ExecuteCommand(owner, IDC_DEV_TOOLS);
-      }
-    } else if (*command == "print") {
-      if (Browser* owner = EffectivePageCommandBrowser()) {
-        chrome::ExecuteCommand(owner, IDC_PRINT);
-      }
+void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
+  // A Chromium command chosen from the palette or the general menu (Rust's
+  // command table, Route::Browser). It enters Chromium's one command funnel
+  // on the displayed page's owner, exactly as its menu item or key would, so
+  // Tangent's own handling (Cmd+W on a Peek, Cmd+D saves the tab) and
+  // Chromium's enablement both apply.
+  const std::optional<int> command = event.FindInt("command");
+  if (!command) {
+    LOG(ERROR) << "browser_command: missing command";
+    return;
+  }
+  if (IsTangentOwnCommand(*command)) {
+    // Rust runs its own commands; one sent here would only bounce back.
+    LOG(ERROR) << "browser_command: refusing Tangent command " << *command;
+    return;
+  }
+  if (Browser* owner = EffectivePageCommandBrowser()) {
+    if (!chrome::ExecuteCommand(owner, *command)) {
+      VLOG(1) << "browser_command: " << *command << " not executed";
     }
   }
 }
@@ -8017,6 +7986,9 @@ bool TangentBrowserView::InitGpuiBridge() {
   }
   gpui_handle_ = InitGpuiBridgeMac(this, gpui_host_);
   if (gpui_handle_) {
+    // The menu bar's Tangent commands come from Rust's table; the first
+    // window with a loaded bridge installs them, once per process.
+    InstallCommandBindingsMac();
 #if !defined(OFFICIAL_BUILD)
     if (base::CommandLine::ForCurrentProcess()->HasSwitch(
             switches::kTangentTestInput)) {

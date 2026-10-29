@@ -21,11 +21,12 @@ use std::time::SystemTime;
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
+const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8368_f505_b3ad_ca55;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xcae3_bc0a_7da8_6836;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x37f8_bee1_0beb_0e71;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xb7f2_fcf3_5b0f_6e37;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xf65a_af18_cf88_f87e;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8134_a170_71dd_31a5;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xc814_4b00_b781_8b43;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x97ac_6181_c468_4289;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -121,6 +122,7 @@ fn rust_struct_schema(src: &str) -> String {
         "PaletteSuggestionInfo",
         "SurfaceItemInfo",
         "SurfaceInfo",
+        "CommandBindingInfo",
     ];
     names
         .iter()
@@ -260,6 +262,33 @@ fn surface_constants_agree_across_the_boundary() {
     let header = header_surface_constants(HEADER);
     let rust = rust_surface_constants(LIB_RS);
     assert!(header.len() >= 20, "parsed only {} header surface constants", header.len());
+    assert_eq!(header, rust);
+}
+
+/// The command table's ids, modifier bits and menus: the host
+/// installs menu items and dispatches by these numbers, and its static_asserts
+/// pin the IDC values against Chromium. Every header define must exist in
+/// commands.rs with the same value, and vice versa.
+#[test]
+fn command_constants_agree_across_the_boundary() {
+    let header: std::collections::BTreeMap<String, u32> = strip_c_comments(HEADER)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define TANGENT_COMMAND_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            (format!("COMMAND_{name}"), surface_constant_value(value))
+        })
+        .collect();
+    let rust: std::collections::BTreeMap<String, u32> = COMMANDS_RS
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("const COMMAND_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(':').expect("command const has a type");
+            let value = value.split_once('=').expect("command const has a value").1;
+            (format!("COMMAND_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
+        })
+        .collect();
+    assert!(header.len() >= 30, "parsed only {} header command constants", header.len());
     assert_eq!(header, rust);
 }
 
@@ -594,7 +623,7 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, SurfaceInfo, SurfaceItemInfo,
         TabInfo,
     };
@@ -705,6 +734,12 @@ fn repr_c_struct_layouts_are_frozen() {
             icon_png: 80, icon_png_len: 88,
         }
     });
+
+    // header: TangentCommandBindingInfo
+    assert_layout!(CommandBindingInfo {
+        size: 16, align: 8,
+        offsets: { command: 0, key_code: 4, modifiers: 6, menu: 7, title: 8 }
+    });
 }
 
 /// Every `#[repr(C)]` struct in lib.rs, discovered from the source rather than
@@ -748,6 +783,7 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
 #[test]
 fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
     let frozen: BTreeSet<String> = [
+        "CommandBindingInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
         "HistoryEntryInfo",

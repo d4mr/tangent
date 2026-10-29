@@ -20,6 +20,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "tangent_gpui.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -81,6 +82,11 @@ bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
     return false;
   }
   return tangent_view->HandleBrowserCommand(command_id);
+}
+
+bool IsTangentOwnCommand(int command_id) {
+  return command_id >= TANGENT_COMMAND_TANGENT_FIRST &&
+         command_id <= TANGENT_COMMAND_TANGENT_LAST;
 }
 
 Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
