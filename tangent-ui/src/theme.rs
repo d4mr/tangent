@@ -912,13 +912,7 @@ impl Theme {
         // one from the seed. The soft accent is the first of the roles.
         let identity = IdentityRamp::resolve(seed, seed_s);
         let accent_soft = identity.mark(Oklch::from_hsla(frame_base).l);
-        // Ink that sits ON the accent: pick by the accent's own luminance so
-        // the Save label / filled chips stay legible on any space color.
-        let on_accent = if relative_luminance(accent) > 0.5 {
-            hsla(0.0, 0.0, 0.10, 1.0)
-        } else {
-            hsla(0.0, 0.0, 0.97, 1.0)
-        };
+        let on_accent = on_accent(accent);
 
         Self {
             appearance: input.appearance,
@@ -1066,11 +1060,7 @@ impl Theme {
         out.accent_hover = lerp_hsla(from.accent_hover, to.accent_hover, t);
         out.accent_soft = lerp_hsla(from.accent_soft, to.accent_soft, t);
         // Keep the Save-button label legible against the traveling accent.
-        out.on_accent = if relative_luminance(out.accent) > 0.5 {
-            hsla(0.0, 0.0, 0.10, 1.0)
-        } else {
-            hsla(0.0, 0.0, 0.97, 1.0)
-        };
+        out.on_accent = on_accent(out.accent);
         out
     }
 
@@ -1595,9 +1585,20 @@ fn resolved_grain(g: f32) -> f32 {
     (GRAIN_LAYER_MAX / COMPONENTS_GRAIN_SCALE) * g.clamp(0.0, 1.0).powf(1.4)
 }
 
-/// WCAG-ish relative luminance of an HSL color (0 = black, 1 = white).
-/// Exposed for host-side contrast checks (e.g. picking icon tint over a
-/// user-chosen accent).
+/// Label ink for a fill of `accent`: black or white, whichever contrasts more.
+/// The WCAG crossover sits near luminance 0.18, not 0.5. Pure inks are what
+/// make the better of the two at least 4.58:1 on any fill; near-black and
+/// near-white bottom out near 4:1.
+fn on_accent(accent: Hsla) -> Hsla {
+    let (dark, light) = (hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0));
+    let y = relative_luminance(accent);
+    let contrast = |ink: Hsla| {
+        let i = relative_luminance(ink);
+        (i.max(y) + 0.05) / (i.min(y) + 0.05)
+    };
+    if contrast(dark) >= contrast(light) { dark } else { light }
+}
+
 pub fn relative_luminance(color: Hsla) -> f32 {
     let (r, g, b) = hsl_to_rgb(color.h, color.s, color.l);
     fn linearize(c: f32) -> f32 {
@@ -1867,6 +1868,34 @@ fn black() -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every preset's primary-button label clears WCAG AA on its accent, at
+    /// rest and midway through a space switch to every other preset.
+    #[test]
+    fn on_accent_is_legible_on_every_accent() {
+        let contrast = |a: Hsla, b: Hsla| {
+            let (a, b) = (relative_luminance(a), relative_luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let themes: Vec<Theme> = PRESETS
+            .iter()
+            .map(|p| Theme::resolve(&p.space_theme()))
+            .collect();
+        for (i, from) in themes.iter().enumerate() {
+            let ratio = contrast(from.on_accent, from.accent);
+            assert!(ratio >= 4.5, "{}: {ratio:.2}:1", PRESETS[i].name);
+            for (j, to) in themes.iter().enumerate() {
+                let mid = Theme::lerp(from, to, 0.5);
+                let ratio = contrast(mid.on_accent, mid.accent);
+                assert!(
+                    ratio >= 4.5,
+                    "{} -> {} midway: {ratio:.2}:1",
+                    PRESETS[i].name,
+                    PRESETS[j].name,
+                );
+            }
+        }
+    }
 
     #[test]
     fn semantic_ink_roles_have_one_closed_mapping() {
