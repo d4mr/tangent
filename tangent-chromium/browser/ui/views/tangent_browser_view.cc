@@ -36,6 +36,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/certificate_viewer.h"
 #include "chrome/browser/dom_distiller/tab_utils.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -3619,18 +3620,27 @@ void TangentBrowserView::OnEventSiteControl(const base::DictValue& event) {
   } else if (*kind == "reading_list") {
     site_controls_->ToggleReadingList();
   } else if (*kind == "certificate") {
-    // Deferred: the certificate sheet may pump a nested run loop (see
-    // OnEventSpaceMenuRequested). The session may be gone by then.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<TangentBrowserView> view,
-                          uint64_t generation) {
-                         if (view && view->site_controls_ &&
-                             view->site_controls_->generation() == generation) {
-                           view->site_controls_->OpenCertificate();
-                         }
-                       },
-                       weak_factory_.GetWeakPtr(), *generation));
+    // Choosing it closes the menu (the session ends right after this
+    // event), so the sheet holds the certificate and page itself. Deferred:
+    // it may pump a nested run loop (see OnEventSpaceMenuRequested).
+    if (scoped_refptr<net::X509Certificate> certificate =
+            site_controls_->certificate()) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](base::WeakPtr<content::WebContents> contents,
+                 scoped_refptr<net::X509Certificate> certificate) {
+                if (contents && !contents->IsBeingDestroyed()) {
+                  if (gfx::NativeWindow window =
+                          contents->GetTopLevelNativeWindow()) {
+                    ShowCertificateViewer(contents.get(), window,
+                                          certificate.get());
+                  }
+                }
+              },
+              site_controls_->contents()->GetWeakPtr(),
+              std::move(certificate)));
+    }
   } else if (*kind == "site_settings") {
     OpenGpuiUrl("new_tab", site_controls_->SiteSettingsUrl());
   } else {
@@ -3884,6 +3894,10 @@ void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
   if (!chrome::ExecuteCommand(BrowserForInterface(browser()), *command)) {
     VLOG(1) << "browser_command: " << *command << " not executed";
   }
+}
+
+void TangentBrowserView::OnEventExtensionsManage(const base::DictValue&) {
+  HandleNavigate("new_tab", "chrome://extensions");
 }
 
 void TangentBrowserView::OnEventExtensionContextRequested(

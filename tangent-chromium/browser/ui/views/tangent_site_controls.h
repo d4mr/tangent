@@ -16,15 +16,12 @@
 #include "components/reading_list/core/reading_list_model.h"
 #include "components/reading_list/core/reading_list_model_observer.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "net/cert/x509_certificate.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "url/gurl.h"
 
 class ChromePageInfoUiDelegate;
 class PageInfo;
-
-namespace net {
-class X509Certificate;
-}
 
 namespace tangent {
 
@@ -61,7 +58,10 @@ class TangentSiteControls : public PageInfoUI,
   void TogglePermission(size_t row);
   void SetThirdPartyCookiesBlocked(bool blocked);
   void ToggleReadingList();
-  void OpenCertificate();
+  // The page's certificate as Chromium presented it; null when none.
+  scoped_refptr<net::X509Certificate> certificate() const {
+    return certificate_;
+  }
   // Chromium's settings page for this site (chrome::ShowSiteSettings'
   // destination); the owner opens it through its one URL-open path.
   GURL SiteSettingsUrl() const;

@@ -165,6 +165,7 @@ pub enum HostEvent {
     ExtensionPinToggled {
         id: String,
     },
+    ExtensionsManage,
 
     // --- General ---
     /// A Chromium command id from the command table (`commands::Route::

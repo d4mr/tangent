@@ -23,7 +23,6 @@
 #include "components/reading_list/core/reading_list_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
-#include "net/cert/x509_certificate.h"
 #include "tangent/browser/surfaces/tangent_permission_prompt.h"
 #include "url/origin.h"
 
@@ -136,12 +135,6 @@ void TangentSiteControls::ToggleReadingList() {
                              reading_list::ADDED_VIA_CURRENT_APP,
                              /*estimated_read_time=*/std::nullopt,
                              /*creation_time=*/std::nullopt);
-  }
-}
-
-void TangentSiteControls::OpenCertificate() {
-  if (certificate_) {
-    page_info_->OpenCertificateDialog(certificate_.get());
   }
 }
 

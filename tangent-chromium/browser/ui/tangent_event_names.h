@@ -26,6 +26,7 @@ inline constexpr std::string_view kDownloadsRemove = "downloads_remove";
 inline constexpr std::string_view kExtensionActionClicked = "extension_action_clicked";
 inline constexpr std::string_view kExtensionContextRequested = "extension_context_requested";
 inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled";
+inline constexpr std::string_view kExtensionsManage = "extensions_manage";
 inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
 inline constexpr std::string_view kHaptic = "haptic";
@@ -99,7 +100,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 82> kAll = {
+inline constexpr std::array<std::string_view, 83> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kDownloadsClosed,
@@ -110,6 +111,7 @@ inline constexpr std::array<std::string_view, 82> kAll = {
     kExtensionActionClicked,
     kExtensionContextRequested,
     kExtensionPinToggled,
+    kExtensionsManage,
     kFavoriteDemoted,
     kFavoriteReordered,
     kHaptic,

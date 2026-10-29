@@ -513,8 +513,9 @@ impl BrowserFrame {
             .gap(px(8.0))
             .child(
                 section_header(theme, "Extensions").child(
-                    text_button("site-ext-manage", "Manage", theme, cx, |this, window, cx| {
-                        this.run_from_site_menu(crate::commands::Command::Extensions, window, cx)
+                    text_button("site-ext-manage", "Manage", theme, cx, |this, _, cx| {
+                        this.close_transient_ui(cx);
+                        this.emit(HostEvent::ExtensionsManage);
                     }),
                 ),
             )
@@ -576,6 +577,10 @@ impl BrowserFrame {
                 let id = action.id.clone();
                 move |this, _, _, cx| {
                     cx.stop_propagation();
+                    // Its items act on the page or open pages ("Manage
+                    // extension"), so the site menu closes before the native
+                    // menu runs: nothing is left drawn over what they show.
+                    this.close_transient_ui(cx);
                     this.emit(HostEvent::ExtensionContextRequested { id: id.clone() });
                 }
             }),
@@ -823,7 +828,10 @@ impl BrowserFrame {
                     "View Certificate",
                     theme,
                     cx,
-                    |this, _, _| this.site_control(SiteControlAction::Certificate),
+                    |this, _, cx| {
+                        this.site_control(SiteControlAction::Certificate);
+                        this.close_transient_ui(cx);
+                    },
                 )))
             })
     }

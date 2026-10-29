@@ -809,6 +809,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
+  void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);
   void OnEventSiteControl(const base::DictValue& event);
   // The site menu's PageInfo session no longer describes the page the menu
