@@ -251,7 +251,12 @@ class TangentAgentFoundationTest : public TangentBrowserTestBase {
     EXPECT_GE(m.fps, 55.0);
     EXPECT_LT(m.drift, 5.0);
     EXPECT_EQ(m.visibility, "visible");
-    EXPECT_EQ(m.priority, base::Process::Priority::kUserBlocking);
+    // The hold votes "agent actuating a background tab", which Chromium
+    // ranks kUserVisible; with kUserVisibleProcessPriority off (the default)
+    // the launcher applies kUserVisible as kUserBlocking. What must not
+    // happen is best-effort, where the OS starves the renderer's timers.
+    EXPECT_NE(m.priority, base::Process::Priority::kBestEffort)
+        << PriorityName(m.priority);
   }
 
   raw_ptr<TangentWorkspaceService> service_ = nullptr;
