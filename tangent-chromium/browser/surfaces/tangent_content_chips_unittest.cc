@@ -173,6 +173,9 @@ TEST_F(TangentContentChipsTest, HidingTheTabClosesTheBubbleAndCommits) {
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kOpen)));
   EXPECT_TRUE(Answer(SurfaceAnswer(SurfaceAction::kAllow)));
   web_contents()->WasHidden();
+  // As the stock widget's Close: after the current task.
+  EXPECT_TRUE(Facts().open);
+  base::RunLoop().RunUntilIdle();
   EXPECT_EQ(PopupSetting(), CONTENT_SETTING_ALLOW);
   EXPECT_FALSE(Facts().open);
 }
