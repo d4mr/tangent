@@ -290,22 +290,38 @@ TangentSurfacesController::~TangentSurfacesController() {
   surfaces::TangentTabSurfaces::RemoveObserver(this);
 }
 
-std::vector<content::WebContents*>
-TangentSurfacesController::DisplayedContents() const {
-  std::vector<content::WebContents*> panes;
+std::vector<TangentSurfacesController::Projected>
+TangentSurfacesController::ProjectedContents() const {
+  std::vector<Projected> projected;
   if (view_->viewport_id().empty()) {
-    return panes;
+    return projected;
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   if (const auto split = service->DisplayedSplitContents(view_->viewport_id())) {
-    panes.assign(split->begin(), split->end());
-    return panes;
+    projected.push_back({split->at(0), Pane::kLeading});
+    projected.push_back({split->at(1), Pane::kTrailing});
+  } else if (content::WebContents* single =
+                 service->DisplayedContents(view_->viewport_id())) {
+    projected.push_back({single, Pane::kLeading});
   }
-  if (content::WebContents* single =
-          service->DisplayedContents(view_->viewport_id())) {
-    panes.push_back(single);
+  if (const std::optional<TangentBrowserView::AttachedPeek> peek =
+          view_->AttachedPeekPage()) {
+    projected.push_back({peek->contents, Pane::kPeek});
   }
-  return panes;
+  return projected;
+}
+
+// static
+std::vector<surfaces::Surface> TangentSurfacesController::ShownSurfaces(
+    const Projected& projected) {
+  std::vector<surfaces::Surface> shown =
+      surfaces::TangentTabSurfaces::SurfacesOf(projected.contents);
+  if (projected.pane == Pane::kPeek) {
+    std::erase_if(shown, [](const surfaces::Surface& surface) {
+      return !surfaces::RendersOverPeek(surface.facts);
+    });
+  }
+  return shown;
 }
 
 void TangentSurfacesController::Refresh() {
@@ -314,13 +330,21 @@ void TangentSurfacesController::Refresh() {
     return;
   }
   std::vector<GpuiSurfaceInfo> rows;
-  const std::vector<content::WebContents*> panes = DisplayedContents();
-  for (size_t pane = 0; pane < panes.size(); ++pane) {
-    for (const surfaces::Surface& surface :
-         surfaces::TangentTabSurfaces::SurfacesOf(panes[pane])) {
+  for (const Projected& projected : ProjectedContents()) {
+    for (const surfaces::Surface& surface : ShownSurfaces(projected)) {
       GpuiSurfaceInfo row;
       row.id = surface.id.value();
-      row.pane = static_cast<uint32_t>(pane);
+      switch (projected.pane) {
+        case Pane::kLeading:
+          row.pane = kGpuiSurfacePaneLeading;
+          break;
+        case Pane::kTrailing:
+          row.pane = kGpuiSurfacePaneTrailing;
+          break;
+        case Pane::kPeek:
+          row.pane = kGpuiSurfacePanePeek;
+          break;
+      }
       std::visit([&row](const auto& facts) { Project(facts, row); },
                  surface.facts);
       rows.push_back(std::move(row));
@@ -362,13 +386,13 @@ void TangentSurfacesController::HandleSurfaceAction(
       : query     ? surfaces::SurfaceAnswer(std::move(*query))
                   : surfaces::SurfaceAnswer(*parsed, std::move(choices));
   const surfaces::SurfaceId id(surface_id);
-  for (content::WebContents* contents : DisplayedContents()) {
-    const std::vector<surfaces::Surface> live =
-        surfaces::TangentTabSurfaces::SurfacesOf(contents);
+  for (const Projected& projected : ProjectedContents()) {
     const bool owns = std::ranges::any_of(
-        live, [&id](const surfaces::Surface& s) { return s.id == id; });
+        ShownSurfaces(projected),
+        [&id](const surfaces::Surface& s) { return s.id == id; });
     if (owns) {
-      if (!surfaces::TangentTabSurfaces::Dispatch(contents, id, answer)) {
+      if (!surfaces::TangentTabSurfaces::Dispatch(projected.contents, id,
+                                                  answer)) {
         VLOG(1) << "tangent-surfaces: surface " << surface_id
                 << " rejected action '" << action << "'";
       }
@@ -376,12 +400,15 @@ void TangentSurfacesController::HandleSurfaceAction(
     }
   }
   VLOG(1) << "tangent-surfaces: action for surface " << surface_id
-          << " not displayed in this window";
+          << " not shown in this window";
 }
 
 void TangentSurfacesController::OnTabSurfacesChanged(
     content::WebContents* contents) {
-  if (std::ranges::contains(DisplayedContents(), contents)) {
+  if (std::ranges::any_of(ProjectedContents(),
+                          [contents](const Projected& projected) {
+                            return projected.contents == contents;
+                          })) {
     Refresh();
   }
 }

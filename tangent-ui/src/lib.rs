@@ -413,10 +413,17 @@ macro_rules! ffi_window_list_setter {
                     );
                 }
                 let $list: Vec<_> = parsed.into_iter().flatten().collect();
-                let changed: bool = {
+                let (changed, report_content_bounds): (bool, bool) = {
                     let mut state_guard = handle.state.borrow_mut();
-                    (move |$state: &mut WindowState| -> bool { $assign })(&mut state_guard)
+                    let changed =
+                        (move |$state: &mut WindowState| -> bool { $assign })(&mut state_guard);
+                    let report = state_guard.content_bounds_report_pending;
+                    state_guard.content_bounds_report_pending = false;
+                    (changed, report)
                 };
+                if report_content_bounds {
+                    WindowState::report_viewport_geometry(&handle.state);
+                }
                 if changed {
                     frame::notify_window(&handle);
                 }
@@ -685,6 +692,12 @@ pub struct SurfaceInfo {
     pub icon_png_len: usize,
 }
 
+/// `TANGENT_SURFACE_PANE_LEADING`.
+const SURFACE_PANE_LEADING: u32 = 0;
+/// `TANGENT_SURFACE_PANE_TRAILING`.
+const SURFACE_PANE_TRAILING: u32 = 1;
+/// `TANGENT_SURFACE_PANE_PEEK`.
+const SURFACE_PANE_PEEK: u32 = 2;
 /// `TANGENT_SURFACE_KIND_PERMISSION`.
 const SURFACE_KIND_PERMISSION: u32 = 1;
 /// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
@@ -1217,7 +1230,14 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
     };
     Some(Surface {
         id: SurfaceId(info.id),
-        pane: Pane::from_wire(info.pane),
+        // A pane this chrome does not know drops the row rather than drawing
+        // it in some other pane.
+        pane: match info.pane {
+            SURFACE_PANE_LEADING => Pane::Leading,
+            SURFACE_PANE_TRAILING => Pane::Trailing,
+            SURFACE_PANE_PEEK => Pane::Peek,
+            _ => return None,
+        },
         facts,
     })
 }
@@ -1776,7 +1796,13 @@ ffi_window_list_setter! {
         => parse |s| surface_from_ffi(s),
         assign |state, list| {
             let changed = state.surfaces != list;
+            // A find bar over the Peek is part of the Peek card's chrome, so
+            // its arrival or departure moves the Peek page's top edge.
+            let peek_chrome = state.peek_chrome_height();
             state.surfaces = list;
+            if state.peek_chrome_height() != peek_chrome {
+                state.content_bounds_report_pending = true;
+            }
             changed
         }
 }
@@ -1792,11 +1818,13 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Set the active tab's zoom percent for ONE window (100 = default; the URL
-    /// strip shows a reset indicator only when != 100).
-    fn tangent_gpui_window_set_zoom(percent: i32) => |state| {
-        let changed = state.zoom_percent != percent;
+    /// Set the zoom percent of the page ONE window shows (100 = default; an
+    /// indicator shows only when != 100), and whether that page is the
+    /// attached Peek's: then the Peek bar shows it and the window bar none.
+    fn tangent_gpui_window_set_zoom(percent: i32, on_peek: bool) => |state| {
+        let changed = state.zoom_percent != percent || state.zoom_on_peek != on_peek;
         state.zoom_percent = percent;
+        state.zoom_on_peek = on_peek;
         changed
     }
 }
@@ -3148,8 +3176,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xf65a_af18_cf88_f87e,
     0x8134_a170_71dd_31a5,
-    0xbb28_8f04_2bfc_bb28,
-    0x1165_e8c5_bd26_cbe6,
+    0x07da_7f92_ca9d_c4f5,
+    0xb44f_b36c_7d38_2cdd,
 ];
 
 #[cfg(test)]

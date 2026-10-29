@@ -181,9 +181,10 @@ fn project_top_bar(
     source: TopBarSource,
 ) -> TopBarProjection {
     if source == TopBarSource::Peek {
-        // A Peek's bar shows the Peek's OWN facts and offers only the verbs
-        // that make sense against its own history. Page actions, zoom, reader
-        // and the extension row belong to the viewport's displayed tab; a
+        // A Peek's bar shows the Peek's OWN facts (its zoom included) and
+        // offers only the verbs that make sense against its own history.
+        // Page actions, reader and the extension row belong to the
+        // viewport's displayed tab; a
         // Peek is not that tab, and projecting them here would let a click in
         // the preview act on the page behind it.
         let Some(peek) = state.peek.as_ref() else {
@@ -211,7 +212,9 @@ fn project_top_bar(
             address: peek.url.clone(),
             can_go_back: peek.can_go_back,
             can_go_forward: peek.can_go_forward,
-            zoom: 100,
+            // The zoom of the page this viewport shows is the Peek's only
+            // while the host says so (the Peek is attached).
+            zoom: if state.zoom_on_peek { state.zoom_percent } else { 100 },
             active_is_loading: peek.is_loading,
             loading_generation: 0,
             reload_generation: 0,
@@ -261,7 +264,9 @@ fn project_top_bar(
         marker_interactive: true,
         can_go_back: state.can_go_back,
         can_go_forward: state.can_go_forward,
-        zoom: state.zoom_percent,
+        // The window's page is behind an attached Peek; the zoom the host
+        // pushes is then the Peek's, shown on the Peek bar.
+        zoom: if state.zoom_on_peek { 100 } else { state.zoom_percent },
         // The frame-gutter loading pill is the VIEWPORT's "something here is
         // loading": the displayed page, or the attached Peek the user is
         // looking at. The strip below stays
@@ -642,6 +647,43 @@ impl TopBar {
             cx.notify();
         }
     }
+}
+
+fn zoom_indicator(
+    zoom: i32,
+    theme: &Theme,
+    ink: crate::theme::StripInk,
+    cx: &mut Context<TopBar>,
+) -> impl IntoElement {
+    div()
+        .id("zoom-indicator")
+        .role(gpui::Role::Button)
+        .aria_label(format!("Zoom {zoom}%, reset"))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(24.0))
+        .px(px(6.0))
+        .rounded(theme.radius.sm)
+        .cursor_pointer()
+        .text_size(theme.text.section_header)
+        .text_color(ink.muted)
+        .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| {
+                this.bridge.emit(HostEvent::ZoomReset);
+            }),
+        )
+        .child(format!("{zoom}%"))
+        .map(|button| {
+            components::chrome_control(
+                button,
+                components::activation(cx, |this, _, _| {
+                    this.bridge.emit(HostEvent::ZoomReset)
+                }),
+            )
+        })
 }
 
 impl Render for TopBar {
@@ -1222,13 +1264,31 @@ impl Render for TopBar {
             // invisible mirror of the nav cluster keeps the URL centred in
             // the strip — the flex centre is between the clusters, so an
             // empty right side shifted the URL right.
+            // The Peek's zoom indicator sits at the mirror's trailing edge,
+            // inside its width, so it never moves the URL.
             .children((!page_actions_visible).then(|| {
                 div()
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap(theme.space.xs)
-                    .invisible()
-                    .children((0..3).map(|_| div().size(px(28.0))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.xs)
+                            .invisible()
+                            .children((0..3).map(|_| div().size(px(28.0)))),
+                    )
+                    .children((zoom != 100).then(|| {
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(zoom_indicator(zoom, &theme, ink, cx))
+                    }))
             }))
             // Page controls are absent while the viewport presents a draft:
             // no zoom, reader, extension, or site-menu affordance may imply
@@ -1245,37 +1305,7 @@ impl Render for TopBar {
                         self.drag_regions.clone(),
                         drag_regions::DragProbe::RightCluster,
                     ))
-                    .children((zoom != 100).then(|| {
-                        div()
-                            .id("zoom-indicator")
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Zoom {zoom}%, reset"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(24.0))
-                            .px(px(6.0))
-                            .rounded(theme.radius.sm)
-                            .cursor_pointer()
-                            .text_size(theme.text.section_header)
-                            .text_color(ink.muted)
-                            .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| {
-                                    this.bridge.emit(HostEvent::ZoomReset);
-                                }),
-                            )
-                            .child(format!("{zoom}%"))
-                            .map(|button| {
-                                components::chrome_control(
-                                    button,
-                                    components::activation(cx, |this, _, _| {
-                                        this.bridge.emit(HostEvent::ZoomReset)
-                                    }),
-                                )
-                            })
-                    }))
+                    .children((zoom != 100).then(|| zoom_indicator(zoom, &theme, ink, cx)))
                     .child({
                         let btn = components::chrome_control(
                             components::icon_button_ink(
@@ -1570,6 +1600,46 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+    }
+
+    /// The zoom the host pushes is the page the viewport shows: the
+    /// attached Peek's while the host says so, and then the Peek bar shows
+    /// the indicator and the window bar, whose page is behind the Peek,
+    /// shows none. Otherwise the window bar shows it and the Peek bar none.
+    #[test]
+    fn the_zoom_indicator_is_on_the_bar_of_the_page_that_zoomed() {
+        let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        state.peek = Some(crate::state::PeekSnapshot {
+            generation: 1,
+            anchor: crate::state::TabTarget::parse(
+                crate::state::ProfileKey::new("profile"),
+                uuid::Uuid::new_v4(),
+            )
+            .unwrap(),
+            peek_tab_id: uuid::Uuid::new_v4(),
+            title: String::new(),
+            url: "https://peek.test/".into(),
+            favicon_png: None,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            can_go_back: false,
+            can_go_forward: false,
+            origin: None,
+            is_opening: false,
+            strip_color: None,
+            origin_snapshot: None,
+            security_level: crate::state::SecurityLevel::Neutral,
+        });
+        state.zoom_percent = 150;
+
+        state.zoom_on_peek = true;
+        assert_eq!(project_top_bar(&state, false, TopBarSource::Peek).zoom, 150);
+        assert_eq!(project_top_bar(&state, false, TopBarSource::Window).zoom, 100);
+
+        state.zoom_on_peek = false;
+        assert_eq!(project_top_bar(&state, false, TopBarSource::Peek).zoom, 100);
+        assert_eq!(project_top_bar(&state, false, TopBarSource::Window).zoom, 150);
     }
 
     /// The Peek bar never wears window facts (ledger B): not the displayed

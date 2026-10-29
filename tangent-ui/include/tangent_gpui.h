@@ -259,7 +259,15 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
-/* Owned surfaces (docs/owned-surfaces.md). Surface kinds; append-only. */
+/* Owned surfaces. Which presentation of the window
+ * holds the surface's tab (TangentSurfaceInfo::pane); append-only. PEEK is
+ * the attached Peek's page, a native layer above the overlay: its surfaces
+ * render in the Peek card, not over the page. */
+#define TANGENT_SURFACE_PANE_LEADING 0u  /* the only pane, or a split's left */
+#define TANGENT_SURFACE_PANE_TRAILING 1u /* a split's right pane */
+#define TANGENT_SURFACE_PANE_PEEK 2u
+
+/* Surface kinds; append-only. */
 #define TANGENT_SURFACE_KIND_PERMISSION 1u
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
@@ -465,7 +473,7 @@ typedef struct {
 typedef struct {
     uint64_t id;                  /* process-unique surface id; echoed back in
                                    * the surface_action event */
-    uint32_t pane;                /* 0 = single/left pane, 1 = right split pane */
+    uint32_t pane;                /* TANGENT_SURFACE_PANE_* */
     uint32_t kind;                /* TANGENT_SURFACE_KIND_* */
     uint32_t flags;               /* per-kind TANGENT_SURFACE_FLAG_* bits */
     const char* origin;           /* security-formatted origin or authority;
@@ -862,9 +870,11 @@ void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
  * the space-switch handoff so the target window keeps the source's layout. */
 void tangent_gpui_window_set_sidebar_width(void* window, double width);
 
-/* Set the active tab's zoom percent (100 = default; the URL strip shows a
- * reset indicator only when != 100). */
-void tangent_gpui_window_set_zoom(void* window, int32_t percent);
+/* Set the zoom percent of the page this viewport shows (100 = default; an
+ * indicator shows only when != 100). `on_peek`: that page is the attached
+ * Peek's, so the Peek bar shows the indicator and the window bar shows none;
+ * otherwise it is the window's displayed page. */
+void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
 
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */

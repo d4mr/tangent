@@ -725,7 +725,14 @@ impl BrowserFrame {
         let card_w = CARD_W.min(page_w - 2.0 * CARD_INSET).max(0.0);
 
         let mut layer = div().absolute().inset_0();
-        for pane in [Pane::Leading, Pane::Trailing] {
+        // Split geometry is the host's; the trailing pane's cards hug the
+        // page's trailing edge, which is that pane's edge in every split. A
+        // Peek's surfaces are the Peek card's (`render_peek_find_row`).
+        let columns = [
+            (Pane::Leading, page_x + CARD_INSET),
+            (Pane::Trailing, page_x + page_w - CARD_INSET - card_w),
+        ];
+        for (pane, left) in columns {
             let mut cards: Vec<gpui::AnyElement> = Vec::new();
             if pane == Pane::Leading {
                 cards.extend(
@@ -741,12 +748,6 @@ impl BrowserFrame {
             if cards.is_empty() || card_w <= 0.0 {
                 continue;
             }
-            // Split geometry is the host's; the trailing pane's cards hug the
-            // page's trailing edge, which is that pane's edge in every split.
-            let left = match pane {
-                Pane::Leading => page_x + CARD_INSET,
-                Pane::Trailing => page_x + page_w - CARD_INSET - card_w,
-            };
             layer = layer.child(
                 div()
                     .absolute()
@@ -1352,11 +1353,41 @@ impl BrowserFrame {
     /// The arrows are off while there is nothing to step through (no text,
     /// or a final result of no matches), as on the stock bar.
     fn render_find_card(&self, id: SurfaceId, find: &Find, cx: &mut Context<Self>) -> Stateful<Div> {
+        let card = self.surface_card_shell(id, "find");
+        match self.find_controls(id, find, cx) {
+            Some(controls) => card.child(controls),
+            None => card,
+        }
+    }
+
+    /// The attached Peek page's find bar: the find card's controls as a row
+    /// of the Peek card's chrome, under its bar
+    /// ([`crate::state::WindowState::peek_chrome_height`]).
+    pub(super) fn render_peek_find_row(
+        &self,
+        id: SurfaceId,
+        find: &Find,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = &self.theme;
-        let Some(input) = self.surfaces_ui.borrow().find_fields.get(&id).map(|f| f.input.clone())
-        else {
-            return self.surface_card_shell(id, "find");
-        };
+        div()
+            .id(ElementId::Name(format!("surface-peek-find-{}", id.0).into()))
+            .relative()
+            .size_full()
+            .px(theme.space.sm)
+            .flex()
+            .items_center()
+            .bg(theme.palette_bg)
+            .text_size(px(TEXT))
+            .text_color(theme.text_primary)
+            .child(card_probe(self.surfaces_ui.clone()))
+            .children(self.find_controls(id, find, cx).map(|controls| controls.flex_1()))
+    }
+
+    /// The find controls both presentations share.
+    fn find_controls(&self, id: SurfaceId, find: &Find, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = &self.theme;
+        let input = self.surfaces_ui.borrow().find_fields.get(&id).map(|f| f.input.clone())?;
         let has_text = !input.read(cx).value().is_empty();
         let can_step = has_text && !find.no_match();
         let count = find
@@ -1381,7 +1412,7 @@ impl BrowserFrame {
                 button.opacity(0.4).cursor_default()
             }
         };
-        self.surface_card_shell(id, "find").child(
+        Some(
             div()
                 .flex()
                 .items_center()

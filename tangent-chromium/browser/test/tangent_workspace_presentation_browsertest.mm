@@ -130,6 +130,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -552,7 +553,8 @@ protected:
               request.relative_url == "/anchor"
                   ? "<html><title>Anchor</title><a id='peek-link'>Peek</a>"
                     "</html>"
-                  : "<html><title>Peek destination</title></html>");
+                  : "<html><title>Peek destination</title>"
+                    "<p>only in the peek</p></html>");
           return response;
         }));
     ASSERT_TRUE(embedded_test_server()->Start());
@@ -6589,11 +6591,52 @@ protected:
     return helper && helper->find_ui_active();
   }
 
+  // The last surfaces push to this window's GPUI.
+  void RecordSurfacePushes() {
+    SetSurfacesPushCallbackForTesting(base::BindLambdaForTesting(
+        [this](uintptr_t handle, const std::vector<GpuiSurfaceInfo> &rows) {
+          if (handle != view_->gpui_handle()) {
+            return;
+          }
+          pushed_surfaces_.clear();
+          for (const GpuiSurfaceInfo &row : rows) {
+            pushed_surfaces_.push_back({row.id, row.pane, row.kind});
+          }
+        }));
+  }
+
+  struct PushedSurface {
+    uint64_t id = 0;
+    uint32_t pane = 0;
+    GpuiSurfaceKind kind = GpuiSurfaceKind::kPermission;
+  };
+
+  // The find surface this window shows over its Peek, or 0.
+  uint64_t PeekFindPushed() const {
+    for (const PushedSurface &row : pushed_surfaces_) {
+      if (row.pane == kGpuiSurfacePanePeek && row.kind == GpuiSurfaceKind::kFind) {
+        return row.id;
+      }
+    }
+    return 0;
+  }
+
+  static const surfaces::FindFacts *FindOn(content::WebContents *contents,
+                                           uint64_t id,
+                                           std::vector<surfaces::Surface> &live) {
+    live = surfaces::TangentTabSurfaces::SurfacesOf(contents);
+    for (const surfaces::Surface &surface : live) {
+      if (surface.id.value() == id) {
+        return std::get_if<surfaces::FindFacts>(&surface.facts);
+      }
+    }
+    return nullptr;
+  }
+
   // Runs Find from a key or the palette with a Peek attached, then with it
-  // dismissed. A surface cannot render over the Peek layer yet
-  // (owned-surfaces.md: a Peek page's surface is "never" displayable), so
-  // Find reaching the Peek shows as the audit ending its find bar as
-  // undisplayable:find, the receipt that it was raised on the Peek's page.
+  // dismissed. With a Peek attached the window shows the Peek's own find bar
+  // over the Peek (its Peek pane), the bar's query searches the Peek's page,
+  // and the page under the Peek keeps no find.
   void ExpectFindFollowsTheAttachedPeek(bool from_palette) {
     const auto run = [&] {
       if (from_palette) {
@@ -6602,35 +6645,58 @@ protected:
         chrome::ExecuteCommand(browser(), IDC_FIND);
       }
     };
-    const auto undisplayable_finds = [] {
-      const std::map<std::string, int> &counts =
-          surfaces::SurfaceAudit::UnownedCountsForTesting();
-      const auto it = counts.find("undisplayable:find");
-      return it == counts.end() ? 0 : it->second;
-    };
     surfaces::SurfaceAudit::EnsureStarted();
+    RecordSurfacePushes();
     AttachedPeek peek;
     ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
-    {
-      surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting peek_find(
-          "undisplayable:find");
-      const int before = undisplayable_finds();
-      run();
-      EXPECT_TRUE(
-          base::test::RunUntil([&] { return undisplayable_finds() > before; }))
-          << "Find must open on the attached Peek's page";
-      EXPECT_TRUE(base::test::RunUntil([&] { return !FindActive(peek.peek); }))
-          << "the audit ends a find bar no window can show";
-      EXPECT_FALSE(FindActive(peek.anchor))
-          << "Find must leave the page under the Peek alone";
-    }
+    const std::map<std::string, int> unowned_before =
+        surfaces::SurfaceAudit::UnownedCountsForTesting();
+
+    run();
+    ASSERT_TRUE(base::test::RunUntil([&] { return PeekFindPushed() != 0; }))
+        << "the window must show a find bar over the attached Peek";
+    const uint64_t find_id = PeekFindPushed();
+    std::vector<surfaces::Surface> live;
+    EXPECT_NE(FindOn(peek.peek, find_id, live), nullptr)
+        << "the bar over the Peek is the Peek page's own find";
+    EXPECT_TRUE(FindActive(peek.peek));
+    EXPECT_FALSE(FindActive(peek.anchor))
+        << "Find must leave the page under the Peek alone";
+
+    // Typing in the bar searches the Peek's page: the GPUI answer reaches the
+    // Peek's find, and Chromium's count comes back as its facts.
+    base::DictValue typed;
+    typed.Set("type", "surface_action");
+    typed.Set("id", base::NumberToString(find_id));
+    typed.Set("action", "find");
+    typed.Set("query", "only in the peek");
+    view_->OnGpuiEvent(EventJson(std::move(typed)));
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      const surfaces::FindFacts *facts = FindOn(peek.peek, find_id, live);
+      return facts && facts->final_update && facts->match_count == 1;
+    })) << "the Peek bar's query must find in the Peek's page";
+    base::RunLoop().RunUntilIdle();
+    EXPECT_TRUE(FindActive(peek.peek)) << "nothing may end a shown find bar";
+    EXPECT_EQ(surfaces::SurfaceAudit::UnownedCountsForTesting(),
+              unowned_before)
+        << "a find bar over a Peek is displayable";
 
     ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+    EXPECT_TRUE(base::test::RunUntil([&] { return PeekFindPushed() == 0; }))
+        << "a dismissed Peek takes its find bar with it";
     run();
     EXPECT_TRUE(base::test::RunUntil([&] { return FindActive(peek.anchor); }))
         << "with no Peek, Find opens on the displayed page";
     ExpectSystemInvariants();
   }
+
+  void TearDownOnMainThread() override {
+    SetSurfacesPushCallbackForTesting({});
+    SetZoomPushCallbackForTesting({});
+    TangentPeekNavigationBrowserTest::TearDownOnMainThread();
+  }
+
+  std::vector<PushedSurface> pushed_surfaces_;
 };
 
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, CmdFFindsInTheAttachedPeek) {
@@ -6672,32 +6738,51 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, ZoomZoomsTheAttachedPeek) {
-  // Chromium's zoom bubble is not Tangent's yet (owned-surfaces.md, Zoom:
-  // "todo, step 5"); every zoom change raises it on a hidden host. This test
-  // is about which page zooms.
-  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting zoom_bubble(
-      "ZoomBubbleView");
+  // Every browser test runs with strict surfaces, so Chromium's own zoom
+  // bubble raising anywhere fails this test: the indicator is Tangent's.
+  std::optional<std::pair<int, bool>> zoom_pushed;
+  SetZoomPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](uintptr_t handle, int percent, bool on_peek) {
+        if (handle == view_->gpui_handle()) {
+          zoom_pushed = {percent, on_peek};
+        }
+      }));
   AttachedPeek peek;
   ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
   const double anchor_level = content::HostZoomMap::GetZoomLevel(peek.anchor);
   const double peek_level = content::HostZoomMap::GetZoomLevel(peek.peek);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return zoom_pushed == std::pair<int, bool>(100, true);
+  })) << "an attached Peek's zoom is the Peek's indicator";
 
   chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
   EXPECT_TRUE(base::test::RunUntil([&] {
     return content::HostZoomMap::GetZoomLevel(peek.peek) > peek_level;
   })) << "Zoom In must zoom the attached Peek's page";
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return zoom_pushed && zoom_pushed->first > 100 && zoom_pushed->second;
+  })) << "the zoomed Peek must show its zoom indicator over the Peek";
   RunFromPalette(IDC_ZOOM_NORMAL);
   EXPECT_TRUE(base::test::RunUntil([&] {
     return content::HostZoomMap::GetZoomLevel(peek.peek) == peek_level;
   })) << "palette Actual Size must reset the attached Peek's page";
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return zoom_pushed == std::pair<int, bool>(100, true);
+  })) << "a reset Peek shows no zoom indicator";
   EXPECT_EQ(content::HostZoomMap::GetZoomLevel(peek.anchor), anchor_level)
       << "zoom must leave the page under the Peek alone";
 
   ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return zoom_pushed && !zoom_pushed->second;
+  })) << "a dismissed Peek hands the indicator back to the window's page";
   chrome::ExecuteCommand(browser(), IDC_ZOOM_PLUS);
   EXPECT_TRUE(base::test::RunUntil([&] {
     return content::HostZoomMap::GetZoomLevel(peek.anchor) > anchor_level;
   })) << "with no Peek, Zoom In zooms the displayed page";
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return zoom_pushed && zoom_pushed->first > 100 && !zoom_pushed->second;
+  })) << "the window's page shows its own zoom indicator";
   ExpectSystemInvariants();
 }
 

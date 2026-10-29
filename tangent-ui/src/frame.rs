@@ -2594,9 +2594,26 @@ impl BrowserFrame {
         // the bar is that strip surface alone (its nav cluster and URL would
         // be unreadable at a third scale and GPUI does not scale components);
         // the live bar component takes over the moment the card is settled.
-        let bar_height = peek_bar_height(width, settled_w);
-        let bar_box = px(bar_height as f32);
         let card_settled = (width, height) == (settled_w, settled_h);
+        // The Peek page's find bar is a row of the card's chrome under the
+        // bar ([`WindowState::peek_chrome_height`]). Settled, the live bar and
+        // the find row stack in the chrome; in motion the facsimile strip
+        // fills the whole scaled chrome, so the page edge and the paint agree
+        // on every frame.
+        let (settled_chrome, peek_find) = {
+            let state = self.state.borrow();
+            (
+                state.peek_chrome_height(),
+                state.peek_find().map(|(id, find)| (id, find.clone())),
+            )
+        };
+        let chrome_height = peek_chrome_box(width, settled_w, settled_chrome);
+        let chrome_box = px(chrome_height as f32);
+        let bar_box = if card_settled {
+            px(crate::state::PEEK_BAR_HEIGHT)
+        } else {
+            chrome_box
+        };
         let strip_surface = page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
         let placeholder_visible = peek.is_opening;
         let placeholder = motion.plate;
@@ -2687,6 +2704,18 @@ impl BrowserFrame {
                                     .child(motion_url)
                             }),
                     )
+                    .when_some(peek_find.filter(|_| card_settled), |card, (id, find)| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(bar_box)
+                                .h(px(crate::state::PEEK_FIND_ROW_HEIGHT))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(self.render_peek_find_row(id, &find, cx)),
+                        )
+                    })
                     // Placeholder: opaque over the
                     // card's page area while the Peek is Opening — black, or
                     // the page colour when known. The favicon marks it only
@@ -2698,7 +2727,7 @@ impl BrowserFrame {
                                 .absolute()
                                 .left_0()
                                 .right_0()
-                                .top(bar_box)
+                                .top(chrome_box)
                                 .bottom_0()
                                 .bg(placeholder)
                                 // Same rectangular-mask reason: the plate
@@ -2718,14 +2747,14 @@ impl BrowserFrame {
                     })
                     // The link snapshot, darkened, fading out as the card grows.
                     .when_some(snapshot, |card, (image, alpha, aspect, link_w)| {
-                        let page_h = (height.max(0) as f32 - bar_height as f32).max(0.0);
+                        let page_h = (height.max(0) as f32 - chrome_height as f32).max(0.0);
                         let snap_w = peek_snapshot_width(width.max(0) as f32, link_w);
                         let snap_h = (snap_w * aspect).min(page_h);
                         card.child(
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(bar_box)
+                                .top(chrome_box)
                                 .w(px(snap_w))
                                 .h(px(snap_h))
                                 .overflow_hidden()
@@ -2926,10 +2955,19 @@ pub(crate) fn peek_start_rect(
 }
 
 pub(crate) fn peek_bar_height(card_width: i32, settled_width: i32) -> i32 {
+    peek_chrome_box(card_width, settled_width, crate::state::PEEK_BAR_HEIGHT as i32)
+}
+
+/// The card's chrome above its page while the card is `card_width` wide:
+/// the settled chrome ([`WindowState::peek_chrome_height`] — the bar, and a
+/// find row while the Peek has one) scaled like the bar
+/// ([`peek_bar_height`]). Settled it is exactly `settled_chrome`, so the
+/// settled page rect stays [`WindowState::peek_overlay_rect`].
+pub(crate) fn peek_chrome_box(card_width: i32, settled_width: i32, settled_chrome: i32) -> i32 {
     if settled_width <= 0 || card_width == settled_width {
-        return crate::state::PEEK_BAR_HEIGHT as i32;
+        return settled_chrome;
     }
-    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round() as i32
+    (settled_chrome as f32 * card_width.max(0) as f32 / settled_width as f32).round() as i32
 }
 
 pub(crate) const PEEK_START_FRACTION: f32 = 1.0 / 3.0;
@@ -2956,11 +2994,12 @@ pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.08;
 pub(crate) fn peek_presented_rect(
     origin: Option<crate::state::ViewportRect>,
     settled: crate::state::ViewportRect,
+    settled_chrome: i32,
     progress: f32,
 ) -> (i32, i32, i32, i32) {
     let (x, y, width, height, _) = peek_growth_rect(origin, settled, progress);
-    let bar_box = peek_bar_height(width, settled.2);
-    (x, y + bar_box, width.max(0), (height - bar_box).max(0))
+    let chrome = peek_chrome_box(width, settled.2, settled_chrome);
+    (x, y + chrome, width.max(0), (height - chrome).max(0))
 }
 
 /// A Peek close melt in flight (see `BrowserFrame::peek_close`).
@@ -3491,8 +3530,11 @@ impl BrowserFrame {
             recede: peek_recede,
             scrim_argb: scrim_argb(&self.theme, peek_recede),
             presented: peeks.map(|peek| {
-                let settled = self.state.borrow().peek_card_rect();
-                peek_presented_rect(peek.origin, settled, peek_progress)
+                let (settled, chrome) = {
+                    let state = self.state.borrow();
+                    (state.peek_card_rect(), state.peek_chrome_height())
+                };
+                peek_presented_rect(peek.origin, settled, chrome, peek_progress)
             }),
             // Reported whether or not a snapshot exists: the host's layer
             // has its own copy (or none) and applies the alpha to it.
@@ -4930,15 +4972,23 @@ mod peek_presentation_tests {
     #[test]
     fn the_settled_presented_rect_is_the_peek_page_rect() {
         let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
-        for fullscreen in [false, true] {
+        for (fullscreen, peek_find) in [(false, false), (true, false), (false, true), (true, true)] {
             state.fullscreen = fullscreen;
+            state.surfaces = if peek_find {
+                vec![crate::state::peek_geometry_tests::peek_find_surface()]
+            } else {
+                Vec::new()
+            };
             let settled = state.peek_card_rect();
             let (px_, py, pw, ph, _) = state.peek_overlay_rect();
             assert_eq!(
-                peek_presented_rect(Some(ORIGIN), settled, 1.0),
+                peek_presented_rect(Some(ORIGIN), settled, state.peek_chrome_height(), 1.0),
                 (px_, py, pw, ph)
             );
-            assert_eq!(peek_presented_rect(None, settled, 0.3), (px_, py, pw, ph));
+            assert_eq!(
+                peek_presented_rect(None, settled, state.peek_chrome_height(), 0.3),
+                (px_, py, pw, ph)
+            );
             assert!(pw > 0 && ph > 0, "fixture must have a real page");
         }
     }
@@ -4956,7 +5006,8 @@ mod peek_presentation_tests {
         let (sx, sy, sw, sh, _) = state.peek_overlay_rect();
         let mut last_area = -1;
         for progress in [0.0_f32, 0.1, 0.4, 0.7, 0.95, 1.0] {
-            let (x, y, w, h) = peek_presented_rect(Some(ORIGIN), settled, progress);
+            let (x, y, w, h) =
+                peek_presented_rect(Some(ORIGIN), settled, state.peek_chrome_height(), progress);
             assert!(w > 0 && h > 0, "progress {progress}: no page area");
             if progress == 0.0 {
                 assert_eq!(

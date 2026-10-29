@@ -92,31 +92,13 @@ TangentBrowserView *TangentViewOf(Browser *browser) {
   return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
 }
 
-// The viewport Browser whose attached Peek `browser` hosts, or null. The
-// placement comes from WorkspaceState (the Peek's binding, its record and the
-// display map), and the viewport must agree that this Browser hosts the Peek
-// it shows; a parked or stale Peek host has no viewport.
+// The viewport Browser whose attached Peek `browser` hosts, or null
+// (TangentBrowserView::ShowingPeekHost).
 Browser *ViewportShowingPeekHost(Browser *browser) {
-  const std::optional<TangentPresenterManager::PeekHostBinding> binding =
-      TangentPresenterManager::GetInstance()->PeekHostFor(browser);
-  if (!binding) {
-    return nullptr;
-  }
-  const workspace::WorkspaceState &state =
-      TangentWorkspaceService::GetInstance()->state();
-  const workspace::PeekRecord *record = state.FindPeek(binding->anchor);
-  const std::optional<workspace::PeekPlacement> placement =
-      record && record->generation == binding->generation
-          ? state.PlacementForPeek(record->anchor)
-          : std::nullopt;
-  Browser *viewport =
-      placement ? DisplayContextRegistry::GetInstance()->ViewportBrowserById(
-                      placement->viewport_id.value())
-                : nullptr;
-  TangentBrowserView *viewport_view = TangentViewOf(viewport);
-  const std::optional<TangentBrowserView::AttachedPeek> attached =
-      viewport_view ? viewport_view->AttachedPeekPage() : std::nullopt;
-  return attached && attached->host == browser ? viewport : nullptr;
+  TangentBrowserView *viewport_view =
+      TangentBrowserView::ShowingPeekHost(browser);
+  return viewport_view ? BrowserForInterface(viewport_view->browser())
+                       : nullptr;
 }
 
 base::RepeatingCallback<void(Profile *)> &AppMenuProfileFollower() {

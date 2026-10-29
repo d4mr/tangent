@@ -441,6 +441,13 @@ struct Surface {
   SurfaceFacts facts;
 };
 
+// Whether a window can show a surface of this kind over an attached Peek. The
+// Peek's page is a native layer above the window's whole overlay, so only what
+// the Peek card's own chrome holds can show there: its find bar
+// (docs/surfaces.md, "Peek pages"). The window projection and the audit both
+// ask this one question.
+bool RendersOverPeek(const SurfaceFacts& facts);
+
 // Implemented by adapters. Lifetime: the client owns the ScopedSurface that
 // registered it, so the registry never holds a client that has been
 // destroyed.

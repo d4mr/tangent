@@ -969,8 +969,13 @@ pub struct WindowState {
     /// Written only by [`WindowState::hold_extension_alert`] and
     /// [`WindowState::settle_extension_alert`].
     extension_alerts: Vec<crate::extension_refusals::AlertId>,
-    /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
+    /// Zoom percent of the page this viewport shows (host-pushed). 100 =
+    /// default (no indicator).
     pub zoom_percent: i32,
+    /// Whether that page is the attached Peek's (host-pushed with the
+    /// percent): its indicator is then the Peek bar's, and the window bar,
+    /// whose page is behind the Peek, shows none.
+    pub zoom_on_peek: bool,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
@@ -1207,6 +1212,7 @@ impl WindowState {
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),
             zoom_percent: 100,
+            zoom_on_peek: false,
             local_hour: 255,
             reading_list: Vec::new(),
             history: Vec::new(),
@@ -1964,9 +1970,31 @@ impl WindowState {
     /// would resize a live `WebContents` view on every frame of the open
     /// animation. The growth is paint over this rect instead.
     pub fn peek_overlay_rect(&self) -> ViewportRect {
-        let bar_box = PEEK_BAR_HEIGHT as i32;
+        let chrome = self.peek_chrome_height();
         let (x, y, width, height, radius) = self.peek_card_rect();
-        (x, y + bar_box, width, (height - bar_box).max(0), radius)
+        (x, y + chrome, width, (height - chrome).max(0), radius)
+    }
+
+    /// The settled Peek card's chrome above its page: the bar, and under it the
+    /// Peek page's find bar while one is live ([`PEEK_FIND_ROW_HEIGHT`]). The
+    /// page is a native layer above the overlay, so nothing the chrome paints
+    /// can lie over it; a surface of the Peek's renders in this chrome and the
+    /// page starts below it.
+    pub fn peek_chrome_height(&self) -> i32 {
+        let find_row = if self.peek_find().is_some() { PEEK_FIND_ROW_HEIGHT } else { 0.0 };
+        (PEEK_BAR_HEIGHT + find_row) as i32
+    }
+
+    /// The attached Peek page's find surface, while it has one.
+    pub fn peek_find(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::Find)> {
+        self.surfaces.iter().find_map(|surface| match &surface.facts {
+            crate::surfaces::SurfaceFacts::Find(find)
+                if surface.pane == crate::surfaces::Pane::Peek =>
+            {
+                Some((surface.id, find))
+            }
+            _ => None,
+        })
     }
 
     /// True when a window-space point falls inside this viewport's Peek
@@ -2486,6 +2514,11 @@ pub(crate) const TOP_BAR_HEIGHT: f32 = 36.0;
 /// `frame::peek_presented_rect` (its presented rect) and the painted bar. A
 /// drift here skews the Peek's page placement, presentation and paint together.
 pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
+
+/// The row under the Peek bar that holds the Peek page's find bar while one
+/// is live ([`WindowState::peek_chrome_height`]): a find card's controls
+/// (30px) with 5px above and below.
+pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
 
 pub(crate) const EDGE_PADDING: f32 = 8.0;
 
@@ -3487,7 +3520,7 @@ mod incognito_seal_tests {
 }
 
 #[cfg(test)]
-mod peek_geometry_tests {
+pub(crate) mod peek_geometry_tests {
     use super::*;
 
     thread_local! {
@@ -3535,6 +3568,45 @@ mod peek_geometry_tests {
         REPORTS.with(|reports| {
             assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 14)]);
         });
+    }
+
+    /// A find surface on the attached Peek's page.
+    pub(crate) fn peek_find_surface() -> crate::surfaces::Surface {
+        crate::surfaces::Surface {
+            id: crate::surfaces::SurfaceId(7),
+            pane: crate::surfaces::Pane::Peek,
+            facts: crate::surfaces::SurfaceFacts::Find(crate::surfaces::Find {
+                text: String::new(),
+                text_serial: 0,
+                focus_serial: 1,
+                result: None,
+                final_update: false,
+            }),
+        }
+    }
+
+    /// The Peek page is a native layer above everything the chrome paints, so
+    /// the Peek's find bar is a row of the card's own chrome under its bar, and
+    /// the page starts below it. A find on a pane of the window behind the Peek
+    /// moves nothing.
+    #[test]
+    fn a_peek_find_bar_is_card_chrome_the_page_starts_below() {
+        let mut state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        let (_, card_y, _, card_h, _) = state.peek_card_rect();
+        let (_, bare_y, _, bare_h, _) = state.peek_overlay_rect();
+
+        let mut window_find = peek_find_surface();
+        window_find.pane = crate::surfaces::Pane::Leading;
+        state.surfaces = vec![window_find];
+        assert_eq!(state.peek_overlay_rect().1, bare_y);
+        assert!(state.peek_find().is_none());
+
+        state.surfaces = vec![peek_find_surface()];
+        let (_, page_y, _, page_h, _) = state.peek_overlay_rect();
+        assert_eq!(page_y - card_y, (PEEK_BAR_HEIGHT + PEEK_FIND_ROW_HEIGHT) as i32);
+        assert_eq!(page_y + page_h, card_y + card_h);
+        assert_eq!(bare_h - page_h, PEEK_FIND_ROW_HEIGHT as i32);
+        assert_eq!(state.peek_find().map(|(id, _)| id), Some(crate::surfaces::SurfaceId(7)));
     }
 
     #[test]

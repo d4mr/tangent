@@ -13,19 +13,18 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SurfaceId(pub u64);
 
-/// Which pane of the window's presentation the surface's tab occupies.
+/// Which presentation of the window the surface's tab occupies
+/// (`TANGENT_SURFACE_PANE_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     /// The only pane, or the leading pane of a split.
     Leading,
     /// The trailing pane of a split.
     Trailing,
-}
-
-impl Pane {
-    pub fn from_wire(pane: u32) -> Self {
-        if pane == 0 { Pane::Leading } else { Pane::Trailing }
-    }
+    /// The attached Peek's page. That page is a native layer above the whole
+    /// overlay, so its surfaces render in the Peek card's chrome, never over
+    /// the page; the host sends only the kinds the card draws (a find bar).
+    Peek,
 }
 
 /// `tangent::surfaces::PermissionKind` on the wire. Values are append-only on

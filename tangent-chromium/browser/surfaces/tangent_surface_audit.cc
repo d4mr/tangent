@@ -23,7 +23,9 @@
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_switches.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
@@ -182,7 +184,8 @@ void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
 }
 
 // static
-SurfaceReach SurfaceAudit::ReachOf(content::WebContents* contents) {
+SurfaceReach SurfaceAudit::ReachOf(content::WebContents* contents,
+                                   const SurfaceFacts& facts) {
   if (DisplayContextRegistry::GetInstance()->ForContents(contents).contents) {
     return SurfaceReach::kShown;
   }
@@ -190,9 +193,17 @@ SurfaceReach SurfaceAudit::ReachOf(content::WebContents* contents) {
   // role says whether a window can ever show it.
   tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   BrowserWindowInterface* host = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  if (!host || GetInternalBrowserRole(host->GetSessionID().id()) ==
-                   InternalBrowserRole::kPeek) {
+  if (!host) {
     return SurfaceReach::kNever;
+  }
+  if (GetInternalBrowserRole(host->GetSessionID().id()) ==
+      InternalBrowserRole::kPeek) {
+    // A Peek page shows only while a viewport has it attached, and then
+    // only the kinds the Peek card draws.
+    return RendersOverPeek(facts) && TangentBrowserView::ShowingPeekHost(
+                                         BrowserForInterface(host))
+               ? SurfaceReach::kShown
+               : SurfaceReach::kNever;
   }
   return SurfaceReach::kWaiting;
 }
@@ -204,7 +215,7 @@ void SurfaceAudit::OnTabSurfacesChanged(content::WebContents* contents) {
     }
     judged_through_ = surface.id.value();
     const std::string_view kind = KindName(surface.facts);
-    switch (ReachOf(contents)) {
+    switch (ReachOf(contents, surface.facts)) {
       case SurfaceReach::kShown:
         break;
       case SurfaceReach::kWaiting:

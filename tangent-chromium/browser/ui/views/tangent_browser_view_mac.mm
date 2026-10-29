@@ -628,6 +628,11 @@ base::NoDestructor<
     g_page_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
     g_run_command_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t, int, bool)>>
+    g_zoom_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<
+    void(uintptr_t, const std::vector<GpuiSurfaceInfo>&)>>
+    g_surfaces_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -898,7 +903,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xf65aaf18cf88f87eull, 0x8134a17071dd31a5ull,
-        0xbb288f042bfcbb28ull, 0x1165e8c5bd26cbe6ull,
+        0x07da7f92ca9dc4f5ull, 0xb44fb36c7d382cddull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2142,6 +2147,20 @@ void SetPagePushCallbackForTesting(
   *g_page_push_callback_for_testing = std::move(callback);
 }
 
+void SetZoomPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
+  CHECK_IS_TEST();
+  *g_zoom_push_callback_for_testing = std::move(callback);
+}
+
+void SetSurfacesPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t,
+                                 const std::vector<GpuiSurfaceInfo>&)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_surfaces_push_callback_for_testing = std::move(callback);
+}
+
 void SetRunCommandCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback) {
   CHECK_IS_TEST();
@@ -2507,11 +2526,15 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
   }
 }
 
-void SetZoomGpuiMac(uintptr_t handle, int percent) {
-  if (handle) {
-    g_api.window_set_zoom(reinterpret_cast<void*>(handle),
-                          static_cast<int32_t>(percent));
+void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
+  if (!handle) {
+    return;
   }
+  if (*g_zoom_push_callback_for_testing) {
+    g_zoom_push_callback_for_testing->Run(handle, percent, on_peek);
+  }
+  g_api.window_set_zoom(reinterpret_cast<void*>(handle),
+                        static_cast<int32_t>(percent), on_peek);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {
@@ -3047,6 +3070,9 @@ static_assert(kGpuiSurfacePermissionAllowOnce ==
               TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE);
 static_assert(kGpuiSurfacePermissionQuiet ==
               TANGENT_SURFACE_FLAG_PERMISSION_QUIET);
+static_assert(kGpuiSurfacePaneLeading == TANGENT_SURFACE_PANE_LEADING);
+static_assert(kGpuiSurfacePaneTrailing == TANGENT_SURFACE_PANE_TRAILING);
+static_assert(kGpuiSurfacePanePeek == TANGENT_SURFACE_PANE_PEEK);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kPermission) ==
               TANGENT_SURFACE_KIND_PERMISSION);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kExtensionInstall) ==
@@ -3182,6 +3208,9 @@ void SetSurfacesGpuiMac(uintptr_t handle,
     row.icon_png = surface.icon_png.empty() ? nullptr : surface.icon_png.data();
     row.icon_png_len = surface.icon_png.size();
     rows.push_back(row);
+  }
+  if (*g_surfaces_push_callback_for_testing) {
+    g_surfaces_push_callback_for_testing->Run(handle, surfaces);
   }
   g_api.window_set_surfaces(reinterpret_cast<void*>(handle),
                             rows.empty() ? nullptr : rows.data(), rows.size());
