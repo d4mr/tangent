@@ -35,13 +35,13 @@ class TangentSurfacesController
   ~TangentSurfacesController() override;
 
   // Re-derives and pushes this window's surfaces. Called on every coherent
-  // presentation sync (SyncTabsToGpui) and on surface changes of a displayed
-  // tab.
+  // presentation sync (SyncTabsToGpui), on every Peek attachment change
+  // (OnPeekAttachmentChanged) and on surface changes of a projected tab.
   void Refresh();
 
   // A `surface_action` event from GPUI. The action is accepted only for a
-  // surface on contents this window displays right now: a prompt nobody can
-  // see cannot be answered.
+  // surface this window projects right now: a prompt nobody can see cannot
+  // be answered.
   // `choices` are the chosen items' keys; non-empty exactly for "choose".
   // `credentials` are set exactly for "sign_in", and `query` exactly for
   // "find"; neither is ever logged.
@@ -55,8 +55,18 @@ class TangentSurfacesController
   void OnTabSurfacesChanged(content::WebContents* contents) override;
 
  private:
-  // Displayed contents in pane order: one for a single tab, two for a split.
-  std::vector<content::WebContents*> DisplayedContents() const;
+  enum class Pane { kLeading, kTrailing, kPeek };
+  struct Projected {
+    raw_ptr<content::WebContents> contents;
+    Pane pane;
+  };
+  // The contents whose surfaces this window shows, in pane order: one for a
+  // single tab, two for a split, then the attached Peek's page.
+  std::vector<Projected> ProjectedContents() const;
+  // The surfaces of `projected` this window shows: all of a pane's, and of
+  // the Peek's only the kinds the Peek card draws (RendersOverPeek).
+  static std::vector<surfaces::Surface> ShownSurfaces(
+      const Projected& projected);
 
   raw_ptr<TangentBrowserView> view_;
 };

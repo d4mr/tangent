@@ -46,8 +46,9 @@ enum class SurfaceReach {
   // A tab of a space or favorites host: it renders when a window shows the
   // tab, as a stock prompt waits for its background tab.
   kWaiting,
-  // Contents no window ever projects (in no tab strip, or a Peek page): the
-  // surface could only wait forever.
+  // Contents no window ever projects (in no tab strip), or a surface no
+  // window can draw over the Peek page it is on: the surface could only
+  // wait forever.
   kNever,
 };
 
@@ -65,7 +66,8 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
   static std::string SurfaceNameOf(views::Widget* widget);
   static SurfaceDisposition Classify(views::Widget* widget,
                                      std::string_view surface_name);
-  static SurfaceReach ReachOf(content::WebContents* contents);
+  static SurfaceReach ReachOf(content::WebContents* contents,
+                              const SurfaceFacts& facts);
 
   // Reports a surface Chromium raised outside any widget (an infobar kind, a
   // download warning the card cannot answer) that no adapter draws: kUnowned,

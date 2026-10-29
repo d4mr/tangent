@@ -471,6 +471,10 @@ enum class GpuiSurfaceKind : uint32_t {
   kSadTab = 9,            // TANGENT_SURFACE_KIND_SAD_TAB
   kContentChip = 10,      // TANGENT_SURFACE_KIND_CONTENT_CHIP
 };
+// GpuiSurfaceInfo::pane (TANGENT_SURFACE_PANE_*).
+inline constexpr uint32_t kGpuiSurfacePaneLeading = 0;
+inline constexpr uint32_t kGpuiSurfacePaneTrailing = 1;
+inline constexpr uint32_t kGpuiSurfacePanePeek = 2;
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
 inline constexpr uint32_t kGpuiSurfaceItemExtensionPermissionDetail = 1;
@@ -593,9 +597,13 @@ void SetNavStateGpuiMac(uintptr_t handle,
 void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
                                       bool loading,
                                       bool is_reload);
-// Per-site zoom indicator: the active tab's current zoom percent (100 = no
-// indicator). GPUI shows a small pill when percent != 100.
-void SetZoomGpuiMac(uintptr_t handle, int percent);
+// Per-site zoom indicator: the zoom percent of the page this viewport shows
+// (100 = no indicator), and whether that page is the attached Peek's (its
+// indicator is the Peek bar's). GPUI shows a small pill when percent != 100.
+void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek);
+// Runs with the window handle, percent and `on_peek` after each zoom push.
+void SetZoomPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t, int, bool)> callback);
 // Local hour (0–23) for the empty-state greeting; 255 leaves the fallback.
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour);
 // Page theme color (0xRRGGBBAA; 0 alpha = none) tinting the URL strip.
@@ -716,6 +724,11 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
 // Push the window's live surfaces (TangentSurfacesController::Refresh).
 void SetSurfacesGpuiMac(uintptr_t handle,
                         const std::vector<GpuiSurfaceInfo>& surfaces);
+// Runs with the window handle and the rows after each surfaces push.
+void SetSurfacesPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t,
+                                 const std::vector<GpuiSurfaceInfo>&)>
+        callback);
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_

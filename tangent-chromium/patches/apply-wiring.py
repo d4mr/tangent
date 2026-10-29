@@ -4236,6 +4236,21 @@ EDITS = [
         "      content::WebContents* new_contents);\n",
         "ShouldBindActiveContentsToBrowserView();",
     ),
+    # Zoom: Tangent's GPUI indicator follows the page's ZoomController
+    # (TangentBrowserView::SyncZoomToGpui), on the window bar or an attached
+    # Peek's bar. BrowserView's zoom callback drives the location bar's zoom
+    # icon and raises ZoomBubbleView, on a hidden host for every Tangent
+    # page; the virtual lets TangentBrowserView own it (owned-surfaces.md,
+    # Zoom).
+    (
+        "chrome/browser/ui/views/frame/browser_view.h",
+        "  // Called by BrowserWindowZoomObserver when zoom changes on the active tab.\n"
+        "  void ZoomChangedForActiveTab(bool can_show_bubble);\n",
+        "  // Called by BrowserWindowZoomObserver when zoom changes on the active tab.\n"
+        "  // Tangent: virtual so TangentBrowserView owns the zoom indicator.\n"
+        "  virtual void ZoomChangedForActiveTab(bool can_show_bubble);\n",
+        "TangentBrowserView owns the zoom indicator.",
+    ),
     (
         "chrome/browser/ui/views/frame/browser_view.cc",
         "void BrowserView::OnTabDetached(content::WebContents* contents,\n",
