@@ -3,10 +3,12 @@
 #
 # Usage: ./scripts/repin-chromium.sh NEW_TAG       e.g. 156.0.8078.74
 #
-# The procedure (docs/chromium-upgrade.md) as one command:
-#   1. Refuse while this checkout is being built or run.
+# The procedure (docs/chromium-upgrade.md) as one command, run against the
+# ONE shared tree every checkout builds in (scripts/lib/chromium_tree.py),
+# under the machine's build lock:
+#   1. Refuse while the tree is being built or run.
 #   2. Save every stock-file edit the checkout carries to
-#      chromium/prepin-<old tag>.diff (gitignored with chromium/), then restore
+#      chromium/prepin-<old tag>.diff (beside the tree's src/), then restore
 #      the tracked tree to pristine. Wiring is reproducible from this repo, so
 #      the tree is wiped rather than migrated; the diff is only insurance.
 #   3. Fetch the tag shallowly, check it out, and `gclient sync -D --no-history`.
@@ -15,8 +17,8 @@
 #      report is the re-anchoring worklist. Fix the tuples, then re-run this
 #      script (it is idempotent: steps 2-3 are no-ops on a pristine tree that
 #      is already at the tag).
-#   5. Otherwise link Tangent's tree and apply the wiring (link-tangent.sh),
-#      then prove the result reproducible (check-wiring-complete.py).
+#   5. Otherwise point the tree at this checkout (link-tangent.sh), then prove
+#      the result reproducible (check-wiring-complete.py).
 #
 # Building is deliberately NOT part of this script: follow it with
 # ./scripts/build-chromium.sh chrome and scripts/test-all.sh.
@@ -28,20 +30,24 @@ if [[ ! "$NEW_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 2
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
-export PATH="$PROJECT_ROOT/.depot_tools:$PATH"
+
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$SCRIPT_DIR/lib/chromium-tree.sh"
+tangent_hold_build_lock "$SCRIPT_DIR/repin-chromium.sh" "$@"
+tangent_chromium_tree "$PROJECT_ROOT"
+export PATH="$DEPOT_TOOLS:$PATH"
 
 if [ ! -d "$CHROMIUM_SRC/.git" ]; then
     echo "ERROR: no Chromium checkout at $CHROMIUM_SRC; use ./scripts/fetch-chromium.sh" >&2
     exit 1
 fi
 
-# 1. A build or a running instance holds files this script rewrites.
-if pgrep -f "$PROJECT_ROOT/scripts/build-chromium.sh" >/dev/null ||
-   pgrep -f "$CHROMIUM_SRC/out/" >/dev/null; then
-    echo "ERROR: a build or a Tangent instance from this checkout is running." >&2
+# 1. A build or a running instance holds files this script rewrites. The
+#    build lock (held above) rules out builds from every checkout.
+if pgrep -f "$CHROMIUM_SRC/out/" >/dev/null; then
+    echo "ERROR: a Tangent instance from the shared tree is running." >&2
     echo "       Quit it (by PID) and re-run." >&2
     exit 1
 fi
@@ -51,14 +57,14 @@ OLD_VERSION="$(sed -n 's/^MAJOR=//p;s/^MINOR=//p;s/^BUILD=//p;s/^PATCH=//p' chro
 echo "=== Re-pin Chromium $OLD_VERSION -> $NEW_TAG ==="
 
 # 2. Save, then wipe, the stock edits. Untracked stock files are not ours to
-#    delete: link-tangent.sh's symlinks are expected, anything else stops here.
+#    delete: the tree links are expected, anything else stops here.
 if ! git diff --quiet; then
-    BACKUP="$PROJECT_ROOT/chromium/prepin-$OLD_VERSION.diff"
+    BACKUP="$CHROMIUM_DIR/prepin-$OLD_VERSION.diff"
     git diff > "$BACKUP"
     echo "Saved the checkout's stock edits to $BACKUP"
     git checkout -- .
 fi
-UNTRACKED="$(python3 - "$SCRIPT_DIR" <<'EOF'
+UNTRACKED="$(python3 - "$SCRIPT_DIR" "$CHROMIUM_SRC" <<'EOF'
 import importlib.util, sys
 from pathlib import Path
 scripts = Path(sys.argv[1])
@@ -67,13 +73,13 @@ spec = importlib.util.spec_from_file_location(
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 root = scripts.parent
-_, untracked = checker.checkout_stock_changes(root / "chromium" / "src")
+_, untracked = checker.checkout_stock_changes(Path(sys.argv[2]))
 linked = set(checker.declared_links(root))
 print("\n".join(path for path in untracked if path not in linked))
 EOF
 )"
 if [ -n "$UNTRACKED" ]; then
-    echo "ERROR: untracked files in the Chromium checkout that link-tangent.sh does not own:" >&2
+    echo "ERROR: untracked files in the Chromium checkout that are not tree links:" >&2
     echo "$UNTRACKED" | sed 's/^/  /' >&2
     echo "       Move or delete them, then re-run." >&2
     exit 1

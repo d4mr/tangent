@@ -2,15 +2,22 @@
 # Fetch Chromium source pinned to a stable release tag (shallow, no history).
 # Disk: ~35GB after sync. Time: 1-3 hours depending on connection.
 #
+# There is ONE tree for every checkout and worktree, at the location
+# scripts/lib/chromium_tree.py resolves (the main checkout's chromium/, or
+# TANGENT_CHROMIUM_DIR). From a worktree this fetches nothing new if that
+# tree exists; it never creates a second one beside the worktree.
+#
 # Usage: ./scripts/fetch-chromium.sh [version-tag]
 set -euo pipefail
 
 CHROMIUM_VERSION="${1:-156.0.8078.74}"  # Mac stable as of 2026-10-28
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
-CHROMIUM_DIR="$PROJECT_ROOT/chromium"
+
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$SCRIPT_DIR/lib/chromium-tree.sh"
+tangent_chromium_tree "$PROJECT_ROOT"
 
 export PATH="$DEPOT_TOOLS:$PATH"
 
@@ -18,11 +25,7 @@ echo "=== Tangent: Fetching Chromium $CHROMIUM_VERSION (shallow) ==="
 
 if [ -d "$CHROMIUM_DIR/src/.git" ]; then
     echo "Chromium already exists at $CHROMIUM_DIR/src."
-    echo "To re-pin to a different version:"
-    echo "  cd chromium/src"
-    echo "  git fetch --depth 1 origin refs/tags/NEW_VERSION:refs/tags/NEW_VERSION"
-    echo "  git checkout tags/NEW_VERSION"
-    echo "  gclient sync -D --no-history"
+    echo "To re-pin to a different version: ./scripts/repin-chromium.sh NEW_VERSION"
     exit 0
 fi
 

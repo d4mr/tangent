@@ -8,14 +8,28 @@
 # Logs to /tmp/chromium.log (tail -f it in another terminal).
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-APP="$PROJECT_ROOT/chromium/src/out/Tangent/Tangent.app/Contents/MacOS/Tangent"
+
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$SCRIPT_DIR/lib/chromium-tree.sh"
+tangent_chromium_tree "$PROJECT_ROOT"
+OUT_DIR="$CHROMIUM_SRC/out/Tangent"
+APP="$OUT_DIR/Tangent.app/Contents/MacOS/Tangent"
 DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
-OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
 
 if [ ! -f "$APP" ]; then
     echo "ERROR: Chromium not built yet ($APP missing)" >&2
+    exit 1
+fi
+
+# Every checkout shares one tree and one out/Tangent. The app there is the
+# last checkout built; launching it with THIS checkout's dylib would pair one
+# checkout's C++ with another's Rust across an ABI nobody built together.
+SERVED="$(readlink "$CHROMIUM_SRC/tangent" || true)"
+if [ "$SERVED" != "$PROJECT_ROOT/tangent-chromium" ]; then
+    echo "ERROR: the shared Chromium tree serves ${SERVED%/tangent-chromium}, not this checkout." >&2
+    echo "       Build from here first: ./scripts/build-chromium.sh chrome" >&2
     exit 1
 fi
 
@@ -32,15 +46,15 @@ if [ -n "$RUNNING_PIDS" ]; then
     exit 1
 fi
 
-# Keep the dev dylib reachable next to the binary (the bridge also checks the
-# absolute dev path, so this is belt-and-braces).
+# The browser loads the dylib named by --tangent-dylib below. Nothing is
+# written into $OUT_DIR: out/Tangent/libtangent_ui.dylib is the stage action's
+# output in the shared tree, and a symlink there would dirty every next build
+# and point the staged copy at one checkout's Cargo output.
 #
 # tangent-ui/Cargo.toml sets strip = "none" because cargo's strip pass emits
 # 4-byte-aligned LINKEDIT string pools, which dyld rejects on macOS 26 and
 # later (rust-lang/rust#157750).
-if [ -f "$DYLIB" ]; then
-    ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
-else
+if [ ! -f "$DYLIB" ]; then
     echo "NOTE: libtangent_ui.dylib not built (run ./scripts/build-ui.sh);"
     echo "      browser will run with stock (hidden) chrome UI."
 fi

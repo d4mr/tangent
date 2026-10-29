@@ -20,6 +20,7 @@ files and a missing checkout. No build, network, or mutation of the real
 checkout is involved.
 """
 
+import ast
 import re
 import shutil
 import subprocess
@@ -27,6 +28,9 @@ import sys
 import tempfile
 import os
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from chromium_tree import shared_chromium_dir  # noqa: E402
 
 
 def repo_root() -> Path:
@@ -113,24 +117,31 @@ def wired_files(root: Path) -> set[str]:
 
 
 def declared_links(root: Path) -> dict[str, str]:
-    """Every `link_into <dest> <target>` pair link-tangent.sh declares.
+    """Every tree link scripts/point-chromium-tree.py declares (TREE_LINKS).
 
-    Both halves matter. Exempting a destination by NAME alone says "a path
-    called `tangent` is fine here" -- which is an invitation to point that name
+    Maps the path under chromium/src to its checkout-relative source. Both
+    halves matter. Exempting a destination by NAME alone says "a path called
+    `tangent` is fine here" -- which is an invitation to point that name
     somewhere else. See verify_links().
+
+    Read as a literal, not imported, for the same reason as wired_files().
     """
-    script = root / "scripts" / "link-tangent.sh"
+    script = root / "scripts" / "point-chromium-tree.py"
     if not script.is_file():
         return {}
-    pairs = re.findall(
-        r'link_into\s+"([^"]+)"\s*(?:\\\s*)?\n?\s*"([^"]+)"',
-        script.read_text(),
-    )
-    return {dest: target for dest, target in pairs}
+    for node in ast.parse(script.read_text()).body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name)
+                        and target.id == "TREE_LINKS"
+                        for target in node.targets)):
+            return dict(ast.literal_eval(node.value))
+    return {}
 
 
-def verify_links(chromium_src: Path, links: dict[str, str]) -> list[str]:
-    """Confirm each declared path really is that symlink, pointing where stated.
+def verify_links(root: Path,
+                 chromium_src: Path,
+                 links: dict[str, str]) -> list[str]:
+    """Confirm each declared path is that symlink, pointing into THIS checkout.
 
     A name-only exemption is a supply-chain hole, not a convenience: replace
     `chromium/src/tangent` with a symlink to an uncommitted directory of
@@ -140,22 +151,25 @@ def verify_links(chromium_src: Path, links: dict[str, str]) -> list[str]:
     and ships code that its own receipt does not identify.
 
     So the exemption is conditional on the link being exactly what
-    link-tangent.sh declares. Anything else -- a real directory, a dangling
-    link, or a link retargeted at another tree -- is reported.
+    point-chromium-tree.py makes for this checkout: an absolute link to
+    `<this checkout>/<source>`. Anything else -- a real directory, a dangling
+    link, a link retargeted at another tree, or the shared tree currently
+    serving another checkout -- is reported.
     """
     problems: list[str] = []
-    for dest, target in sorted(links.items()):
+    for dest, source in sorted(links.items()):
         path = chromium_src / dest
+        target = str(root / source)
         if not path.is_symlink():
             problems.append(
-                f"{dest}: expected a symlink created by link-tangent.sh, "
+                f"{dest}: expected a symlink created by point-chromium-tree.py, "
                 f"found {'a real path' if path.exists() else 'nothing'}")
             continue
         actual = os.readlink(path)
         if actual != target:
             problems.append(
-                f"{dest}: symlink points at {actual!r}, but link-tangent.sh "
-                f"declares {target!r}")
+                f"{dest}: symlink points at {actual!r}, but this checkout "
+                f"needs {target!r}")
             continue
         if not path.resolve().is_dir():
             problems.append(f"{dest}: symlink resolves to nothing on disk")
@@ -163,12 +177,12 @@ def verify_links(chromium_src: Path, links: dict[str, str]) -> list[str]:
 
 
 def linked_paths(root: Path) -> set[str]:
-    """Paths link-tangent.sh materializes as symlinks into the checkout.
+    """Paths point-chromium-tree.py materializes as symlinks into the tree.
 
     Branding is wired by SYMLINK, not by editing a stock file: Chromium
     resolves branded assets through literal directories named `tangent` at
     four fixed locations, and owning them as links keeps one owner and avoids
-    committing binaries into the Chromium checkout. link-tangent.sh is
+    committing binaries into the Chromium checkout. point-chromium-tree.py is
     therefore a wiring script too, and its targets are reproducible on any
     machine that runs it -- so they must not be reported as local-only edits.
     Without this the branding links and this gate flatly contradict each other,
@@ -177,25 +191,44 @@ def linked_paths(root: Path) -> set[str]:
     return set(declared_links(root))
 
 
+def pristine_files(chromium_src: Path, paths: set[str]) -> dict[str, bytes]:
+    """HEAD's bytes for each of `paths` that exists there, in one git process.
+
+    One `git show` per path costs ~40 ms each in a tree this size; the replay
+    runs before every build (point-chromium-tree.py). A string literal in a
+    wiring script can look path-like without being one of its edit targets,
+    so paths absent from HEAD are simply left out.
+    """
+    ordered = sorted(paths)
+    request = "".join(f"HEAD:{path}\n" for path in ordered).encode()
+    out = subprocess.run(
+        ["git", "-C", str(chromium_src), "cat-file", "--batch"],
+        input=request, capture_output=True, check=True,
+    ).stdout
+    files: dict[str, bytes] = {}
+    offset = 0
+    for path in ordered:
+        end = out.index(b"\n", offset)
+        header = out[offset:end].split()
+        offset = end + 1
+        if len(header) != 3 or header[1] != b"blob":
+            continue  # "<object> missing", or not a file
+        size = int(header[2])
+        files[path] = out[offset:offset + size]
+        offset += size + 1
+    return files
+
+
 def replay_wiring(root: Path,
                   chromium_src: Path,
                   wired: set[str]) -> Path:
     """Runs the real wiring gateways over pristine HEAD files in a temp tree."""
     replay = Path(tempfile.mkdtemp(prefix="tangent-wiring-replay-"))
     try:
-        for path in sorted(wired):
-            pristine = subprocess.run(
-                ["git", "-C", str(chromium_src), "show", f"HEAD:{path}"],
-                capture_output=True,
-                check=False,
-            )
-            if pristine.returncode != 0:
-                # A string literal in a wiring script can look path-like
-                # without being one of its edit targets.
-                continue
+        for path, contents in pristine_files(chromium_src, wired).items():
             target = replay / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(pristine.stdout)
+            target.write_bytes(contents)
 
         commands = [
             [
@@ -223,14 +256,17 @@ def replay_wiring(root: Path,
         raise
 
 
-def normalized_contents(root: Path,
+def normalized_contents(tools_root: Path,
                         chromium_src: Path,
                         path: str,
                         contents: bytes) -> bytes:
-    """Canonicalizes formatter-only drift before the exact semantic compare."""
+    """Canonicalizes formatter-only drift before the exact semantic compare.
+
+    `tools_root` holds .depot_tools/: the directory beside the shared tree.
+    """
     suffix = Path(path).suffix
     if suffix in {".cc", ".mm", ".h"}:
-        clang_format = root / ".depot_tools" / "clang-format"
+        clang_format = tools_root / ".depot_tools" / "clang-format"
         if clang_format.is_file():
             environment = os.environ.copy()
             environment["CHROMIUM_BUILDTOOLS_PATH"] = str(
@@ -260,7 +296,7 @@ def normalized_contents(root: Path,
 
 def main() -> int:
     root = repo_root()
-    chromium_src = root / "chromium" / "src"
+    chromium_src = shared_chromium_dir(root) / "src"
     if not chromium_src.is_dir():
         print(f"ERROR: no Chromium checkout at {chromium_src}",
               file=sys.stderr)
@@ -273,11 +309,12 @@ def main() -> int:
 
     # Run BEFORE the exemptions below are applied: those exemptions are only
     # sound if each link is what it claims to be.
-    link_problems = verify_links(chromium_src, links)
+    link_problems = verify_links(root, chromium_src, links)
     if link_problems:
         print(
             "ERROR: a Tangent source/branding link is not what "
-            "link-tangent.sh declares.\n"
+            "point-chromium-tree.py declares\n"
+            "       for this checkout.\n"
             "       These paths are exempt from the divergence check below, so "
             "a substituted\n"
             "       link would put unreviewed code into a signed release under "
@@ -287,7 +324,9 @@ def main() -> int:
         )
         for problem in link_problems:
             print(f"  - {problem}", file=sys.stderr)
-        print("\n       Fix: re-run ./scripts/link-tangent.sh.",
+        print("\n       Fix: point the shared tree at this checkout with "
+              "./scripts/link-tangent.sh\n"
+              "       (./scripts/build-chromium.sh does so before every build).",
               file=sys.stderr)
         return 1
     uncaptured = [path for path in modified
@@ -318,6 +357,8 @@ def main() -> int:
         )
         return 1
 
+    # depot_tools live beside the shared tree, not in every worktree.
+    tools_root = chromium_src.parent.parent
     replay = None
     try:
         replay = replay_wiring(root, chromium_src, wired)
@@ -331,10 +372,11 @@ def main() -> int:
             for path in replayed
             if not (chromium_src / path).is_file()
             or normalized_contents(
-                root, chromium_src, path, (chromium_src / path).read_bytes()
+                tools_root, chromium_src, path,
+                (chromium_src / path).read_bytes()
             )
             != normalized_contents(
-                root, chromium_src, path, (replay / path).read_bytes()
+                tools_root, chromium_src, path, (replay / path).read_bytes()
             )
         ]
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

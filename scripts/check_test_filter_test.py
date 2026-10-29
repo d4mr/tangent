@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 CHECKER = Path(__file__).with_name("check-test-filter.py")
+TREE_LIB = Path(__file__).with_name("lib") / "chromium_tree.py"
 
 
 class TestFilterCoverageTest(unittest.TestCase):
@@ -24,6 +25,9 @@ class TestFilterCoverageTest(unittest.TestCase):
         (root / "tangent-chromium" / "browser").mkdir(parents=True)
         (root / "chromium" / "src" / "out" / "Tangent").mkdir(parents=True)
         shutil.copy2(CHECKER, root / "scripts" / CHECKER.name)
+        # Not a git checkout, so the tree resolves to the fixture's chromium/.
+        (root / "scripts" / "lib").mkdir()
+        shutil.copy2(TREE_LIB, root / "scripts" / "lib" / TREE_LIB.name)
         (root / "scripts" / "test-all.sh").write_text(
             "\n".join(
                 [
@@ -62,6 +66,9 @@ class TestFilterCoverageTest(unittest.TestCase):
         (root / "tangent-chromium" / "browser").mkdir(parents=True)
         (root / "chromium" / "src" / "out" / "Tangent").mkdir(parents=True)
         shutil.copy2(CHECKER, root / "scripts" / CHECKER.name)
+        # Not a git checkout, so the tree resolves to the fixture's chromium/.
+        (root / "scripts" / "lib").mkdir()
+        shutil.copy2(TREE_LIB, root / "scripts" / "lib" / TREE_LIB.name)
         (root / "scripts" / "test-all.sh").write_text(
             "\n".join(
                 [

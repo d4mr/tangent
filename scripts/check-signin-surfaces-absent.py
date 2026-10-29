@@ -23,6 +23,9 @@ import argparse
 import pathlib
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+from chromium_tree import shared_chromium_dir  # noqa: E402
+
 # Relative to the GN out directory. Both the rollup output and the minified
 # output are checked: identifiers survive in the former, and the custom-element
 # TAG NAME is a string literal, so it survives minification in the latter.
@@ -130,8 +133,7 @@ def main() -> int:
     parser.add_argument(
         "--out-dir",
         type=pathlib.Path,
-        default=pathlib.Path(__file__).resolve().parent.parent
-        / "chromium"
+        default=shared_chromium_dir(pathlib.Path(__file__).resolve().parent.parent)
         / "src"
         / "out"
         / "Tangent",

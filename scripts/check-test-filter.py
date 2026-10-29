@@ -28,6 +28,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from chromium_tree import shared_chromium_dir  # noqa: E402
+
 # Suite names come from the gtest macros we actually use.
 SUITE_RE = re.compile(
     r"\b(?:TEST|TEST_F|TEST_P|IN_PROC_BROWSER_TEST_F|IN_PROC_BROWSER_TEST_P)"
@@ -79,15 +82,15 @@ def runner_filters(root: Path) -> dict[str, list[str]]:
 
 def listed_suites(root: Path, binary: str) -> set[str]:
     """Return source-style suite names registered in a built gtest binary."""
-    path = root / "chromium" / "src" / "out" / "Tangent" / binary
+    path = shared_chromium_dir(root) / "src" / "out" / "Tangent" / binary
     if not path.is_file():
         raise RuntimeError(
-            f"built test binary is missing: {path.relative_to(root)}; "
+            f"built test binary is missing: {path}; "
             "build the test targets before running this linkage gate"
         )
     if not (path.stat().st_mode & 0o111):
         raise RuntimeError(
-            f"built test binary is not executable: {path.relative_to(root)}"
+            f"built test binary is not executable: {path}"
         )
     try:
         result = subprocess.run(
@@ -100,14 +103,14 @@ def listed_suites(root: Path, binary: str) -> set[str]:
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(
-            f"could not list tests from {path.relative_to(root)}: {error}"
+            f"could not list tests from {path}: {error}"
         ) from error
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or (
             f"exit status {result.returncode}"
         )
         raise RuntimeError(
-            f"{path.relative_to(root)} --gtest_list_tests failed: {detail}"
+            f"{path} --gtest_list_tests failed: {detail}"
         )
 
     registered: set[str] = set()
