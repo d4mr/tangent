@@ -28,6 +28,7 @@
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -739,6 +740,8 @@ private:
 public:
   void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                 bool success) override {
+    VLOG(1) << "tangent-diag: restore complete " << profile_key.value()
+            << " success=" << success;
     Profile *profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
       // The profile went away under the restore; nothing can be prepared in
@@ -772,6 +775,7 @@ public:
   }
 
   void OnProfileRestoreAbandoned(const ProfileKey &profile_key) override {
+    VLOG(1) << "tangent-diag: restore abandoned " << profile_key.value();
     backend_started_restores_.erase(profile_key);
     std::vector<workspace::ProfileRestoreGate::Callback> waiters =
         restore_gate_.Abandon(profile_key);
@@ -964,16 +968,30 @@ private:
     if (SessionRestore::IsRestoring(profile)) {
       return;
     }
+    // Quit never prepares a host: the space stays hostless, its restore
+    // abandoned.
+    if (browser_shutdown::IsTryingToQuit() ||
+        browser_shutdown::HasShutdownStarted()) {
+      VLOG(1) << "tangent-diag: restore abandoned, quitting "
+              << profile_key.value();
+      OnProfileRestoreAbandoned(profile_key);
+      return;
+    }
+    VLOG(1) << "tangent-diag: restore start " << profile_key.value()
+            << " restored_last_session=" << profile->restored_last_session();
     if (!profile->restored_last_session()) {
       backend_started_restores_.insert(profile_key);
+      // Asynchronous: the gate opens through the completion seam or the
+      // restorer's exit. A synchronous restore nested a run loop here, and a
+      // quit that ran inside it shut the session service down under the read,
+      // so the restore never returned and quit hung.
       SessionRestore::RestoreSession(profile, /*browser=*/nullptr,
-                                     SessionRestore::SYNCHRONOUS |
-                                         SessionRestore::RESTORE_BROWSER,
+                                     SessionRestore::RESTORE_BROWSER,
                                      StartupTabs());
     }
-    // A synchronous restore that returned without reaching the completion
-    // seam had no session to replay (or it was already replayed). A restore
-    // still running reports through the seam or its restorer's exit.
+    // A restore that returned without starting a restorer had no session to
+    // replay (or it was already replayed). A restore still running reports
+    // through the seam or its restorer's exit.
     if (restore_gate_.state(profile_key) ==
             workspace::ProfileRestoreGate::State::kInFlight &&
         !SessionRestore::IsRestoring(profile)) {

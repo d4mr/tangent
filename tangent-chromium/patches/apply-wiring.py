@@ -5019,6 +5019,102 @@ EDITS = [
         "      }\n",
         "a shell that held a tab keeps its space",
     ),
+    # A restore ends if a session service it reads is destroyed under the
+    # read. The service drops the
+    # reply, so the restorer used to wait forever, holding its keep-alive,
+    # and quit hung.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "#include \"chrome/browser/sessions/session_service.h\"\n",
+        "#include \"chrome/browser/sessions/session_service.h\"\n"
+        "#include \"base/scoped_multi_source_observation.h\"\n"
+        "#include \"chrome/browser/sessions/session_service_base_observer.h\"\n",
+        "#include \"chrome/browser/sessions/session_service_base_observer.h\"",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "class SessionRestoreImpl : public BrowserCollectionObserver {\n",
+        "class SessionRestoreImpl : public BrowserCollectionObserver,\n"
+        "                           public SessionServiceBaseObserver {\n",
+        "public SessionServiceBaseObserver {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      CHECK(service);\n"
+        "      service->GetLastSession(",
+        "      CHECK(service);\n"
+        "      tangent_read_sources_.AddObservation(service);\n"
+        "      service->GetLastSession(",
+        "tangent_read_sources_.AddObservation(service);",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      CHECK(app_service);\n",
+        "      CHECK(app_service);\n"
+        "      tangent_read_sources_.AddObservation(app_service);\n",
+        "tangent_read_sources_.AddObservation(app_service);",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
+        "      }\n",
+        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
+        "      }\n"
+        "      // Tangent: a read whose service was destroyed under it restores\n"
+        "      // nothing.\n"
+        "      if (tangent_read_lost_) {\n"
+        "        delete this;\n"
+        "        return nullptr;\n"
+        "      }\n",
+        "if (tangent_read_lost_) {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    SortWindowsByWindowId();\n",
+        "    // Tangent: every read is in; no service destruction can lose one now.\n"
+        "    tangent_read_sources_.RemoveAllObservations();\n"
+        "    SortWindowsByWindowId();\n",
+        "every read is in; no service destruction can lose one now",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  Profile* profile() { return profile_; }\n",
+        "  // SessionServiceBaseObserver:\n"
+        "  // Tangent: a service destroyed under an outstanding read (quit during a\n"
+        "  // lazy restore) never answers it, so the restore ends here. The\n"
+        "  // destructor abandons the Tangent gate and drops the keep-alives.\n"
+        "  void OnDestroying(SessionServiceBase* service) override {\n"
+        "    tangent_read_sources_.RemoveAllObservations();\n"
+        "    tangent_read_lost_ = true;\n"
+        "    if (synchronous_) {\n"
+        "      if (quit_closure_for_sync_restore_) {\n"
+        "        std::move(quit_closure_for_sync_restore_).Run();\n"
+        "      }\n"
+        "      return;\n"
+        "    }\n"
+        "    // Posted: this runs inside the service's destructor. Nothing can\n"
+        "    // delete this restorer before the task runs.\n"
+        "    browser_collection_observation_.Reset();\n"
+        "    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,\n"
+        "                                                                  this);\n"
+        "  }\n"
+        "\n"
+        "  Profile* profile() { return profile_; }\n",
+        "void OnDestroying(SessionServiceBase* service) override {",
+    ),
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  base::OnceClosure quit_closure_for_sync_restore_;\n",
+        "  base::OnceClosure quit_closure_for_sync_restore_;\n"
+        "\n"
+        "  // Tangent: the session services with a read outstanding, and whether one\n"
+        "  // was destroyed under its read.\n"
+        "  base::ScopedMultiSourceObservation<SessionServiceBase,\n"
+        "                                     SessionServiceBaseObserver>\n"
+        "      tangent_read_sources_{this};\n"
+        "  bool tangent_read_lost_ = false;\n",
+        "tangent_read_sources_{this};",
+    ),
     # Quit runs beforeunload for every tab that has one, hidden spaces
     # included, through one gateway. The shutdown scan admits hidden
     # hosts' tabs; each is shown in a window before its handler runs, or
