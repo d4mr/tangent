@@ -5381,6 +5381,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component",
+ "gpui_apple",
  "gpui_macos",
  "gpui_wgpu",
  "image",

@@ -1,5 +1,5 @@
 //! Dev-only headless renderer: the production chrome, mounted on fixture
-//! state in offscreen Metal windows, read back to PNG (docs/render-surface.md).
+//! state in headless gpui windows, read back to PNG (docs/render-surface.md).
 //! Compiled only with the `render-harness` feature, driven by
 //! `examples/render_surface.rs` through `scripts/render-surface.sh`; never
 //! part of the product.
@@ -7,10 +7,12 @@
 //! A real window is three layers (frame.rs module doc, "sandwich"): the
 //! underlay (frame fill + island plate), the pages (native), and the overlay
 //! ([`BrowserFrame`]), with the Peek page's native layer above all three.
-//! Both GPUI surfaces render here in their own offscreen window over one
-//! shared `WindowState`; the native layers are stood in for by flat page
-//! mocks placed where the host would put them (the content hole, and the
-//! Peek presentation report), so the composite reads like the real window.
+//! Both GPUI surfaces render here in their own window over one shared
+//! `WindowState`, drawn by [`GlassRenderer`] (Metal, plus the product's wgpu
+//! backdrop blur run on the CPU). The native layers are stood in for: pages
+//! are a GPUI-set article placed where the host would put them (the content
+//! hole, and the Peek presentation report), and the host's panel glass
+//! frosts them only at the geometry the overlay emits.
 //!
 //! Time is deterministic: GPUI timers run on the test dispatcher's clock,
 //! and `Instant::now()` (every chrome motion's clock) is frozen and stepped
@@ -20,7 +22,11 @@
 use super::*;
 use crate::state::{BROWSER, LibrarySection, PeekPresentationReport, Png, ProfileKey, Space, Tab, TabKey};
 use crate::theme::{PRESETS, SpaceTheme};
-use gpui::{Pixels, SharedString, VisualTestAppContext, WindowBackgroundAppearance};
+use gpui::{
+    BackdropBlur, DevicePixels, HeadlessAppContext, Pixels, Platform, PlatformAtlas, PlatformHeadlessRenderer, Scene,
+    SharedString, VisualTestAppContext, WindowBackgroundAppearance,
+};
+use gpui_apple::metal_renderer::MetalRenderer;
 use image::{Rgba, RgbaImage};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -43,13 +49,33 @@ pub const SURFACES: &[&str] = &[
     "space_create",
     "theme_picker",
     "landing",
+    "profile_menu",
+    "toast",
+    "history",
+    "library_filter",
+    "icon_picker",
     "cards",
     "cards_more",
     "drag_ghost",
-    "history",
     "history_close",
     "row_press",
     "row_hover_out",
+];
+
+/// The surfaces that draw GPUI glass (`components::menu_surface`), for
+/// `--surface glass`: one render of each.
+pub const GLASS_SURFACES: &[&str] = &[
+    "site_menu",
+    "command_bar",
+    "theme_picker",
+    "profile_menu",
+    "toast",
+    "history",
+    "library_filter",
+    "icon_picker",
+    "peek",
+    "landing",
+    "cards",
 ];
 
 /// What the caller asked for (parsed by the example's `main`).
@@ -210,7 +236,7 @@ impl VirtualClock {
 }
 
 struct Clock {
-    cx: VisualTestAppContext,
+    cx: HeadlessAppContext,
     virtual_clock: Option<VirtualClock>,
 }
 
@@ -326,21 +352,26 @@ fn favicon(index: usize) -> Png {
     png(icon)
 }
 
-/// A 96px stand-in for the host's real image/video thumbnail: a dusk sky,
-/// a sun and two hills, its hues derived from the index.
+/// A 96px stand-in for the host's real image/video thumbnail.
 fn thumbnail(index: usize) -> Png {
-    const SIZE: u32 = 96;
+    png(landscape(96, 96, index))
+}
+
+/// A generated photo: a dusk sky, a sun and two hills, its hues derived
+/// from the index.
+fn landscape(width: u32, height: u32, index: usize) -> RgbaImage {
     let hue = (index as f32 * 0.29).fract();
     let to_rgba = |color: gpui::Hsla| {
         let color = gpui::Rgba::from(color);
         Rgba([(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, 255])
     };
-    let mut photo = RgbaImage::new(SIZE, SIZE);
+    let mut photo = RgbaImage::new(width, height);
+    let aspect = width as f32 / height as f32;
     for (x, y, pixel) in photo.enumerate_pixels_mut() {
-        let (fx, fy) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+        let (fx, fy) = (x as f32 / width as f32, y as f32 / height as f32);
         let far = 0.62 + 0.08 * (fx * 7.0 + index as f32).sin();
         let near = 0.78 + 0.06 * (fx * 4.0 + 1.3 * index as f32).cos();
-        let sun = ((fx - 0.68).powi(2) + (fy - 0.42).powi(2)).sqrt() < 0.09;
+        let sun = (((fx - 0.68) * aspect).powi(2) + (fy - 0.42).powi(2)).sqrt() < 0.09;
         *pixel = to_rgba(if fy > near {
             gpui::hsla((hue + 0.33).fract(), 0.35, 0.22, 1.0)
         } else if fy > far {
@@ -351,7 +382,7 @@ fn thumbnail(index: usize) -> Png {
             gpui::hsla(hue, 0.55, 0.42 + 0.3 * fy, 1.0)
         });
     }
-    png(photo)
+    photo
 }
 
 fn png(image: RgbaImage) -> Png {
@@ -505,6 +536,42 @@ fn open_surface(
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),
         "space_create" => frame.open_space_draft(window, cx),
         "theme_picker" => frame.open_theme_picker_for_space(space_id(0), cx),
+        "profile_menu" => {
+            // A second profile, so the menu has a choice to offer.
+            BROWSER.with(|browser| {
+                browser.borrow_mut().profiles.push(crate::state::ProfileOption {
+                    key: "Work".into(),
+                    name: "Work".into(),
+                })
+            });
+            frame.open_space_draft(window, cx);
+            frame.sidebar.update(cx, |sidebar, cx| {
+                sidebar.draft_profile_menu_open = true;
+                cx.notify();
+            });
+        }
+        "toast" => {
+            // The host notice pill (the "Link copied" toast's own grammar),
+            // raised the way the host raises it: a refused profile deletion.
+            BROWSER.with(|browser| {
+                browser.borrow_mut().profile_deletion_refused = Some(crate::state::ProfileDeletionRefused {
+                    profile_key: "Default".into(),
+                    reason: crate::state::ProfileDeletionRefusal::NoProfileForSpaces,
+                    generation: 1,
+                })
+            });
+            frame.top_bar.update(cx, |_, cx| cx.notify());
+        }
+        "library_filter" => {
+            frame.open_library(LibrarySection::Downloads, window, cx);
+            frame.sidebar.update(cx, |sidebar, cx| {
+                if let Some(panel) = sidebar.downloads_panel.as_mut() {
+                    panel.filter_open = true;
+                }
+                cx.notify();
+            });
+        }
+        "icon_picker" => frame.open_icon_picker(crate::state::IconPickerTarget::Space(space_id(0)), window, cx),
         "cards" | "cards_more" => {
             frame.state.borrow_mut().surfaces = fixture_cards(surface == "cards_more");
             cx.notify();
@@ -586,14 +653,24 @@ fn open_surface(
 const ROW_POINT: (f32, f32) = (100.0, 344.0);
 const EMPTY_SIDEBAR_POINT: (f32, f32) = (100.0, 700.0);
 
-fn pointer(cx: &mut VisualTestAppContext, mounted: &Mounted, (x, y): (f32, f32), down: bool) {
+fn pointer(cx: &mut HeadlessAppContext, mounted: &Mounted, (x, y): (f32, f32), down: bool) {
     let position = gpui::point(px(x), px(y));
-    let window: gpui::AnyWindowHandle = mounted.frame.into();
-    if down {
-        cx.simulate_mouse_down(window, position, MouseButton::Left, gpui::Modifiers::default());
+    let modifiers = gpui::Modifiers::default();
+    let event = if down {
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        })
     } else {
-        cx.simulate_mouse_move(window, position, None, gpui::Modifiers::default());
-    }
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, modifiers, pressed_button: None })
+    };
+    cx.update_window(mounted.frame.into(), |_, window, cx| {
+        window.dispatch_event(event, cx);
+    })
+    .ok();
     cx.run_until_parked();
 }
 
@@ -738,12 +815,523 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
     let width = state.width as f32;
     let sidebar: f32 = state.effective_sidebar_width().into();
     match surface {
-        "sidebar" | "library_media" | "library_downloads" | "library_spaces" => {
+        "sidebar" | "library_media" | "library_downloads" | "library_spaces" | "library_filter" => {
             Some((0.0, 0.0, (sidebar + 80.0).max(380.0), state.height as f32))
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),
         "row_press" | "row_hover_out" => Some((0.0, 236.0, sidebar.min(200.0), 220.0)),
         _ => None,
+    }
+}
+
+// ---- GPUI glass: the product's backdrop blur, on the CPU -------------------
+
+/// One `BackdropBlur` as the last render drew it, with the premultiplied
+/// pixels that lay under it (cropped to its device-px bounds at `origin`),
+/// so `capture` can tell glass over the page from glass over chrome.
+struct DrawnBlur {
+    blur: BackdropBlur,
+    origin: (u32, u32),
+    below: RgbaImage,
+}
+
+thread_local! {
+    /// The blurs of the scene `GlassRenderer` rendered last.
+    static DRAWN_BLURS: RefCell<Vec<DrawnBlur>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The renderer every harness window draws with. gpui's Metal renderer skips
+/// `BackdropBlur`, while the product draws its overlay with wgpu, which
+/// copies the framebuffer under each blur batch, runs a dual-kawase pyramid
+/// over it and composites the graded result (gpui_wgpu `blur_backdrop`,
+/// shaders.wgsl `fs_backdrop_blur`). This renders the scene in slices cut at
+/// each blur's draw order and runs the same pyramid and grade on the CPU
+/// between slices, so every glass surface blurs exactly the GPUI pixels
+/// beneath it, whichever code drew it.
+struct GlassRenderer {
+    metal: MetalRenderer,
+}
+
+impl GlassRenderer {
+    fn new() -> anyhow::Result<Self> {
+        let mut metal = MetalRenderer::new_headless(Default::default())?;
+        // Transparent like the product's overlay, so the pages show through.
+        metal.update_transparency(true);
+        Ok(Self { metal })
+    }
+
+    /// Render the primitives `keep` selects, or `None` when there are none.
+    fn slice(
+        &mut self,
+        scene: &Scene,
+        size: gpui::Size<DevicePixels>,
+        keep: impl Fn(u32, bool) -> bool,
+    ) -> anyhow::Result<Option<RgbaImage>> {
+        let mut part = Scene::default();
+        part.shadows = scene.shadows.iter().filter(|p| keep(p.order, true)).cloned().collect();
+        part.quads = scene.quads.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.paths = scene.paths.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.underlines = scene.underlines.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.monochrome_sprites =
+            scene.monochrome_sprites.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.subpixel_sprites = scene.subpixel_sprites.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.polychrome_sprites =
+            scene.polychrome_sprites.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        part.surfaces = scene.surfaces.iter().filter(|p| keep(p.order, false)).cloned().collect();
+        let count = part.shadows.len()
+            + part.quads.len()
+            + part.paths.len()
+            + part.underlines.len()
+            + part.monochrome_sprites.len()
+            + part.subpixel_sprites.len()
+            + part.polychrome_sprites.len()
+            + part.surfaces.len();
+        if count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.metal.render_scene_to_image(&part, size)?))
+    }
+}
+
+impl PlatformHeadlessRenderer for GlassRenderer {
+    fn render_scene_to_image(&mut self, scene: &Scene, size: gpui::Size<DevicePixels>) -> anyhow::Result<RgbaImage> {
+        // Each distinct blur order is a cut. At a cut's own order a shadow
+        // draws before the blur and every other kind after it, as the
+        // batch iterator orders by (order, PrimitiveKind).
+        let mut cuts: Vec<u32> = scene.backdrop_blurs.iter().map(|blur| blur.order).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let segment = |order: u32, shadow: bool| cuts.partition_point(|&cut| cut < order || (cut == order && !shadow));
+        let mut canvas = RgbaImage::new(size.width.0.max(1) as u32, size.height.0.max(1) as u32);
+        let mut drawn = Vec::new();
+        for index in 0..=cuts.len() {
+            if index > 0 {
+                let batch: Vec<BackdropBlur> =
+                    scene.backdrop_blurs.iter().filter(|blur| blur.order == cuts[index - 1]).copied().collect();
+                drawn.extend(blur_backdrop(&mut canvas, &batch));
+            }
+            if let Some(layer) = self.slice(scene, size, |order, shadow| segment(order, shadow) == index)? {
+                over_premultiplied(&mut canvas, &layer);
+            }
+        }
+        DRAWN_BLURS.with(|cell| *cell.borrow_mut() = drawn);
+        Ok(canvas)
+    }
+
+    fn render_scene(&mut self, _scene: &Scene, _size: gpui::Size<DevicePixels>) -> anyhow::Result<()> {
+        // Frames are only read back by `capture`; a per-draw GPU pass would
+        // be wasted work.
+        Ok(())
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        self.metal.sprite_atlas().clone()
+    }
+}
+
+/// Premultiplied source-over, the blend every GPUI pipeline uses.
+fn over_premultiplied(destination: &mut RgbaImage, source: &RgbaImage) {
+    for (destination, source) in destination.pixels_mut().zip(source.pixels()) {
+        let keep = 255 - source.0[3] as u32;
+        for channel in 0..4 {
+            let mixed = source.0[channel] as u32 + (destination.0[channel] as u32 * keep + 127) / 255;
+            destination.0[channel] = mixed.min(255) as u8;
+        }
+    }
+}
+
+/// A float RGBA texture (premultiplied), sampled like a wgpu texture with
+/// a linear, clamp-to-edge sampler.
+struct Texture {
+    width: usize,
+    height: usize,
+    texels: Vec<[f32; 4]>,
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    if value < 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    if value < 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 }
+}
+
+impl Texture {
+    fn new(width: usize, height: usize) -> Self {
+        Self { width, height, texels: vec![[0.0; 4]; width * height] }
+    }
+
+    fn texel(&self, x: isize, y: isize) -> [f32; 4] {
+        let x = x.clamp(0, self.width as isize - 1) as usize;
+        let y = y.clamp(0, self.height as isize - 1) as usize;
+        self.texels[y * self.width + x]
+    }
+
+    /// `blur_sample`: bilinear in the stored encoding, then (for the sRGB
+    /// framebuffer copy) straightened, linearised and premultiplied again.
+    fn sample(&self, u: f32, v: f32, srgb: bool) -> [f32; 4] {
+        let x = u * self.width as f32 - 0.5;
+        let y = v * self.height as f32 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (x0, y0) = (x0 as isize, y0 as isize);
+        let mut out = [0.0; 4];
+        for (dx, dy, weight) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+            let texel = self.texel(x0 + dx, y0 + dy);
+            for channel in 0..4 {
+                out[channel] += texel[channel] * weight;
+            }
+        }
+        if srgb && out[3] > 0.0 {
+            for channel in 0..3 {
+                out[channel] = srgb_to_linear(out[channel] / out[3]) * out[3];
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+enum KawasePass {
+    Down,
+    Up,
+}
+
+/// One `fs_blur_down` / `fs_blur_up` pass into a `width` x `height` target.
+fn kawase_pass(source: &Texture, width: usize, height: usize, offset: f32, pass: KawasePass, srgb: bool) -> Texture {
+    let mut target = Texture::new(width, height);
+    let step = (0.5 / width as f32 * offset, 0.5 / height as f32 * offset);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = ((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+            let taps: &[(f32, f32, f32)] = match pass {
+                KawasePass::Down => &[(0.0, 0.0, 4.0), (-1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (1.0, -1.0, 1.0), (-1.0, 1.0, 1.0)],
+                KawasePass::Up => &[
+                    (-2.0, 0.0, 1.0),
+                    (-1.0, 1.0, 2.0),
+                    (0.0, 2.0, 1.0),
+                    (1.0, 1.0, 2.0),
+                    (2.0, 0.0, 1.0),
+                    (1.0, -1.0, 2.0),
+                    (0.0, -2.0, 1.0),
+                    (-1.0, -1.0, 2.0),
+                ],
+            };
+            let total = match pass {
+                KawasePass::Down => 8.0,
+                KawasePass::Up => 12.0,
+            };
+            let mut sum = [0.0; 4];
+            for (dx, dy, weight) in taps {
+                let sample = source.sample(u + dx * step.0, v + dy * step.1, srgb);
+                for channel in 0..4 {
+                    sum[channel] += sample[channel] * weight;
+                }
+            }
+            target.texels[y * width + x] = sum.map(|value| value / total);
+        }
+    }
+    target
+}
+
+/// `quad_sdf` from shaders.wgsl: signed distance to the rounded rect.
+fn quad_sdf(x: f32, y: f32, blur: &BackdropBlur) -> f32 {
+    let bounds = blur.bounds;
+    let half = (bounds.size.width.0 / 2.0, bounds.size.height.0 / 2.0);
+    let center_to_point = (x - (bounds.origin.x.0 + half.0), y - (bounds.origin.y.0 + half.1));
+    let radii = blur.corner_radii;
+    let radius = match (center_to_point.0 < 0.0, center_to_point.1 < 0.0) {
+        (true, true) => radii.top_left.0,
+        (true, false) => radii.bottom_left.0,
+        (false, true) => radii.top_right.0,
+        (false, false) => radii.bottom_right.0,
+    };
+    let corner = (center_to_point.0.abs() - half.0 + radius, center_to_point.1.abs() - half.1 + radius);
+    if radius == 0.0 {
+        return corner.0.max(corner.1);
+    }
+    (corner.0.max(0.0).powi(2) + corner.1.max(0.0).powi(2)).sqrt() + corner.0.max(corner.1).min(0.0) - radius
+}
+
+/// One blur batch over `canvas`: the scratch copy, the pyramid, then each
+/// blur's graded composite (gpui_wgpu `backdrop_scratch`, `blur_backdrop`,
+/// `fs_backdrop_blur`).
+fn blur_backdrop(canvas: &mut RgbaImage, batch: &[BackdropBlur]) -> Vec<DrawnBlur> {
+    let (canvas_width, canvas_height) = (canvas.width() as f32, canvas.height() as f32);
+    let padded = |blur: &BackdropBlur| {
+        let pad = (blur.blur_radius.0 + 12.0).ceil();
+        let bounds = blur.bounds;
+        (
+            bounds.origin.x.0 - pad,
+            bounds.origin.y.0 - pad,
+            bounds.origin.x.0 + bounds.size.width.0 + pad,
+            bounds.origin.y.0 + bounds.size.height.0 + pad,
+        )
+    };
+    let Some(region) = batch.iter().map(padded).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    else {
+        return Vec::new();
+    };
+    let left = region.0.max(0.0).floor() as i64;
+    let top = region.1.max(0.0).floor() as i64;
+    let right = region.2.min(canvas_width).ceil() as i64;
+    let bottom = region.3.min(canvas_height).ceil() as i64;
+    if right <= left || bottom <= top {
+        return Vec::new();
+    }
+    let (scratch_width, scratch_height) = ((right - left) as usize, (bottom - top) as usize);
+    let mut scratch = Texture::new(scratch_width, scratch_height);
+    for y in 0..scratch_height {
+        for x in 0..scratch_width {
+            let pixel = canvas.get_pixel(left as u32 + x as u32, top as u32 + y as u32);
+            scratch.texels[y * scratch_width + x] = pixel.0.map(|value| value as f32 / 255.0);
+        }
+    }
+    let level_size = |level: usize| {
+        let divisor = 1usize << (level + 1);
+        (scratch_width.div_ceil(divisor).max(1), scratch_height.div_ceil(divisor).max(1))
+    };
+    let radius = batch.iter().map(|blur| blur.blur_radius.0).fold(1.0_f32, f32::max);
+    let mut iterations: usize = match radius {
+        radius if radius <= 12.0 => 1,
+        radius if radius <= 28.0 => 2,
+        radius if radius <= 56.0 => 3,
+        _ => 4,
+    };
+    while iterations > 1 {
+        let (width, height) = level_size(iterations - 1);
+        if width >= 4 && height >= 4 {
+            break;
+        }
+        iterations -= 1;
+    }
+    let offset = (radius / (6.0 * (1 << (iterations - 1)) as f32)).clamp(1.0, 3.0);
+    let mut down = Vec::with_capacity(iterations);
+    for level in 0..iterations {
+        let (width, height) = level_size(level);
+        let source = down.last().unwrap_or(&scratch);
+        let next = kawase_pass(source, width, height, offset, KawasePass::Down, level == 0);
+        down.push(next);
+    }
+    let mut blurred: Option<Texture> = None;
+    for level in (0..iterations).rev() {
+        let (width, height) = level_size(level);
+        let source = blurred.as_ref().unwrap_or(&down[level]);
+        let next = kawase_pass(source, width, height, offset, KawasePass::Up, false);
+        blurred = Some(next);
+    }
+    let Some(blurred) = blurred else {
+        return Vec::new();
+    };
+
+    // Every blur in a batch reads the same framebuffer copy.
+    let snapshot = canvas.clone();
+    let mut drawn = Vec::new();
+    for blur in batch {
+        let bounds = blur.bounds;
+        let mask = blur.content_mask.bounds;
+        let x0 = bounds.origin.x.0.max(mask.origin.x.0).max(0.0).floor() as u32;
+        let y0 = bounds.origin.y.0.max(mask.origin.y.0).max(0.0).floor() as u32;
+        let x1 = (bounds.origin.x.0 + bounds.size.width.0)
+            .min(mask.origin.x.0 + mask.size.width.0)
+            .min(canvas_width)
+            .ceil()
+            .max(0.0) as u32;
+        let y1 = (bounds.origin.y.0 + bounds.size.height.0)
+            .min(mask.origin.y.0 + mask.size.height.0)
+            .min(canvas_height)
+            .ceil()
+            .max(0.0) as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (px_, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let sample = blurred.sample(
+                    (px_ - left as f32) / scratch_width as f32,
+                    (py - top as f32) / scratch_height as f32,
+                    false,
+                );
+                let alpha_safe = sample[3].max(0.0001);
+                let mut rgb = [sample[0] / alpha_safe, sample[1] / alpha_safe, sample[2] / alpha_safe];
+                let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                rgb = rgb.map(|value| luma + (value - luma) * blur.saturation);
+                let target = blur.luma_min + (blur.luma_max - blur.luma_min) * luma;
+                rgb = if target < luma {
+                    rgb.map(|value| value * (target / luma.max(1e-4)))
+                } else {
+                    rgb.map(|value| value + (target - luma))
+                };
+                let rgb = rgb.map(|value| linear_to_srgb((value * blur.brightness).clamp(0.0, 1.0)));
+                let alpha = sample[3] * (0.5 - quad_sdf(px_, py, blur)).clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let pixel = canvas.get_pixel_mut(x, y);
+                for channel in 0..3 {
+                    let mixed = rgb[channel] * alpha * 255.0 + pixel.0[channel] as f32 * (1.0 - alpha);
+                    pixel.0[channel] = mixed.round().clamp(0.0, 255.0) as u8;
+                }
+                pixel.0[3] = (alpha * 255.0 + pixel.0[3] as f32 * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        if x1 > x0 && y1 > y0 {
+            drawn.push(DrawnBlur {
+                blur: *blur,
+                origin: (x0, y0),
+                below: image::imageops::crop_imm(&snapshot, x0, y0, x1 - x0, y1 - y0).to_image(),
+            });
+        }
+    }
+    drawn
+}
+
+// ---- the page: a busy article, laid out by GPUI ---------------------------
+
+/// What the host's page layer shows: a dense article with a photo, set by
+/// GPUI's real text system, so text behind glass is real glyphs at real
+/// sizes and legibility-through-glass can be judged.
+struct PageMock {
+    photo: Png,
+    background: gpui::Hsla,
+    ink: gpui::Hsla,
+    variant: usize,
+}
+
+const PAGE_PARAGRAPHS: [&str; 6] = [
+    "The last car up the hill leaves the square at twenty past midnight, and on most nights it is full. Nurses finishing a late shift share the wooden benches with bakers on their way in, students who missed the earlier run, and a handful of visitors who came for the view and stayed for the ride.",
+    "The line was nearly closed twice in the past decade. Each time the vote was close, and each time the neighbourhood turned out to argue for it, not for nostalgia but for the plain fact that nothing else climbs these streets. A bus cannot make the turn at the chapel; a car cannot park anywhere near it.",
+    "Maintenance happens in a depot at the bottom of the valley, where a crew of eleven keeps fourteen cars running on parts that have not been manufactured since the 1960s. When a brake shoe wears out, someone machines a new one by hand. The drawings are kept in a filing cabinet that nobody is allowed to move.",
+    "Ridership has climbed every year since the timetable was extended past midnight. The operator credits the change to word of mouth; the riders credit the drivers, several of whom have driven the same route for more than twenty years and greet regulars by name as they board.",
+    "Not everyone is convinced. A local business group argues that the money would be better spent on a cable car, which could carry more people with fewer staff. Engineers who have studied the proposal point out that a cable car would need towers in three private gardens and a station where the market now stands.",
+    "For now the old cars keep running. On the steepest stretch, just past the bakery, the driver leans on the brake and the whole car hums. Passengers who ride it every night still look out of the window at that point, down over the rooftops to the river, as if they were seeing it for the first time.",
+];
+
+const PAGE_HEADLINES: [&str; 2] = [
+    "The night tram that keeps a hillside neighbourhood moving",
+    "Twelve stops, one hill: a rider's guide to the upper line",
+];
+
+const PAGE_RAIL: [&str; 6] = [
+    "Harbour ferry adds a dawn crossing for market traders",
+    "Why the river path floods every spring, and what might fix it",
+    "A bakery that has not changed its recipe in ninety years",
+    "Cycle lanes on the avenue: the first month in numbers",
+    "The library's new reading room opens to the public",
+    "Night markets return to the old customs house",
+];
+
+impl Render for PageMock {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (ink, background) = (self.ink, self.background);
+        let muted = ink.opacity(0.62);
+        let rule = ink.opacity(0.12);
+        let link = gpui::hsla(0.6, 0.72, 0.42, 1.0);
+        let accent = gpui::hsla(0.02, 0.78, 0.48, 1.0);
+        let paragraphs = PAGE_PARAGRAPHS.iter().cycle().skip(self.variant * 2).take(6);
+        div()
+            .size_full()
+            .overflow_hidden()
+            .bg(background)
+            .text_color(ink)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(52.0))
+                    .px(px(40.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(22.0))
+                    .border_b_1()
+                    .border_color(rule)
+                    .child(div().text_size(px(19.0)).font_weight(gpui::FontWeight::BOLD).child("The Hillside Courier"))
+                    .children(["News", "Cities", "Transit", "Culture", "Opinion", "Weather", "Puzzles"].map(|item| {
+                        div().text_size(px(14.0)).text_color(muted).child(item)
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(15.0))
+                            .border_1()
+                            .border_color(rule)
+                            .flex()
+                            .items_center()
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .child("Search the archive"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(40.0))
+                    .px(px(40.0))
+                    .pt(px(26.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(div().text_size(px(12.0)).text_color(accent).font_weight(gpui::FontWeight::BOLD).child("TRANSIT · LONG READ"))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(34.0))
+                                    .line_height(px(40.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(PAGE_HEADLINES[self.variant % 2]),
+                            )
+                            .child(div().w_full().text_size(px(18.0)).line_height(px(26.0)).text_color(muted).child(
+                                "Fourteen cars, a crew of eleven and a timetable that now runs past midnight. How an old line became the busiest night route in the city.",
+                            ))
+                            .child(div().text_size(px(13.0)).text_color(muted).child("By Marta Okafor · 12 min read · Updated 08:40"))
+                            .child(gpui::img(self.photo.clone()).w_full().h(px(300.0)).rounded(px(6.0)))
+                            .child(div().text_size(px(12.0)).text_color(muted).child(
+                                "The upper line at dusk, seen from the chapel steps. Photograph: courier staff.",
+                            ))
+                            .children(paragraphs.map(|text| {
+                                div().w_full().text_size(px(16.0)).line_height(px(26.0)).child(*text)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(280.0))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(div().text_size(px(13.0)).font_weight(gpui::FontWeight::BOLD).text_color(muted).child("MOST READ"))
+                            .children(PAGE_RAIL.iter().enumerate().map(|(index, title)| {
+                                div()
+                                    .flex()
+                                    .gap(px(12.0))
+                                    .pb(px(12.0))
+                                    .border_b_1()
+                                    .border_color(rule)
+                                    .child(div().text_size(px(26.0)).text_color(accent).child(format!("{}", index + 1)))
+                                    .child(div().text_size(px(15.0)).line_height(px(21.0)).text_color(link).child(*title))
+                            }))
+                            .child(
+                                div()
+                                    .h(px(150.0))
+                                    .p(px(18.0))
+                                    .rounded(px(6.0))
+                                    .bg(gpui::hsla(0.55, 0.65, 0.36, 1.0))
+                                    .text_color(gpui::white())
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(div().text_size(px(20.0)).font_weight(gpui::FontWeight::BOLD).child("Ride the whole line"))
+                                    .child(div().text_size(px(14.0)).line_height(px(20.0)).child(
+                                        "A day pass covers every tram, ferry and funicular. Buy it on board.",
+                                    )),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -851,24 +1439,6 @@ fn argb(packed: u32) -> Rgba<u8> {
     Rgba([(packed >> 16) as u8, (packed >> 8) as u8, packed as u8, (packed >> 24) as u8])
 }
 
-/// A page mock: the page colour with a few grey text bars, so scrims,
-/// recedes and glass read against something.
-fn page(image: &mut RgbaImage, rect: (f32, f32, f32, f32), radius: f32, scale: f32, color: Rgba<u8>) {
-    fill(image, rect, radius, color);
-    let (left, top, w, _) = rect;
-    let ink = Rgba([40, 40, 46, 40]);
-    let mut y = top + 48.0 * scale;
-    fill(image, (left + 64.0 * scale, y, (w * 0.42).min(520.0 * scale), 22.0 * scale), 4.0 * scale, Rgba([40, 40, 46, 90]));
-    y += 56.0 * scale;
-    for line in 0..9 {
-        let fraction = [0.86, 0.9, 0.78, 0.88, 0.6, 0.0, 0.84, 0.9, 0.7][line];
-        if fraction > 0.0 {
-            fill(image, (left + 64.0 * scale, y, (w - 128.0 * scale) * fraction, 10.0 * scale), 3.0 * scale, ink);
-        }
-        y += 24.0 * scale;
-    }
-}
-
 struct Mounted {
     frame: WindowHandle<BrowserFrame>,
     underlay: WindowHandle<underlay::UnderlayFrame>,
@@ -893,7 +1463,7 @@ fn window_options(width: f64, height: f64) -> WindowOptions {
 }
 
 fn mount(
-    cx: &mut VisualTestAppContext,
+    cx: &mut HeadlessAppContext,
     fixture: &Fixture,
     empty: bool,
     theme: &SpaceTheme,
@@ -941,7 +1511,7 @@ fn mount(
 
 /// One host tick: overlay first (it writes the shared theme the underlay
 /// reads), then the underlay, as `fire_window_frame` orders them.
-fn tick(cx: &mut VisualTestAppContext, mounted: &Mounted) -> anyhow::Result<()> {
+fn tick(cx: &mut HeadlessAppContext, mounted: &Mounted) -> anyhow::Result<()> {
     cx.update_window(mounted.frame.into(), |_, window, cx| {
         if let Some(root) = window.root::<BrowserFrame>().flatten() {
             root.update(cx, |_, cx| cx.notify());
@@ -957,8 +1527,173 @@ fn tick(cx: &mut VisualTestAppContext, mounted: &Mounted) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) -> anyhow::Result<RgbaImage> {
+/// Pages laid out for one run, keyed by layout size in points and variant
+/// (0: the active tab, 1: the Peek page).
+struct Pages {
+    photo: Png,
+    background: gpui::Hsla,
+    ink: gpui::Hsla,
+    laid_out: Vec<((u32, u32, usize), RgbaImage)>,
+}
+
+impl Pages {
+    fn new(fixture: &Fixture) -> anyhow::Result<Self> {
+        let color = hex(&fixture.page_color)?;
+        let rgba = gpui::Rgba {
+            r: color.0[0] as f32 / 255.0,
+            g: color.0[1] as f32 / 255.0,
+            b: color.0[2] as f32 / 255.0,
+            a: 1.0,
+        };
+        let light = 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b > 0.5;
+        Ok(Self {
+            photo: png(landscape(1200, 600, 3)),
+            background: rgba.into(),
+            ink: if light { gpui::hsla(0.66, 0.08, 0.13, 1.0) } else { gpui::hsla(0.0, 0.0, 0.92, 1.0) },
+            laid_out: Vec::new(),
+        })
+    }
+
+    /// The page laid out at `width` x `height` points.
+    fn get(&mut self, cx: &mut HeadlessAppContext, width: f32, height: f32, variant: usize) -> anyhow::Result<&RgbaImage> {
+        let key = (width.round().max(1.0) as u32, height.round().max(1.0) as u32, variant);
+        if let Some(index) = self.laid_out.iter().position(|(laid, _)| *laid == key) {
+            return Ok(&self.laid_out[index].1);
+        }
+        let page = PageMock { photo: self.photo.clone(), background: self.background, ink: self.ink, variant };
+        let window = cx.update(|cx| {
+            cx.open_window(window_options(key.0 as f64, key.1 as f64), |_, cx| cx.new(|_| page))
+        })?;
+        // The photo decodes on the executor: draw, let it decode, draw again.
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            cx.run_until_parked();
+        }
+        let image = cx.update_window(window.into(), |_, window, _| window.render_to_image())??;
+        cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+        self.laid_out.push((key, image));
+        Ok(&self.laid_out[self.laid_out.len() - 1].1)
+    }
+}
+
+/// Put a laid-out page into `rect` (device px), scaled to fit as the host's
+/// layer transform scales a receded page.
+/// `square_top`: only the bottom corners are rounded.
+fn place(image: &mut RgbaImage, page: &RgbaImage, rect: (f32, f32, f32, f32), radius: f32, square_top: bool) {
+    let (left, top, w, h) = rect;
+    let (width, height) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    let scaled;
+    let page = if (page.width(), page.height()) == (width, height) {
+        page
+    } else {
+        scaled = image::imageops::resize(page, width, height, image::imageops::FilterType::Triangle);
+        &scaled
+    };
+    let (x0, y0) = (left.round() as i64, top.round() as i64);
+    for (x, y, pixel) in page.enumerate_pixels() {
+        let (target_x, target_y) = (x0 + x as i64, y0 + y as i64);
+        if target_x < 0 || target_y < 0 || target_x >= image.width() as i64 || target_y >= image.height() as i64 {
+            continue;
+        }
+        let top_half = (target_y as f32) < top + h / 2.0;
+        let corner = if square_top && top_half { 0.0 } else { radius };
+        let coverage = rounded_rect_coverage(target_x as f32 + 0.5, target_y as f32 + 0.5, rect, corner);
+        if coverage > 0.0 {
+            let mut source = *pixel;
+            source.0[3] = (source.0[3] as f32 * coverage) as u8;
+            blend(image.get_pixel_mut(target_x as u32, target_y as u32), source);
+        }
+    }
+}
+
+/// Which surface is being rendered, for the glass-geometry warnings, and
+/// the rects already warned about in this run.
+struct GlassCheck {
+    surface: String,
+    theme: String,
+    warned: Vec<(i32, i32, i32, i32)>,
+}
+
+impl GlassCheck {
+    /// Warn about every overlay blur that sits over the page without native
+    /// backdrop geometry under it. The overlay's blur samples only GPUI
+    /// pixels, so over the page it frosts nothing: unless the host puts its
+    /// glass view there (which it does only at the `site_menu_glass` rect),
+    /// the page behind shows through sharp. The harness shows it that way.
+    fn check(
+        &mut self,
+        blurs: &[DrawnBlur],
+        overlay: &RgbaImage,
+        pages: &[((f32, f32, f32, f32), f32)],
+        glass: Option<(f32, f32, f32, f32)>,
+        scale: f32,
+    ) {
+        for drawn in blurs {
+            let bounds = drawn.blur.bounds;
+            let mut over_page = 0usize;
+            let mut inside = 0usize;
+            for (x, y, pixel) in drawn.below.enumerate_pixels() {
+                let (px_, py) = ((drawn.origin.0 + x) as f32 + 0.5, (drawn.origin.1 + y) as f32 + 0.5);
+                if quad_sdf(px_, py, &drawn.blur) > 0.0 {
+                    continue;
+                }
+                inside += 1;
+                // Under the blur nothing hides the page, and the finished
+                // panel is translucent there (an opaque card hides it anyway).
+                let (canvas_x, canvas_y) = (drawn.origin.0 + x, drawn.origin.1 + y);
+                let translucent = canvas_x < overlay.width()
+                    && canvas_y < overlay.height()
+                    && overlay.get_pixel(canvas_x, canvas_y).0[3] < 250;
+                let see_through = pixel.0[3] < 250 && translucent;
+                if see_through && pages.iter().any(|(rect, radius)| rounded_rect_coverage(px_, py, *rect, *radius) > 0.5) {
+                    over_page += 1;
+                }
+            }
+            if inside == 0 || over_page < 64 || (over_page as f32) < inside as f32 * 0.02 {
+                continue;
+            }
+            let area = bounds.size.width.0 * bounds.size.height.0;
+            let covered = glass.is_some_and(|(x, y, w, h)| {
+                let overlap_w = (bounds.origin.x.0 + bounds.size.width.0).min(x + w) - bounds.origin.x.0.max(x);
+                let overlap_h = (bounds.origin.y.0 + bounds.size.height.0).min(y + h) - bounds.origin.y.0.max(y);
+                overlap_w > 0.0 && overlap_h > 0.0 && overlap_w * overlap_h >= area * 0.9
+            });
+            if covered {
+                continue;
+            }
+            let rect = (
+                (bounds.origin.x.0 / scale).round() as i32,
+                (bounds.origin.y.0 / scale).round() as i32,
+                (bounds.size.width.0 / scale).round() as i32,
+                (bounds.size.height.0 / scale).round() as i32,
+            );
+            if self.warned.contains(&rect) {
+                continue;
+            }
+            self.warned.push(rect);
+            eprintln!(
+                "render-surface: WARNING: MISSING GLASS GEOMETRY on `{}` ({}): glass at x={} y={} {}x{} pt sits over the page, \
+                 but no native backdrop geometry (site_menu_glass) covers it. The page behind it is rendered UNBLURRED, \
+                 as the product shows it. Give this surface an overlay_glass panel_probe.",
+                self.surface, self.theme, rect.0, rect.1, rect.2, rect.3,
+            );
+        }
+    }
+}
+
+fn capture(
+    cx: &mut HeadlessAppContext,
+    mounted: &Mounted,
+    fixture: &Fixture,
+    pages: &mut Pages,
+    check: &mut GlassCheck,
+) -> anyhow::Result<RgbaImage> {
     let mut overlay = cx.update_window(mounted.frame.into(), |_, window, _| window.render_to_image())??;
+    let overlay_blurs = DRAWN_BLURS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     let mut underlay = cx.update_window(mounted.underlay.into(), |_, window, _| window.render_to_image())??;
     unpremultiply(&mut overlay);
     unpremultiply(&mut underlay);
@@ -968,39 +1703,53 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
     let mut image = RgbaImage::from_pixel(overlay.width(), overlay.height(), hex(&fixture.backdrop_color)?);
     layer(&mut image, &underlay);
 
-    let state = mounted.state.borrow();
-    let theme = mounted.theme.borrow().clone();
-    let facts = UnderlayFacts::capture(&state, &theme);
-    let radius = f32::from(theme.metrics.island_radius) * scale;
-    let page_color = hex(&fixture.page_color)?;
-    // The active page sits in the island below the strip, transformed by the
-    // live recede exactly like the plate (underlay.rs).
+    let (facts, flush, radius, peek) = {
+        let state = mounted.state.borrow();
+        let theme = mounted.theme.borrow();
+        let flush = crate::state::island_edges(
+            state.width as f32,
+            state.height as f32,
+            state.effective_sidebar_width().into(),
+            0.0,
+        );
+        let peek = PEEK_REPORT.with(Cell::get).filter(|_| state.peek.is_some());
+        (UnderlayFacts::capture(&state, &theme), flush, f32::from(theme.metrics.island_radius) * scale, peek)
+    };
+    let strip = crate::state::TOP_BAR_HEIGHT;
+    let mut page_rects = Vec::new();
+    // The active page sits in the island below the strip, laid out at the
+    // flush size and scaled by the live recede exactly like the plate.
     if let Some((x, y, w, h)) = facts.plate_rect() {
-        let strip = crate::state::TOP_BAR_HEIGHT;
+        let (left, top, right, bottom) = flush;
+        let page = pages.get(cx, right - left, bottom - top - strip, 0)?;
         let rect = scaled((x, y + strip, w, h - strip));
-        page(&mut image, rect, radius, scale, page_color);
         // The host rounds only the page's bottom corners
         // (tangent_browser_view_layout.cc `both_bottom`); the strip owns the
-        // top ones, so square the page's top where it meets the strip.
-        fill(&mut image, (rect.0, rect.1, rect.2, radius), 0.0, page_color);
+        // top ones, so the page's top meets the strip square.
+        place(&mut image, page, rect, radius, true);
+        page_rects.push((rect, radius));
     }
-    let report = PEEK_REPORT.with(Cell::get).filter(|_| state.peek.is_some());
-    if let Some(report) = report
+    if let Some(report) = peek
         && let Some((x, y, w, h)) = facts.plate_rect()
     {
         fill(&mut image, scaled((x, y, w, h)), radius, argb(report.scrim_argb));
     }
-    drop(state);
-    if let Some((x, y, w, h, corner)) = GLASS.with(Cell::get) {
+    let glass = GLASS.with(Cell::get);
+    if let Some((x, y, w, h, corner)) = glass {
         frost(&mut image, scaled((x, y, w, h)), corner * scale, GLASS_BLUR * scale);
     }
+    check.check(&overlay_blurs, &overlay, &page_rects, glass.map(|(x, y, w, h, _)| scaled((x, y, w, h))), scale);
     layer(&mut image, &overlay);
-    if let Some(report) = report
+    if let Some(report) = peek
         && let Some((x, y, w, h)) = report.presented
     {
         let rect = scaled((x as f32, y as f32, w as f32, h as f32));
         fill(&mut image, rect, 0.0, argb(report.plate_argb));
-        page(&mut image, rect, 0.0, scale, page_color);
+        // Laid out at its presented size, rounded so a growth sequence
+        // reuses layouts instead of setting a page per frame.
+        let layout = |value: i32| ((value as f32 / 16.0).round() * 16.0).max(16.0);
+        let page = pages.get(cx, layout(w), layout(h), 1)?;
+        place(&mut image, page, rect, 0.0, false);
     }
     Ok(image)
 }
@@ -1009,7 +1758,7 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
 /// path and arm the first row, then stand in for the host's omnibox answer
 /// (absent here) with one row of each kind, so the rendered rows carry every
 /// treatment at once.
-fn type_query(cx: &mut VisualTestAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
+fn type_query(cx: &mut HeadlessAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
     // ⌘A first: the offscreen window never becomes key, so the select-all
     // that Cmd-L opens with does not hold and typing would append. ↓ last
     // arms the first row, so the shot carries the armed treatment too.
@@ -1046,100 +1795,122 @@ fn crop(image: RgbaImage, region: Option<(f32, f32, f32, f32)>, scale: f32) -> R
     image::imageops::crop_imm(&image, x0, y0, w, h).to_image()
 }
 
-/// Render every requested theme of one surface. Returns the written paths.
+/// Render every requested theme of one surface (or, for `glass`, of every
+/// glass surface). Returns the written paths.
 pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
-    if !SURFACES.contains(&request.surface.as_str()) {
-        anyhow::bail!("unknown surface {:?}; one of: {}", request.surface, SURFACES.join(", "));
-    }
+    let surfaces: Vec<&str> = match request.surface.as_str() {
+        "glass" => GLASS_SURFACES.to_vec(),
+        surface if SURFACES.contains(&surface) => vec![surface],
+        surface => anyhow::bail!("unknown surface {surface:?}; one of: glass, {}", SURFACES.join(", ")),
+    };
     std::fs::create_dir_all(&request.out)?;
-    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
-    let cx = VisualTestAppContext::with_asset_source(platform, Arc::new(crate::icons::IconAssets));
+    // MacPlatform only lends its text system: windows are TestPlatform's,
+    // drawn by `GlassRenderer`, so no window ever reaches the screen.
+    let text_system = gpui_macos::MacPlatform::new(false).text_system();
+    let cx = HeadlessAppContext::with_platform(text_system, Arc::new(crate::icons::IconAssets), || {
+        Ok(Some(Box::new(GlassRenderer::new()?) as Box<dyn PlatformHeadlessRenderer>))
+    });
     let virtual_clock = VirtualClock::install();
     if virtual_clock.is_none() {
         eprintln!("render-surface: clock interposer not loaded; frames use real time (not deterministic)");
     }
     let mut clock = Clock { cx, virtual_clock };
+    let mut pages = Pages::new(&request.fixture)?;
     let mut written = Vec::new();
-    for theme_name in &request.themes {
-        let theme = preset(theme_name)?;
-        let fixture = &request.fixture;
-        let empty = fixture.empty || request.surface == "landing";
-        let mounted = mount(&mut clock.cx, fixture, empty, &theme)?;
-        PEEK_REPORT.with(|report| report.set(None));
-        GLASS.with(|glass| glass.set(None));
-        // Let first-mount work (focus, measured geometry) settle before the
-        // surface opens, as a window that has been up for a while has.
-        tick(&mut clock.cx, &mounted)?;
-        clock.advance(500);
-        tick(&mut clock.cx, &mounted)?;
-        let surface = request.surface.clone();
-        if surface == "history_close" {
-            clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
-                if let Some(root) = window.root::<BrowserFrame>().flatten() {
-                    root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
-                }
-            })?;
-            tick(&mut clock.cx, &mounted)?;
-            clock.advance(400);
-            tick(&mut clock.cx, &mounted)?;
+    for surface in surfaces {
+        for theme_name in &request.themes {
+            written.extend(run_one(&mut clock, &mut pages, &request, surface, theme_name)?);
         }
-        // Pointer scripts rest the pointer on the row first, so the open
-        // instant is the press (or the leave), not the hover.
-        if matches!(surface.as_str(), "row_press" | "row_hover_out") {
-            pointer(&mut clock.cx, &mounted, ROW_POINT, false);
-            tick(&mut clock.cx, &mounted)?;
-            clock.advance(300);
-            tick(&mut clock.cx, &mounted)?;
-            match surface.as_str() {
-                "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
-                _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
-            }
-        }
+    }
+    Ok(written)
+}
+
+fn run_one(
+    clock: &mut Clock,
+    pages: &mut Pages,
+    request: &Request,
+    surface: &str,
+    theme_name: &str,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let theme = preset(theme_name)?;
+    let fixture = &request.fixture;
+    let empty = fixture.empty || surface == "landing";
+    let mounted = mount(&mut clock.cx, fixture, empty, &theme)?;
+    PEEK_REPORT.with(|report| report.set(None));
+    GLASS.with(|glass| glass.set(None));
+    // Let first-mount work (focus, measured geometry) settle before the
+    // surface opens, as a window that has been up for a while has.
+    tick(&mut clock.cx, &mounted)?;
+    clock.advance(500);
+    tick(&mut clock.cx, &mounted)?;
+    if surface == "history_close" {
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
-                root.update(cx, |frame, cx| open_surface(&surface, frame, window, cx));
+                root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
             }
         })?;
-        clock.cx.run_until_parked();
-        if request.surface == "command_bar_typed" {
-            type_query(&mut clock.cx, &mounted, "tang")?;
-        }
-        let region = if request.full {
-            None
-        } else {
-            request
-                .crop
-                .or_else(|| default_crop(&request.surface, &mounted.state.borrow()))
-        };
-        let slug = theme_name.to_lowercase().replace(' ', "-");
-        let frames = request.frames.max(1);
-        if request.frames <= 1 {
-            clock.advance(request.settle_ms);
-        }
-        for index in 0..frames {
-            if index > 0 {
-                clock.advance(request.dt_ms);
-            }
-            // Two ticks: a render can arm work (a measured geometry, a
-            // focus edge) that the next render paints.
-            tick(&mut clock.cx, &mounted)?;
-            tick(&mut clock.cx, &mounted)?;
-            let image = capture(&mut clock.cx, &mounted, fixture)?;
-            let scale = image.width() as f32 / fixture.width as f32;
-            let image = crop(image, region, scale);
-            let name = if request.frames <= 1 {
-                format!("{}_{slug}.png", request.surface)
-            } else {
-                format!("{}_{slug}_{:03}_{}ms.png", request.surface, index, index as u64 * request.dt_ms)
-            };
-            let path = request.out.join(name);
-            image.save(&path)?;
-            written.push(path);
-        }
-        clock.cx.update_window(mounted.frame.into(), |_, window, _| window.remove_window())?;
-        clock.cx.update_window(mounted.underlay.into(), |_, window, _| window.remove_window())?;
-        clock.cx.run_until_parked();
+        tick(&mut clock.cx, &mounted)?;
+        clock.advance(400);
+        tick(&mut clock.cx, &mounted)?;
     }
+    // Pointer scripts rest the pointer on the row first, so the open
+    // instant is the press (or the leave), not the hover.
+    if matches!(surface, "row_press" | "row_hover_out") {
+        pointer(&mut clock.cx, &mounted, ROW_POINT, false);
+        tick(&mut clock.cx, &mounted)?;
+        clock.advance(300);
+        tick(&mut clock.cx, &mounted)?;
+        match surface {
+            "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
+            _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
+        }
+    }
+    clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
+        if let Some(root) = window.root::<BrowserFrame>().flatten() {
+            root.update(cx, |frame, cx| open_surface(surface, frame, window, cx));
+        }
+    })?;
+    clock.cx.run_until_parked();
+    if surface == "command_bar_typed" {
+        type_query(&mut clock.cx, &mounted, "tang")?;
+    }
+    let region = if request.full {
+        None
+    } else {
+        request.crop.or_else(|| default_crop(surface, &mounted.state.borrow()))
+    };
+    let slug = theme_name.to_lowercase().replace(' ', "-");
+    let mut check = GlassCheck { surface: surface.to_string(), theme: theme_name.to_string(), warned: Vec::new() };
+    let frames = request.frames.max(1);
+    if request.frames <= 1 {
+        clock.advance(request.settle_ms);
+    }
+    let mut written = Vec::new();
+    for index in 0..frames {
+        if index > 0 {
+            clock.advance(request.dt_ms);
+        }
+        // Two ticks: a render can arm work (a measured geometry, a focus
+        // edge) that the next render paints.
+        tick(&mut clock.cx, &mounted)?;
+        tick(&mut clock.cx, &mounted)?;
+        let image = capture(&mut clock.cx, &mounted, fixture, pages, &mut check)?;
+        let scale = image.width() as f32 / fixture.width as f32;
+        let image = crop(image, region, scale);
+        let name = if request.frames <= 1 {
+            format!("{surface}_{slug}.png")
+        } else {
+            format!("{surface}_{slug}_{:03}_{}ms.png", index, index as u64 * request.dt_ms)
+        };
+        let path = request.out.join(name);
+        image.save(&path)?;
+        written.push(path);
+    }
+    clock.cx.update_window(mounted.frame.into(), |_, window, _| window.remove_window())?;
+    clock.cx.update_window(mounted.underlay.into(), |_, window, _| window.remove_window())?;
+    clock.cx.run_until_parked();
+    // The next mount reseeds the catalog; drop what a surface added to it.
+    BROWSER.with(|browser| browser.borrow_mut().profile_deletion_refused = None);
     Ok(written)
 }
 
@@ -1155,14 +1926,26 @@ pub fn load_fixture(path: Option<&Path>) -> anyhow::Result<Fixture> {
 
 struct Sheet {
     title: SharedString,
-    sides: [(SharedString, Arc<gpui::Image>); 2],
-    /// One image's size in logical px.
+    tiles: Vec<(SharedString, Arc<gpui::Image>)>,
+    columns: usize,
+    /// One tile's image size in logical px.
     size: gpui::Size<Pixels>,
 }
 
 const SHEET_GAP: f32 = 24.0;
 const SHEET_HEADER: f32 = 56.0;
 const SHEET_LABEL: f32 = 28.0;
+
+impl Sheet {
+    fn window_size(&self) -> (f32, f32) {
+        let columns = self.columns.max(1);
+        let rows = self.tiles.len().div_ceil(columns).max(1);
+        (
+            f32::from(self.size.width) * columns as f32 + SHEET_GAP * (columns + 1) as f32,
+            SHEET_HEADER + SHEET_GAP * 2.0 + (f32::from(self.size.height) + SHEET_LABEL) * rows as f32 + 12.0 * (rows - 1) as f32,
+        )
+    }
+}
 
 impl Render for Sheet {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -1176,21 +1959,44 @@ impl Render for Sheet {
             .bg(gpui::rgb(0x16161a))
             .text_color(gpui::rgb(0xececf1))
             .child(div().h(px(SHEET_HEADER - 12.0)).text_size(px(20.0)).child(self.title.clone()))
-            .child(div().flex().gap(px(SHEET_GAP)).children(self.sides.iter().map(|(label, image)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .h(px(SHEET_LABEL))
-                            .text_size(px(15.0))
-                            .text_color(gpui::rgb(0xa1a1aa))
-                            .child(label.clone()),
-                    )
-                    .child(gpui::img(image.clone()).w(size.width).h(size.height))
-            })))
+            .children(self.tiles.chunks(self.columns.max(1)).map(|row| {
+                div().flex().gap(px(SHEET_GAP)).children(row.iter().map(|(label, image)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(SHEET_LABEL))
+                                .text_size(px(15.0))
+                                .text_color(gpui::rgb(0xa1a1aa))
+                                .child(label.clone()),
+                        )
+                        .child(gpui::img(image.clone()).w(size.width).h(size.height))
+                }))
+            }))
     }
 }
+
+/// Draw `sheet` and read it back.
+fn render_sheet(cx: &mut VisualTestAppContext, sheet: Sheet) -> anyhow::Result<RgbaImage> {
+    let (width, height) = sheet.window_size();
+    let window = cx.update(|cx| cx.open_window(window_options(width as f64, height as f64), |_, cx| cx.new(|_| sheet)))?;
+    // Images decode on the executor: draw, let it decode, draw again.
+    for _ in 0..3 {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        cx.run_until_parked();
+    }
+    let image = cx.update_window(window.into(), |_, window, _| window.render_to_image())??;
+    cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+    cx.run_until_parked();
+    Ok(image)
+}
+
+/// Renders are TestPlatform windows, which are always 2x.
+const RENDER_SCALE: f32 = 2.0;
 
 fn read_png(path: &Path) -> anyhow::Result<(Arc<gpui::Image>, RgbaImage)> {
     let bytes = std::fs::read(path)?;
@@ -1212,50 +2018,57 @@ pub fn compose(before: &Path, after: &Path, labels: [String; 2], out: &Path) -> 
     }
     let platform = Rc::new(gpui_macos::MacPlatform::new(false));
     let mut cx = VisualTestAppContext::new(platform);
+    let scale = RENDER_SCALE;
     let mut written = Vec::new();
     for name in names {
         let (before_image, before_pixels) = read_png(&before.join(&name))?;
         let (after_image, after_pixels) = read_png(&after.join(&name))?;
         let same = before_pixels == after_pixels;
-        // The renders came from this machine's display, so its backing
-        // scale maps their pixels back to points.
-        let probe = cx.update(|cx| cx.open_window(window_options(100.0, 100.0), |_, cx| cx.new(|_| gpui::Empty)))?;
-        let scale = cx.update_window(probe.into(), |_, window, _| {
-            let scale = window.scale_factor();
-            window.remove_window();
-            scale
-        })?;
         let width = before_pixels.width().max(after_pixels.width()) as f32 / scale;
         let height = before_pixels.height().max(after_pixels.height()) as f32 / scale;
         let stem = name.to_string_lossy().trim_end_matches(".png").to_string();
         let title = if same { format!("{stem} \u{2014} no pixel change") } else { stem.clone() };
-        let sheet_width = width * 2.0 + SHEET_GAP * 3.0;
-        let sheet_height = height + SHEET_HEADER + SHEET_LABEL + SHEET_GAP * 2.0;
         let sheet = Sheet {
             title: title.into(),
-            sides: [
+            tiles: vec![
                 (labels[0].clone().into(), before_image),
                 (labels[1].clone().into(), after_image),
             ],
+            columns: 2,
             size: gpui::size(px(width), px(height)),
         };
-        let window = cx.update(|cx| {
-            cx.open_window(window_options(sheet_width as f64, sheet_height as f64), |_, cx| cx.new(|_| sheet))
-        })?;
-        // Images decode on the executor: draw, let it decode, draw again.
-        for _ in 0..3 {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            })?;
-            cx.run_until_parked();
-        }
-        let image = cx.update_window(window.into(), |_, window, _| window.render_to_image())??;
-        cx.update_window(window.into(), |_, window, _| window.remove_window())?;
-        cx.run_until_parked();
+        let image = render_sheet(&mut cx, sheet)?;
         let path = out.join(format!("{stem}.png"));
         image.save(&path)?;
         written.push(path);
     }
     Ok(written)
+}
+
+/// One labelled grid of `files` (each labelled by its file stem), `columns`
+/// across, every tile scaled to `tile_width` points.
+pub fn contact_sheet(files: &[PathBuf], columns: usize, tile_width: f32, title: &str, out: &Path) -> anyhow::Result<()> {
+    let Some(first) = files.first() else {
+        anyhow::bail!("--sheet needs at least one PNG");
+    };
+    let (_, first_pixels) = read_png(first)?;
+    let aspect = first_pixels.height() as f32 / first_pixels.width() as f32;
+    let mut tiles = Vec::new();
+    for file in files {
+        let label = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        tiles.push((label.into(), read_png(file)?.0));
+    }
+    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
+    let mut cx = VisualTestAppContext::new(platform);
+    let sheet = Sheet {
+        title: title.to_string().into(),
+        tiles,
+        columns,
+        size: gpui::size(px(tile_width), px(tile_width * aspect)),
+    };
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    render_sheet(&mut cx, sheet)?.save(out)?;
+    Ok(())
 }

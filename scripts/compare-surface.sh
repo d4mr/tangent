@@ -42,8 +42,13 @@ AFTER_SHA="$(git -C "$PROJECT_ROOT" rev-parse --verify "$AFTER_REF^{commit}")"
 # One compare at a time: the slot is a single checkout.
 mkdir -p "$ROOT"
 if [ -z "${TANGENT_COMPARE_LOCKED:-}" ]; then
-    exec env TANGENT_COMPARE_LOCKED=1 lockf -t 0 "$ROOT/.lock" "$0" "$SURFACE" "$BEFORE_REF" "$AFTER_REF" \
-        --out "$OUT" ${PASS[@]+"${PASS[@]}"}
+    status=0
+    env TANGENT_COMPARE_LOCKED=1 lockf -t 0 "$ROOT/.lock" "$0" "$SURFACE" "$BEFORE_REF" "$AFTER_REF" \
+        --out "$OUT" ${PASS[@]+"${PASS[@]}"} || status=$?
+    if [ "$status" -eq 75 ]; then
+        echo "compare-surface: another compare holds $ROOT/.lock; wait for it or set TANGENT_COMPARE_DIR" >&2
+    fi
+    exit "$status"
 fi
 
 if [ ! -e "$SLOT/.git" ]; then
@@ -70,7 +75,7 @@ render_ref() {
         cp "$PROJECT_ROOT/$file" "$SLOT/$file"
     done
     # A ref from before the harness landed: wire the module and feature in.
-    python3 - "$SLOT/tangent-ui" <<'PY'
+    python3 - "$SLOT/tangent-ui" "$PROJECT_ROOT/tangent-ui/Cargo.toml" <<'PY'
 import pathlib, re, sys
 ui = pathlib.Path(sys.argv[1])
 frame = ui / "src/frame.rs"
@@ -80,19 +85,23 @@ if "render_test_harness" not in text:
 if "render_test_harness" not in text:
     text = text.replace("\nmod sections;", '\n#[cfg(feature = "render-harness")]\npub mod render_test_harness;\nmod sections;', 1)
 frame.write_text(text)
+# The harness's optional dependencies and its feature, exactly as this
+# checkout declares them: drop the ref's copies, then add ours.
+ours = pathlib.Path(sys.argv[2]).read_text().splitlines()
+deps = [line for line in ours if "optional = true" in line and line.split()[0] in ("image", "gpui_apple")]
+feature = next(line for line in ours if line.startswith("render-harness ="))
 cargo = ui / "Cargo.toml"
-text = cargo.read_text()
-if "render-harness" not in text:
-    text = text.replace("[dev-dependencies]", '''image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-
-[features]
-render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image"]
-
-[[example]]
-name = "render_surface"
-required-features = ["render-harness"]
-
-[dev-dependencies]''', 1)
+lines = [line for line in cargo.read_text().splitlines()
+         if not (line.split() and line.split()[0] in ("image", "gpui_apple") and "optional = true" in line)
+         and not line.startswith("render-harness =")]
+text = "\n".join(lines) + "\n"
+text = re.sub(r"(?m)^\[dependencies\]\n", lambda match: match.group(0) + "\n".join(deps) + "\n", text, count=1)
+if "[features]" in text:
+    text = text.replace("[features]", "[features]\n" + feature, 1)
+else:
+    text = text.replace("[dev-dependencies]", "[features]\n" + feature + "\n\n[dev-dependencies]", 1)
+if "name = \"render_surface\"" not in text:
+    text = text.replace("[dev-dependencies]", '[[example]]\nname = "render_surface"\nrequired-features = ["render-harness"]\n\n[dev-dependencies]', 1)
 cargo.write_text(text)
 PY
     rm -rf "$ROOT/shots/$label"
