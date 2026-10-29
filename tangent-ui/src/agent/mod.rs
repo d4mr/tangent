@@ -10,6 +10,7 @@
 //! other through `super::`, so the fuzz crate (`tangent-ui/fuzz`) compiles
 //! them by path without building the browser chrome.
 
+pub mod bridge;
 pub mod classify;
 pub mod endpoint;
 pub mod pairing;

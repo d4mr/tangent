@@ -807,6 +807,81 @@ void tangent_gpui_window_begin_saved_tab_rename(void* window,
 
 void tangent_gpui_window_toggle_sidebar(void* window);
 
+/* ===== Agent endpoint =====
+ * One process-global block, appended last. The endpoint runs on its own
+ * threads in the dylib. Its callbacks arrive on those threads: the host
+ * copies what it needs, posts to the UI thread and returns. Every pointer a
+ * callback receives is borrowed for the call only. The receipts below may be
+ * called from any thread and never block. */
+
+/* Attach a DevTools client to the target. Answer with
+ * tangent_gpui_agent_attached. */
+typedef void (*tangent_gpui_agent_attach_fn)(uint64_t attach,
+                                             const char* target_id);
+/* Dispatch a protocol message (UTF-8 JSON, not NUL-terminated). */
+typedef void (*tangent_gpui_agent_dispatch_fn)(uint64_t attach,
+                                               const uint8_t* message,
+                                               size_t len);
+typedef void (*tangent_gpui_agent_detach_fn)(uint64_t attach);
+/* Window-free open in a space of profile_key. A null space_id creates the
+ * client's space, named space_name. Answer with tangent_gpui_agent_opened. */
+typedef void (*tangent_gpui_agent_open_tab_fn)(uint64_t request,
+                                               const char* profile_key,
+                                               const char* space_id,
+                                               const char* space_name,
+                                               const char* url);
+/* Close through the user-close path. Answer with tangent_gpui_agent_closed. */
+typedef void (*tangent_gpui_agent_close_tab_fn)(uint64_t request,
+                                                const char* profile_key,
+                                                const char* tab_id);
+
+/* Bind <user_data_dir>/Tangent/agent/endpoint.sock and start the endpoint.
+ * The `tangent` shim beside the dylib is recognized as Tangent's own, so
+ * the user pairs the app that started it. Returns 0 when
+ * started, 1 when already running, 2 for a null argument, 3 when the socket
+ * or the pairing store could not be opened. */
+int32_t tangent_gpui_agent_start(const char* user_data_dir,
+                                 const char* product,
+                                 const char* revision,
+                                 const char* user_agent,
+                                 const char* js_version,
+                                 tangent_gpui_agent_attach_fn attach,
+                                 tangent_gpui_agent_dispatch_fn dispatch,
+                                 tangent_gpui_agent_detach_fn detach,
+                                 tangent_gpui_agent_open_tab_fn open_tab,
+                                 tangent_gpui_agent_close_tab_fn close_tab);
+
+/* Every space's ordinary tabs, a JSON array of {tab_id, space_id, profile,
+ * target_id, url, title, kind, displayed_size}. Replaces the last push. */
+void tangent_gpui_agent_set_tabs(const uint8_t* json, size_t len);
+
+void tangent_gpui_agent_attached(uint64_t attach, bool ok);
+
+/* A protocol message Chromium sent to an attached client. */
+void tangent_gpui_agent_message(uint64_t attach,
+                                const uint8_t* json,
+                                size_t len);
+
+/* Chromium closed an attached client (AgentHostClosed). */
+void tangent_gpui_agent_detached(uint64_t attach);
+
+/* A non-null error reports failure; otherwise the ids name the new tab. */
+void tangent_gpui_agent_opened(uint64_t request,
+                               const char* tab_id,
+                               const char* target_id,
+                               const char* space_id,
+                               const char* error);
+
+void tangent_gpui_agent_closed(uint64_t request, bool ok);
+
+/* Grant profile_key to the prompt's app, or decline with null. */
+void tangent_gpui_agent_answer_pairing(uint64_t prompt,
+                                       const char* profile_key,
+                                       bool sealed);
+
+/* The oldest pairing prompt waiting for an answer, or 0. */
+uint64_t tangent_gpui_agent_pending_prompt(void);
+
 #ifdef __cplusplus
 }
 #endif

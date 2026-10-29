@@ -2541,7 +2541,7 @@ pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void)
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.11.0\0";
+        static VERSION: &[u8] = b"0.12.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -2552,8 +2552,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xc1e6_0dcf_1aa8_9760,
     0x4530_2f2b_f088_9a4d,
-    0xe4a9_b23d_2f21_e176,
-    0xb0ad_122d_0426_6c0a,
+    0xb4c6_51a4_8a6e_cea3,
+    0x2f86_34e5_be4e_774e,
 ];
 
 #[cfg(test)]
@@ -2996,4 +2996,169 @@ fn mouse_button_from_index(index: u32) -> gpui::MouseButton {
         2 => gpui::MouseButton::Middle,
         _ => gpui::MouseButton::Left,
     }
+}
+
+// =============================================================================
+// Agent endpoint. One process-global block, appended last. The endpoint runs on
+// its own threads behind its own unwind boundary; these entry points hand it
+// facts and receipts and never block, and none of them touches chrome state.
+// =============================================================================
+
+/// Borrow `len` host-owned bytes for the call. Null with a length is refused.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes when non-null.
+unsafe fn borrowed_bytes<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    match (ptr.is_null(), len) {
+        (_, 0) => Some(&[]),
+        (true, _) => None,
+        // SAFETY: the caller guarantees `len` readable bytes.
+        (false, len) => Some(unsafe { std::slice::from_raw_parts(ptr, len) }),
+    }
+}
+
+/// Non-empty UTF-8, or `None`.
+///
+/// # Safety
+/// `ptr` is null or a NUL-terminated string.
+unsafe fn non_empty(ptr: *const c_char) -> Option<String> {
+    Some(unsafe { c_str_to_string(ptr) }).filter(|s| !s.is_empty())
+}
+
+/// Bind `<user_data_dir>/Tangent/agent/endpoint.sock` and start the endpoint.
+/// The `tangent` shim beside this dylib is recognized as Tangent's own, so
+/// the user pairs the app that started it. Returns 0 when started, 1 when
+/// already running, 2 for a null argument, 3 when the socket or the pairing
+/// store could not be opened (logged).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn tangent_gpui_agent_start(
+    user_data_dir: *const c_char,
+    product: *const c_char,
+    revision: *const c_char,
+    user_agent: *const c_char,
+    js_version: *const c_char,
+    attach: Option<agent::bridge::AttachFn>,
+    dispatch: Option<agent::bridge::DispatchFn>,
+    detach: Option<agent::bridge::DetachFn>,
+    open_tab: Option<agent::bridge::OpenTabFn>,
+    close_tab: Option<agent::bridge::CloseTabFn>,
+) -> i32 {
+    ffi_guard(
+        "tangent_gpui_agent_start",
+        || 3,
+        || {
+            let (Some(attach), Some(dispatch), Some(detach), Some(open_tab), Some(close_tab)) =
+                (attach, dispatch, detach, open_tab, close_tab)
+            else {
+                return 2;
+            };
+            let Some(user_data_dir) = (unsafe { non_empty(user_data_dir) }) else {
+                return 2;
+            };
+            let request = agent::bridge::StartRequest {
+                user_data_dir: user_data_dir.into(),
+                config_without_uploads: agent::endpoint::Config {
+                    product: unsafe { c_str_to_string(product) },
+                    revision: unsafe { c_str_to_string(revision) },
+                    user_agent: unsafe { c_str_to_string(user_agent) },
+                    js_version: unsafe { c_str_to_string(js_version) },
+                    uploads_root: Default::default(),
+                },
+                shim: agent::bridge::own_image_dir().map(|dir| dir.join("tangent")),
+                callbacks: agent::bridge::Callbacks { attach, dispatch, detach, open_tab, close_tab },
+            };
+            match agent::bridge::start(request) {
+                agent::bridge::StartOutcome::Started => 0,
+                agent::bridge::StartOutcome::AlreadyStarted => 1,
+                agent::bridge::StartOutcome::Failed(e) => {
+                    log::error!("agent endpoint did not start: {e}");
+                    3
+                }
+            }
+        },
+    )
+}
+
+/// The ordinary tabs of every space, as a JSON array of
+/// `{tab_id, space_id, profile, target_id, url, title, kind, displayed_size}`.
+/// Each push replaces the last.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_set_tabs(json: *const u8, len: usize) {
+    ffi_guard("tangent_gpui_agent_set_tabs", || (), || {
+        if let Some(json) = unsafe { borrowed_bytes(json, len) } {
+            agent::bridge::set_tabs(json);
+        }
+    })
+}
+
+/// Receipt for an attach callback: whether a client was attached.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_agent_attached(attach: u64, ok: bool) {
+    ffi_guard("tangent_gpui_agent_attached", || (), || agent::bridge::attached(attach, ok))
+}
+
+/// A protocol message Chromium sent to the attached client (UTF-8 JSON).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_message(attach: u64, json: *const u8, len: usize) {
+    ffi_guard("tangent_gpui_agent_message", || (), || {
+        if let Some(json) = unsafe { borrowed_bytes(json, len) } {
+            agent::bridge::message(attach, json);
+        }
+    })
+}
+
+/// Chromium closed an attached client (`AgentHostClosed`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_agent_detached(attach: u64) {
+    ffi_guard("tangent_gpui_agent_detached", || (), || agent::bridge::detached(attach))
+}
+
+/// Receipt for an open_tab callback. A non-null `error` reports failure;
+/// otherwise the three ids name the tab the workspace authority created.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_opened(
+    request: u64,
+    tab_id: *const c_char,
+    target_id: *const c_char,
+    space_id: *const c_char,
+    error: *const c_char,
+) {
+    ffi_guard("tangent_gpui_agent_opened", || (), || {
+        let result = match unsafe { non_empty(error) } {
+            Some(error) => Err(error),
+            None => match unsafe { (non_empty(tab_id), non_empty(target_id), non_empty(space_id)) } {
+                (Some(tab_id), Some(target_id), Some(space_id)) => {
+                    Ok(agent::endpoint::OpenedTab { tab_id, target_id, space_id })
+                }
+                _ => Err("the new tab has no identity".to_string()),
+            },
+        };
+        agent::bridge::opened(request, result);
+    })
+}
+
+/// Receipt for a close_tab callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_agent_closed(request: u64, ok: bool) {
+    ffi_guard("tangent_gpui_agent_closed", || (), || agent::bridge::closed(request, ok))
+}
+
+/// Answer a pairing prompt: grant `profile_key`, or decline with null.
+/// `sealed` is true for a profile no client may be granted (incognito).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_agent_answer_pairing(
+    prompt: u64,
+    profile_key: *const c_char,
+    sealed: bool,
+) {
+    ffi_guard("tangent_gpui_agent_answer_pairing", || (), || {
+        agent::bridge::answer_pairing(prompt, unsafe { non_empty(profile_key) }, sealed)
+    })
+}
+
+/// The oldest pairing prompt waiting for an answer, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_agent_pending_prompt() -> u64 {
+    ffi_guard("tangent_gpui_agent_pending_prompt", || 0, agent::bridge::pending_prompt)
 }

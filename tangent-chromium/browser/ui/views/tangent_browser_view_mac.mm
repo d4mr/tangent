@@ -20,13 +20,17 @@
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "tangent/browser/agent/tangent_agent_bridge.h"
+#include "tangent/browser/agent/tangent_agent_sessions.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -547,6 +551,15 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_history);
   TANGENT_GPUI_API_MEMBER(window_set_downloads);
   TANGENT_GPUI_API_MEMBER(window_set_surfaces);
+  TANGENT_GPUI_API_MEMBER(agent_start);
+  TANGENT_GPUI_API_MEMBER(agent_set_tabs);
+  TANGENT_GPUI_API_MEMBER(agent_attached);
+  TANGENT_GPUI_API_MEMBER(agent_message);
+  TANGENT_GPUI_API_MEMBER(agent_detached);
+  TANGENT_GPUI_API_MEMBER(agent_opened);
+  TANGENT_GPUI_API_MEMBER(agent_closed);
+  TANGENT_GPUI_API_MEMBER(agent_answer_pairing);
+  TANGENT_GPUI_API_MEMBER(agent_pending_prompt);
 #undef TANGENT_GPUI_API_MEMBER
 };
 
@@ -796,6 +809,15 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_history),
       TANGENT_GPUI_SYMBOL(window_set_downloads),
       TANGENT_GPUI_SYMBOL(window_set_surfaces),
+      TANGENT_GPUI_SYMBOL(agent_start),
+      TANGENT_GPUI_SYMBOL(agent_set_tabs),
+      TANGENT_GPUI_SYMBOL(agent_attached),
+      TANGENT_GPUI_SYMBOL(agent_message),
+      TANGENT_GPUI_SYMBOL(agent_detached),
+      TANGENT_GPUI_SYMBOL(agent_opened),
+      TANGENT_GPUI_SYMBOL(agent_closed),
+      TANGENT_GPUI_SYMBOL(agent_answer_pairing),
+      TANGENT_GPUI_SYMBOL(agent_pending_prompt),
   };
 #undef TANGENT_GPUI_SYMBOL
 
@@ -820,7 +842,7 @@ bool LoadGpuiBridgeDylib() {
   // The version is part of the fail-closed handshake, not diagnostics: a
   // stale image can preserve the core symbols while changing behavioral
   // contracts that the layout fingerprint does not encode.
-  constexpr std::string_view kExpectedVersion = "0.11.0";
+  constexpr std::string_view kExpectedVersion = "0.12.0";
   const char* dylib_version = g_api.version();
   if (!dylib_version || dylib_version != kExpectedVersion) {
     LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
@@ -840,7 +862,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
-        0xe4a9b23d2f21e176ull, 0xb0ad122d04266c0aull,
+        0xb4c651a48a6ecea3ull, 0x2f8634e5be4e774eull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -998,6 +1020,14 @@ bool LoadGpuiBridgeDylib() {
     g_dylib_handle = nullptr;
     return false;
   }
+  // The agent endpoint lives in the dylib, so it starts with the bridge;
+  // posted, so a window's creation never runs it re-entrantly.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([] {
+        if (!TangentAgentSessions::GetInstance()->Start()) {
+          LOG(ERROR) << "Tangent agent endpoint is not running";
+        }
+      }));
   return true;
 }
 
@@ -2825,6 +2855,95 @@ void PerformHapticGpuiMac(const std::string& pattern) {
   [[NSHapticFeedbackManager defaultPerformer]
       performFeedbackPattern:ns_pattern
              performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
+// ===== Agent endpoint (tangent_agent_bridge.h) =====
+// Process-global: no window handle stands in for a successful load, so every
+// call asks GpuiBridgeReady() first.
+
+std::optional<int32_t> StartAgentEndpointGpuiMac(
+    const AgentEndpointConfig& config,
+    const AgentBridgeCallbacks& callbacks) {
+  if (!LoadGpuiBridgeDylib() || !GpuiBridgeReady()) {
+    return std::nullopt;
+  }
+  return g_api.agent_start(
+      config.user_data_dir.value().c_str(), config.product.c_str(),
+      config.revision.c_str(), config.user_agent.c_str(),
+      config.js_version.c_str(), callbacks.attach, callbacks.dispatch,
+      callbacks.detach, callbacks.open_tab, callbacks.close_tab);
+}
+
+void SetAgentTabsGpuiMac(std::string_view json) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_set_tabs(reinterpret_cast<const uint8_t*>(json.data()),
+                       json.size());
+}
+
+void AgentAttachedGpuiMac(uint64_t attach, bool ok) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_attached(attach, ok);
+}
+
+void AgentMessageGpuiMac(uint64_t attach, base::span<const uint8_t> json) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_message(attach, json.data(), json.size());
+}
+
+void AgentDetachedGpuiMac(uint64_t attach) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_detached(attach);
+}
+
+void AgentOpenedGpuiMac(uint64_t request,
+                        std::string_view tab_id,
+                        std::string_view target_id,
+                        std::string_view space_id,
+                        std::optional<std::string_view> error) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::string tab(tab_id);
+  const std::string target(target_id);
+  const std::string space(space_id);
+  const std::optional<std::string> why =
+      error ? std::optional<std::string>(*error) : std::nullopt;
+  g_api.agent_opened(request, tab.c_str(), target.c_str(), space.c_str(),
+                     why ? why->c_str() : nullptr);
+}
+
+void AgentClosedGpuiMac(uint64_t request, bool ok) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  g_api.agent_closed(request, ok);
+}
+
+void AgentAnswerPairingGpuiMac(uint64_t prompt,
+                               std::optional<std::string_view> profile_key,
+                               bool sealed) {
+  if (!GpuiBridgeReady()) {
+    return;
+  }
+  const std::optional<std::string> profile =
+      profile_key ? std::optional<std::string>(*profile_key) : std::nullopt;
+  g_api.agent_answer_pairing(prompt, profile ? profile->c_str() : nullptr,
+                             sealed);
+}
+
+uint64_t AgentPendingPromptGpuiMac() {
+  if (!GpuiBridgeReady()) {
+    return 0;
+  }
+  return g_api.agent_pending_prompt();
 }
 
 }  // namespace tangent
