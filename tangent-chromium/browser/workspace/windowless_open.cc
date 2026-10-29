@@ -48,49 +48,32 @@ struct OpenTarget {
 // The decision point (docs/tab-model.md "Opens that name no window"). An
 // open that names a window with a committed space lands in that space: a
 // window acts for the profile it shows, as its menus do. Otherwise the most
-// recently focused window that shows `profile`, matched by the profile the
-// window SHOWS (its committed space's), never by the shell's own Browser
-// profile. Null when no window shows it.
-std::optional<OpenTarget> ChooseTarget(Profile* profile,
-                                       const BrowserWindowInterface* named) {
-  std::optional<OpenTarget> chosen;
-  for (const DisplayContext& context :
-       DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
-    if (!context.viewport_browser || context.space_id.empty()) {
-      continue;
-    }
-    OpenTarget target{context.viewport_id, context.space_id,
-                      context.profile_key};
-    if (named && context.viewport_browser.get() == named) {
-      return target;
-    }
-    if (!chosen && ProfileOwnsRuntimeKey(profile, context.profile_key)) {
-      chosen = std::move(target);
-    }
-  }
-  return chosen;
-}
-
-// The most recently focused committed context showing `profile` (or, with
-// `include_related`, a profile with the same original profile).
-std::optional<DisplayContext> ContextShowing(Profile* profile,
-                                             bool include_related) {
-  if (!profile) {
-    return std::nullopt;
-  }
+// recently focused committed context showing `profile`, matched by the
+// profile the window SHOWS (its committed space's), never by the shell's own
+// Browser profile; with `include_related`, a profile with the same original
+// profile matches too. Null when none does.
+std::optional<DisplayContext> ContextShowing(
+    Profile* profile,
+    bool include_related,
+    const BrowserWindowInterface* named = nullptr) {
+  std::optional<DisplayContext> chosen;
   for (DisplayContext& context :
        DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
     if (!context.viewport_browser || context.space_id.empty()) {
       continue;
     }
-    if (ProfileOwnsRuntimeKey(profile, context.profile_key) ||
-        (include_related && context.profile &&
-         context.profile->GetOriginalProfile() ==
-             profile->GetOriginalProfile())) {
+    if (named && context.viewport_browser.get() == named) {
       return std::move(context);
     }
+    if (!chosen && profile &&
+        (ProfileOwnsRuntimeKey(profile, context.profile_key) ||
+         (include_related && context.profile &&
+          context.profile->GetOriginalProfile() ==
+              profile->GetOriginalProfile()))) {
+      chosen = std::move(context);
+    }
   }
-  return std::nullopt;
+  return chosen;
 }
 
 // The space's host, alive and in the space's profile, or null. A write: a
@@ -420,11 +403,13 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
   const BrowserWindowInterface* named = params->browser;
   params->browser = nullptr;
   params->navigated_or_inserted_contents = nullptr;
-  const std::optional<OpenTarget> target = ChooseTarget(profile, named);
-  if (!target) {
+  const std::optional<DisplayContext> shown =
+      ContextShowing(profile, /*include_related=*/false, named);
+  if (!shown) {
     return OpenWhenAWindowShows(params, named);
   }
-  return OpenInSpace(params, *target);
+  return OpenInSpace(
+      params, {shown->viewport_id, shown->space_id, shown->profile_key});
 }
 
 bool IsWindowlessTabOpen(const NavigateParams& params,

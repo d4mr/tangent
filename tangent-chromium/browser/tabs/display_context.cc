@@ -382,19 +382,6 @@ DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {
   return {};
 }
 
-std::vector<DisplayContext> DisplayContextRegistry::ForProfile(
-    Profile* profile) {
-  PruneStaleEntries();
-  std::vector<DisplayContext> contexts;
-  for (const Entry& entry : entries_) {
-    DisplayContext context = Resolve(entry);
-    if (context.profile == profile) {
-      contexts.push_back(std::move(context));
-    }
-  }
-  return contexts;
-}
-
 std::vector<DisplayContext> DisplayContextRegistry::All() {
   PruneStaleEntries();
   std::vector<DisplayContext> contexts;

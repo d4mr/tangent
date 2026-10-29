@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "base/callback_list.h"
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -96,13 +95,6 @@ class TangentPresenterManager {
     uint64_t generation = 0;
     raw_ptr<Browser> browser = nullptr;
   };
-
-  // Default creation sets the internal role and space id in CreateParams
-  // before Browser::Create. The injectable factory exists for browser tests;
-  // production must preserve the same creation-time role contract.
-  using BrowserFactory = base::RepeatingCallback<Browser*(Profile*,
-                                                          InternalBrowserRole,
-                                                          const std::string&)>;
 
   static TangentPresenterManager* GetInstance();
 
@@ -199,7 +191,6 @@ class TangentPresenterManager {
   std::vector<PeekHostBinding> PeekHostBindings() const;
   void RetirePeekHost(workspace::PeekHostHandle handle);
 
-  void SetBrowserFactoryForTesting(BrowserFactory factory);
 
  private:
   friend class base::NoDestructor<TangentPresenterManager>;
@@ -263,7 +254,6 @@ class TangentPresenterManager {
   uint64_t NextHandleValue();
   const HostEntry* FindEntry(uint64_t handle, InternalBrowserRole role) const;
 
-  BrowserFactory browser_factory_;
   // Incidental physical registry only. Space identity is deliberately absent
   // from the key/value; the close callback captures it solely to submit the
   // incarnation-safe coordinator notification.

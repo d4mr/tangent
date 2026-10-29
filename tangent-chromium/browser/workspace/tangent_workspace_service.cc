@@ -70,7 +70,6 @@
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
-#include "tangent/browser/tabs/tangent_infrastructure_tab.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -213,11 +212,9 @@ TangentBrowserView *ResolveViewportView(const std::string &viewport_id) {
   return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
 }
 
-// A contents a viewport may display: alive and not a Tangent infrastructure
-// tab.
+// A contents a viewport may display: alive.
 bool IsPresentableContents(content::WebContents *contents) {
-  return contents && !contents->IsBeingDestroyed() &&
-         !IsInfrastructureTab(contents);
+  return contents && !contents->IsBeingDestroyed();
 }
 
 // Resolves a TabId (lowercase TangentTabId uuid) inside the authoritative
@@ -2389,8 +2386,6 @@ public:
           RestorePlacements(receipts);
           return std::nullopt;
         }
-        receipt.new_bounds = presenter->bounds();
-        receipt.new_corner_radius = presenter->corner_radius();
       }
     }
     return receipts;

@@ -513,8 +513,6 @@ struct PeekPlacementEffectReceipt {
   // projection to reconstruct a rectangle from a state being rolled back.
   std::optional<gfx::Rect> old_bounds;
   int old_corner_radius = 0;
-  std::optional<gfx::Rect> new_bounds;
-  int new_corner_radius = 0;
   bool old_verified = false;
   bool new_verified = false;
 };
