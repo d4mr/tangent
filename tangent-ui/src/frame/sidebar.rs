@@ -2174,12 +2174,10 @@ impl Render for SidebarView {
             let animating = {
                 let s = self.state.borrow();
                 match s.library.as_ref() {
-                    Some(lib) => match lib.closing {
-                        // The shift computation drains at t>=1; stay live a
-                        // beat past 160 so that frame definitely renders.
-                        Some(_) => lib.leg_progress(170.0) < 1.0,
-                        None => lib.leg_progress(160.0) < 1.0,
-                    },
+                    // The clock's last tick (the one that reads landed)
+                    // still notifies, so the frame that drains at `>= 1.0`
+                    // always renders: one duration for both legs.
+                    Some(lib) => lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) < 1.0,
                     None => false,
                 }
             };
@@ -2191,7 +2189,7 @@ impl Render for SidebarView {
                         .borrow()
                         .library
                         .as_ref()
-                        .map(|lib| lib.leg_progress(170.0) < 1.0)
+                        .map(|lib| lib.leg_progress(crate::state::LIBRARY_SLIDE_MS) < 1.0)
                         .unwrap_or(false)
                 });
             }
