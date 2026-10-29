@@ -16,6 +16,7 @@
 //   - an infobar raised through Chromium's own factory (the tab's watcher,
 //     wired where TabHelpers creates the ContentInfoBarManager) becomes a
 //     surface, and its close button removes it;
+//   - every Tangent browser test runs with --tangent-strict-surfaces;
 //   - the surface audit reports a widget nobody owns (a check proven by
 //     failing on purpose) and stays quiet for a tolerated one, but not on a
 //     hidden host's window, where nobody sees it;
@@ -28,6 +29,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/run_loop.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
@@ -76,6 +78,7 @@
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/page_transition_types.h"
@@ -580,10 +583,20 @@ class UnownedTestSurfaceView : public views::View {
 BEGIN_METADATA(UnownedTestSurfaceView)
 END_METADATA
 
+// The audit is a gate only if browser tests run strict; the base turns it on
+// for every Tangent browser test, and this fails if that ever stops.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       EveryBrowserTestRunsWithStrictSurfaces) {
+  EXPECT_TRUE(base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kTangentStrictSurfaces));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                        AuditReportsAWidgetNobodyOwns) {
   surfaces::SurfaceAudit::EnsureStarted();
   const std::string name = "UnownedTestSurfaceView";
+  // Raised on purpose: without this, the strict audit fails the test.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
   const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
   const int before = counts.contains(name) ? counts.at(name) : 0;
 
@@ -677,6 +690,7 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       content::WebContents::CreateParams(browser()->GetProfile()));
   EXPECT_EQ(SurfaceAudit::ReachOf(loose.get()), SurfaceReach::kNever);
   const std::string name = "undisplayable:permission";
+  SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
   const auto& counts = SurfaceAudit::UnownedCountsForTesting();
   const int before = counts.contains(name) ? counts.at(name) : 0;
   RecordingClient client;

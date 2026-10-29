@@ -4,6 +4,9 @@
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 
 #include <array>
+#include <map>
+#include <string>
+#include <utility>
 #include <variant>
 
 #include "base/check.h"
@@ -52,9 +55,16 @@ constexpr std::array<Rule, 2> kRules = {{
 
 SurfaceAudit* g_audit = nullptr;
 
-bool StrictSurfaces() {
+std::map<std::string, int>& ExpectedUnowned() {
+  static base::NoDestructor<std::map<std::string, int>> expected;
+  return *expected;
+}
+
+// Whether an unowned `surface_name` must fail the process.
+bool StrictFor(const std::string& surface_name) {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(
-      switches::kTangentStrictSurfaces);
+             switches::kTangentStrictSurfaces) &&
+         !ExpectedUnowned().contains(surface_name);
 }
 
 // The browser whose window `widget` shows in: its own, for a frame, else the
@@ -162,9 +172,9 @@ void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
                  << (OnHiddenHost(widget) ? ", on a hidden host" : "")
                  << "): Chromium showed UI Tangent does not draw; see "
                     "docs/owned-surfaces.md";
-      CHECK(!StrictSurfaces()) << "unowned surface under "
-                                  "--tangent-strict-surfaces: "
-                               << name;
+      CHECK(!StrictFor(name)) << "unowned surface under "
+                                 "--tangent-strict-surfaces: "
+                              << name;
       return;
   }
 }
@@ -228,9 +238,24 @@ void SurfaceAudit::ReportUnowned(std::string_view surface_name) {
   LOG(ERROR) << "tangent-unowned-surface: " << name
              << ": Chromium raised UI Tangent does not draw; see "
                 "docs/owned-surfaces.md";
-  CHECK(!StrictSurfaces()) << "unowned surface under "
-                              "--tangent-strict-surfaces: "
-                           << name;
+  CHECK(!StrictFor(name)) << "unowned surface under "
+                             "--tangent-strict-surfaces: "
+                          << name;
+}
+
+SurfaceAudit::ScopedExpectedUnownedForTesting::
+    ScopedExpectedUnownedForTesting(std::string surface_name)
+    : surface_name_(std::move(surface_name)) {
+  ++ExpectedUnowned()[surface_name_];
+}
+
+SurfaceAudit::ScopedExpectedUnownedForTesting::
+    ~ScopedExpectedUnownedForTesting() {
+  auto it = ExpectedUnowned().find(surface_name_);
+  CHECK(it != ExpectedUnowned().end());
+  if (--it->second == 0) {
+    ExpectedUnowned().erase(it);
+  }
 }
 
 // static

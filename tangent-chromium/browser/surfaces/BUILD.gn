@@ -16,11 +16,13 @@ source_set("unit_tests") {
     "tangent_infobars_unittest.cc",
     "tangent_login_handler_unittest.cc",
     "tangent_password_save_unittest.cc",
+    "tangent_surface_audit_unittest.cc",
     "tangent_tab_surfaces_unittest.cc",
   ]
 
   deps = [
     "//base",
+    "//base/test:test_support",
     "//chrome/app:generated_resources",
     "//chrome/browser/password_manager/factories",
     "//chrome/browser/signin",

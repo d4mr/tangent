@@ -75,6 +75,23 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
   // Number of times each surface name was seen as kUnowned in this process.
   static const std::map<std::string, int>& UnownedCountsForTesting();
 
+  // While one is alive, an unowned report of `surface_name` is logged and
+  // counted but does not CHECK under --tangent-strict-surfaces: for a test
+  // that raises an unowned surface on purpose to prove the audit sees it.
+  // Every other unowned surface still fails the test.
+  class ScopedExpectedUnownedForTesting {
+   public:
+    explicit ScopedExpectedUnownedForTesting(std::string surface_name);
+    ScopedExpectedUnownedForTesting(const ScopedExpectedUnownedForTesting&) =
+        delete;
+    ScopedExpectedUnownedForTesting& operator=(
+        const ScopedExpectedUnownedForTesting&) = delete;
+    ~ScopedExpectedUnownedForTesting();
+
+   private:
+    const std::string surface_name_;
+  };
+
  private:
   SurfaceAudit();
   ~SurfaceAudit() override;

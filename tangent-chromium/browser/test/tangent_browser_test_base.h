@@ -46,9 +46,9 @@ class TangentBrowserTestBase : public InProcessBrowserTest {
   TangentBrowserTestBase& operator=(const TangentBrowserTestBase&) = delete;
 
   // Pins the process to a non-activating application policy before Chromium's
-  // setup runs, so a test run cannot take focus from whoever is working. See
-  // the implementation for why that is available to us and what it does not
-  // cover.
+  // setup runs, so a test run cannot take focus from whoever is working, and
+  // turns on --tangent-strict-surfaces. See the implementation for why that is
+  // available to us and what it does not cover.
   void SetUp() override;
 
  private:

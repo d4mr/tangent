@@ -5,8 +5,10 @@
 
 #import <AppKit/AppKit.h>
 
+#include "base/command_line.h"
 #include "chrome/common/chrome_features.h"
 #include "content/public/common/content_features.h"
+#include "tangent/browser/tangent_switches.h"
 
 namespace tangent {
 
@@ -29,6 +31,15 @@ void TangentBrowserTestBase::SetUp() {
   // that helper, which will override this, and it should say why in a comment.
   [NSApplication.sharedApplication
       setActivationPolicy:NSApplicationActivationPolicyProhibited];
+
+  // Every browser test runs with the surface audit strict, so a test that
+  // wanders into UI Tangent does not draw fails instead of passing over a
+  // hidden prompt. Appended here rather than in SetUpCommandLine, which a
+  // fixture could override without calling up. A test that raises an unowned
+  // surface on purpose names it with
+  // SurfaceAudit::ScopedExpectedUnownedForTesting.
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      switches::kTangentStrictSurfaces);
   InProcessBrowserTest::SetUp();
 }
 
