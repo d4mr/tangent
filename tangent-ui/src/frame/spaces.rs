@@ -980,6 +980,7 @@ impl SidebarView {
                 div().flex_1().flex().items_center().justify_end().child(
                     div()
                         .id("new-space")
+                        .group("new-space")
                         .flex()
                         .items_center()
                         .justify_center()
@@ -994,11 +995,14 @@ impl SidebarView {
                                 cx.emit(SidebarEvent::OpenSpaceDraft);
                             }),
                         )
-                        .child(crate::icons::icon(
-                            crate::icons::PLUS,
-                            px(RAIL_GLYPH_FULL - 1.0),
-                            theme.text_muted,
-                        )),
+                        .child(
+                            crate::icons::icon(
+                                crate::icons::PLUS,
+                                px(RAIL_GLYPH_FULL - 1.0),
+                                theme.text_muted,
+                            )
+                            .group_hover("new-space", |s| s.text_color(theme.text_primary)),
+                        ),
                 ),
             )
     }
