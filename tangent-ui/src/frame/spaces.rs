@@ -857,25 +857,36 @@ impl SidebarView {
                             // The active space's calm second channel: a dot
                             // in its own colour under its icon, riding the
                             // swipe's activity blend like the icon does. The
-                            // cramped tier's entries are dots already.
-                            .when(layout.tier != RailTier::Cramped && activity > 0.0, |entry| {
-                                entry.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .flex()
-                                        .justify_center()
-                                        .opacity(activity)
-                                        .child(
-                                            div()
-                                                .size(px(RAIL_ACTIVE_DOT))
-                                                .rounded(theme.radius.full)
-                                                .bg(rail_entry_mark(&space.theme, theme, 1.0, true)),
-                                        ),
-                                )
-                            })
+                            // cramped tier's entries are dots already, and an
+                            // open draft owns the dot while it is up.
+                            .when(
+                                layout.tier != RailTier::Cramped
+                                    && activity > 0.0
+                                    && !draft_presented,
+                                |entry| {
+                                    entry.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .bottom_0()
+                                            .flex()
+                                            .justify_center()
+                                            .opacity(activity)
+                                            .child(
+                                                div()
+                                                    .size(px(RAIL_ACTIVE_DOT))
+                                                    .rounded(theme.radius.full)
+                                                    .bg(rail_entry_mark(
+                                                        &space.theme,
+                                                        theme,
+                                                        1.0,
+                                                        true,
+                                                    )),
+                                            ),
+                                    )
+                                },
+                            )
                             // Hover tip: the space's name floating above the
                             // rail, centred on its own icon (a wide lane over
                             // the entry, the tip centred in it).
@@ -923,34 +934,41 @@ impl SidebarView {
                             } else {
                                 layout.item_extent
                             }));
+                        // The space being made reads as where you are
+                        // about to be: its mark with the active dot under
+                        // it, no outline.
                         if layout.tier == RailTier::Cramped {
                             draft_slot.child(
                                 div()
                                     .size(px(RAIL_DOT_SIZE.min(layout.item_extent)))
                                     .rounded(theme.radius.full)
-                                    .border_1()
-                                    .border_dashed()
-                                    .border_color(tint),
+                                    .bg(tint),
                             )
                         } else {
-                            draft_slot.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(layout.item_extent))
-                                    .rounded(theme.radius.md)
-                                    .border_1()
-                                    .border_dashed()
-                                    .border_color(tint)
-                                    .child(rail_icon(
-                                        &draft.icon,
-                                        layout.glyph_extent,
-                                        tint,
-                                        0.72,
-                                        theme.radius.full,
-                                    )),
-                            )
+                            draft_slot
+                                .relative()
+                                .child(rail_icon(
+                                    &draft.icon,
+                                    layout.glyph_extent,
+                                    tint,
+                                    0.72,
+                                    theme.radius.full,
+                                ))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .flex()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px(RAIL_ACTIVE_DOT))
+                                                .rounded(theme.radius.full)
+                                                .bg(tint),
+                                        ),
+                                )
                         }
                     })),
             )
