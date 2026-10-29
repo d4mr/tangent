@@ -30,7 +30,7 @@ namespace tangent {
 //    reads unverified, and the host rejects the dismiss.
 //
 // The contract this class makes true: the hosted native view's frame is
-// ALWAYS the host's untransformed bounds in widget space (FrameInWidget),
+// ALWAYS the host's untransformed bounds in widget space,
 // whatever transform its layer carries at the time of the layout. The layer
 // transform scales pixels in the compositor and nothing else. Every Tangent
 // NativeViewHost that can carry a presentation transform (the transplant
@@ -43,13 +43,6 @@ class TangentNativeViewHost : public views::NativeViewHost {
   TangentNativeViewHost(const TangentNativeViewHost&) = delete;
   TangentNativeViewHost& operator=(const TangentNativeViewHost&) = delete;
   ~TangentNativeViewHost() override;
-
-  // The widget-space rect NativeViewHost::Layout positions the hosted view at
-  // under this class: the host's contents bounds converted through its
-  // ANCESTORS only, its own layer transform excluded. Receipts that compare
-  // the hosted view's real frame against the host's claim compare against
-  // this and nothing else (PeekOverlayPresenter::Receipt).
-  static gfx::Rect FrameInWidget(const views::View& host);
 
   // views::NativeViewHost:
   void Layout(PassKey) override;

@@ -408,9 +408,4 @@ views::WebView* TangentDevToolsDockPresenter::web_view_for_testing(
   return IsValidPane(pane) ? panes_[pane].web_view.get() : nullptr;
 }
 
-bool TangentDevToolsDockPresenter::scrim_visible_for_testing(int pane) const {
-  return IsValidPane(pane) && panes_[pane].scrim &&
-         panes_[pane].scrim->GetVisible();
-}
-
 }  // namespace tangent

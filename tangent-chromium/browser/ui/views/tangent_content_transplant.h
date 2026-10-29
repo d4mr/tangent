@@ -127,9 +127,7 @@ public:
   // Re-pin the layer's frame and every layer fact after bounds settle
   // (TangentBrowserViewLayout::Layout).
   void ApplyLayout();
-  const gfx::Rect &presented_rect() const { return presented_; }
 
-  content::WebContents *attached_contents() const { return target_.contents; }
   bool is_attached() const { return attached_; }
   const PeekAttachmentTarget &target() const { return target_; }
   const gfx::Rect &bounds() const { return bounds_; }

@@ -12,18 +12,6 @@ TangentNativeViewHost::TangentNativeViewHost() = default;
 
 TangentNativeViewHost::~TangentNativeViewHost() = default;
 
-// static
-gfx::Rect TangentNativeViewHost::FrameInWidget(const views::View& host) {
-  // Mirror View::ConvertRectToParent for the host itself with an identity
-  // transform (contents bounds offset to the host's mirrored position), then
-  // let the ancestors convert the rest of the way. This is byte-for-byte what
-  // NativeViewHost::Layout computes under Layout() below.
-  gfx::Rect in_parent = host.GetContentsBounds();
-  in_parent.Offset(host.GetMirroredPosition().OffsetFromOrigin());
-  const views::View* parent = host.parent();
-  return parent ? parent->ConvertRectToWidget(in_parent) : in_parent;
-}
-
 void TangentNativeViewHost::Layout(PassKey) {
   // Hide the presentation transform from the geometry walk for the duration
   // of the superclass layout. ui::Layer::SetTransform with no animator

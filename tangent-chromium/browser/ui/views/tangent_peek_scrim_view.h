@@ -33,7 +33,6 @@ class TangentPeekScrimView : public views::View {
 
   // Apply the reported scrim colour. Visible iff alpha > 0.
   void SetScrimColor(SkColor color);
-  SkColor scrim_color() const { return color_; }
 
  private:
   SkColor color_ = SK_ColorTRANSPARENT;

@@ -77,7 +77,6 @@ class TangentDevToolsDockPresenter {
   void AppendAccessiblePanes(std::vector<views::View*>* panes) const;
 
   views::WebView* web_view_for_testing(int pane) const;
-  bool scrim_visible_for_testing(int pane) const;
 
  private:
   friend class TangentDevToolsDockCoordinator;
