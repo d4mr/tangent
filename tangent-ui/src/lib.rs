@@ -1878,11 +1878,15 @@ ffi_window_setter! {
 ffi_window_setter! {
     /// Replace ONE window's site-menu facts (one Chromium PageInfo session for
     /// the page the menu opened on). Stored whole; the menu renders a push
-    /// only while its generation is the menu's own opening.
+    /// only while its generation is the menu's own opening. NULL: the
+    /// session ended; the facts stay for the menu's closing motion.
     fn tangent_gpui_window_set_site_controls(info: *const SiteControlsInfo) => |state| {
-        let controls = unsafe { site_controls_from_ffi(info) };
-        let changed = state.site_controls != controls;
-        state.site_controls = controls;
+        let Some(controls) = (unsafe { site_controls_from_ffi(info) }) else {
+            state.site_controls_ended += 1;
+            return true;
+        };
+        let changed = state.site_controls.as_ref() != Some(&controls);
+        state.site_controls = Some(controls);
         changed
     }
 }

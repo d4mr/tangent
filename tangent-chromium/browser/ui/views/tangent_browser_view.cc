@@ -3596,23 +3596,21 @@ void TangentBrowserView::OnEventSiteControlsOpened(
       base::BindRepeating(&TangentBrowserView::PushSiteControls,
                           weak_factory_.GetWeakPtr()),
       base::BindOnce(&TangentBrowserView::OnSiteControlsStale,
-                     weak_factory_.GetWeakPtr()));
+                     weak_factory_.GetWeakPtr(), *generation));
 }
 
 void TangentBrowserView::PushSiteControls(const GpuiSiteControls& controls) {
   SetSiteControlsGpuiMac(gpui_handle_, controls);
 }
 
-void TangentBrowserView::OnSiteControlsStale() {
-  if (!site_controls_) {
+void TangentBrowserView::OnSiteControlsStale(uint64_t generation) {
+  if (!site_controls_ || site_controls_->generation() != generation) {
     return;
   }
-  // Closing the menu ends the session (transient_ui_closed); reset here too
-  // in case GPUI no longer holds the menu open.
-  if (gpui_handle_) {
-    WindowCloseTransientUiGpuiMac(gpui_handle_);
-  }
+  // The session ends here, and GPUI hears that fact; it closes the menu if
+  // that opening is still up.
   site_controls_.reset();
+  EndSiteControlsGpuiMac(gpui_handle_);
 }
 
 void TangentBrowserView::OnEventSiteControl(const base::DictValue& event) {
@@ -5820,7 +5818,8 @@ void TangentBrowserView::SyncZoomToGpui() {
   if (site_controls_ && site_controls_->contents() != active) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&TangentBrowserView::OnSiteControlsStale,
-                                  weak_factory_.GetWeakPtr()));
+                                  weak_factory_.GetWeakPtr(),
+                                  site_controls_->generation()));
   }
 }
 

@@ -65,6 +65,8 @@ pub(super) struct SiteMenu {
     /// The row whose switch the user flipped, and when: its knob travels
     /// once Chromium's push shows the new state.
     toggled: Option<(SharedString, Instant)>,
+    /// The host's count of ended sessions when this opening began.
+    ended_at_open: u64,
 }
 
 impl SiteMenu {
@@ -77,6 +79,7 @@ impl SiteMenu {
             measured: Rc::new(Cell::new(0.0)),
             clock: AnimClock::new(),
             toggled: None,
+            ended_at_open: 0,
         }
     }
 
@@ -237,7 +240,9 @@ impl BrowserFrame {
         if was_open {
             return;
         }
+        let ended = self.state.borrow().site_controls_ended;
         let menu = &mut self.site_menu;
+        menu.ended_at_open = ended;
         // From wherever a fold-away left it.
         menu.presence.set(true, cx, |frame| &frame.site_menu.presence);
         menu.generation += 1;
@@ -252,9 +257,14 @@ impl BrowserFrame {
         self.site_menu.clock.ensure_running(cx, |frame: &mut BrowserFrame| frame.site_menu.step());
     }
 
-    /// Render-time: chase the body height the last paint measured. Runs at
-    /// the top of the root render, before any other borrow.
-    pub(super) fn sync_site_menu_height(&mut self, cx: &mut Context<Self>) {
+    /// Render-time, at the top of the root render before any other borrow:
+    /// close if the host ended this opening's session, and chase the body
+    /// height the last paint measured.
+    pub(super) fn sync_site_menu(&mut self, cx: &mut Context<Self>) {
+        let ended = self.state.borrow().site_controls_ended;
+        if self.site_menu.is_open() && ended != self.site_menu.ended_at_open {
+            self.close_transient_ui(cx);
+        }
         let menu = &mut self.site_menu;
         let measured = menu.measured.get();
         if !menu.is_visible() || measured <= 0.0 || (measured - menu.body_target).abs() < 0.5 {
