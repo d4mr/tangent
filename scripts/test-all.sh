@@ -113,7 +113,7 @@ run_full_pyramid() {
     run_signin_surfaces_gate || return $?
 
     run_test_binary "$TANGENT_OUT_DIR/unit_tests" \
-        --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*:Peek*:TabListMutation*:ExtensionProxyMetadataCache*' \
+        --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*:Peek*:TabListMutation*:ExtensionProxyMetadataCache*:ExtensionRefusal*' \
         || return $?
 
     # Six parallel jobs take about half the time of one. Each launcher job has

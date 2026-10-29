@@ -34,8 +34,9 @@ constexpr TabListVerdict Delegated() {
 constexpr TabListVerdict Translated() {
   return {TabListDisposition::kTranslate, {}};
 }
-constexpr TabListVerdict Refused(std::string_view reason) {
-  return {TabListDisposition::kRefuse, reason};
+constexpr TabListVerdict Refused(ExtensionRefusalKind kind,
+                                 std::string_view reason) {
+  return {TabListDisposition::kRefuse, reason, kind};
 }
 
 TabListVerdict ClassifyForSpaceHost(TabListMutation mutation,
@@ -49,7 +50,9 @@ TabListVerdict ClassifyForSpaceHost(TabListMutation mutation,
     case TabListMutation::kUnpinTab:
       return Delegated();
     case TabListMutation::kDiscardTab:
-      return tab_is_displayed ? Refused(kDisplayedDiscard) : Delegated();
+      return tab_is_displayed ? Refused(ExtensionRefusalKind::kDisplayedDiscard,
+                                        kDisplayedDiscard)
+                              : Delegated();
     case TabListMutation::kActivateTab:
     case TabListMutation::kOpenForegroundTab:
     case TabListMutation::kDuplicateTab:
@@ -57,21 +60,21 @@ TabListVerdict ClassifyForSpaceHost(TabListMutation mutation,
     case TabListMutation::kMoveTabToWindow:
       return Translated();
     case TabListMutation::kInsertWebContents:
-      return Refused(kNoInsertion);
+      return Refused(ExtensionRefusalKind::kInsertion, kNoInsertion);
     case TabListMutation::kDetachWebContents:
-      return Refused(kNoDetach);
+      return Refused(ExtensionRefusalKind::kInsertion, kNoDetach);
     case TabListMutation::kHighlightMany:
-      return Refused(kNoMultiSelection);
+      return Refused(ExtensionRefusalKind::kMultiSelection, kNoMultiSelection);
     case TabListMutation::kCreateTabGroup:
     case TabListMutation::kSetTabGroupVisualData:
     case TabListMutation::kAddTabsToGroup:
     case TabListMutation::kUngroup:
     case TabListMutation::kMoveGroupTo:
     case TabListMutation::kMoveTabGroupToWindow:
-      return Refused(kNoGroups);
+      return Refused(ExtensionRefusalKind::kGroups, kNoGroups);
     case TabListMutation::kCreateSplit:
     case TabListMutation::kUnsplit:
-      return Refused(kNoSplits);
+      return Refused(ExtensionRefusalKind::kSplit, kNoSplits);
   }
   NOTREACHED();
 }
@@ -82,7 +85,9 @@ TabListVerdict ClassifyForFavoritesHost(TabListMutation mutation,
     case TabListMutation::kCloseTab:
       return Delegated();
     case TabListMutation::kDiscardTab:
-      return tab_is_displayed ? Refused(kDisplayedDiscard) : Delegated();
+      return tab_is_displayed ? Refused(ExtensionRefusalKind::kDisplayedDiscard,
+                                        kDisplayedDiscard)
+                              : Delegated();
     case TabListMutation::kActivateTab:
     case TabListMutation::kHighlightActiveOnly:
       return Translated();
@@ -105,7 +110,7 @@ TabListVerdict ClassifyForFavoritesHost(TabListMutation mutation,
     case TabListMutation::kCreateSplit:
     case TabListMutation::kUnsplit:
     case TabListMutation::kMoveTabToWindow:
-      return Refused(kFavorite);
+      return Refused(ExtensionRefusalKind::kFavoriteOrPeek, kFavorite);
   }
   NOTREACHED();
 }
@@ -123,7 +128,7 @@ TabListVerdict ClassifyTabListMutation(TabListOwner owner,
     case TabListOwner::kPeekHost:
       // A Peek's lifecycle belongs to the workspace Peek transaction; every
       // physical edit would race it.
-      return Refused(kPeek);
+      return Refused(ExtensionRefusalKind::kFavoriteOrPeek, kPeek);
   }
   NOTREACHED();
 }

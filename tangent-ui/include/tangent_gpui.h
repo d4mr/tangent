@@ -753,6 +753,32 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
 void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 
+/* Tangent refused an extension call. The host carries the fact: which
+ * refusal, which extension, which API, and its arguments as JSON with every
+ * URL reduced to its origin, plus the Tangent version and the user data dir a
+ * saved report goes under. The chrome decides whether the user hears about it (on
+ * macOS a native alert, once per extension per API per session). An unknown
+ * kind or a NULL/empty extension id or API is dropped. */
+#define TANGENT_EXTENSION_REFUSED_NEW_WINDOW 1u
+#define TANGENT_EXTENSION_REFUSED_INCOGNITO_WINDOW 2u
+#define TANGENT_EXTENSION_REFUSED_POPUP_TAKES_TAB 3u
+#define TANGENT_EXTENSION_REFUSED_SPLIT 4u
+#define TANGENT_EXTENSION_REFUSED_MULTI_SELECTION 5u
+#define TANGENT_EXTENSION_REFUSED_GROUPS 6u
+#define TANGENT_EXTENSION_REFUSED_INSERTION 7u
+#define TANGENT_EXTENSION_REFUSED_DISPLAYED_DISCARD 8u
+#define TANGENT_EXTENSION_REFUSED_FAVORITE_OR_PEEK 9u
+#define TANGENT_EXTENSION_REFUSED_MOVE 10u
+#define TANGENT_EXTENSION_REFUSED_UNRESOLVED 11u
+void tangent_gpui_extension_refused(uint8_t kind,
+                                    const char* extension_id,
+                                    const char* extension_name,
+                                    const char* extension_version,
+                                    const char* api,
+                                    const char* arguments_json,
+                                    const char* tangent_version,
+                                    const char* user_data_dir);
+
 /* ===== Window state from the host: scalars ===== */
 
 /* Which profile-scoped tab this window is viewing (16 UUID bytes plus the

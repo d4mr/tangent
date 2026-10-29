@@ -132,7 +132,7 @@ CONTRACTS = {
     "windows.create rejection": (
         TABS_API,
         {API + "ShouldRejectWindowCreate(": 1,
-         "tangent_popup, tangent_moves_tab, &tangent_error)) {": 1},
+         "*this, tangent_popup, tangent_moves_tab, tangent_incognito,": 1},
     ),
     "windows.update rejection": (TABS_API, {API + "ShouldRejectWindowUpdate(": 1}),
     "windows.remove rejection": (TABS_API, {API + "ShouldRejectWindowRemove(": 1}),

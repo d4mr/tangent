@@ -35,7 +35,9 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_function.h"
 #include "extensions/common/constants.h"
+#include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/extensions/space_proxy_metadata_cache.h"
 #include "tangent/browser/extensions/tangent_tab_list_gateway.h"
@@ -1212,20 +1214,39 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
-                                                   bool popup,
-                                                   bool moves_tab,
-                                                   std::string* error) {
-  if (!profile || (popup && !moves_tab)) {
+bool TangentExtensionApi::ShouldRejectWindowCreate(
+    const ExtensionFunction& function,
+    bool popup,
+    bool moves_tab,
+    bool incognito,
+    std::string* error) {
+  Profile* profile = Profile::FromBrowserContext(function.browser_context());
+  std::string_view refusal;
+  ExtensionRefusalKind kind;
+  if (!profile) {
+    return false;
+  } else if (incognito && !profile->IsOffTheRecord()) {
+    refusal =
+        "Tangent opens Incognito windows from the Tangent window; nothing was "
+        "changed.";
+    kind = ExtensionRefusalKind::kIncognitoWindow;
+  } else if (!popup) {
+    refusal =
+        "Tangent windows are spaces, created from the Tangent window; nothing "
+        "was changed.";
+    kind = ExtensionRefusalKind::kNewWindow;
+  } else if (moves_tab) {
+    refusal =
+        "Tangent tabs stay in their space; a popup window cannot take one; "
+        "nothing was changed.";
+    kind = ExtensionRefusalKind::kPopupTakesTab;
+  } else {
     return false;
   }
   if (error) {
-    *error = moves_tab
-                 ? "Tangent tabs stay in their space; windows.create cannot "
-                   "move a tab into a new window."
-                 : "Tangent windows are spaces; extensions can create popup "
-                   "windows but not normal browser windows.";
+    *error = std::string(refusal);
   }
+  ReportExtensionRefusal(function, kind);
   return true;
 }
 

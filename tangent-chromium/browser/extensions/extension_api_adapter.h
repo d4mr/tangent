@@ -14,6 +14,7 @@
 #include "tangent/browser/extensions/tab_list_mutation.h"
 
 class BrowserWindowInterface;
+class ExtensionFunction;
 class Profile;
 
 namespace content {
@@ -160,14 +161,17 @@ class TangentExtensionApi {
                                        int window_id,
                                        bool include_incognito,
                                        std::string* error);
-  // windows.create: a popup or panel window is a stock popup Browser (its
-  // own small window, like a page's window.open popup) and is allowed. A
-  // normal window would be a second kind of tabbed window beside spaces,
-  // and moving a tab (`tabId`) would take it out of its space; both are
-  // refused.
-  static bool ShouldRejectWindowCreate(Profile* profile,
+  // windows.create: a popup or panel window is a stock popup Browser (its own
+  // small window, like a page's window.open popup) and is allowed. A normal
+  // window would be a new space, and space lifecycle belongs to Tangent's UI
+  // (extensions may not create one yet). A popup with a `tabId` would take the
+  // tab out of its space, and a regular profile opens Incognito only from
+  // Tangent's UI. Each is refused with `error` before anything changes, and
+  // reported (ReportExtensionRefusal).
+  static bool ShouldRejectWindowCreate(const ExtensionFunction& function,
                                        bool popup,
                                        bool moves_tab,
+                                       bool incognito,
                                        std::string* error);
   static bool ShouldRejectWindowUpdate(Profile* profile,
                                        int window_id,
