@@ -775,15 +775,16 @@ TEST_F(ExtensionTopologyTest,
   // TabListBridge detaches and inserts synchronously, but each host observer
   // currently asks for a diff. No extension observer may see the transaction's
   // between-host state: stable identity requires one detached/attached batch.
-  {
-    ExtensionTopologyMutationBarrier mutation_barrier;
-    first_state.tabs.clear();
-    first_state.active_index.reset();
-    topology_->EmitDiffs();
-    AddTab(second_state, moved);
-    second_state.active_index = 0;
-    topology_->EmitDiffs();
-  }
+  // ExtensionTopologyMutationBarrier brackets the process topology; this
+  // test owns its own, so it brackets that one the same way.
+  topology_->BeginEmitSuppression();
+  first_state.tabs.clear();
+  first_state.active_index.reset();
+  topology_->EmitDiffs();
+  AddTab(second_state, moved);
+  second_state.active_index = 0;
+  topology_->EmitDiffs();
+  topology_->EndEmitSuppression();
 
   ASSERT_EQ(event_batches_.size(), 1u);
   EXPECT_EQ(CountEvents(Kind::kTabRemoved), 0u);
