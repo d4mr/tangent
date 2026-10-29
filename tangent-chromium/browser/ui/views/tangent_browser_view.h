@@ -398,10 +398,6 @@ class TangentBrowserView : public BrowserView,
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
-  void EnterGhostMode(const std::string& profile_key,
-                      const std::string& tab_uuid,
-                      const std::string& title,
-                      const std::vector<uint8_t>& favicon_png);
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -888,6 +884,9 @@ class TangentBrowserView : public BrowserView,
   void HandlePipToggle();
 
   // Space context menu (Task 3).
+  // Runs `model` as a context menu at the cursor; this view's
+  // ExecuteCommand answers it.
+  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(workspace::SavedTarget target);
   void ShowSavedTabContextMenu(workspace::SavedTarget target);

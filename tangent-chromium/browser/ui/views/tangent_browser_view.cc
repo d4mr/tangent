@@ -898,6 +898,31 @@ std::optional<workspace::PeekCommandTarget> ParsePeekCommandTarget(
       workspace::TabId(peek.AsLowercaseString())};
 }
 
+// A live tab's icon: the favicon controller's hi-res icon (largest
+// local-DB bitmap, else the page's own declared touch/manifest-sized icon),
+// else the visible entry's 16-DIP pick, so a tab never renders iconless while
+// the async, per-host-cached hi-res lookup runs.
+std::vector<uint8_t> LiveFaviconPng(TangentFaviconController* controller,
+                                    content::WebContents* contents,
+                                    bool dark_background) {
+  std::vector<uint8_t> png;
+  if (controller) {
+    png = controller->HiResFaviconPngFor(
+        Profile::FromBrowserContext(contents->GetBrowserContext()),
+        contents->GetLastCommittedURL(), contents, dark_background);
+  }
+  if (png.empty()) {
+    if (content::NavigationEntry* entry =
+            contents->GetController().GetVisibleEntry()) {
+      const content::FaviconStatus& favicon = entry->GetFavicon();
+      if (favicon.valid && !favicon.image.IsEmpty()) {
+        png = FaviconPngForAppearance(favicon.image, dark_background);
+      }
+    }
+  }
+  return png;
+}
+
 }  // namespace
 
 // Per-visible-window read-only projection of Chromium MediaSession state.
@@ -4390,33 +4415,6 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
   SyncSavedTabsToAllWindows();
 }
 
-void TangentBrowserView::EnterGhostMode(
-    const std::string& profile_key,
-    const std::string& tab_uuid,
-    const std::string& title,
-    const std::vector<uint8_t>& favicon_png) {
-  // Without a live GPUI bridge there is no ghost UI and no bring-back button;
-  // keeping the empty window open would strand an invisible zombie that
-  // ShouldKeepEmptyWindowOpen never lets close. Let the donor close normally.
-  if (!gpui_handle_) {
-    return;
-  }
-  ghost_active_ = true;
-  WindowSetRemoteActiveGpuiMac(gpui_handle_, profile_key, tab_uuid, title,
-                               favicon_png);
-  // The ghost's bring-back button lives in the (otherwise empty) content
-  // region. Its input rides the views tree, NOT AppKit interception: with
-  // the tab detached there is no web-content NSView to swallow events, and
-  // OnMouseEvent/OnMouseMoved forward content-region events while
-  // ghost_active_. Drop contents_container out of hit-testing so moves
-  // (which never bubble off children) target this view directly — that is
-  // what makes the button's hover state work too.
-  if (contents_container()) {
-    contents_container()->SetCanProcessEventsWithinSubtree(false);
-  }
-  UpdateGpuiMouseIntercept();
-}
-
 void TangentBrowserView::SyncRemoteActiveOverlay() {
   if (!gpui_handle_ || viewport_id_.empty()) {
     return;
@@ -4453,24 +4451,25 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   }
   std::vector<uint8_t> favicon_png;
   if (contents && favicon_controller_) {
-    const std::optional<workspace::SpaceRecord> space =
-        service->FindSpace(ActiveSpaceIdString());
-    const bool dark_background = !space || space->theme_appearance == 0;
-    favicon_png = favicon_controller_->HiResFaviconPngFor(
-        Profile::FromBrowserContext(contents->GetBrowserContext()),
-        contents->GetLastCommittedURL(), contents, dark_background);
-    if (favicon_png.empty()) {
-      if (content::NavigationEntry *entry =
-              contents->GetController().GetVisibleEntry()) {
-        const content::FaviconStatus &favicon = entry->GetFavicon();
-        if (favicon.valid && !favicon.image.IsEmpty()) {
-          favicon_png = FaviconPngForAppearance(favicon.image, dark_background);
-        }
-      }
-    }
+    favicon_png = LiveFaviconPng(
+        favicon_controller_.get(), contents,
+        /*dark_background=*/committed_space->theme_appearance == 0);
   }
-  EnterGhostMode(committed_space->profile_key.value(), remote->tab_id.value(),
-                 title, favicon_png);
+  ghost_active_ = true;
+  WindowSetRemoteActiveGpuiMac(gpui_handle_,
+                               committed_space->profile_key.value(),
+                               remote->tab_id.value(), title, favicon_png);
+  // The ghost's bring-back button lives in the (otherwise empty) content
+  // region. Its input rides the views tree, NOT AppKit interception: with
+  // the tab detached there is no web-content NSView to swallow events, and
+  // OnMouseEvent/OnMouseMoved forward content-region events while
+  // ghost_active_. Drop contents_container out of hit-testing so moves
+  // (which never bubble off children) target this view directly — that is
+  // what makes the button's hover state work too.
+  if (contents_container()) {
+    contents_container()->SetCanProcessEventsWithinSubtree(false);
+  }
+  UpdateGpuiMouseIntercept();
 }
 
 void TangentBrowserView::ClearGhostMode() {
@@ -4978,6 +4977,15 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   if (!gpui_handle_) {
     return;
   }
+  // Every presentation below takes the page out of ContentsWebView; only
+  // content keeps its opaque background behind the island.
+  const auto clear_contents_web = [this](bool background_visible) {
+    if (ContentsWebView* contents_web =
+            multi_contents_view()->GetActiveContentsView()) {
+      contents_web->SetBackgroundVisible(background_visible);
+      contents_web->SetWebContents(nullptr);
+    }
+  };
 
   // A Space draft is an ephemeral GPUI mode, not a workspace presentation.
   // Hide (but do not detach) the committed native panes so its claims,
@@ -4993,11 +5001,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     }
   }
   if (draft_open) {
-    if (ContentsWebView* contents_web =
-            multi_contents_view()->GetActiveContentsView()) {
-      contents_web->SetBackgroundVisible(false);
-      contents_web->SetWebContents(nullptr);
-    }
+    clear_contents_web(/*background_visible=*/false);
     StopContentFrameCapture();
     WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
@@ -5008,11 +5012,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // GPUI projection after a draft without asking the workspace coordinator to
   // change or re-attach anything.
   if (ghost_active_) {
-    if (ContentsWebView* contents_web =
-            multi_contents_view()->GetActiveContentsView()) {
-      contents_web->SetBackgroundVisible(false);
-      contents_web->SetWebContents(nullptr);
-    }
+    clear_contents_web(/*background_visible=*/false);
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
     return;
   }
@@ -5033,11 +5033,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   }
   if (surface == CommittedSurface::kLanding) {
     empty_state_ = true;
-    if (ContentsWebView* contents_web =
-            multi_contents_view()->GetActiveContentsView()) {
-      contents_web->SetBackgroundVisible(false);
-      contents_web->SetWebContents(nullptr);
-    }
+    clear_contents_web(/*background_visible=*/false);
     {
       base::Time::Exploded exploded;
       base::Time::Now().LocalExplode(&exploded);
@@ -5051,11 +5047,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // transparent island as Landing, but it is not the Landing presentation.
   if (surface == CommittedSurface::kRemoteActive) {
     empty_state_ = false;
-    if (ContentsWebView* contents_web =
-            multi_contents_view()->GetActiveContentsView()) {
-      contents_web->SetBackgroundVisible(false);
-      contents_web->SetWebContents(nullptr);
-    }
+    clear_contents_web(/*background_visible=*/false);
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
     return;
   }
@@ -5064,11 +5056,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // behind the island. The latter is a degraded receipt failure that the
   // serialized refresh path will resolve or fail closed; it is never derived
   // from some other viewport's host occupancy.
-  if (ContentsWebView* contents_web =
-            multi_contents_view()->GetActiveContentsView()) {
-    contents_web->SetBackgroundVisible(true);
-    contents_web->SetWebContents(nullptr);
-  }
+  clear_contents_web(/*background_visible=*/true);
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
   empty_state_ = false;
 }
@@ -5405,27 +5393,9 @@ void TangentBrowserView::SyncTabsToGpui() {
     tab.is_audible = contents->IsCurrentlyAudible();
     tab.is_muted = contents->IsAudioMuted();
     // Favicon bitmap (Design B: bytes over FFI, since the embedded GPUI app
-    // has no HttpClient to fetch favicon URLs). Prefer the favicon
-    // controller's hi-res icon (largest local-DB bitmap, else the page's
-    // own declared touch/manifest-sized icon); the lookup is async and
-    // cached per host, so the NavigationEntry's 16-DIP pick stays the
-    // fallback and a tab never renders iconless while the first lookup
-    // runs.
-    if (favicon_controller_) {
-      tab.favicon_png = favicon_controller_->HiResFaviconPngFor(
-          Profile::FromBrowserContext(contents->GetBrowserContext()),
-          contents->GetLastCommittedURL(), contents, dark_favicon_background);
-    }
-    if (tab.favicon_png.empty()) {
-      if (content::NavigationEntry* entry =
-              contents->GetController().GetVisibleEntry()) {
-        const content::FaviconStatus& favicon = entry->GetFavicon();
-        if (favicon.valid && !favicon.image.IsEmpty()) {
-          tab.favicon_png =
-              FaviconPngForAppearance(favicon.image, dark_favicon_background);
-        }
-      }
-    }
+    // has no HttpClient to fetch favicon URLs).
+    tab.favicon_png = LiveFaviconPng(favicon_controller_.get(), contents,
+                                     dark_favicon_background);
     // ACTIVE is per-window: the row backing what this window DISPLAYS —
     // its viewport's displayed tab, which for an unfocused window sharing
     // a space is intentionally NOT the host model's active tab. A tab
@@ -5736,21 +5706,8 @@ void TangentBrowserView::SyncPeeksToGpui() {
     const std::optional<workspace::SpaceRecord> space =
         service->FindSpace(ActiveSpaceIdString());
     const bool dark_background = !space || space->theme_appearance == 0;
-    if (favicon_controller_) {
-      info.favicon_png = favicon_controller_->HiResFaviconPngFor(
-          Profile::FromBrowserContext(contents->GetBrowserContext()),
-          contents->GetLastCommittedURL(), contents, dark_background);
-    }
-    if (info.favicon_png.empty()) {
-      if (content::NavigationEntry* entry =
-              contents->GetController().GetVisibleEntry()) {
-        const content::FaviconStatus& favicon = entry->GetFavicon();
-        if (favicon.valid && !favicon.image.IsEmpty()) {
-          info.favicon_png =
-              FaviconPngForAppearance(favicon.image, dark_background);
-        }
-      }
-    }
+    info.favicon_png =
+        LiveFaviconPng(favicon_controller_.get(), contents, dark_background);
     CHECK(!projected.has_value());
     projected = std::move(info);
     projected_contents = contents;
@@ -6704,6 +6661,18 @@ void TangentBrowserView::HandleReadingListMarkRead(
   model->SetReadStatusIfExists(url, read);
 }
 
+void TangentBrowserView::RunContextMenu(
+    std::unique_ptr<ui::SimpleMenuModel> model) {
+  space_menu_model_ = std::move(model);
+  space_menu_runner_ = std::make_unique<views::MenuRunner>(
+      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
+                                gfx::Rect(cursor, gfx::Size()),
+                                views::MenuAnchorPosition::kTopLeft,
+                                ui::mojom::MenuSourceType::kMouse);
+}
+
 void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
@@ -6744,15 +6713,7 @@ void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
 
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kSpaceMenuDelete, u"Delete Space");
-  space_menu_model_ = std::move(model);
-
-  space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+  RunContextMenu(std::move(model));
 }
 
 void TangentBrowserView::ShowExtensionContextMenu(
@@ -6780,14 +6741,7 @@ void TangentBrowserView::ShowExtensionContextMenu(
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kExtensionMenuManage, u"Manage extension");
   model->AddItem(kExtensionMenuRemove, u"Remove…");
-  space_menu_model_ = std::move(model);
-  space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+  RunContextMenu(std::move(model));
 }
 
 void TangentBrowserView::ShowSavedFolderContextMenu(
@@ -6815,14 +6769,7 @@ void TangentBrowserView::ShowSavedFolderContextMenu(
   destructive.append(base::NumberToString16(info->descendant_count));
   destructive.append(u" items…");
   model->AddItem(kSavedFolderMenuDeleteWithContents, destructive);
-  space_menu_model_ = std::move(model);
-  space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+  RunContextMenu(std::move(model));
 }
 
 void TangentBrowserView::ShowSavedTabContextMenu(
@@ -6835,14 +6782,7 @@ void TangentBrowserView::ShowSavedTabContextMenu(
   menu_target_saved_ = std::move(target);
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kSavedMenuRename, u"Rename");
-  space_menu_model_ = std::move(model);
-  space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+  RunContextMenu(std::move(model));
 }
 
 void TangentBrowserView::ShowTabContextMenu(workspace::TabTarget command) {
@@ -6860,14 +6800,7 @@ void TangentBrowserView::ShowTabContextMenu(workspace::TabTarget command) {
     model->AddSeparator(ui::NORMAL_SEPARATOR);
     model->AddItem(kTabMenuRemoveFavorite, u"Remove Favorite");
   }
-  space_menu_model_ = std::move(model);
-  space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+  RunContextMenu(std::move(model));
 }
 
 bool TangentBrowserView::IsCommandIdChecked(int command_id) const {
