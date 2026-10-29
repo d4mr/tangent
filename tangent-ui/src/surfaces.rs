@@ -239,10 +239,10 @@ pub struct HttpAuth {
     pub saved: Option<SavedCredential>,
 }
 
-/// One of Chromium's buttons on a download warning: choosing `key`
-/// ([`SurfaceAction::Choose`]) runs the command behind it.
+/// One of Chromium's buttons on a download warning or password prompt:
+/// choosing `key` ([`SurfaceAction::Choose`]) runs the command behind it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DownloadAction {
+pub struct SurfaceButton {
     pub key: u64,
     pub label: String,
     /// Chromium's emphasised button.
@@ -258,7 +258,7 @@ pub struct DownloadWarning {
     pub detail: Option<String>,
     /// Chromium's order, primary first. Never empty: a warning nobody can
     /// answer does not parse.
-    pub actions: Vec<DownloadAction>,
+    pub actions: Vec<SurfaceButton>,
 }
 
 /// A confirm infobar: Chromium's message, link and button labels. A missing
@@ -319,16 +319,6 @@ impl Find {
     }
 }
 
-/// One of Chromium's buttons on the password prompt: choosing `key`
-/// ([`SurfaceAction::Choose`]) runs the answer behind it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PasswordAction {
-    pub key: u64,
-    pub label: String,
-    /// Chromium's emphasised button (save / update).
-    pub prominent: bool,
-}
-
 /// The password manager's save / update prompt. Every word is Chromium's;
 /// the password itself never crosses.
 #[derive(Clone, Debug, PartialEq)]
@@ -341,7 +331,7 @@ pub struct PasswordSave {
     /// The identity provider of a federated credential.
     pub federation: Option<String>,
     /// Chromium's order, primary first. Never empty.
-    pub actions: Vec<PasswordAction>,
+    pub actions: Vec<SurfaceButton>,
 }
 
 /// A tab whose renderer is gone: Chromium's Sad Tab, in its words. It

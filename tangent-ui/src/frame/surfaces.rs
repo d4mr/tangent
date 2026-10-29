@@ -43,8 +43,8 @@ use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
     ContentChip, Find, HttpAuth, InfoBar, Pane, PasswordSave, SadTab,
-    PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
-    SurfaceId,
+    PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceButton,
+    SurfaceFacts, SurfaceId,
 };
 
 /// Card width (logical px); narrower pages shrink it to fit.
@@ -223,6 +223,20 @@ pub(super) struct SurfacesUi {
 }
 
 impl SurfacesUi {
+    /// Whether a card's text field has focus (its keys are its own).
+    fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.auth_fields.values().any(|f| f.focused(window, cx))
+            || self.find_fields.values().any(|f| f.focused(window, cx))
+            || self.feedback_fields.values().any(|f| f.focused(window, cx))
+    }
+
+    /// Opens a quiet card; it re-arms, as a card first shown.
+    fn expand(&mut self, id: SurfaceId) {
+        if self.expanded.insert(id) {
+            self.shown_at.insert(id.into(), Instant::now());
+        }
+    }
+
     /// Prunes presentation state to the live surfaces. Returns whether an auth
     /// or find card's fields went away (focus may have gone with them).
     fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
@@ -897,12 +911,7 @@ impl BrowserFrame {
                         .child(format!("{} wants to", prompt.origin)),
                 )
                 .when_some(prompt.embedding_origin.clone(), |column, embedding| {
-                    column.child(
-                        div()
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(theme.text_muted)
-                            .child(format!("Embedded in {embedding}")),
-                    )
+                    column.child(small_muted(theme, format!("Embedded in {embedding}")))
                 }),
         );
 
@@ -919,24 +928,22 @@ impl BrowserFrame {
             );
         }
 
-        card.child(self.surface_buttons(id, &prompt.actions(), |action| {
-            action_label(action).into()
-        }, cx))
+        let buttons = prompt.actions().into_iter().map(|action| (action, action_label(action).into()));
+        card.child(self.surface_buttons(id, buttons, cx))
         .child(self.surface_dismiss(id, cx))
     }
 
-    /// The answer stack, primary (filled) first. `label` names each action;
+    /// The answer stack, primary (filled) first, each action with its label;
     /// kinds whose labels Chromium authors pass those through.
     fn surface_buttons(
         &self,
         id: SurfaceId,
-        actions: &[SurfaceAction],
-        label: impl Fn(SurfaceAction) -> SharedString,
+        answers: impl IntoIterator<Item = (SurfaceAction, SharedString)>,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = &self.theme;
         let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
-        for (index, &action) in actions.iter().enumerate() {
+        for (index, (action, label)) in answers.into_iter().enumerate() {
             let button_id = ElementId::Name(format!("surface-{}-{action:?}", id.0).into());
             let button = if index == 0 && action != SurfaceAction::Deny {
                 components::primary_button(button_id, theme, true)
@@ -945,7 +952,7 @@ impl BrowserFrame {
             };
             let button = self.key_ring(id, &KeyStop::Answer(action, Vec::new()), button);
             buttons = buttons.child(
-                button.h(px(BUTTON_H)).child(label(action)).on_mouse_down(
+                button.h(px(BUTTON_H)).child(label).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
@@ -955,6 +962,31 @@ impl BrowserFrame {
             );
         }
         buttons
+    }
+
+    /// Chromium's own buttons, in its order: each chooses its `key`. Element
+    /// ids are `surface-<id>-<name>-<key>`.
+    fn chromium_buttons(&self, id: SurfaceId, name: &str, buttons: &[SurfaceButton], cx: &mut Context<Self>) -> Div {
+        let theme = &self.theme;
+        let mut column = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
+        for button in buttons {
+            let key = button.key;
+            let button_id = ElementId::Name(format!("surface-{}-{name}-{key}", id.0).into());
+            let element = if button.prominent {
+                components::primary_button(button_id, theme, true)
+            } else {
+                secondary_button(button_id, theme)
+            };
+            let element = self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), element);
+            column = column.child(element.h(px(BUTTON_H)).child(button.label.clone()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
+                }),
+            ));
+        }
+        column
     }
 
     /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind
@@ -998,27 +1030,11 @@ impl BrowserFrame {
             None => crate::icons::icon(crate::icons::PUZZLE, px(EXTENSION_ICON), theme.text_muted)
                 .into_any_element(),
         };
-        let mut card = self.surface_card_shell(id, "extension-install").child(
-            div()
-                .pr(px(20.0))
-                .flex()
-                .items_center()
-                .gap(theme.space.sm)
-                .child(icon)
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(prompt.title.clone()),
-                ),
-        );
+        let mut card = self
+            .surface_card_shell(id, "extension-install")
+            .child(icon_title(theme, icon, prompt.title.clone()).pr(px(20.0)));
         if !prompt.permissions.is_empty() {
-            card = card.child(
-                div()
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child("It can:"),
-            );
+            card = card.child(small_muted(theme, "It can:"));
             for permission in &prompt.permissions {
                 card = card.child(
                     div()
@@ -1026,24 +1042,22 @@ impl BrowserFrame {
                         .flex_col()
                         .text_color(theme.text_secondary)
                         .child(permission.message.clone())
-                        .children(permission.details.iter().map(|detail| {
-                            div()
-                                .pl(theme.space.md)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(theme.text_muted)
-                                .child(detail.clone())
-                        })),
+                        .children(
+                            permission
+                                .details
+                                .iter()
+                                .map(|detail| small_muted(theme, detail.clone()).pl(theme.space.md)),
+                        ),
                 );
             }
         }
         let accept = prompt.accept_label.clone().unwrap_or_default();
         let abort = prompt.abort_label.clone();
-        card.child(self.surface_buttons(id, &prompt.actions(), move |action| {
-            match action {
-                SurfaceAction::Allow => accept.clone().into(),
-                _ => abort.clone().into(),
-            }
-        }, cx))
+        let buttons = prompt.actions().into_iter().map(|action| {
+            let label = if action == SurfaceAction::Allow { accept.clone() } else { abort.clone() };
+            (action, label.into())
+        });
+        card.child(self.surface_buttons(id, buttons, cx))
         .child(self.surface_dismiss(id, cx))
     }
 
@@ -1063,13 +1077,6 @@ impl BrowserFrame {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(chooser.title.clone()),
         );
-
-        let muted_line = |text: String| {
-            div()
-                .text_size(px(TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(text)
-        };
         card = match &chooser.adapter {
             ChooserAdapter::Off(note) | ChooserAdapter::Unauthorized(note) => {
                 let mut body = div()
@@ -1090,7 +1097,8 @@ impl BrowserFrame {
                 }
                 card.child(body)
             }
-            ChooserAdapter::Ready if chooser.options.is_empty() => card.child(muted_line(
+            ChooserAdapter::Ready if chooser.options.is_empty() => card.child(small_muted(
+                theme,
                 if chooser.searching {
                     String::from("Looking for devices…")
                 } else {
@@ -1112,7 +1120,7 @@ impl BrowserFrame {
                     .children(rows);
                 let card = card.child(list);
                 if chooser.searching {
-                    card.child(muted_line(String::from("Looking for more devices…")))
+                    card.child(small_muted(theme, "Looking for more devices…"))
                 } else {
                     card
                 }
@@ -1148,10 +1156,7 @@ impl BrowserFrame {
             .flex_col()
             .gap(theme.space.xs)
             .child(primary)
-            .child(self.surface_buttons(id, &[SurfaceAction::Deny], {
-                let cancel = chooser.cancel_label.clone();
-                move |_| cancel.clone().into()
-            }, cx).pt(px(0.0)));
+            .child(self.surface_buttons(id, [(SurfaceAction::Deny, chooser.cancel_label.clone().into())], cx).pt(px(0.0)));
         if chooser.rescan {
             let enabled = chooser.can_rescan();
             let rescan = KeyStop::Answer(SurfaceAction::Rescan, Vec::new());
@@ -1220,14 +1225,7 @@ impl BrowserFrame {
         }
         row = row
             .child(div().flex_1().truncate().child(option.label.clone()))
-            .when_some(status, |row, status| {
-                row.child(
-                    div()
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(status),
-                )
-            })
+            .when_some(status, |row, status| row.child(small_muted(theme, status)))
             .when(selected, |row| {
                 row.child(crate::icons::icon(crate::icons::CHECK, px(ICON), theme.text_secondary))
             });
@@ -1477,10 +1475,7 @@ impl BrowserFrame {
     /// is focused; a field's keys are its own).
     pub(super) fn surface_cursor_active(&self, window: &Window, cx: &App) -> bool {
         let ui = self.surfaces_ui.borrow();
-        ui.key_cursor.is_some()
-            && !ui.auth_fields.values().any(|f| f.focused(window, cx))
-            && !ui.find_fields.values().any(|f| f.focused(window, cx))
-            && !ui.feedback_fields.values().any(|f| f.focused(window, cx))
+        ui.key_cursor.is_some() && !ui.field_focused(window, cx)
     }
 
     /// A key while the cards hold the keyboard through the cursor.
@@ -1530,21 +1525,29 @@ impl BrowserFrame {
         let Some(KeyCursor { id, stop }) = self.surfaces_ui.borrow().key_cursor.clone() else {
             return;
         };
-        let id = match id {
-            CardId::Surface(id) => id,
-            CardId::Feedback(alert) => {
-                self.use_feedback_stop(alert, stop, window, cx);
-                return;
+        let (id, stop) = match (id, stop) {
+            (CardId::Surface(id), stop) => (id, stop),
+            (CardId::Feedback(alert), KeyStop::Feedback(answer)) => {
+                return self.answer_feedback(alert, answer, window, cx);
             }
+            (CardId::Feedback(alert), KeyStop::FeedbackField(index)) => {
+                let input = {
+                    let mut ui = self.surfaces_ui.borrow_mut();
+                    ui.key_cursor = None;
+                    ui.feedback_fields.get(&alert).map(|fields| {
+                        if index == 0 { fields.trying.clone() } else { fields.expected.clone() }
+                    })
+                };
+                if let Some(input) = input {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                return self.sync_surface_keyboard(window, cx);
+            }
+            (CardId::Feedback(_), _) => return,
         };
         match stop {
             KeyStop::Answer(action, choices) => self.answer_surface(id, action, choices, window),
-            KeyStop::Expand => {
-                let mut ui = self.surfaces_ui.borrow_mut();
-                if ui.expanded.insert(id) {
-                    ui.shown_at.insert(id.into(), Instant::now());
-                }
-            }
+            KeyStop::Expand => self.surfaces_ui.borrow_mut().expand(id),
             KeyStop::Toggle(key) => {
                 let multiple = live.iter().any(|s| {
                     s.id == id
@@ -1567,33 +1570,6 @@ impl BrowserFrame {
             }
             KeyStop::SignIn => self.submit_credentials(id, window, cx),
             KeyStop::FeedbackField(_) | KeyStop::Feedback(_) => {}
-        }
-    }
-
-    /// Enter or Space on a feedback card's control.
-    fn use_feedback_stop(
-        &mut self,
-        alert: AlertId,
-        stop: KeyStop,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match stop {
-            KeyStop::Feedback(answer) => self.answer_feedback(alert, answer, window, cx),
-            KeyStop::FeedbackField(index) => {
-                let input = {
-                    let mut ui = self.surfaces_ui.borrow_mut();
-                    ui.key_cursor = None;
-                    ui.feedback_fields.get(&alert).map(|fields| {
-                        if index == 0 { fields.trying.clone() } else { fields.expected.clone() }
-                    })
-                };
-                if let Some(input) = input {
-                    input.update(cx, |state, cx| state.focus(window, cx));
-                }
-                self.sync_surface_keyboard(window, cx);
-            }
-            _ => {}
         }
     }
 
@@ -1623,10 +1599,7 @@ impl BrowserFrame {
         cx.defer_in(window, |this, window, cx| {
             let focused = {
                 let ui = this.surfaces_ui.borrow();
-                ui.key_cursor.is_some()
-                    || ui.auth_fields.values().any(|f| f.focused(window, cx))
-                    || ui.find_fields.values().any(|f| f.focused(window, cx))
-                    || ui.feedback_fields.values().any(|f| f.focused(window, cx))
+                ui.key_cursor.is_some() || ui.field_focused(window, cx)
             };
             if focused == this.surfaces_ui.borrow().keys_claimed {
                 return;
@@ -1761,7 +1734,7 @@ impl BrowserFrame {
                             }),
                         ),
                 )
-                .child(self.surface_buttons(id, &[SurfaceAction::Deny], |_| "Cancel".into(), cx)),
+                .child(self.surface_buttons(id, [(SurfaceAction::Deny, "Cancel".into())], cx)),
         )
         .child(self.surface_dismiss(id, cx))
     }
@@ -1778,48 +1751,16 @@ impl BrowserFrame {
         let theme = &self.theme;
         let mut card = self
             .surface_card_shell(id, "download-warning")
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(warning.file_name.clone()),
-                    ),
-            )
+            .child(icon_title(
+                theme,
+                crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary),
+                warning.file_name.clone(),
+            ))
             .child(div().text_color(theme.text_secondary).child(warning.summary.clone()));
         if let Some(detail) = &warning.detail {
-            card = card.child(
-                div()
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(detail.clone()),
-            );
+            card = card.child(small_muted(theme, detail.clone()));
         }
-        let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
-        for action in &warning.actions {
-            let key = action.key;
-            let button_id = ElementId::Name(format!("surface-{}-download-{key}", id.0).into());
-            let button = if action.prominent {
-                components::primary_button(button_id, theme, true)
-            } else {
-                secondary_button(button_id, theme)
-            };
-            let button =
-                self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), button);
-            buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
-                }),
-            ));
-        }
-        card.child(buttons)
+        card.child(self.chromium_buttons(id, "download", &warning.actions, cx))
     }
 
     /// The password manager's save / update prompt: Chromium's title, the
@@ -1836,18 +1777,12 @@ impl BrowserFrame {
         let mut card = self
             .surface_card_shell(id, "password-save")
             .child(
-                div()
-                    .pr(px(20.0))
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .child(crate::icons::icon(crate::icons::LOCK, px(ICON), theme.text_secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(prompt.title.clone()),
-                    ),
+                icon_title(
+                    theme,
+                    crate::icons::icon(crate::icons::LOCK, px(ICON), theme.text_secondary),
+                    prompt.title.clone(),
+                )
+                .pr(px(20.0)),
             )
             .child(div().text_color(theme.text_secondary).child(prompt.origin.clone()));
         let account = match (&prompt.username, &prompt.federation) {
@@ -1867,26 +1802,8 @@ impl BrowserFrame {
                     .child(account),
             );
         }
-        let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
-        for action in &prompt.actions {
-            let key = action.key;
-            let button_id = ElementId::Name(format!("surface-{}-password-{key}", id.0).into());
-            let button = if action.prominent {
-                components::primary_button(button_id, theme, true)
-            } else {
-                secondary_button(button_id, theme)
-            };
-            let button =
-                self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), button);
-            buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
-                }),
-            ));
-        }
-        card.child(buttons).child(self.surface_dismiss(id, cx))
+        card.child(self.chromium_buttons(id, "password", &prompt.actions, cx))
+            .child(self.surface_dismiss(id, cx))
     }
 
     /// A tab whose renderer is gone: Chromium's Sad Tab words, its advice
@@ -1912,13 +1829,8 @@ impl BrowserFrame {
         text = text
             .child(div().text_xs().text_color(theme.text_muted).child(sad.error_code.clone()))
             .child(self.surface_link(id, "link", SurfaceAction::FollowLink, Vec::new(), sad.link.clone(), cx));
-        let label = SharedString::from(sad.button_label.clone());
-        self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(
-            id,
-            &[SurfaceAction::Allow],
-            move |_| label.clone(),
-            cx,
-        ))
+        let reload = [(SurfaceAction::Allow, sad.button_label.clone().into())];
+        self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(id, reload, cx))
     }
 
     /// A content-setting chip (blocked pop-ups): one line in Chromium's words
@@ -2018,8 +1930,7 @@ impl BrowserFrame {
             ));
         }
         if let Some(done) = &bubble.done {
-            let label = SharedString::from(done.clone());
-            card = card.child(self.surface_buttons(id, &[SurfaceAction::Done], move |_| label.clone(), cx));
+            card = card.child(self.surface_buttons(id, [(SurfaceAction::Done, done.clone().into())], cx));
         }
         card
     }
@@ -2056,14 +1967,8 @@ impl BrowserFrame {
         card = card.child(text);
         let buttons = infobar.buttons();
         if !buttons.is_empty() {
-            let actions: Vec<SurfaceAction> = buttons.iter().map(|(action, _)| *action).collect();
-            card = card.child(self.surface_buttons(id, &actions, move |action| {
-                buttons
-                    .iter()
-                    .find(|(offered, _)| *offered == action)
-                    .map(|(_, label)| SharedString::from(label.clone()))
-                    .unwrap_or_default()
-            }, cx));
+            let buttons = buttons.into_iter().map(|(action, label)| (action, label.into()));
+            card = card.child(self.surface_buttons(id, buttons, cx));
         }
         if infobar.closeable {
             card = card.child(self.surface_dismiss(id, cx));
@@ -2122,17 +2027,16 @@ impl BrowserFrame {
         let theme = &self.theme;
         let alert = card.alert;
         let heading = |text: String| div().pr(px(20.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(text);
-        let note = |text: String| div().text_size(px(TEXT_SMALL)).text_color(theme.text_muted).child(text);
         let shell = self.card_shell(ElementId::Name(format!("app-feedback-{}", card.alert).into()));
         if let AlertPhase::Saved(path) = &card.phase {
             return shell
                 .child(heading("Report saved".into()))
-                .child(note(format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
+                .child(small_muted(theme, format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
                 .child(self.feedback_button(alert, FeedbackAnswer::Done, true, cx));
         }
         let mut form = shell
             .child(heading(format!("Send feedback about {}", card.extension_name)))
-            .child(note("Tell us what you needed, so we know what to support next.".into()));
+            .child(small_muted(theme, "Tell us what you needed, so we know what to support next."));
         let fields = self
             .surfaces_ui
             .borrow()
@@ -2166,7 +2070,7 @@ impl BrowserFrame {
                 .child(field("What were you trying to do?", 0, trying))
                 .child(field("What did you expect to happen?", 1, expected));
         }
-        form = form.child(note("Saved on this Mac with your answers; nothing is sent:".into())).child(
+        form = form.child(small_muted(theme, "Saved on this Mac with your answers; nothing is sent:")).child(
             div()
                 .p(theme.space.sm)
                 .rounded(theme.radius.sm)
@@ -2294,11 +2198,7 @@ impl BrowserFrame {
                 MouseButton::Left,
                 cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let mut ui = this.surfaces_ui.borrow_mut();
-                    if ui.expanded.insert(id) {
-                        ui.shown_at.insert(id.into(), Instant::now());
-                    }
-                    drop(ui);
+                    this.surfaces_ui.borrow_mut().expand(id);
                     cx.notify();
                 }),
             )
@@ -2331,6 +2231,21 @@ fn signal_bars(level: u8, theme: &Theme) -> Div {
         );
     }
     bars
+}
+
+/// A card's secondary line: small and muted.
+fn small_muted(theme: &Theme, text: impl IntoElement) -> Div {
+    div().text_size(px(TEXT_SMALL)).text_color(theme.text_muted).child(text)
+}
+
+/// A card's heading after a leading icon.
+fn icon_title(theme: &Theme, icon: impl IntoElement, title: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.sm)
+        .child(icon)
+        .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
 }
 
 #[cfg(test)]
@@ -2765,7 +2680,7 @@ mod tests {
                 file_name: "x.sh".into(),
                 summary: "dangerous".into(),
                 detail: None,
-                actions: vec![crate::surfaces::DownloadAction {
+                actions: vec![crate::surfaces::SurfaceButton {
                     key: 4,
                     label: "Delete".into(),
                     prominent: true,
