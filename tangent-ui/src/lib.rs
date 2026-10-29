@@ -28,7 +28,6 @@ pub mod generated;
 pub mod host_event;
 pub mod icons;
 pub mod oklch;
-pub mod open_refusals;
 pub mod space_icon;
 pub mod squircle;
 pub mod state;
@@ -1481,34 +1480,6 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
                 };
                 #[cfg(target_os = "macos")]
                 crate::extension_refusal_alert::report(refusal);
-                #[cfg(not(target_os = "macos"))]
-                drop(refusal);
-            },
-        )
-    }
-}
-
-/// Tangent refused an open that named no window: stock code asked to open
-/// `url` for the profile `profile_key`, and no window shows that profile.
-/// `reason` is a `TANGENT_OPEN_REFUSED_*` code; an unknown code or an empty
-/// profile key is dropped. What the user is told is `open_refusals`'
-/// decision; on macOS it is a native alert.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_open_refused(reason: u8, profile_key: *const c_char, url: *const c_char) {
-    unsafe {
-        ffi_guard(
-            "tangent_gpui_open_refused",
-            || (),
-            || {
-                let Some(reason) = crate::open_refusals::OpenRefusalReason::from_wire(reason) else {
-                    return;
-                };
-                let Some(profile_key) = non_empty(profile_key) else {
-                    return;
-                };
-                let refusal = crate::open_refusals::OpenRefusal { reason, profile_key, url: c_str_to_string(url) };
-                #[cfg(target_os = "macos")]
-                crate::open_refusals::report(refusal);
                 #[cfg(not(target_os = "macos"))]
                 drop(refusal);
             },
@@ -3177,8 +3148,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xf65a_af18_cf88_f87e,
     0x8134_a170_71dd_31a5,
-    0x20ed_a123_3063_3f63,
-    0x7863_f7ab_3f39_bde3,
+    0xbb28_8f04_2bfc_bb28,
+    0x1165_e8c5_bd26_cbe6,
 ];
 
 #[cfg(test)]

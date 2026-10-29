@@ -4,11 +4,7 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_WINDOWLESS_OPEN_H_
 #define TANGENT_BROWSER_WORKSPACE_WINDOWLESS_OPEN_H_
 
-#include <cstdint>
-#include <string>
-
 #include "base/memory/weak_ptr.h"
-#include "url/gurl.h"
 
 class BrowserWindowInterface;
 class Profile;
@@ -20,22 +16,6 @@ class WebContents;
 }  // namespace content
 
 namespace tangent {
-
-// Why Tangent refused an open. The values are the wire
-// (`TANGENT_OPEN_REFUSED_*` in tangent_gpui.h); GPUI owns the wording.
-enum class OpenRefusal : uint8_t {
-  // No window shows the opening profile. Whether such an open switches the
-  // focused window to that profile's last space or opens a new window on it
-  // is a product ruling not yet made; until then the open is refused.
-  kNoWindowShowsProfile = 1,
-};
-
-// One refused open, as GPUI receives it.
-struct OpenRefusalFact {
-  OpenRefusal reason = OpenRefusal::kNoWindowShowsProfile;
-  std::string profile_key;
-  GURL url;
-};
 
 // A regular viewport shell: it presents its committed space and holds no
 // tabs. An Incognito viewport is its own space's host and is not one.
@@ -76,15 +56,16 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
 //
 // The open lands in the space a named shell shows (a window acts for the
 // profile it shows), else in the space shown by the most recently focused
-// window that shows `params->initiating_profile`: inserted in the background into that space's host, prepared
-// first when the space has none, then presented in that window through the
-// workspace's tab-selection gateway. With no such window the open is
-// refused (OpenRefusal::kNoWindowShowsProfile): nothing is inserted, no
-// window is created, and the refusal reaches GPUI on a later task.
+// window that shows `params->initiating_profile`: inserted in the background
+// into that space's host, prepared first when the space has none, then
+// presented in that window through the workspace's tab-selection gateway.
+// With no such window, a new window opens on the profile's last-used space
+// and the open re-enters Navigate() naming it once that space commits; a new
+// Incognito window is its own space's host and takes the open directly.
 //
-// Returns the navigation stock Navigate() started, or null when the open was
-// refused or continues after its space's host is prepared (then
-// `params->navigated_or_inserted_contents` is null too).
+// Returns the navigation stock Navigate() started, or null when the open
+// continues on a later task (then `params->navigated_or_inserted_contents`
+// is null too).
 base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
     NavigateParams* params);
 

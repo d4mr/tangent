@@ -37,7 +37,6 @@ enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
 struct ExtensionRefusalFact;
 struct GpuiSavedTabInfo;
-struct OpenRefusalFact;
 
 // Per-window tab projection row. A window receives the loaded profile domains
 // it may render; which tab is active is independently per-window.
@@ -153,9 +152,6 @@ void SetProfileDeletionRefusedPushCallbackForTesting(
 // observes the fact, and no native alert opens over its window.
 void SetExtensionRefusedPushCallbackForTesting(
     base::RepeatingCallback<void(const ExtensionRefusalFact&)> callback);
-// Takes each refused open INSTEAD of GPUI while set, as above.
-void SetOpenRefusedPushCallbackForTesting(
-    base::RepeatingCallback<void(const OpenRefusalFact&)> callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -310,10 +306,6 @@ void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
 // Tangent refused an extension call. GPUI decides whether the user hears about
 // it; on macOS that is a native alert.
 void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact);
-
-// Tangent refused an open that named no window. GPUI owns the wording; on
-// macOS it is a native alert.
-void OpenRefusedGpuiMac(const OpenRefusalFact& fact);
 // The saved Spaces catalog could not be established this run. GPUI presents
 // its own alert on the window, once.
 void CatalogUnavailableGpuiMac(uintptr_t handle);

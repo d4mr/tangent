@@ -3,16 +3,20 @@
 
 #include "tangent/browser/workspace/windowless_open.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
@@ -25,8 +29,8 @@
 #include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
-#include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/base/base_window.h"
 #include "ui/base/window_open_disposition.h"
 
 namespace tangent {
@@ -116,16 +120,6 @@ bool IsTabDisposition(WindowOpenDisposition disposition) {
   }
 }
 
-void ReportRefusal(OpenRefusalFact fact) {
-  LOG(WARNING) << "Tangent refused an open: no window shows profile "
-               << fact.profile_key;
-  // Never inside the caller's Navigate(): GPUI hears about it on a later
-  // task, as every other refusal fact.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&TangentBrowserView::ReportOpenRefusal,
-                                std::move(fact)));
-}
-
 void PresentInViewport(const OpenTarget& target,
                        content::WebContents* contents,
                        bool show_window) {
@@ -203,6 +197,120 @@ void OpenAfterHostPrepared(std::unique_ptr<NavigateParams> params,
   OpenInHost(params.get(), target, host);
 }
 
+// The viewport `browser` is, registered or still committing its first
+// space; empty for any other Browser.
+std::string ViewportIdOf(const BrowserWindowInterface* browser) {
+  for (const DisplayContext& context :
+       DisplayContextRegistry::GetInstance()->All()) {
+    if (browser && context.viewport_browser.get() == browser) {
+      return context.viewport_id;
+    }
+  }
+  return std::string();
+}
+
+// Opens waiting for a window to commit a profile's space: a window opened
+// for them, or a window that was still committing its first space when an
+// open named it. Later opens of the same profile join the same wait, so a
+// burst of links opens one window.
+struct WaitingWindow {
+  std::string viewport_id;
+  std::string profile_key;
+  std::string space_id;
+  std::vector<std::unique_ptr<NavigateParams>> opens;
+};
+
+std::vector<WaitingWindow>& WaitingWindows() {
+  static base::NoDestructor<std::vector<WaitingWindow>> waiting;
+  return *waiting;
+}
+
+// The window committed (or failed to commit) its space. Each open re-enters
+// Navigate() naming the window, so it lands through this same gateway.
+void OpenInShownWindow(std::string viewport_id,
+                       workspace::SelectionOutcome outcome) {
+  std::vector<WaitingWindow>& waiting = WaitingWindows();
+  const auto it = std::ranges::find(waiting, viewport_id,
+                                    &WaitingWindow::viewport_id);
+  if (it == waiting.end()) {
+    return;
+  }
+  WaitingWindow window = std::move(*it);
+  waiting.erase(it);
+  Browser* viewport =
+      DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
+  if (outcome != workspace::SelectionOutcome::kCommitted || !viewport ||
+      TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id) !=
+          window.space_id) {
+    LOG(WARNING) << "tangent-diag: " << window.opens.size()
+                 << " windowless opens dropped; their window did not show "
+                 << "space " << window.space_id << " outcome="
+                 << static_cast<int>(outcome);
+    return;
+  }
+  for (std::unique_ptr<NavigateParams>& params : window.opens) {
+    params->browser = viewport;
+    Navigate(params.get());
+  }
+}
+
+// No window shows the profile, so a window shows its last-used space and the
+// open lands there. An Incognito profile gets a new Incognito window, which is
+// its own space's host.
+base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
+    NavigateParams* params,
+    const BrowserWindowInterface* named) {
+  Profile* profile = params->initiating_profile;
+  if (profile->IsOffTheRecord()) {
+    params->browser = chrome::OpenEmptyWindow(
+        profile, /*should_trigger_session_restore=*/false);
+    if (!params->browser) {
+      LOG(ERROR) << "tangent-diag: windowless open dropped; no Incognito "
+                    "window could be opened";
+      return nullptr;
+    }
+    return Navigate(params);
+  }
+  const std::string profile_key = ProfileRuntimeKey(profile);
+  auto owned = std::make_unique<NavigateParams>(std::move(*params));
+  // Raw pointers are not trusted across tasks.
+  owned->source_contents = nullptr;
+  owned->opener = nullptr;
+  std::vector<WaitingWindow>& waiting = WaitingWindows();
+  const auto joined = std::ranges::find(waiting, profile_key,
+                                        &WaitingWindow::profile_key);
+  if (joined != waiting.end()) {
+    joined->opens.push_back(std::move(owned));
+    return nullptr;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string space_id = service->LastUsedSpaceId(profile_key);
+  // A named window still committing its first space (a link that launched
+  // Tangent) shows the open instead of a second window.
+  std::string viewport_id = ViewportIdOf(named);
+  if (viewport_id.empty() && !space_id.empty()) {
+    viewport_id = ViewportIdOf(chrome::OpenEmptyWindow(
+        profile, /*should_trigger_session_restore=*/false));
+  }
+  if (space_id.empty() || viewport_id.empty()) {
+    LOG(ERROR) << "tangent-diag: windowless open dropped; profile "
+               << profile_key << " has no space, or no window could open";
+    return nullptr;
+  }
+  waiting.push_back({viewport_id, profile_key, space_id, {}});
+  waiting.back().opens.push_back(std::move(owned));
+  service->SelectSpace(
+      viewport_id, space_id,
+      base::BindOnce(
+          [](std::string viewport_id, workspace::SelectionOutcome outcome) {
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(&OpenInShownWindow,
+                                          std::move(viewport_id), outcome));
+          },
+          viewport_id));
+  return nullptr;
+}
+
 }  // namespace
 
 bool IsViewportShell(const BrowserWindowInterface* browser) {
@@ -237,13 +345,7 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
   params->navigated_or_inserted_contents = nullptr;
   const std::optional<OpenTarget> target = ChooseTarget(profile, named);
   if (!target) {
-    // An inserted page (an extension page's window.open) carries its own URL.
-    const GURL& url = params->url.is_empty() && params->contents_to_insert
-                          ? params->contents_to_insert->GetVisibleURL()
-                          : params->url;
-    ReportRefusal(OpenRefusalFact{OpenRefusal::kNoWindowShowsProfile,
-                                  ProfileRuntimeKey(profile), url});
-    return nullptr;
+    return OpenWhenAWindowShows(params, named);
   }
   if (Browser* host = LiveHostFor(*target)) {
     return OpenInHost(params, *target, host);

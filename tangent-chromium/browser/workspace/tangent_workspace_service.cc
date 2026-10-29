@@ -2922,6 +2922,35 @@ public:
         .contents.startup_active_space_id;
   }
 
+  // A profile's last-used space, where a window opens for a page no window
+  // shows (docs/tab-model.md "Opens that name no window"): the durable space
+  // of that profile the most recently focused viewport committed this run;
+  // else the startup space when it is that profile's; else its first space.
+  std::optional<SpaceId> LastUsedSpaceId(const WorkspaceSnapshot &snapshot,
+                                         const ProfileKey &profile_key) const {
+    const auto durable_of_profile = [&](const SpaceId &space_id) {
+      const auto it =
+          std::ranges::find(snapshot.spaces, space_id, &SpaceRecord::id);
+      return it != snapshot.spaces.end() && it->profile_key == profile_key &&
+             it->lifetime == workspace::SpaceLifetime::kDurable;
+    };
+    const auto remembered = last_space_by_profile_.find(profile_key);
+    if (remembered != last_space_by_profile_.end() &&
+        durable_of_profile(remembered->second)) {
+      return remembered->second;
+    }
+    const std::optional<SpaceId> startup = StartupSpaceId(snapshot);
+    if (startup && durable_of_profile(*startup)) {
+      return startup;
+    }
+    for (const SpaceRecord &space : snapshot.spaces) {
+      if (durable_of_profile(space.id)) {
+        return space.id;
+      }
+    }
+    return std::nullopt;
+  }
+
   // Catalog initialization's validated hint, before the first publication.
   void SeedStartupSpaceId(std::optional<SpaceId> space_id) {
     last_durable_snapshot_.contents.startup_active_space_id =
@@ -2946,6 +2975,27 @@ public:
   }
 
   void Publish(const WorkspaceSnapshot &snapshot) override {
+    // Viewports in focus order, so the most recently focused commitment of
+    // a profile's space is the one remembered.
+    std::vector<const ViewportRecord *> by_focus;
+    for (const ViewportRecord &viewport : snapshot.viewports) {
+      by_focus.push_back(&viewport);
+    }
+    std::ranges::sort(by_focus, {}, [](const ViewportRecord *viewport) {
+      return viewport->last_focus_rank;
+    });
+    for (const ViewportRecord *viewport : by_focus) {
+      const auto space =
+          viewport->committed_space_id
+              ? std::ranges::find(snapshot.spaces,
+                                  *viewport->committed_space_id,
+                                  &SpaceRecord::id)
+              : snapshot.spaces.end();
+      if (space != snapshot.spaces.end() &&
+          space->lifetime == workspace::SpaceLifetime::kDurable) {
+        last_space_by_profile_[space->profile_key] = space->id;
+      }
+    }
     // Persistence and profile keep-alives are write-behind projections of the
     // coordinator publication. SpaceRegistry is never read back at runtime.
     const workspace::DurableCatalogSnapshot durable =
@@ -3111,6 +3161,7 @@ private:
 
   WorkspaceSnapshot last_snapshot_;
   workspace::DurableCatalogSnapshot last_durable_snapshot_;
+  std::map<ProfileKey, SpaceId> last_space_by_profile_;
 };
 
 // Deterministic discard for an invalid/duplicate restored internal host, off
@@ -3732,6 +3783,15 @@ std::string TangentWorkspaceService::InitialSpaceId() const {
       AsProductionSink(*projection_sink_).StartupSpaceId(
           coordinator_->state().Snapshot());
   return startup ? startup->value() : std::string();
+}
+
+std::string
+TangentWorkspaceService::LastUsedSpaceId(const std::string &profile_key) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const std::optional<SpaceId> space =
+      AsProductionSink(*projection_sink_).LastUsedSpaceId(
+          coordinator_->state().Snapshot(), ProfileKey(profile_key));
+  return space ? space->value() : std::string();
 }
 
 void TangentWorkspaceService::SelectTab(const std::string &viewport_id,

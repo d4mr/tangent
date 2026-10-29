@@ -5410,9 +5410,9 @@ EDITS = [
         "no window is created to hold an extension page",
     ),
     # Contract: windowless open gateway (openOptionsPage).
-    # runtime.openOptionsPage with no window showing the profile: refused by
-    # the gateway (the open goes through Navigate()), and the extension hears
-    # the failure. No window is created.
+    # runtime.openOptionsPage with no window showing the profile goes through
+    # the gateway (Navigate()), which opens a window on the profile's
+    # last-used space for it. Stock creates no window here.
     (
         "chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
         '#include "chrome/browser/extensions/browser_window_util.h"\n',
@@ -5430,21 +5430,20 @@ EDITS = [
         "#endif\n"
         "  }\n",
         "#else\n"
-        "    // Tangent: no window is created for an options page. Its open goes\n"
-        "    // through the windowless-open gateway, which refuses it visibly while\n"
-        '    // no window shows `profile` (docs/tab-model.md "Opens that name no\n'
-        '    // window"); the extension hears the failure.\n'
+        "    // Tangent: no window is created for an options page here. Its open\n"
+        "    // goes through the windowless-open gateway, which opens a window on\n"
+        "    // `profile`'s last-used space when none shows it (docs/tab-model.md\n"
+        '    // "Opens that name no window").\n'
         "    NavigateParams tangent_params(\n"
         "        profile, extensions::OptionsPageInfo::GetOptionsPage(extension),\n"
         "        ui::PAGE_TRANSITION_LINK);\n"
         "    tangent_params.disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
         "    Navigate(&tangent_params);\n"
-        "    std::move(callback).Run(tangent_params.navigated_or_inserted_contents !=\n"
-        "                            nullptr);\n"
+        "    std::move(callback).Run(true);\n"
         "    return;\n"
         "#endif\n"
         "  }\n",
-        "no window is created for an options page. Its open goes",
+        "no window is created for an options page here. Its open",
     ),
     # Contract: windowless open gateway (options page from Incognito).
     # An Incognito window's options page for a spanning extension opens for
@@ -5454,9 +5453,9 @@ EDITS = [
         "chrome/browser/extensions/browser_extension_window_controller.cc",
         '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
         '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
-        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n'
-        '#include "tangent/browser/workspace/windowless_open.h"\n',
-        "tangent/browser/workspace/windowless_open.h",
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
+        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n',
     ),
     (
         "chrome/browser/extensions/browser_extension_window_controller.cc",
@@ -5471,14 +5470,12 @@ EDITS = [
         "    // Tangent: a windowless open of the regular profile (docs/tab-model.md\n"
         '    // "Opens that name no window"); no window is found or created for it.\n'
         "    Profile* regular = profile()->GetOriginalProfile();\n"
-        "    const bool shown = tangent::WindowShowingProfile(\n"
-        "                           regular, /*include_related=*/false) != nullptr;\n"
         "    NavigateParams params(regular, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);\n"
         "    params.disposition = WindowOpenDisposition::SINGLETON_TAB;\n"
         "    params.path_behavior = open_in_tab ? NavigateParams::RESPECT\n"
         "                                       : NavigateParams::IGNORE_AND_NAVIGATE;\n"
         "    Navigate(&params);\n"
-        "    return shown;\n"
+        "    return true;\n"
         "  }\n",
         "a windowless open of the regular profile (docs/tab-model.md",
     ),
@@ -5515,8 +5512,8 @@ EDITS = [
     ),
     # Contract: windowless open gateway (app launch).
     # An app launched into a tab opens through the gateway: the space a window
-    # shows for the profile, or a visible refusal. No window is found, created
-    # or activated for it, and the stock tabbed-Browser search (which could
+    # shows for the profile, else a window opened on its last-used space. No
+    # window is found or activated for it, and the stock tabbed-Browser search (which could
     # return a hidden host) is gone.
     (
         "chrome/browser/ui/extensions/application_launch.cc",
@@ -5655,9 +5652,10 @@ EDITS = [
         "WebContents* OpenEnabledApplicationHelper(",
         "  // Tangent: the app's tab opens through the windowless-open gateway\n"
         '  // (docs/tab-model.md "Opens that name no window"): in the space a window\n'
-        "  // shows for `profile`, presented there, or refused visibly. No window is\n"
-        "  // created or activated and no tab is navigated in place; an app's pinned\n"
-        "  // or fullscreen launch type does not apply to a space's tab.\n"
+        "  // shows for `profile` (else a window opened on its last-used space),\n"
+        "  // presented there. No window is activated and no tab is navigated in\n"
+        "  // place; an app's pinned or fullscreen launch type does not apply to a\n"
+        "  // space's tab.\n"
         "  NavigateParams params(profile, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);\n"
         "  params.disposition = disposition;\n"
         "  if (auto nav_launch_params =\n"
@@ -5771,8 +5769,8 @@ EDITS = [
     # Contract: windowless open gateway (link from another app).
     # A link opened from another app (Tangent as the default browser) is a
     # windowless open of the profile: each URL lands in the space a window shows
-    # for it, or the open is refused through the same decision point. No window
-    # is created and no tab is put in a viewport shell.
+    # for it, else one window opened on its last-used space for them all. No
+    # tab is put in a viewport shell.
     (
         "chrome/browser/app_controller_mac.mm",
         '#include "chrome/browser/ui/startup/startup_tab.h"\n',
@@ -5828,7 +5826,7 @@ EDITS = [
         "}\n",
         "  // Tangent: each URL is a windowless open of `profile` (docs/tab-model.md\n"
         '  // "Opens that name no window"): the space a window shows for it, the\n'
-        "  // first URL in front, or a visible refusal. No window is created here.\n"
+        "  // first URL in front, else one window the gateway opens for them.\n"
         "  // As StartupBrowserCreatorImpl::OpenTabsInBrowser, a URL Chrome would\n"
         "  // hand to an external handler is skipped (the handler could be us), and\n"
         "  // an untrusted launch gets an opaque initiator.\n"

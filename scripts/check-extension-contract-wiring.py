@@ -382,7 +382,8 @@ INVENTORY = {
     ("chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc",
      "Browser chosen by profile"): (
         1, "windowless open gateway (openOptionsPage)",
-        "no window shows the profile: refused, never a created window"),
+        "no window shows the profile: the gateway opens one on its "
+        "last-used space"),
     ("chrome/browser/extensions/api/search/search_api.cc",
      "Browser chosen by profile"): (
         1, "logical active tab (search.query)",

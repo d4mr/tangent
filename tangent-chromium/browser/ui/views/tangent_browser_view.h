@@ -74,7 +74,6 @@ enum class TabSelectionOutcome;
 
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
-struct OpenRefusalFact;
 class TangentBrowserViewLayout;
 class TangentChromePane;
 class TangentPagePane;
@@ -298,9 +297,6 @@ class TangentBrowserView : public BrowserView,
   // Tangent refused an extension call (ReportExtensionRefusal). GPUI decides
   // whether the user hears about it.
   static void ReportExtensionRefusal(ExtensionRefusalFact fact);
-  // Tangent refused an open that named no window (RouteWindowlessOpen).
-  // GPUI owns the wording.
-  static void ReportOpenRefusal(OpenRefusalFact fact);
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
   // The profile this window's per-profile services are bound to (the reading

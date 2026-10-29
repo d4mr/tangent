@@ -308,6 +308,9 @@ public:
   // the catalog persists (the focused durable viewport's space, else the last
   // one). Empty without a durable space.
   std::string InitialSpaceId() const;
+  // The space a new window opens on for a page of `profile_key` no window
+  // shows: its last-used durable space. Empty when it has none.
+  std::string LastUsedSpaceId(const std::string &profile_key) const;
   // The SpaceId a restored viewport shell's session record carried ("" for
   // none), handed over by the restore seam, read by the startup reduction and
   // the shell's startup selection, and forgotten when the shell goes away.
