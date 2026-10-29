@@ -572,14 +572,10 @@ pub struct SiteControls {
     pub generation: u64,
     pub site: String,
     pub security_level: SecurityLevel,
-    pub security_summary: String,
-    pub security_details: String,
-    pub has_certificate: bool,
     pub cookies: SiteCookies,
     pub cookies_enforced: bool,
     /// Sites allowed to use cookies on this page; `None` until counted.
     pub cookie_sites_allowed: Option<u32>,
-    pub in_reading_list: bool,
     pub permissions: Vec<SitePermission>,
 }
 
@@ -608,7 +604,6 @@ pub struct HistoryPanel {
     pub input: String,
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
-    pub opened_at: std::time::Instant,
 }
 
 /// One row in the Downloads library panel (per-profile DownloadManager,

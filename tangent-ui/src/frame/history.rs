@@ -3,16 +3,19 @@
 //! The panel is its own child entity ([`HistoryPanelView`], E2 of the entity
 //! split): it owns the open/search/selection state that used to live in
 //! [`WindowState`] and drives its own open-bloom clock (it previously borrowed
-//! the palette bloom clock's task slot). History DATA (the entry list and the
+//! the palette bloom clock's task slot). Its entry and exit are an
+//! [`anim::Presence`] (docs/motion.md): it rises in, and on close falls
+//! back out, faster, while input has already gone back to the page. History DATA (the entry list and the
 //! host-pushed midnight boundary) stays in the shared [`WindowState`] — the
 //! host pushes query results there via `tangent_gpui_window_set_history`. The
 //! parent frame holds `Entity<HistoryPanelView>`, delegates open/key handling,
 //! and re-renders on [`HistoryPanelEvent::Closed`].
 
 use super::*;
+use super::anim;
 use crate::host_event::HostEvent;
 use crate::state::HistoryPanel;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 
 /// Events the panel emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -34,11 +37,15 @@ pub(super) struct HistoryPanelView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
-    /// The open panel's live state; `None` renders as `gpui::Empty`.
+    /// Where the host puts the backdrop blur under the panel: over a native
+    /// page GPUI's own blur has nothing to sample. It follows `is_open`, so
+    /// the native blur leaves at the close instant, not after the fade.
+    overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
+    /// The panel's live state, kept through the exit so the leaving panel
+    /// still shows its rows; reset on every open. `None` = never opened.
     panel: Option<HistoryPanel>,
-    /// Short notify loop for the 120ms open bloom — this view's OWN clock
-    /// (the panel used to ride the palette bloom clock's task slot).
-    bloom_clock: AnimClock,
+    /// Open or closed (the input fact), and the entry/exit it is in.
+    presence: anim::Presence,
     /// The search field: gpui-component's editor, so paste, cursor movement,
     /// selection and IME work. Its `Change` is the one query source.
     search: Entity<InputState>,
@@ -59,6 +66,7 @@ impl HistoryPanelView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: Rc<RefCell<super::overlay_glass::OverlayGlassUi>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -87,37 +95,29 @@ impl HistoryPanelView {
             state,
             theme,
             bridge,
+            overlay_glass,
             panel: None,
-            bloom_clock: AnimClock::new(),
+            presence: anim::Presence::default(),
             search,
             _search_subscription: search_subscription,
         }
     }
 
     pub(super) fn is_open(&self) -> bool {
-        self.panel.is_some()
+        self.presence.is_open()
     }
 
     /// Open the panel: seed empty search state, grab keys (the host runs the
-    /// initial query on history_opened), start the open-bloom notify loop.
+    /// initial query on history_opened), and rise in.
     pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = HistoryPanel {
+        self.panel = Some(HistoryPanel {
             input: String::new(),
             selection: 0,
-            opened_at: std::time::Instant::now(),
-        };
-        self.panel = Some(panel);
+        });
+        self.presence.set(true, cx, |view| &view.presence);
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.focus(window, cx);
-        });
-        // 16ms notify loop for the 120ms bloom (dies shortly after; the bloom
-        // eases off this panel's own `opened_at`).
-        self.bloom_clock.start(cx, |view| {
-            view.panel
-                .as_ref()
-                .map(|p| p.opened_at.elapsed().as_millis() < 160)
-                .unwrap_or(false)
         });
         self.query(String::new());
         cx.notify();
@@ -125,10 +125,10 @@ impl HistoryPanelView {
 
     /// Close the panel; release keys back to the page and tell the parent.
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.panel.take().is_none() {
+        if !self.presence.is_open() {
             return;
         }
-        self.bloom_clock.stop();
+        self.presence.set(false, cx, |view| &view.presence);
         self.bridge.emit(HostEvent::HistoryClosed);
         cx.emit(HistoryPanelEvent::Closed);
         cx.notify();
@@ -139,10 +139,10 @@ impl HistoryPanelView {
     /// the downloads panel takes over the host's key grab). Called by the
     /// root's `open_library` delegate.
     pub(super) fn force_close(&mut self, cx: &mut Context<Self>) {
-        if self.panel.take().is_none() {
+        if !self.presence.is_open() {
             return;
         }
-        self.bloom_clock.stop();
+        self.presence.set(false, cx, |view| &view.presence);
         cx.notify();
     }
 
@@ -206,37 +206,9 @@ impl HistoryPanelView {
             let s = self.state.borrow();
             (s.history.clone(), s.history_midnight_unix_sec)
         };
-        // Bloom: opacity 0→1 + rise 6px over 120ms.
-        let t = super::motion_progress(panel.opened_at, 120.0, cx.reduce_motion());
-        let e = eased_out_cubic(t);
+        let visibility = self.presence.visibility();
+        let open = self.presence.is_open();
         let selection = panel.selection;
-
-        let input_row = div()
-            .flex()
-            .items_center()
-            .h(px(48.0))
-            .px(px(14.0))
-            .gap(theme.space.sm)
-            .child(crate::icons::icon(
-                crate::icons::HISTORY,
-                px(16.0),
-                theme.accent,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(theme.text.palette_input)
-                    .text_color(theme.text_primary)
-                    .child(crate::components::caret_follows_text())
-                    .child(
-                        Input::new(&self.search)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
-            );
 
         // Time-grouped result rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -257,7 +229,8 @@ impl HistoryPanelView {
                 };
                 rows.push(
                     div()
-                        .px(px(14.0))
+                        // On the rows' leading edge: row inset plus row padding.
+                        .px(theme.space.md + theme.space.lg)
                         .pt(theme.space.sm)
                         .pb(theme.space.xs)
                         .text_size(theme.text.section_header)
@@ -267,7 +240,10 @@ impl HistoryPanelView {
                         .into_any_element(),
                 );
             }
-            let armed = selection == ix + 1;
+            // With nothing armed, Enter opens the first visit
+            // (`open_armed`), so the first visit looks armed: Enter always
+            // acts on the row that looks selected.
+            let armed = selection == ix + 1 || (selection == 0 && ix == 0);
             let url_open = entry.url.clone();
             let url_del = entry.url.clone();
             let host = entry.host.clone();
@@ -281,18 +257,21 @@ impl HistoryPanelView {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default();
-            let mut row = div()
-                .id(ElementId::Name(format!("hist-{ix}").into()))
+            // The command bar's row language (components::list_row): the
+            // pointer arms the row it moves over, so keyboard and mouse share
+            // the one highlight, and the armed row is the solid fill.
+            let arm = ix + 1;
+            let row = components::list_row(theme, format!("hist-{ix}"), armed)
                 .group("hist-row")
                 .relative()
-                .flex()
-                .items_center()
-                .h(px(34.0))
-                .mx(theme.space.xs)
-                .px(px(10.0))
-                .rounded(theme.radius.sm)
-                .cursor_pointer()
-                .text_size(theme.text.sidebar_row)
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(panel) = this.panel.as_mut()
+                        && panel.selection != arm
+                    {
+                        panel.selection = arm;
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -305,40 +284,26 @@ impl HistoryPanelView {
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_center()
                         .size(px(16.0))
-                        .mr(theme.space.md)
                         .rounded_full()
-                        .bg(theme.surface_hover)
+                        .bg(if armed {
+                            components::list_armed_ink().opacity(0.16)
+                        } else {
+                            theme.surface_hover
+                        })
                         .text_size(theme.text.section_header)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
+                        .text_color(components::list_row_quiet(theme, armed))
                         .child(mono),
                 )
+                .child(components::list_row_title(theme, &title, &panel.input, armed))
+                .child(components::list_row_detail(theme, host, armed).flex_1())
                 .child(
                     div()
                         .flex_none()
-                        .max_w(px(300.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(theme.text_secondary)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .ml(theme.space.sm)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(theme.text.section_header)
-                        .text_color(theme.text_muted)
-                        .child(host),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .ml(theme.space.sm)
                         .flex()
                         .items_center()
                         .invisible()
@@ -348,7 +313,7 @@ impl HistoryPanelView {
                                 theme,
                                 "hist-del",
                                 crate::icons::X,
-                                theme.text_muted,
+                                components::list_row_quiet(theme, armed),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -361,53 +326,53 @@ impl HistoryPanelView {
                             ),
                         ),
                 );
-            if armed {
-                row = row.bg(theme.surface_active);
-            } else {
-                row = row.hover(|s| s.bg(theme.surface_hover));
-            }
             rows.push(row.into_any_element());
         }
 
         let empty = history.is_empty();
         components::dismiss_backdrop("history-overlay")
-            .bg(theme.overlay.alpha(theme.overlay.a * e))
+            .bg(theme.overlay.alpha(theme.overlay.a * visibility))
             .flex()
             .flex_col()
             .items_center()
             .pt(px(96.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            )
-            .child(
+            // A leaving panel takes no clicks: they belong to what is under it.
+            .when(open, |backdrop| {
+                backdrop.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close(cx)),
+                )
+            })
+            .child(components::presented(
                 components::menu_surface(theme)
                     .id("history-panel")
-                    .relative()
-                    .top(px(-6.0 * (1.0 - e)))
-                    .opacity(e)
                     .w(px(560.0))
-                    .h(px(480.0))
+                    .max_h(px(480.0))
                     .flex()
                     .flex_col()
-                    .rounded(theme.radius.lg)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(input_row)
-                    .child(div().h(px(1.0)).bg(theme.border))
+                    .child(super::overlay_glass::panel_probe(
+                        self.overlay_glass.clone(),
+                        super::overlay_glass::OverlayGlassSurface::History,
+                        theme.radius.lg,
+                    ))
+                    .child(components::search_field(theme, "history-search", &self.search))
                     .child(
                         div()
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_col()
-                            .py(theme.space.xs)
+                            .py(theme.space.md)
+                            .border_t_1()
+                            .border_color(theme.border)
                             .overflow_hidden()
                             .when(empty, |c| {
                                 c.child(
                                     div()
-                                        .flex_1()
+                                        .py(px(48.0))
                                         .flex()
-                                        .items_center()
                                         .justify_center()
                                         .text_size(theme.text.sidebar_row)
                                         .text_color(theme.text_muted)
@@ -420,7 +385,6 @@ impl HistoryPanelView {
                             })
                             .children(rows),
                     )
-                    .child(div().h(px(1.0)).bg(theme.border))
                     .child(
                         div()
                             .flex()
@@ -428,18 +392,38 @@ impl HistoryPanelView {
                             .justify_between()
                             .h(px(28.0))
                             .px(px(14.0))
+                            .border_t_1()
+                            .border_color(theme.border)
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_muted)
                             .child("History")
-                            .child("↑↓ Select  ↵ Open  ⎋ Close"),
+                            .child(key_hints(theme)),
                     ),
-            )
+                &self.presence,
+                components::PanelAnchor::Below,
+            ))
     }
+}
+
+/// History's footer: Lucide glyphs and words, never unicode key symbols (the
+/// font has no Escape glyph).
+fn key_hints(theme: &Theme) -> gpui::Div {
+    let hint = |keys: Vec<gpui::AnyElement>, label: &'static str| {
+        div().flex().items_center().gap(theme.space.sm).child(div().flex().items_center().gap(theme.space.xs).children(keys)).child(label)
+    };
+    let glyph = |name| crate::icons::icon(name, px(11.0), theme.text_muted).into_any_element();
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.lg)
+        .child(hint(vec![glyph(crate::icons::ARROW_UP), glyph(crate::icons::ARROW_DOWN)], "Select"))
+        .child(hint(vec![glyph(crate::icons::CORNER_DOWN_LEFT)], "Open"))
+        .child(hint(vec!["esc".into_any_element()], "Close"))
 }
 
 impl Render for HistoryPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(panel) = self.panel.clone() else {
+        let Some(panel) = self.panel.clone().filter(|_| self.presence.is_mounted()) else {
             return gpui::Empty.into_any_element();
         };
         // Scoped borrow, cloned out: no RefCell borrow may live across the

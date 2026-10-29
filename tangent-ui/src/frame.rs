@@ -50,7 +50,7 @@ use gpui_component::input::{InputEvent, InputState};
 mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
-mod anim;
+pub(crate) mod anim;
 mod drag;
 mod drag_regions;
 mod history;
@@ -61,6 +61,8 @@ mod overlay_glass;
 mod page_identity;
 mod palette;
 #[cfg(test)]
+mod anim_tests;
+#[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
 pub mod render_test_harness;
@@ -68,6 +70,8 @@ mod sections;
 mod sidebar;
 mod space_ftux;
 mod spaces;
+#[cfg(test)]
+mod spring_tests;
 mod surfaces;
 mod swipe;
 #[cfg(test)]
@@ -1372,6 +1376,7 @@ impl BrowserFrame {
                 state.clone(),
                 theme_shared.clone(),
                 bridge.clone(),
+                overlay_glass.clone(),
                 window,
                 cx,
             )
@@ -2274,11 +2279,10 @@ impl BrowserFrame {
             }
             WindowCommand::ToggleSidebar => self.toggle_sidebar_animated(cx),
             WindowCommand::NewSpace => self.open_space_draft(window, cx),
+            // The bar owns the one copy path, so the keyboard's copy is
+            // confirmed exactly where the pill's own button confirms it.
             WindowCommand::CopyCurrentUrl => {
-                let url = self.state.borrow().url_text.clone();
-                if !url.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                }
+                self.top_bar.update(cx, |bar, cx| bar.copy_url(cx));
             }
             WindowCommand::History => self.open_history_panel(window, cx),
             WindowCommand::Downloads => {
@@ -2288,11 +2292,10 @@ impl BrowserFrame {
     }
 
     pub fn close_transient_ui(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.site_menu.close(cx.reduce_motion());
+        let was_open = self.site_menu.close(cx);
         self.extension_pending_id = None;
         if was_open {
             // It folds back into its button; the facts stay for that motion.
-            self.animate_site_menu(cx);
             // Every close path funnels through here, so this is the one place
             // the top bar's site-menu held mirror needs a `false` write.
             self.top_bar
@@ -3957,6 +3960,18 @@ impl BrowserFrame {
                 root.child(
                     div()
                         .id("sidebar-toggle")
+                        // Pressable by a screen reader. Not a Tab stop: ⌘S is
+                        // its keyboard, and a stop here would sit at the END
+                        // of the chrome's walk, after the last tab.
+                        .role(gpui::Role::Button)
+                        .aria_label("Hide sidebar")
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            components::a11y_press(cx, |this, _, cx| {
+                                this.toggle_sidebar_animated(cx)
+                            }),
+                        )
+                        .group("sidebar-toggle")
                         .absolute()
                         .left(px(84.0))
                         .top(px(5.0))
@@ -3967,15 +3982,21 @@ impl BrowserFrame {
                         .rounded(theme.radius.sm)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.surface_hover))
+                        // Held in the same frame as the press, like the
+                        // traffic lights beside it.
+                        .active(|s| s.bg(theme.surface_active))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| this.toggle_sidebar_animated(cx)),
                         )
-                        .child(crate::icons::icon(
-                            crate::icons::PANEL_LEFT,
-                            px(15.0),
-                            theme.text_muted,
-                        ))
+                        .child(
+                            crate::icons::icon(
+                                crate::icons::PANEL_LEFT,
+                                px(15.0),
+                                theme.text_muted,
+                            )
+                            .group_hover("sidebar-toggle", |s| s.text_color(theme.text_secondary)),
+                        )
                         // Drag-zone probe: the control cluster's right/bottom
                         // edges (traffic lights + this button share the row)
                         // bound the sidebar-top drag zone; cleared by the
@@ -4020,50 +4041,18 @@ impl BrowserFrame {
         &mut self,
         empty_state: bool,
         draft_open: bool,
-        spaces: &[crate::state::Space],
-        active_space_id: Option<uuid::Uuid>,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Inline Landing query text drives its frost depth/tile recession.
-        // The modal palette is deliberately independent from the page.
-        let landing_input = self.landing_input.read(cx).input_text().to_string();
         let mut layer = None;
         if empty_state && !self.prev_empty_state {
             self.landing_clock.stamp(cx);
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
-            let space_name = spaces
-                .iter()
-                .find(|s| Some(s.id) == active_space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (tabs, saved_tabs) = {
-                let state = self.state.borrow();
-                // Landing "recent tabs" show the ACTIVE space only —
-                // `state.tabs` is the whole profile's union, space-tagged.
-                let tabs: Vec<crate::state::Tab> = state
-                    .active_space_id
-                    .map(|id| state.today_tabs(id).cloned().collect())
-                    .unwrap_or_default();
-                (tabs, state.saved_tabs.clone())
-            };
-            // The active space's saved tabs (the landing page's Saved tiles).
-            let active_saved: Vec<crate::state::SavedTab> = saved_tabs
-                .into_iter()
-                .filter(|saved| Some(saved.space_id()) == active_space_id)
-                .collect();
-            let landing = self.render_landing(
-                &tabs,
-                &active_saved,
-                &space_name,
-                &landing_input,
-                sidebar_width,
-                cx,
-            );
+            let landing = self.render_landing(sidebar_width);
             layer = Some(landing.into_any_element());
-            // 16ms arrival clock, alive until the last tile settles (~400ms).
+            // 16ms arrival clock, alive until the field settles (<400ms).
             let arriving = self.landing_clock.progress(400.0) < 1.0;
             if arriving {
                 self.landing_clock
@@ -4207,6 +4196,8 @@ impl Render for BrowserFrame {
             Some(overlay_glass::OverlayGlassSurface::ThemePicker)
         } else if self.palette.read(cx).is_open() {
             Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else if self.history_panel.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::History)
         } else {
             None
         };
@@ -4432,6 +4423,11 @@ impl Render for BrowserFrame {
             cx,
         );
 
+        // The captured page exists only as the backdrop of an open glass
+        // surface. Gate it on this render's own fact: the frame that closes
+        // the surface also stops painting the page, instead of a stale page
+        // covering the island until the host's clear lands.
+        let content_frame = content_frame.filter(|_| frontmost_glass.is_some());
         let root = self.chrome_focus_actions(self.frame_root(cx), cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);
 
@@ -4506,8 +4502,6 @@ impl Render for BrowserFrame {
         if let Some(landing) = self.landing_layer(
             empty_state,
             draft_open,
-            &spaces,
-            active_space_id,
             sidebar_width,
             cx,
         ) {

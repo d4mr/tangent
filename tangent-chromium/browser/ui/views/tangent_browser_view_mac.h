@@ -397,9 +397,8 @@ struct GpuiExtensionActionInfo {
 };
 
 // The site menu's per-page facts (TangentSiteControls), all Chromium's:
-// PageInfo's permission rows, cookie controls and identity. Strings are
-// Chromium's localized text, shown verbatim. Marshalled to
-// TangentSiteControlsInfo in SetSiteControlsGpuiMac.
+// PageInfo's permission rows, cookie controls and security level. Strings
+// are Chromium's localized text, shown verbatim.
 enum class GpuiSiteCookies : uint8_t { kHidden = 0, kBlocked, kAllowed };
 
 struct GpuiSitePermission {
@@ -415,13 +414,9 @@ struct GpuiSiteControls {
   uint64_t generation = 0;  // the opening's, chosen by GPUI
   std::string site;         // PageInfo::GetSubjectNameForDisplay
   uint8_t security_level = 0;  // security_state::SecurityLevel
-  std::string security_summary;  // PageInfoUI SecurityDescription
-  std::string security_details;
-  bool has_certificate = false;
   GpuiSiteCookies cookies = GpuiSiteCookies::kHidden;
   bool cookies_enforced = false;  // policy/extension/setting owns the toggle
   int32_t cookie_sites_allowed = -1;  // -1 until Chromium counts them
-  bool in_reading_list = false;
   std::vector<GpuiSitePermission> permissions;
 };
 

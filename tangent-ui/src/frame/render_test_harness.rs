@@ -20,7 +20,7 @@
 use super::*;
 use crate::state::{BROWSER, LibrarySection, PeekPresentationReport, Png, ProfileKey, Space, Tab, TabKey};
 use crate::theme::{PRESETS, SpaceTheme};
-use gpui::{VisualTestAppContext, WindowBackgroundAppearance};
+use gpui::{Pixels, SharedString, VisualTestAppContext, WindowBackgroundAppearance};
 use image::{Rgba, RgbaImage};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ pub const SURFACES: &[&str] = &[
     "top_bar",
     "site_menu",
     "command_bar",
+    "command_bar_typed",
     "peek",
     "library_media",
     "library_downloads",
@@ -42,6 +43,13 @@ pub const SURFACES: &[&str] = &[
     "space_create",
     "theme_picker",
     "landing",
+    "cards",
+    "cards_more",
+    "drag_ghost",
+    "history",
+    "history_close",
+    "row_press",
+    "row_hover_out",
 ];
 
 /// What the caller asked for (parsed by the example's `main`).
@@ -71,6 +79,11 @@ pub struct Fixture {
     pub sidebar_width: Option<f32>,
     /// No tabs: Landing.
     pub empty: bool,
+    /// The active space's favorites, in order (the sidebar grid). None by
+    /// default: a first run has none.
+    pub favorites: Vec<FixtureTab>,
+    /// The host-pushed local hour Landing's greeting reads (255 = unset).
+    pub local_hour: u8,
     /// Downloads Library rows, newest first.
     pub downloads: Vec<FixtureDownload>,
     /// Now playing (the Media Library and the sidebar media card): the tab
@@ -145,10 +158,16 @@ impl Default for Fixture {
             ],
             active_tab: 1,
             downloads: [
-                ("Q3 roadmap.pdf", "PDF Document", "docs.example.com", 4),
+                // Kinds in the host's vocabulary, which the Library's
+                // section and filter matching read.
+                ("Q3 roadmap.pdf", "PDF", "docs.example.com", 4),
+                ("lisbon-trams.jpg", "Image", "travel.example.com", 12),
+                ("alfama-at-dusk.png", "Image", "photos.example.com", 26),
                 ("tangent-build-0412.zip", "Zip Archive", "github.com", 38),
-                ("lisbon-trams.jpg", "JPEG Image", "travel.example.com", 190),
-                ("Invoice 2026-10.pdf", "PDF Document", "billing.example.com", 1500),
+                ("tram-28-ride.mov", "Video", "video.example.com", 95),
+                ("belem-tower.heic", "Image", "photos.example.com", 190),
+                ("Invoice 2026-10.pdf", "PDF", "billing.example.com", 1500),
+                ("miradouro.webp", "Image", "travel.example.com", 1520),
             ]
             .iter()
             .map(|(filename, kind, host, minutes_ago)| FixtureDownload {
@@ -159,6 +178,8 @@ impl Default for Fixture {
             })
             .collect(),
             media_tab: Some(6),
+            favorites: Vec::new(),
+            local_hour: 19,
             sidebar_width: None,
             empty: false,
             page_color: "#fbfbfa".into(),
@@ -302,8 +323,40 @@ fn favicon(index: usize) -> Png {
             (coverage * 255.0) as u8,
         ]);
     }
+    png(icon)
+}
+
+/// A 96px stand-in for the host's real image/video thumbnail: a dusk sky,
+/// a sun and two hills, its hues derived from the index.
+fn thumbnail(index: usize) -> Png {
+    const SIZE: u32 = 96;
+    let hue = (index as f32 * 0.29).fract();
+    let to_rgba = |color: gpui::Hsla| {
+        let color = gpui::Rgba::from(color);
+        Rgba([(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, 255])
+    };
+    let mut photo = RgbaImage::new(SIZE, SIZE);
+    for (x, y, pixel) in photo.enumerate_pixels_mut() {
+        let (fx, fy) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+        let far = 0.62 + 0.08 * (fx * 7.0 + index as f32).sin();
+        let near = 0.78 + 0.06 * (fx * 4.0 + 1.3 * index as f32).cos();
+        let sun = ((fx - 0.68).powi(2) + (fy - 0.42).powi(2)).sqrt() < 0.09;
+        *pixel = to_rgba(if fy > near {
+            gpui::hsla((hue + 0.33).fract(), 0.35, 0.22, 1.0)
+        } else if fy > far {
+            gpui::hsla((hue + 0.5).fract(), 0.3, 0.38, 1.0)
+        } else if sun {
+            gpui::hsla((hue + 0.1).fract(), 0.9, 0.82, 1.0)
+        } else {
+            gpui::hsla(hue, 0.55, 0.42 + 0.3 * fy, 1.0)
+        });
+    }
+    png(photo)
+}
+
+fn png(image: RgbaImage) -> Png {
     let mut bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(icon)
+    image::DynamicImage::ImageRgba8(image)
         .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
         .expect("encoding an in-memory PNG cannot fail");
     Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
@@ -337,8 +390,41 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
     if let Some(active) = state.tabs.get(fixture.active_tab.min(state.tabs.len().saturating_sub(1))) {
         state.active_tab_id = Some(active.key.clone());
         state.url_text = active.url.clone();
+        // The host paints the strip in the page's own document background
+        // (TangentBrowserView::ResolveStripColor), so strip and page read as
+        // one card. Unset, every render showed the unknown-colour fallback,
+        // which a painted page never wears.
+        state.url_bar_color = hex(&fixture.page_color)
+            .ok()
+            .map(|Rgba([r, g, b, _])| gpui::rgb(u32::from_be_bytes([0, r, g, b])).into());
+        // The top bar reads the displayed page's load, not the tab row's: a
+        // loading fixture tab starts one load cycle there.
+        state.displayed_is_loading = active.is_loading;
+        state.displayed_loading_generation = u64::from(active.is_loading);
     }
     state.active_space_id = Some(space_id(0));
+    state.local_hour = fixture.local_hour;
+    state.saved_tabs = fixture
+        .favorites
+        .iter()
+        .enumerate()
+        .map(|(n, favorite)| crate::state::SavedTab {
+            target: crate::state::SavedTarget::parse(profile.clone(), space_id(0), Uuid::from_u128(n as u128 + 100))
+                .expect("non-nil saved ids"),
+            title: favorite.title.clone(),
+            url: favorite.url.clone(),
+            favicon_png: Some(favicon(n + 40)),
+            tab_key: None,
+            is_favorite: true,
+            favorite_index: n as u32,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        })
+        .collect();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
@@ -352,7 +438,10 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
             host: download.host.clone(),
             time_unix_sec: now - download.minutes_ago * 60,
             id: n as u32 + 1,
-            icon_png: Some(favicon(n + 20)),
+            icon_png: Some(match download.kind.as_str() {
+                "Image" | "Video" => thumbnail(n),
+                _ => favicon(n + 20),
+            }),
         })
         .collect();
     state.media = fixture
@@ -419,13 +508,9 @@ fn seed_site_controls(state: &mut WindowState) {
         generation: 1,
         site: "docs.example.com".into(),
         security_level: SecurityLevel::Secure,
-        security_summary: "Connection is secure".into(),
-        security_details: "Your information (for example, passwords or credit card numbers) is private when it is sent to this site.".into(),
-        has_certificate: true,
         cookies: SiteCookies::Blocked,
         cookies_enforced: false,
         cookie_sites_allowed: Some(2),
-        in_reading_list: false,
         permissions: vec![
             row(PermissionKind::Camera, "Camera", "Allowed", true, true, true),
             row(PermissionKind::Notifications, "Notifications", "Blocked", false, true, false),
@@ -457,12 +542,54 @@ fn open_surface(
             frame.toggle_site_menu(cx);
             seed_site_controls(&mut frame.state.borrow_mut());
         }
-        "command_bar" => frame.open_palette(PaletteMode::Navigate, window, cx),
+        "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),
         "library_downloads" => frame.open_library(LibrarySection::Downloads, window, cx),
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),
         "space_create" => frame.open_space_draft(window, cx),
         "theme_picker" => frame.open_theme_picker_for_space(space_id(0), cx),
+        "cards" | "cards_more" => {
+            frame.state.borrow_mut().surfaces = fixture_cards(surface == "cards_more");
+            cx.notify();
+        }
+        "drag_ghost" => {
+            let state = frame.state.borrow();
+            let tab = &state.tabs[3];
+            let mut drag = frame.drag_ui.borrow_mut();
+            drag.tab_drag = Some(crate::state::TabDrag {
+                identity: crate::state::DragIdentity::Live(tab.key.clone()),
+                title: tab.title.clone(),
+                favicon_png: tab.favicon_png.clone(),
+                source: crate::state::DragSource::List,
+                started_at: gpui::point(px(120.0), px(400.0)),
+                position: gpui::point(px(150.0), px(330.0)),
+                active: true,
+            });
+            drag.drag_insert_slot = Some(1);
+            drop((drag, state));
+            cx.notify();
+        }
+        "history" => {
+            frame.open_history_panel(window, cx);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64);
+            let mut state = frame.state.borrow_mut();
+            state.history_midnight_unix_sec = now - 3600 * 5;
+            state.history = state
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(n, tab)| crate::state::HistoryEntry {
+                    url: tab.url.clone(),
+                    title: tab.title.clone(),
+                    host: tab.url.split('/').nth(2).unwrap_or_default().into(),
+                    visit_time_unix_sec: now - n as i64 * 3 * 3600,
+                })
+                .collect();
+            drop(state);
+            cx.notify();
+        }
         "peek" => {
             let mut state = frame.state.borrow_mut();
             let anchor = state.active_tab_id.clone();
@@ -490,8 +617,163 @@ fn open_surface(
             drop(state);
             cx.notify();
         }
+        // Opened before the clock starts (see `run`); t=0 is the close.
+        "history_close" => frame.history_panel.update(cx, |panel, cx| panel.force_close(cx)),
         _ => {}
     }
+}
+
+/// Where the pointer scripts of `row_press` / `row_hover_out` aim: the
+/// fourth tab row of the default fixture ("Pull request #482"), and a spot
+/// of empty sidebar below the list.
+const ROW_POINT: (f32, f32) = (100.0, 344.0);
+const EMPTY_SIDEBAR_POINT: (f32, f32) = (100.0, 700.0);
+
+fn pointer(cx: &mut VisualTestAppContext, mounted: &Mounted, (x, y): (f32, f32), down: bool) {
+    let position = gpui::point(px(x), px(y));
+    let window: gpui::AnyWindowHandle = mounted.frame.into();
+    if down {
+        cx.simulate_mouse_down(window, position, MouseButton::Left, gpui::Modifiers::default());
+    } else {
+        cx.simulate_mouse_move(window, position, None, gpui::Modifiers::default());
+    }
+    cx.run_until_parked();
+}
+
+/// The page cards (`frame::surfaces`): every kind, in both panes' columns.
+fn fixture_cards(more: bool) -> Vec<crate::surfaces::Surface> {
+    use crate::surfaces::*;
+    let button = |key, label: &str, prominent| SurfaceButton { key, label: label.into(), prominent };
+    let permission = |quiet| {
+        SurfaceFacts::Permission(PermissionPrompt {
+            origin: "meet.example.com".into(),
+            embedding_origin: None,
+            requests: [PermissionKind::Camera, PermissionKind::Microphone]
+                .map(|kind| PermissionRequest { kind, chromium_name: String::new() })
+                .to_vec(),
+            allow_once_available: true,
+            quiet,
+        })
+    };
+    let leading: Vec<SurfaceFacts>;
+    let trailing: Vec<SurfaceFacts>;
+    if more {
+        leading = vec![
+            permission(true),
+            SurfaceFacts::PasswordSave(PasswordSave {
+                title: "Save password?".into(),
+                origin: "accounts.example.com".into(),
+                username: Some("ada@example.com".into()),
+                federation: None,
+                actions: vec![button(1, "Save", true), button(2, "Never", false)],
+            }),
+            SurfaceFacts::ContentChip(ContentChip {
+                tooltip: "Pop-ups blocked".into(),
+                bubble: Some(ChipBubble {
+                    title: "Pop-ups blocked:".into(),
+                    message: None,
+                    entries: vec![ChipEntry { key: 1, title: "https://ads.example.com/promo".into() }],
+                    choice: Some(ChipChoice {
+                        allow_label: "Always allow pop-ups from news.example.com".into(),
+                        block_label: "Continue blocking".into(),
+                        allow_selected: false,
+                        modifiable: true,
+                    }),
+                    manage: Some("Manage".into()),
+                    done: Some("Done".into()),
+                }),
+            }),
+        ];
+        trailing = vec![
+            SurfaceFacts::DeviceChooser(DeviceChooser {
+                title: "studio.example.com wants to pair".into(),
+                options: ["Slim Keyboard", "Desk Mouse", "Studio Display"]
+                    .iter()
+                    .enumerate()
+                    .map(|(n, label)| ChooserOption {
+                        key: n as u64 + 1,
+                        label: (*label).into(),
+                        connected: n == 0,
+                        paired: n == 1,
+                        signal: Some(4 - n as u8),
+                    })
+                    .collect(),
+                empty_text: "No compatible devices found".into(),
+                ok_label: "Pair".into(),
+                cancel_label: "Cancel".into(),
+                multiple: false,
+                choosable: true,
+                ok_without_choice: false,
+                rescan: true,
+                searching: true,
+                adapter: ChooserAdapter::Ready,
+            }),
+            SurfaceFacts::DownloadWarning(DownloadWarning {
+                file_name: "installer.dmg".into(),
+                summary: "This file may be dangerous".into(),
+                detail: Some("Tangent blocked it because it is rarely downloaded.".into()),
+                actions: vec![button(1, "Delete", true), button(2, "Keep", false)],
+            }),
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                name: "Readwise".into(),
+                title: "Add \"Readwise Highlighter\"?".into(),
+                permissions: vec![ExtensionPermission {
+                    message: "Read and change your data on all websites".into(),
+                    details: Vec::new(),
+                }],
+                accept_label: Some("Add extension".into()),
+                abort_label: "Cancel".into(),
+                icon_png: Some(favicon(8)),
+            }),
+        ];
+    } else {
+        leading = vec![
+            SurfaceFacts::Find(Find {
+                text: "tangent".into(),
+                text_serial: 1,
+                focus_serial: 0,
+                result: Some(FindResult { matches: 12, active: 3 }),
+                final_update: true,
+            }),
+            permission(false),
+            SurfaceFacts::InfoBar(InfoBar {
+                title: None,
+                message: "Tangent isn't your default browser".into(),
+                link: None,
+                ok_label: Some("Set as default".into()),
+                cancel_label: None,
+                closeable: true,
+            }),
+        ];
+        trailing = vec![
+            SurfaceFacts::SadTab(SadTab {
+                title: "Aw, Snap!".into(),
+                message: "Something went wrong while displaying this webpage.".into(),
+                advice: Vec::new(),
+                error_code: "Error code: SIGKILL".into(),
+                button_label: "Reload".into(),
+                link: "Learn more".into(),
+            }),
+            SurfaceFacts::HttpAuth(HttpAuth {
+                origin: "https://intranet.example.com".into(),
+                proxy: false,
+                not_private: true,
+                saved: None,
+            }),
+        ];
+    }
+    let pane = |pane| move |(n, facts)| (pane, n, facts);
+    leading
+        .into_iter()
+        .enumerate()
+        .map(pane(Pane::Leading))
+        .chain(trailing.into_iter().enumerate().map(pane(Pane::Trailing)))
+        .map(|(pane, n, facts)| Surface {
+            id: SurfaceId(if pane == Pane::Leading { 1 } else { 11 } + n as u64),
+            pane,
+            facts,
+        })
+        .collect()
 }
 
 /// The surface's default crop in window points.
@@ -503,6 +785,7 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
             Some((0.0, 0.0, (sidebar + 80.0).max(380.0), state.height as f32))
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),
+        "row_press" | "row_hover_out" => Some((0.0, 236.0, sidebar.min(200.0), 220.0)),
         _ => None,
     }
 }
@@ -737,7 +1020,12 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
     // live recede exactly like the plate (underlay.rs).
     if let Some((x, y, w, h)) = facts.plate_rect() {
         let strip = crate::state::TOP_BAR_HEIGHT;
-        page(&mut image, scaled((x, y + strip, w, h - strip)), radius, scale, page_color);
+        let rect = scaled((x, y + strip, w, h - strip));
+        page(&mut image, rect, radius, scale, page_color);
+        // The host rounds only the page's bottom corners
+        // (tangent_browser_view_layout.cc `both_bottom`); the strip owns the
+        // top ones, so square the page's top where it meets the strip.
+        fill(&mut image, (rect.0, rect.1, rect.2, radius), 0.0, page_color);
     }
     let report = PEEK_REPORT.with(Cell::get).filter(|_| state.peek.is_some());
     if let Some(report) = report
@@ -758,6 +1046,36 @@ fn capture(cx: &mut VisualTestAppContext, mounted: &Mounted, fixture: &Fixture) 
         page(&mut image, rect, 0.0, scale, page_color);
     }
     Ok(image)
+}
+
+/// Type `query` into the open palette key by key through the real input
+/// path and arm the first row, then stand in for the host's omnibox answer
+/// (absent here) with one row of each kind, so the rendered rows carry every
+/// treatment at once.
+fn type_query(cx: &mut VisualTestAppContext, mounted: &Mounted, query: &'static str) -> anyhow::Result<()> {
+    // ⌘A first: the offscreen window never becomes key, so the select-all
+    // that Cmd-L opens with does not hold and typing would append. ↓ last
+    // arms the first row, so the shot carries the armed treatment too.
+    let typed = (0..query.len()).map(|at| &query[at..at + 1]);
+    let keys = std::iter::once("cmd-a").chain(typed).chain(std::iter::once("down"));
+    for key in keys {
+        let key = gpui::Keystroke::parse(key)?;
+        cx.update_window(mounted.frame.into(), |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+        })?;
+        cx.run_until_parked();
+    }
+    let row = |title: &str, url: &str, kind| crate::state::PaletteSuggestion {
+        title: title.into(),
+        url: url.into(),
+        kind,
+    };
+    mounted.state.borrow_mut().palette_suggestions = vec![
+        row("tangent browser", "https://search.example.com/?q=tangent+browser", crate::state::PaletteSuggestionKind::Search),
+        row("Tangent — a browser that keeps your place", "https://tangent.place/", crate::state::PaletteSuggestionKind::History),
+        row("tangent.place/changelog", "https://tangent.place/changelog", crate::state::PaletteSuggestionKind::Url),
+    ];
+    Ok(())
 }
 
 fn crop(image: RgbaImage, region: Option<(f32, f32, f32, f32)>, scale: f32) -> RgbaImage {
@@ -798,12 +1116,37 @@ pub fn run(request: Request) -> anyhow::Result<Vec<PathBuf>> {
         clock.advance(500);
         tick(&mut clock.cx, &mounted)?;
         let surface = request.surface.clone();
+        if surface == "history_close" {
+            clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
+                if let Some(root) = window.root::<BrowserFrame>().flatten() {
+                    root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
+                }
+            })?;
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(400);
+            tick(&mut clock.cx, &mounted)?;
+        }
+        // Pointer scripts rest the pointer on the row first, so the open
+        // instant is the press (or the leave), not the hover.
+        if matches!(surface.as_str(), "row_press" | "row_hover_out") {
+            pointer(&mut clock.cx, &mounted, ROW_POINT, false);
+            tick(&mut clock.cx, &mounted)?;
+            clock.advance(300);
+            tick(&mut clock.cx, &mounted)?;
+            match surface.as_str() {
+                "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
+                _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
+            }
+        }
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
                 root.update(cx, |frame, cx| open_surface(&surface, frame, window, cx));
             }
         })?;
         clock.cx.run_until_parked();
+        if request.surface == "command_bar_typed" {
+            type_query(&mut clock.cx, &mounted, "tang")?;
+        }
         let region = if request.full {
             None
         } else {
@@ -849,4 +1192,113 @@ pub fn load_fixture(path: Option<&Path>) -> anyhow::Result<Fixture> {
         None => Ok(Fixture::default()),
         Some(path) => Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?),
     }
+}
+
+// ---- before | after sheets (scripts/compare-surface.sh) --------------------
+
+struct Sheet {
+    title: SharedString,
+    sides: [(SharedString, Arc<gpui::Image>); 2],
+    /// One image's size in logical px.
+    size: gpui::Size<Pixels>,
+}
+
+const SHEET_GAP: f32 = 24.0;
+const SHEET_HEADER: f32 = 56.0;
+const SHEET_LABEL: f32 = 28.0;
+
+impl Render for Sheet {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let size = self.size;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(SHEET_GAP))
+            .gap(px(12.0))
+            .bg(gpui::rgb(0x16161a))
+            .text_color(gpui::rgb(0xececf1))
+            .child(div().h(px(SHEET_HEADER - 12.0)).text_size(px(20.0)).child(self.title.clone()))
+            .child(div().flex().gap(px(SHEET_GAP)).children(self.sides.iter().map(|(label, image)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(SHEET_LABEL))
+                            .text_size(px(15.0))
+                            .text_color(gpui::rgb(0xa1a1aa))
+                            .child(label.clone()),
+                    )
+                    .child(gpui::img(image.clone()).w(size.width).h(size.height))
+            })))
+    }
+}
+
+fn read_png(path: &Path) -> anyhow::Result<(Arc<gpui::Image>, RgbaImage)> {
+    let bytes = std::fs::read(path)?;
+    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
+    Ok((Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)), decoded))
+}
+
+/// Pair every PNG in `before` with the same name in `after` and write a
+/// labelled before | after sheet for each into `out`.
+pub fn compose(before: &Path, after: &Path, labels: [String; 2], out: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(out)?;
+    let mut names: Vec<_> = std::fs::read_dir(before)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+        .filter(|name| name.to_string_lossy().ends_with(".png") && after.join(name).is_file())
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        anyhow::bail!("no PNG name is in both {} and {}", before.display(), after.display());
+    }
+    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
+    let mut cx = VisualTestAppContext::new(platform);
+    let mut written = Vec::new();
+    for name in names {
+        let (before_image, before_pixels) = read_png(&before.join(&name))?;
+        let (after_image, after_pixels) = read_png(&after.join(&name))?;
+        let same = before_pixels == after_pixels;
+        // The renders came from this machine's display, so its backing
+        // scale maps their pixels back to points.
+        let probe = cx.update(|cx| cx.open_window(window_options(100.0, 100.0), |_, cx| cx.new(|_| gpui::Empty)))?;
+        let scale = cx.update_window(probe.into(), |_, window, _| {
+            let scale = window.scale_factor();
+            window.remove_window();
+            scale
+        })?;
+        let width = before_pixels.width().max(after_pixels.width()) as f32 / scale;
+        let height = before_pixels.height().max(after_pixels.height()) as f32 / scale;
+        let stem = name.to_string_lossy().trim_end_matches(".png").to_string();
+        let title = if same { format!("{stem} \u{2014} no pixel change") } else { stem.clone() };
+        let sheet_width = width * 2.0 + SHEET_GAP * 3.0;
+        let sheet_height = height + SHEET_HEADER + SHEET_LABEL + SHEET_GAP * 2.0;
+        let sheet = Sheet {
+            title: title.into(),
+            sides: [
+                (labels[0].clone().into(), before_image),
+                (labels[1].clone().into(), after_image),
+            ],
+            size: gpui::size(px(width), px(height)),
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(window_options(sheet_width as f64, sheet_height as f64), |_, cx| cx.new(|_| sheet))
+        })?;
+        // Images decode on the executor: draw, let it decode, draw again.
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            cx.run_until_parked();
+        }
+        let image = cx.update_window(window.into(), |_, window, _| window.render_to_image())??;
+        cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+        let path = out.join(format!("{stem}.png"));
+        image.save(&path)?;
+        written.push(path);
+    }
+    Ok(written)
 }

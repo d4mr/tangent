@@ -86,8 +86,6 @@ pub const PRINTER: &str = "printer";
 pub const CODE_XML: &str = "code-xml";
 /// Site menu: third-party cookie controls.
 pub const COOKIE: &str = "cookie";
-/// Site menu: the page is in the reading list.
-pub const BOOK_CHECK: &str = "book-check";
 /// Site menu: page zoom.
 pub const ZOOM_IN: &str = "zoom-in";
 /// Site menu: a connection shown as not secure.
@@ -356,9 +354,6 @@ fn markup(name: &str) -> Option<&'static str> {
         COOKIE => lucide!(
             r#"<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>"#
         ),
-        BOOK_CHECK => lucide!(
-            r#"<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="m9 9.5 2 2 4-4"/>"#
-        ),
         ZOOM_IN => lucide!(
             r#"<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="11" x2="11" y1="8" y2="14"/><line x1="8" x2="14" y1="11" y2="11"/>"#
         ),
@@ -467,7 +462,6 @@ mod tests {
             PRINTER,
             CODE_XML,
             COOKIE,
-            BOOK_CHECK,
             ZOOM_IN,
             SHIELD_ALERT,
         ] {

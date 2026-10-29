@@ -23,8 +23,8 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7f85_8473_4417_83dd;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4db6_a9ea_6316_50a7;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x970c_8458_dbea_0a78;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x090b_0802_b997_e0d2;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x27e3_6b8f_ba46_3156;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x5731_c7f8_3385_202d;
 
@@ -723,12 +723,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSiteControlsInfo
     assert_layout!(SiteControlsInfo {
-        size: 64, align: 8,
+        size: 40, align: 8,
         offsets: {
-            generation: 0, site: 8, security_summary: 16, security_details: 24,
-            permissions: 32, permission_count: 40, cookie_sites_allowed: 48,
-            security_level: 52, cookies: 53, cookies_enforced: 54,
-            has_certificate: 55, in_reading_list: 56,
+            generation: 0, site: 8, permissions: 16, permission_count: 24,
+            cookie_sites_allowed: 32, security_level: 36, cookies: 37,
+            cookies_enforced: 38,
         }
     });
 

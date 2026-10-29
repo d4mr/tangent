@@ -608,8 +608,7 @@ impl SidebarView {
         let panel = self.downloads_panel.clone();
 
         // ---- left icon nav ------------------------------------------------
-        // Icon-over-caption rhythm mirrors `components::menu_action_tile`
-        // (the house shape for this pattern): 15px glyph over a
+        // Icon over caption (the house shape for this pattern): 15px glyph over a
         // `section_header` caption with a `space.xs` gap, on a
         // `MENU_TILE_H` plate.
         let nav_item = |label: &'static str,

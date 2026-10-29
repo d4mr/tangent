@@ -3,6 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_site_controls.h"
 
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -10,17 +11,14 @@
 #include "base/location.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/reading_list/reading_list_model_factory.h"
-#include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
+#include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_delegate.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_ui_delegate.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/page_info/page_info.h"
 #include "components/permissions/request_type.h"
-#include "components/reading_list/core/reading_list_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
 #include "tangent/browser/surfaces/tangent_permission_prompt.h"
@@ -52,11 +50,6 @@ surfaces::PermissionKind KindOf(ContentSettingsType type) {
                  : surfaces::PermissionKind::kOther;
 }
 
-ReadingListModel* ReadingListOf(content::WebContents* contents) {
-  return ReadingListModelFactory::GetForBrowserContext(
-      Profile::FromBrowserContext(contents->GetBrowserContext()));
-}
-
 }  // namespace
 
 TangentSiteControls::TangentSiteControls(content::WebContents* contents,
@@ -73,9 +66,6 @@ TangentSiteControls::TangentSiteControls(content::WebContents* contents,
       std::make_unique<ChromePageInfoDelegate>(contents), contents, url);
   facts_.generation = generation_;
   facts_.site = base::UTF16ToUTF8(page_info_->GetSubjectNameForDisplay());
-  if (ReadingListModel* model = ReadingListOf(contents)) {
-    reading_list_observation_.Observe(model);
-  }
   // Identity and permissions present synchronously; site data arrives
   // later. The first push waits for all of it.
   page_info_->InitializeUiState(
@@ -90,7 +80,6 @@ TangentSiteControls::TangentSiteControls(content::WebContents* contents,
 }
 
 TangentSiteControls::~TangentSiteControls() {
-  reading_list_observation_.Reset();
   if (page_info_ && web_contents() && !web_contents()->IsBeingDestroyed()) {
     page_info_->OnUIClosing(/*reload_prompt=*/nullptr);
   }
@@ -119,23 +108,6 @@ void TangentSiteControls::SetThirdPartyCookiesBlocked(bool blocked) {
     return;
   }
   page_info_->OnThirdPartyToggleClicked(blocked);
-}
-
-void TangentSiteControls::ToggleReadingList() {
-  ReadingListModel* model = ReadingListOf(web_contents());
-  const GURL url = web_contents()->GetLastCommittedURL();
-  if (!model || !model->loaded() || !model->IsUrlSupported(url)) {
-    return;
-  }
-  // The model's observer re-publishes; an add may land asynchronously.
-  if (model->GetEntryByURL(url)) {
-    model->RemoveEntryByURL(url, FROM_HERE);
-  } else {
-    model->AddOrReplaceEntry(url, base::UTF16ToUTF8(web_contents()->GetTitle()),
-                             reading_list::ADDED_VIA_CURRENT_APP,
-                             /*estimated_read_time=*/std::nullopt,
-                             /*creation_time=*/std::nullopt);
-  }
 }
 
 GURL TangentSiteControls::SiteSettingsUrl() const {
@@ -204,16 +176,6 @@ void TangentSiteControls::SetPermissionInfo(
 void TangentSiteControls::SetIdentityInfo(const IdentityInfo& identity_info) {
   facts_.security_level = static_cast<uint8_t>(
       chrome_security_state::GetSecurityLevel(web_contents()));
-  certificate_ = identity_info.certificate;
-  facts_.has_certificate = static_cast<bool>(certificate_);
-  if (std::unique_ptr<SecurityDescription> description =
-          GetSecurityDescription(identity_info)) {
-    facts_.security_summary = base::UTF16ToUTF8(description->summary);
-    facts_.security_details = base::UTF16ToUTF8(description->details);
-  } else {
-    facts_.security_summary.clear();
-    facts_.security_details.clear();
-  }
   Publish();
 }
 
@@ -227,24 +189,10 @@ void TangentSiteControls::WebContentsDestroyed() {
   MarkStale();
 }
 
-void TangentSiteControls::ReadingListModelLoaded(
-    const ReadingListModel* model) {
-  Publish();
-}
-
-void TangentSiteControls::ReadingListDidApplyChanges(ReadingListModel* model) {
-  Publish();
-}
-
 void TangentSiteControls::Publish() {
-  if (!initialized_ || !web_contents()) {
-    return;
+  if (initialized_ && web_contents()) {
+    push_.Run(facts_);
   }
-  ReadingListModel* model = ReadingListOf(web_contents());
-  facts_.in_reading_list =
-      model && model->loaded() &&
-      model->GetEntryByURL(web_contents()->GetLastCommittedURL());
-  push_.Run(facts_);
 }
 
 void TangentSiteControls::MarkStale() {

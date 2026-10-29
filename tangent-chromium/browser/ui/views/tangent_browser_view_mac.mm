@@ -898,7 +898,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x7f858473441783ddull, 0x4db6a9ea631650a7ull,
+        0x970c8458dbea0a78ull, 0x090b0802b997e0d2ull,
         0x27e36b8fba463156ull, 0x5731c7f83385202dull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -2433,16 +2433,12 @@ void SetSiteControlsGpuiMac(uintptr_t handle,
   TangentSiteControlsInfo info;
   info.generation = controls.generation;
   info.site = controls.site.c_str();
-  info.security_summary = controls.security_summary.c_str();
-  info.security_details = controls.security_details.c_str();
   info.permissions = rows.empty() ? nullptr : rows.data();
   info.permission_count = rows.size();
   info.cookie_sites_allowed = controls.cookie_sites_allowed;
   info.security_level = controls.security_level;
   info.cookies = static_cast<uint8_t>(controls.cookies);
   info.cookies_enforced = controls.cookies_enforced;
-  info.has_certificate = controls.has_certificate;
-  info.in_reading_list = controls.in_reading_list;
   g_api.window_set_site_controls(reinterpret_cast<void*>(handle), &info);
 }
 

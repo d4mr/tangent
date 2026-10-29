@@ -270,20 +270,16 @@ typedef struct {
 
 /* The site menu's per-page facts (Rust: SiteControlsInfo), from one Chromium
  * PageInfo session for the page the menu opened on. Layout (64-bit): size
- * 64, align 8. Fields are append-only. */
+ * 40, align 8. Fields are append-only. */
 typedef struct {
     uint64_t generation;        /* the opening's (site_controls_opened) */
     const char* site;           /* PageInfo::GetSubjectNameForDisplay */
-    const char* security_summary; /* SecurityDescription summary */
-    const char* security_details; /* SecurityDescription details */
     const TangentSitePermissionInfo* permissions;
     size_t permission_count;
     int32_t cookie_sites_allowed; /* -1 until Chromium has counted */
     uint8_t security_level;     /* security_state::SecurityLevel */
     uint8_t cookies;            /* 0 hidden, 1 third-party blocked, 2 allowed */
     bool cookies_enforced;      /* policy/extension/setting owns the toggle */
-    bool has_certificate;       /* the connection presented one */
-    bool in_reading_list;       /* this page is in the profile's list */
 } TangentSiteControlsInfo;
 
 /* Owned surfaces. Which presentation of the window

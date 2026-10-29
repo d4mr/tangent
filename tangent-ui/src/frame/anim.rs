@@ -1,14 +1,152 @@
-//! The one notify-loop primitive behind every time-based chrome animation.
+//! The chrome's motion: its vocabulary
+//! and the one notify-loop primitive behind every time-based animation.
 //!
 //! Before this module, each animation hand-rolled the same 16ms
 //! `cx.spawn(... loop { timer; update { notify; live-check } })` block paired
 //! with an `Option<Instant>` clock. [`AnimClock`] owns both halves.
+//!
+//! The vocabulary is small on purpose. Chrome motion is critically damped:
+//! it arrives and stops, it never bounces. Exits are faster than entries,
+//! nothing holds input while it moves, and every motion restarts from what
+//! is on screen when it is interrupted. The space switch (`SPACE_SLIDE_MS`
+//! and the swipe spring) is protected and keeps its own timing.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Task};
+
+/// Press feedback lands inside this: the pointer goes down and the plate is
+/// already pressed, well under the 80ms at which a press reads as lag.
+pub(crate) const PRESS_IN_MS: f32 = 60.0;
+/// The press springs back over this, whether or not mouse-up ever arrives
+/// (host forwarding does not guarantee it, so a press is an impulse, never
+/// a held state).
+pub(crate) const PRESS_OUT_MS: f32 = 240.0;
+/// How far a pressed plate gives: its squircle shrinks to this scale about
+/// its centre while the content stays put.
+pub(crate) const PRESS_SCALE: f32 = 0.97;
+/// How much deeper a pressed plate's fill goes (alpha multiplier at peak).
+pub(crate) const PRESS_DEEPEN: f32 = 0.8;
+/// Hover arrives at once and trails off over this when the pointer leaves,
+/// so a sweep down a list leaves a short wake instead of a strobe.
+pub(crate) const HOVER_OUT_MS: f32 = 140.0;
+/// A small state fade: a hairline, a ghost's row-to-tile morph, a bloom.
+#[expect(dead_code, reason = "vocabulary for the routed adoptions in docs/motion.md")]
+pub(crate) const FADE_MS: f32 = 120.0;
+/// A menu or panel arriving: opacity with a [`PANEL_RISE`] travel from its
+/// anchor.
+pub(crate) const PANEL_ENTER_MS: f32 = 160.0;
+/// A menu or panel leaving: the same path backwards, faster than it came.
+pub(crate) const PANEL_EXIT_MS: f32 = 100.0;
+/// The distance a menu or panel travels from its anchor (points).
+pub(crate) const PANEL_RISE: f32 = 6.0;
+/// Layout that changes the page's frame: the sidebar collapsing, the page
+/// receding under a Peek.
+#[expect(dead_code, reason = "vocabulary for the routed adoptions in docs/motion.md")]
+pub(crate) const LAYOUT_MS: f32 = 190.0;
+/// One revolution of a loading spinner.
+pub(crate) const SPIN_MS: u64 = 820;
+
+// The vocabulary's laws, checked by the compiler: exits are faster than
+// entries, and a press reads as instant.
+const _: () = assert!(PANEL_EXIT_MS < PANEL_ENTER_MS);
+const _: () = assert!(PRESS_IN_MS < 80.0);
+
+/// Critically damped arrival from rest: no overshoot, no ring. The curve for
+/// something that moves on screen and settles (a press springing back).
+/// Normalised to start at exactly 0 and end at exactly 1; input is clamped.
+pub(crate) fn settle(t: f32) -> f32 {
+    const OMEGA: f32 = 7.0;
+    let step = |t: f32| 1.0 - (1.0 + OMEGA * t) * (-OMEGA * t).exp();
+    step(t.clamp(0.0, 1.0)) / step(1.0)
+}
+
+/// Press depth `0..=1` at `elapsed_ms` after the press: up over
+/// [`PRESS_IN_MS`] on [`eased_out_cubic`], back over [`PRESS_OUT_MS`] on
+/// [`settle`]. Zero before the press and after it is over.
+pub(crate) fn press_depth(elapsed_ms: f32) -> f32 {
+    if !(0.0..PRESS_IN_MS + PRESS_OUT_MS).contains(&elapsed_ms) {
+        0.0
+    } else if elapsed_ms < PRESS_IN_MS {
+        eased_out_cubic(elapsed_ms / PRESS_IN_MS)
+    } else {
+        1.0 - settle((elapsed_ms - PRESS_IN_MS) / PRESS_OUT_MS)
+    }
+}
+
+/// A menu or panel's presence: whether it is open (the logical fact that
+/// gates input and the native glass) and how far through its entry or exit
+/// it is (the visual one). Replaces an `open: bool` so a closed surface can
+/// stay mounted for its [`PANEL_EXIT_MS`] exit without holding input, and
+/// drives its own frames through an [`AnimClock`].
+///
+/// Interruptible: reopening mid-exit (or closing mid-entry) starts from the
+/// visibility on screen, never from either end, and takes the share of the
+/// full duration that the remaining distance deserves.
+pub(crate) struct Presence {
+    open: bool,
+    /// Visibility when `open` last flipped; the clock's stamp is when.
+    from: f32,
+    clock: AnimClock,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Presence {
+            open: false,
+            from: 0.0,
+            clock: AnimClock::new(),
+        }
+    }
+}
+
+impl Presence {
+    /// Open or close; a no-op when already there. `this` finds the presence
+    /// on its owner, so the frame loop can stop when the motion lands.
+    pub(crate) fn set<T: 'static>(
+        &mut self,
+        open: bool,
+        cx: &mut Context<T>,
+        this: fn(&T) -> &Presence,
+    ) {
+        if open == self.open {
+            return;
+        }
+        self.from = self.visibility();
+        self.open = open;
+        self.clock.start(cx, move |owner| this(owner).is_moving());
+    }
+
+    /// The logical state: an exiting surface is already closed. Input
+    /// (dismiss backdrops, clicks) and native glass follow this.
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Visibility `0..=1`, eased: what the surface should look like now.
+    pub(crate) fn visibility(&self) -> f32 {
+        let target = if self.open { 1.0 } else { 0.0 };
+        let full = if self.open { PANEL_ENTER_MS } else { PANEL_EXIT_MS };
+        let span = (target - self.from).abs() * full;
+        if span <= 0.0 {
+            return target;
+        }
+        self.from + (target - self.from) * eased_out_cubic(self.clock.progress(span))
+    }
+
+    /// Whether to render at all: open, or still visibly leaving.
+    pub(crate) fn is_mounted(&self) -> bool {
+        self.open || self.visibility() > 0.0
+    }
+
+    /// Whether the entry or exit is still under way.
+    pub(crate) fn is_moving(&self) -> bool {
+        let visibility = self.visibility();
+        if self.open { visibility < 1.0 } else { visibility > 0.0 }
+    }
+}
 
 /// The house easing: cubic ease-out. Input is clamped to `0..=1`.
 pub(crate) fn eased_out_cubic(t: f32) -> f32 {
@@ -54,7 +192,7 @@ pub(crate) fn motion_progress(started: Instant, duration_ms: f32, reduce_motion:
 
 /// How a [`Spring`] moves: stiffness and damping for a unit mass, and the
 /// distance from its target (in the value's own units) under which it is at
-/// rest.
+/// rest. Build one with [`SpringConfig::new`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SpringConfig {
     pub stiffness: f32,
@@ -63,24 +201,35 @@ pub(crate) struct SpringConfig {
 }
 
 impl SpringConfig {
-    /// Apple's parameters: `response` is the undamped period in seconds,
-    /// `damping_ratio` 1.0 is critical (no overshoot). At rest within 0.001.
+    /// Apple's parameters: `response` is the undamped period in seconds and
+    /// `damping_ratio` 1.0 is critical (no overshoot); below it the spring
+    /// gives a little. At rest within a quarter unit, right for pixels;
+    /// [`Self::rest`] sets another threshold for other units.
     pub(crate) const fn new(response: f32, damping_ratio: f32) -> Self {
         let omega = std::f32::consts::TAU / response;
         SpringConfig {
             stiffness: omega * omega,
             damping: 2.0 * damping_ratio * omega,
-            rest: 0.001,
+            rest: 0.25,
         }
     }
+
+    pub(crate) const fn rest(self, rest: f32) -> Self {
+        SpringConfig { rest, ..self }
+    }
 }
+
+/// Layout motion in pixels (rows making room, a dropped row settling): just
+/// under critical, so it lands in ~200ms with the faintest give and no
+/// visible bounce.
+pub(crate) const LAYOUT_SPRING: SpringConfig = SpringConfig::new(0.265, 0.91);
 
 /// A damped spring toward a target, integrated against wall time.
 ///
 /// The value carries its velocity, so moving the target mid-flight bends the
-/// motion instead of restarting it: rows making room for a drag follow the
-/// pointer's slot as it changes rather than snapping between two canned
-/// tweens. A spring at rest costs nothing and asks for no frames.
+/// motion instead of restarting it: a reversed motion turns around from
+/// where it is at the speed it had. A spring at rest costs nothing and asks
+/// for no frames.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spring {
     value: f32,
@@ -109,6 +258,12 @@ impl Spring {
         self.target = target;
     }
 
+    /// Give the spring a push of `velocity` (units per second): an
+    /// acknowledgement that overshoots its rest and settles back.
+    pub(crate) fn kick(&mut self, velocity: f32) {
+        self.velocity += velocity;
+    }
+
     /// Put the spring at rest on `value` at once.
     pub(crate) fn jump(&mut self, value: f32) {
         *self = Spring::at(value);
@@ -127,7 +282,7 @@ impl Spring {
         }
         // A stalled frame must not fling the spring: integrate at most 64ms,
         // in fixed 4ms substeps (semi-implicit Euler is stable there for any
-        // stiffness this crate uses).
+        // response above ~20ms).
         let elapsed = self
             .last
             .map(|last| now.saturating_duration_since(last).as_secs_f32())
@@ -309,73 +464,7 @@ impl AnimClock {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnimClock, Spring};
-    use std::time::{Duration, Instant};
-
-    const FEEL: super::SpringConfig = super::SpringConfig::new(0.3, 0.85);
-
-    /// Run `spring` for `ms` milliseconds of 16ms ticks starting at `t`.
-    fn run(spring: &mut Spring, t: &mut Instant, ms: u64, config: super::SpringConfig) {
-        for _ in 0..ms / 16 {
-            *t += Duration::from_millis(16);
-            spring.step(*t, config, false);
-        }
-    }
-
-    #[test]
-    fn a_spring_arrives_and_rests() {
-        let mut spring = Spring::at(0.0);
-        spring.set_target(1.0);
-        let mut t = Instant::now();
-        run(&mut spring, &mut t, 1000, FEEL);
-        assert!(spring.is_at_rest());
-        assert_eq!(spring.value(), 1.0);
-    }
-
-    #[test]
-    fn a_reversed_spring_turns_around_from_where_it_is() {
-        let mut spring = Spring::at(0.0);
-        spring.set_target(1.0);
-        let mut t = Instant::now();
-        run(&mut spring, &mut t, 96, FEEL);
-        let midway = spring.value();
-        assert!(midway > 0.05 && midway < 0.95, "{midway}");
-        // The frame after the reversal continues from where it was (no jump,
-        // no restart from 1) and still carries its outward momentum: it ends
-        // above where the same reversal from rest would.
-        let back = super::SpringConfig::new(0.22, 1.0);
-        let mut from_rest = Spring::at(midway);
-        from_rest.set_target(0.0);
-        let mut rest_t = t;
-        spring.set_target(0.0);
-        run(&mut spring, &mut t, 16, back);
-        run(&mut from_rest, &mut rest_t, 16, back);
-        assert!((spring.value() - midway).abs() < 0.05, "{} vs {midway}", spring.value());
-        assert!(spring.value() > from_rest.value(), "{} <= {}", spring.value(), from_rest.value());
-        run(&mut spring, &mut t, 1000, back);
-        assert!(spring.is_at_rest());
-        assert_eq!(spring.value(), 0.0);
-    }
-
-    #[test]
-    fn a_stalled_frame_does_not_fling_the_value() {
-        let mut spring = Spring::at(0.0);
-        spring.set_target(1.0);
-        spring.step(Instant::now(), FEEL, false);
-        spring.step(Instant::now() + Duration::from_secs(5), FEEL, false);
-        // Five seconds of motion would have landed it; one capped frame is
-        // still on its way and has not overshot.
-        assert!(!spring.is_at_rest());
-        assert!(spring.value() < 1.0, "{}", spring.value());
-    }
-
-    #[test]
-    fn a_reduced_spring_lands_at_once() {
-        let mut spring = Spring::at(0.0);
-        spring.set_target(1.0);
-        assert!(!spring.step(Instant::now(), FEEL, true));
-        assert_eq!(spring.value(), 1.0);
-    }
+    use super::AnimClock;
     use gpui::{AppContext as _, TestAppContext};
 
     struct Holder {
