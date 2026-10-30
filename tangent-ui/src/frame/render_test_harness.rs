@@ -43,6 +43,7 @@ pub const SURFACES: &[&str] = &[
     "extension_popup",
     "command_bar",
     "command_bar_typed",
+    "command_bar_new_tab",
     "peek",
     "library_media",
     "library_downloads",
@@ -589,6 +590,9 @@ fn open_surface(
             frame.set_extension_popup(Some(gpui::size(gpui::px(320.0), gpui::px(240.0))), cx)
         }
         "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
+        // ⌘T with nothing typed: the whole command table, held to the
+        // results list's max height.
+        "command_bar_new_tab" => frame.open_palette(PaletteMode::NewTab, window, cx),
         "library_media" => frame.open_library(LibrarySection::Media, window, cx),
         "library_downloads" => frame.open_library(LibrarySection::Downloads, window, cx),
         "library_spaces" => frame.open_library(LibrarySection::Spaces, window, cx),

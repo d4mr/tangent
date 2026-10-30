@@ -206,6 +206,42 @@ pub fn space_backdrop(theme: &Theme) -> Div {
     backdrop
 }
 
+/// A space's fill inside a rounded shape (absolute, fills its parent).
+///
+/// GPUI's content masks are rectangles, so a rounded parent's
+/// `overflow_hidden` does not round its children: a stack of square
+/// gradient segments paints its corners past the parent's border. Here
+/// every band is the whole rounded quad, clipped to its own strip
+/// ([`Theme::fill_bands`]), so the corners are the quad's own, antialiased
+/// exactly like the border drawn over them.
+pub fn rounded_space_fill(theme: &Theme, radius: gpui::Pixels) -> impl IntoElement {
+    let bands = theme.fill_bands();
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let height = bounds.size.height;
+            for (t0, t1, fill) in &bands {
+                let strip = gpui::Bounds::from_corners(
+                    gpui::point(bounds.left(), bounds.top() + height * *t0),
+                    gpui::point(bounds.right(), bounds.top() + height * *t1),
+                );
+                window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        radius,
+                        *fill,
+                        px(0.0),
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
+                });
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The grain layer alone (absolute, fills parent).
 ///
 /// Each tile is drawn at exactly [`GRAIN_TILE_POINTS`] logical points using the
@@ -384,7 +420,7 @@ pub fn search_field(
     div()
         .flex()
         .items_center()
-        .h(px(64.0))
+        .h(px(50.0))
         .px(theme.space.md + theme.space.lg)
         .gap(theme.space.lg)
         .child(div().flex().flex_none().justify_center().w(px(LIST_ROW_SLOT))
@@ -418,27 +454,28 @@ pub fn field_input(
 
 /// What you type where you go: Landing's field, the command bar, History.
 pub fn field_text(theme: &Theme) -> gpui::Pixels {
-    theme.text.palette_input * 1.5
+    theme.text.palette_input * 1.25
 }
 
-/// The command bar's and History's panel: menu glass at one measure, half
-/// the window, never cramped, never a banner.
+/// The command bar's and History's panel: menu glass at one measure, under
+/// half the window, never cramped, never a banner.
 pub(crate) fn list_panel(
     theme: &Theme,
     glass_slot: &crate::frame::overlay_glass::OverlayGlass,
 ) -> Div {
     dense_menu_surface(theme, glass_slot, theme.radius.lg)
-        .w(gpui::relative(0.5))
-        .min_w(px(560.0))
-        .max_w(px(760.0))
+        .w(gpui::relative(0.45))
+        .min_w(px(500.0))
+        .max_w(px(660.0))
 }
 
-/// Height and type of a [`list_row`]: generous, so a pointer or a glance
-/// lands without aiming.
-const LIST_ROW_HEIGHT: f32 = 44.0;
-const LIST_ROW_TEXT: f32 = 15.0;
+/// Height and type of a [`list_row`]: one step up from a sidebar row
+/// (28pt, 12pt), so a result list reads as Tangent's own density, not a
+/// banner of big targets.
+pub(crate) const LIST_ROW_HEIGHT: f32 = 34.0;
+const LIST_ROW_TEXT: f32 = 13.0;
 /// A row's leading slot: its favicon or glyph.
-pub(crate) const LIST_ROW_SLOT: f32 = 18.0;
+pub(crate) const LIST_ROW_SLOT: f32 = 16.0;
 
 /// One row of a chrome result list: the command bar's suggestions and
 /// History's visits speak this one language. The armed row is the list's one
@@ -451,6 +488,8 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .flex()
         .items_center()
         .gap(theme.space.lg)
+        // A capped list scrolls its rows; it never squeezes them.
+        .flex_none()
         .h(px(LIST_ROW_HEIGHT))
         .mx(theme.space.md)
         .px(theme.space.lg)

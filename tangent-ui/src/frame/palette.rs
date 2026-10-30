@@ -63,6 +63,9 @@ pub(super) struct PaletteView {
     input: String,
     /// The row ↑↓ or the pointer armed; 0 = none picked ([`Self::armed`]).
     selection: usize,
+    /// The results list's scroll: rows past [`RESULTS_MAX_ROWS`] scroll, and
+    /// ↑↓ keep the armed row in view.
+    results_scroll: gpui::ScrollHandle,
     /// The panel's entry: it fades in rising [`anim::PANEL_RISE`]. A close is
     /// a cut, so this resets with it.
     presence: anim::Presence,
@@ -73,6 +76,10 @@ pub(super) struct PaletteView {
     palette_input: Entity<InputState>,
     _input_subscription: gpui::Subscription,
 }
+
+/// How many result rows show before the list scrolls; the half row past
+/// a whole number says there is more.
+const RESULTS_MAX_ROWS: f32 = 8.5;
 
 /// One palette row: an open-tab match, a suggestion or a command, in the
 /// shared [`components::list_row`] language.
@@ -158,6 +165,7 @@ impl PaletteView {
                     let value = input.read(cx).value().to_string();
                     this.input = value.clone();
                     this.selection = 0;
+                    this.results_scroll.set_offset(gpui::Point::default());
                     // Drive host omnibox autocomplete: the host runs its
                     // AutocompleteController and pushes back suggestions
                     // (WindowState.palette_suggestions).
@@ -181,6 +189,7 @@ impl PaletteView {
             mode: PaletteMode::Closed,
             input: String::new(),
             selection: 0,
+            results_scroll: gpui::ScrollHandle::new(),
             presence: anim::Presence::default(),
             palette_input,
             _input_subscription: input_subscription,
@@ -198,6 +207,7 @@ impl PaletteView {
     pub(super) fn open(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
         self.selection = 0;
+        self.results_scroll.set_offset(gpui::Point::default());
         self.input = if mode == PaletteMode::Navigate {
             // Cmd-L and a URL-strip click edit the current address, just
             // like a native location field. Select-all keeps replacement
@@ -256,6 +266,11 @@ impl PaletteView {
                 let count = tabs + auto + cmds;
                 let armed = self.armed();
                 self.selection = if keystroke.key == "down" { (armed + 1).min(count) } else { armed.saturating_sub(1) };
+                // Rows are the results list's direct children in arming
+                // order, so arm N is child N - 1.
+                if let Some(row) = self.selection.checked_sub(1) {
+                    self.results_scroll.scroll_to_item(row);
+                }
                 cx.notify();
             }
             _ => {}
@@ -373,20 +388,13 @@ impl PaletteView {
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Vec<gpui::AnyElement> {
         let suggestions = self.state.borrow().palette_suggestions.clone();
-        if suggestions.is_empty() {
-            return None;
-        }
         // ↑↓ arming continues past the open-tab matches into these rows.
         let tab_count = self.palette_tab_suggestions(&self.input).len();
         let selection = self.armed();
         let query = self.input.clone();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .children(suggestions.into_iter().enumerate().map(|(ix, sug)| {
+        suggestions.into_iter().enumerate().map(|(ix, sug)| {
                     use crate::state::PaletteSuggestionKind::*;
                     // The glyph says what the row does; a page also says
                     // where it goes. A search needs no caption: its glyph
@@ -402,9 +410,8 @@ impl PaletteView {
                         .child(components::list_row_glyph(theme, glyph, armed))
                         .child(components::list_row_title(theme, &sug.title, &query, armed))
                         .children(detail.map(|detail| components::list_row_detail(theme, detail, armed).flex_1()))
-                }))
-                .into_any_element(),
-        )
+                        .into_any_element()
+                }).collect()
     }
 
     /// A "strong" command match: the query is one of a command's own names
@@ -467,20 +474,13 @@ impl PaletteView {
         input: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Vec<gpui::AnyElement> {
         let matches = self.filtered_commands(input);
-        if matches.is_empty() {
-            return None;
-        }
         // ↑↓ arming continues into this section after tabs + autocomplete.
         let (tabs, auto, _) = self.arming_counts();
         let arm_base = tabs + auto;
         let selection = self.armed();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .children(matches.into_iter().enumerate().map(|(ix, command)| {
+        matches.into_iter().enumerate().map(|(ix, command)| {
                     let row = crate::commands::row(command);
                     let label = row.label_str();
                     let glyph = row
@@ -500,9 +500,8 @@ impl PaletteView {
                         // The same key the menu bar shows (both read the
                         // command table), said on the armed row only.
                         .children(key.filter(|_| armed).map(|key| components::list_row_detail(theme, key, armed).flex_none()))
-                }))
-                .into_any_element(),
-        )
+                        .into_any_element()
+                }).collect()
     }
 
     /// Close the palette, then hand the command to the root's one executor
@@ -512,6 +511,41 @@ impl PaletteView {
         // through the shared bridge FIFO.
         self.close(cx);
         cx.emit(PaletteEvent::RunCommand(command));
+    }
+
+    fn render_palette_tabs(
+        &self,
+        suggestions: &[crate::state::Tab],
+        input: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let selection = self.armed();
+        let (spaces, active_space) = {
+            let state = self.state.borrow();
+            (state.presented_spaces(), state.active_space_id)
+        };
+        suggestions.iter().enumerate().map(|(ix, tab)| {
+            let arm = ix + 1;
+            let armed = selection == arm;
+            let elsewhere = spaces
+                .iter()
+                .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
+            palette_row(theme, format!("palette-suggestion-{ix}"), arm, armed, cx)
+                // The row's gap spaces it; no slot gutter on top.
+                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
+                .child(components::list_row_title(theme, &tab.title, input, armed))
+                .child(div().flex_1())
+                // A row in another space keeps its space's dot, faint at
+                // rest. The armed row says what Enter does: change tabs (and
+                // spaces), not load.
+                .children(elsewhere.map(|space| space_dot(space).opacity(if armed { 1.0 } else { 0.5 })))
+                .children(armed.then(|| {
+                    let action = elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone());
+                    components::list_row_detail(theme, action, armed).flex_none()
+                }))
+                .into_any_element()
+        }).collect()
     }
 
     /// The open bar: the input, then open-tab matches, host suggestions and
@@ -567,52 +601,30 @@ impl PaletteView {
                 // sections below run on without rules: their glyphs already
                 // say which is which.
                 .when(has_results, |palette| {
-                    palette.child(div().h(px(1.0)).mb(theme.space.md).bg(theme.border))
-                })
-                .when(!suggestions.is_empty(), |palette| {
-                    let selection = self.armed();
-                    let (spaces, active_space) = {
-                        let state = self.state.borrow();
-                        (state.presented_spaces(), state.active_space_id)
-                    };
-                    palette.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .children(suggestions.iter().enumerate().map(|(ix, tab)| {
-                                let arm = ix + 1;
-                                let armed = selection == arm;
-                                let elsewhere = spaces
-                                    .iter()
-                                    .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
-                                palette_row(
-                                    theme,
-                                    format!("palette-suggestion-{ix}"),
-                                    arm,
-                                    armed,
-                                    cx,
-                                )
-                                // The row's gap spaces it; no slot gutter on top.
-                                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
-                                .child(components::list_row_title(theme, &tab.title, input, armed))
-                                .child(div().flex_1())
-                                // A row in another space keeps its space's dot,
-                                // faint at rest. The armed row says what Enter
-                                // does: change tabs (and spaces), not load.
-                                .children(elsewhere.map(|space| space_dot(space).opacity(if armed { 1.0 } else { 0.5 })))
-                                .children(armed.then(|| {
-                                    let action = elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone());
-                                    components::list_row_detail(theme, action, armed).flex_none()
-                                }))
-                            })),
-                    )
-                })
-                .children(self.render_palette_autocomplete(theme, cx))
-                // Command actions (New Space / Toggle Sidebar / Copy URL).
-                .children(self.render_palette_commands(input, theme, cx))
-                // The list breathes as much below its last row as the armed
-                // fill is inset from the panel's sides.
-                .when(has_results, |palette| palette.pb(theme.space.md)),
+                    palette
+                        .child(div().h(px(1.0)).bg(theme.border))
+                        .child(
+                            // Every row, in arming order, as this list's
+                            // direct children (`handle_key` scrolls by that
+                            // index). Past RESULTS_MAX_ROWS it scrolls: ⌘T
+                            // offers the whole command table, but the panel
+                            // stays a bar, not a wall.
+                            div()
+                                .id("palette-results")
+                                .flex()
+                                .flex_col()
+                                .py(theme.space.md)
+                                .max_h(px(components::LIST_ROW_HEIGHT * RESULTS_MAX_ROWS) + theme.space.md * 2.0)
+                                .overflow_y_scroll()
+                                .track_scroll(&self.results_scroll)
+                                .children(self.render_palette_tabs(&suggestions, input, theme, cx))
+                                // Host omnibox autocomplete rows (history /
+                                // search / url), below the open-tab matches.
+                                .children(self.render_palette_autocomplete(theme, cx))
+                                // Command actions (New Space / Toggle Sidebar / Copy URL).
+                                .children(self.render_palette_commands(input, theme, cx)),
+                        )
+                }),
             &self.presence,
             components::PanelAnchor::Below,
         ));

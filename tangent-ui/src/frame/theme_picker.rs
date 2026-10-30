@@ -1259,21 +1259,8 @@ impl ThemePickerView {
             .overflow_hidden()
             .border_1()
             .border_color(theme.border)
-            .child(
-                div().absolute().inset_0().flex().flex_col().children(
-                    preview
-                        .sidebar_segments()
-                        .into_iter()
-                        .map(|(segment, weight)| {
-                            div()
-                                .w_full()
-                                .flex_grow(weight)
-                                .flex_shrink(1.0)
-                                .flex_basis(px(0.0))
-                                .bg(segment)
-                        }),
-                ),
-            );
+            // Inside the 1pt border, so one point tighter to stay concentric.
+            .child(components::rounded_space_fill(&preview, theme.radius.lg - px(1.0)));
         if preview.grain > 0.0 {
             chip = chip.child(components::grain_overlay(&preview));
         }
