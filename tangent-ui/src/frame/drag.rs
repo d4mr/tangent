@@ -80,7 +80,9 @@ pub(super) struct TodayLanding {
 /// A region a sidebar `canvas` probe records each paint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ZoneProbe {
-    /// The Favorites grid.
+    /// The Favorites grid: the tile reorder slots' geometry. The drop
+    /// region is the section's place above the space header
+    /// ([`PaintedZones::hit`]), never this probe.
     Favorites,
     /// The saved rows (scroll content).
     SavedRows,
@@ -189,16 +191,20 @@ impl PaintedZones {
         }
     }
 
-    /// The one hit-test. The favorites grid and the space header are fixed
-    /// chrome; the saved rows and Today list are scroll content, clipped by
-    /// the scroll viewport. Today counts everything below its top, so a drop
-    /// in the empty run beneath the last row appends.
+    /// The one hit-test. Favourites is the section above the space header:
+    /// its region is that place in the column, so an empty or collapsed
+    /// section takes a drop as surely as a full grid. The space header is
+    /// fixed chrome; the saved rows and Today list are scroll content,
+    /// clipped by the scroll viewport. Today counts everything below its
+    /// top, so a drop in the empty run beneath the last row appends.
     pub(super) fn hit(&self, position: gpui::Point<gpui::Pixels>) -> ZoneHit {
         let in_viewport = self
             .scroll_viewport
             .is_none_or(|viewport| viewport.contains(&position));
         ZoneHit {
-            favorites: self.favorites.is_some_and(|b| b.contains(&position)),
+            favorites: self.saved_header.is_some_and(|b| {
+                position.y < b.top() && position.x >= b.left() && position.x <= b.right()
+            }),
             saved_header: self.saved_header.is_some_and(|b| b.contains(&position)),
             saved_rows: in_viewport && self.saved_rows.is_some_and(|b| b.contains(&position)),
             today: in_viewport
@@ -240,10 +246,6 @@ impl PaintedZones {
 
     pub(super) fn favorites_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
         self.favorites
-    }
-
-    pub(super) fn saved_header_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
-        self.saved_header
     }
 
     fn today_room_top(&self) -> Option<gpui::Pixels> {
@@ -1188,16 +1190,42 @@ mod tests {
     }
 
     /// zone bounds used to survive the frame that painted them, so a
-    /// drop over the place a zone used to be (a collapsed Favorites grid, a
-    /// sidebar that hid) still landed in it.
+    /// drop over the place a zone used to be (a sidebar that hid) still
+    /// landed in it.
     #[test]
     fn a_zone_not_painted_this_frame_cannot_be_hit() {
         let mut zones = PaintedZones::default();
-        zones.record(ZoneProbe::Favorites, rect(0.0, 0.0, 200.0, 100.0));
-        let inside = point(px(50.0), px(50.0));
-        assert!(zones.hit(inside).favorites);
+        zones.record(ZoneProbe::SavedHeader, rect(0.0, 100.0, 200.0, 30.0));
+        let (above, on) = (point(px(50.0), px(50.0)), point(px(50.0), px(110.0)));
+        assert_eq!(zones.hit(above).zone(), super::DropZone::Favorites);
+        assert_eq!(zones.hit(on).zone(), super::DropZone::Saved);
         zones.begin_frame(false);
-        assert_eq!(zones.hit(inside).zone(), super::DropZone::None);
+        assert_eq!(zones.hit(above).zone(), super::DropZone::None);
+        assert_eq!(zones.hit(on).zone(), super::DropZone::None);
+    }
+
+    /// An empty or collapsed Favourites section paints no grid; the drop
+    /// was hit-tested against the grid, so a tab dragged up from Today had
+    /// nowhere to land. The section's region is its place above the space
+    /// header, whatever it paints.
+    #[test]
+    fn favourites_take_a_drop_with_no_grid_painted() {
+        let mut zones = PaintedZones::default();
+        zones.record(ZoneProbe::SavedHeader, rect(10.0, 60.0, 200.0, 34.0));
+        zones.record(ZoneProbe::Today, rect(10.0, 120.0, 200.0, 300.0));
+        let zone = |zones: &PaintedZones, x: f32, y: f32| zones.hit(point(px(x), px(y))).zone();
+        // Empty or collapsed: header and empty state only, no grid probe.
+        assert_eq!(zone(&zones, 50.0, 30.0), super::DropZone::Favorites);
+        assert_eq!(zone(&zones, 50.0, 59.0), super::DropZone::Favorites);
+        // The space header below it is still Saved, Today still Today.
+        assert_eq!(zone(&zones, 50.0, 70.0), super::DropZone::Saved);
+        assert_eq!(zone(&zones, 50.0, 150.0), super::DropZone::Today);
+        // Outside the column is no zone.
+        assert_eq!(zone(&zones, 250.0, 30.0), super::DropZone::None);
+        // An expanded grid changes nothing about where Favourites is.
+        zones.record(ZoneProbe::Favorites, rect(10.0, 20.0, 200.0, 36.0));
+        assert_eq!(zone(&zones, 50.0, 10.0), super::DropZone::Favorites);
+        assert_eq!(zone(&zones, 50.0, 40.0), super::DropZone::Favorites);
     }
 
     /// a sealed window painted the space header's drop probe, so a tab
