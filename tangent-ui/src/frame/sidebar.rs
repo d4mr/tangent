@@ -239,6 +239,8 @@ pub(super) struct SidebarView {
     /// Saved-tabs reveal/collapse ease; direction is `saved_collapsed` at
     /// stamp time (the transition always animates TOWARD the current flag).
     saved_clock: AnimClock,
+    /// Favourites section collapsed (per-session, default expanded).
+    favorites_collapsed: bool,
     /// Reading List section collapsed (per-session, default expanded).
     pub(super) rl_collapsed: bool,
     /// Reading List overflow expanded past the 6-row cap (per-session).
@@ -284,9 +286,6 @@ pub(super) struct SidebarView {
     /// The draft's profile-info glyph is under the pointer (its explanation
     /// shows, row-wide, above the profile row).
     pub(super) draft_profile_info_hovered: bool,
-    /// The empty Favorites zone's height (px) while it springs open for a
-    /// drag and shut after it; 0 at rest.
-    favorites_reveal: Spring,
     /// The room each insertion slot of Today and of Saved has opened (px),
     /// one spring per slot (`len` = after the last row): the slot a drag
     /// hovers springs open to a row's pitch and the others close, so
@@ -353,10 +352,6 @@ pub(super) struct SidebarView {
     /// theme for the chrome outside the sheet (backdrop, rail, root strips).
     column_theme: Option<Theme>,
 }
-
-/// How many empty slots the Favorites zone offers a drag (fewer where the
-/// sidebar is too narrow to fit them in one row).
-const EMPTY_FAVORITE_SLOTS: usize = 4;
 
 impl BrowserFrame {
     pub(super) fn toggle_sidebar_animated(&mut self, cx: &mut Context<Self>) {
@@ -503,6 +498,7 @@ impl SidebarView {
             rail_morph_clock: AnimClock::new(),
             saved_collapsed: false,
             saved_clock: AnimClock::new(),
+            favorites_collapsed: false,
             rl_collapsed: false,
             rl_show_all: false,
             downloads_panel: None,
@@ -519,7 +515,6 @@ impl SidebarView {
             _rename_subscription: rename_subscription,
             draft_profile_menu_open: false,
             draft_profile_info_hovered: false,
-            favorites_reveal: Spring::at(0.0),
             today_gaps: Vec::new(),
             saved_gaps: Vec::new(),
             today_lift: (None, Spring::at(0.0)),
@@ -1041,13 +1036,6 @@ impl SidebarView {
             })
     }
 
-    /// The empty Favorites zone's full height (one row of slots plus the
-    /// grid's padding), the reveal spring's target.
-    fn favorite_slots_height(&self) -> f32 {
-        let theme = self.theme_tokens();
-        components::FAVORITE_CELL_HEIGHT + 2.0 * f32::from(components::sidebar_gutter_inset(&theme))
-    }
-
     /// Keep frames coming while any sidebar spring is moving; the springs
     /// step in render, so the pump only has to notify.
     fn pump_springs(&mut self, cx: &mut Context<Self>) {
@@ -1058,62 +1046,10 @@ impl SidebarView {
     }
 
     fn springs_moving(&self) -> bool {
-        !self.favorites_reveal.is_at_rest()
-            || !self.today_lift.1.is_at_rest()
+        !self.today_lift.1.is_at_rest()
             || self.today_settle.is_some()
             || self.folder_open.values().any(|open| !open.is_at_rest())
             || self.today_gaps.iter().chain(&self.saved_gaps).any(|gap| !gap.is_at_rest())
-    }
-
-    /// The Favorites zone while it is empty: nothing at rest (an empty
-    /// grid is onboarding filler, the heaviest object a sidebar could carry
-    /// for no information). While a tab drag is live it grows in as one row
-    /// of faint tile-shaped slots, the shape the dragged tab is about to
-    /// take, and lights when the drag is over it. `reveal` (0..1) is the
-    /// zone's spring; it is clipped to its height so the rows below slide
-    /// instead of jumping.
-    pub(super) fn render_favorite_slots(
-        &self,
-        hovered: bool,
-        reveal: f32,
-        sidebar_width: gpui::Pixels,
-    ) -> impl IntoElement + use<> {
-        let theme = self.theme_tokens();
-        let gap = f32::from(theme.space.xs);
-        let inset = components::sidebar_gutter_inset(&theme);
-        let available = components::favorites_grid_width(&theme, sidebar_width);
-        let columns = components::favorites_grid_rows(EMPTY_FAVORITE_SLOTS, available, gap)
-            .first()
-            .copied()
-            .unwrap_or(1);
-        let radius = px(components::FAVORITE_TILE_RADIUS);
-        let fill = if hovered {
-            theme.surface_active
-        } else {
-            theme.surface_hover
-        };
-        div()
-            .h(px(self.favorite_slots_height() * reveal))
-            .overflow_hidden()
-            .opacity(reveal)
-            .child(
-                div()
-                    .flex()
-                    .gap(theme.space.xs)
-                    .p(inset)
-                    .children((0..columns).map(|_| {
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .p(px(components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH))
-                            .child(
-                                div()
-                                    .relative()
-                                    .h(px(components::FAVORITE_TILE_HEIGHT))
-                                    .child(crate::squircle::plate(radius, Some(fill), None)),
-                            )
-                    })),
-            )
     }
 }
 
@@ -1517,41 +1453,18 @@ impl SidebarView {
             }
             palettes
         };
-        // Favorites zone: the grid when there are favourites; otherwise
-        // nothing, until a tab drag heads for it — then empty slots spring
-        // open as the drop target (the Active column's spring; a display
-        // column never drags). Only once the pointer is up at the space
-        // header or the zone itself: opening for every drag would push the
-        // list down under a pointer that is reordering it.
-        // Saved opens a room where a drag over it would land.
-        let (slots_reveal, saved_gaps) = if interactive {
-            let full = self.favorite_slots_height();
-            let heading_for_favorites = drag_over_favorites || {
-                let ui = self.drag_ui.borrow();
-                ui.tab_drag
-                    .as_ref()
-                    .zip(ui.zones.saved_header_bounds())
-                    .is_some_and(|(drag, header)| drag.position.y <= header.bottom())
-            };
-            let wanted =
-                !sealed && favorites.is_empty() && dragging_regular && heading_for_favorites;
-            self.favorites_reveal
-                .set_target(if wanted { full } else { 0.0 });
-            self.favorites_reveal.step(
-                std::time::Instant::now(),
-                LAYOUT_SPRING,
-                cx.reduce_motion(),
-            );
+        // Saved opens a room where a drag over it would land (the Active
+        // column's springs; a display column never drags).
+        let saved_gaps = if interactive {
             let pitch = f32::from(theme.metrics.sidebar_row_height);
             let slots = visible_saved.len() + 1;
             let saved_gaps =
                 aim_room(&mut self.saved_gaps, slots, saved_insert_slot, pitch, cx.reduce_motion());
             self.pump_springs(cx);
-            ((self.favorites_reveal.value() / full).clamp(0.0, 1.0), saved_gaps)
+            saved_gaps
         } else {
-            (0.0, Vec::new())
+            Vec::new()
         };
-        let show_favorites = !favorites.is_empty() || slots_reveal > 0.0;
 
         let column = div()
             .size_full()
@@ -1569,25 +1482,39 @@ impl SidebarView {
                     drag_regions::DragProbe::SidebarContentTop,
                 ))
             })
-            .when(show_favorites, |sidebar| {
+            // Favourites: a disclosure in every unsealed window, so the
+            // section is always there to see and to collapse. Its drop region
+            // is its place above the space header (PaintedZones::hit), not
+            // anything painted here, so empty, collapsed and full all take
+            // a drop alike; while one is armed and no grid shows, the whole
+            // section lights.
+            .when(!sealed, |sidebar| {
                 let hovered = drag_over_favorites && dragging_regular;
+                let collapsed = self.favorites_collapsed;
                 let mut zone = div()
-                    .relative()
-                    .mb(if favorites.is_empty() {
-                        theme.space.md * slots_reveal
-                    } else {
-                        theme.space.md
-                    })
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .mb(theme.space.md)
                     .rounded(theme.radius.md)
-                    .when(interactive, |zone| {
-                        zone.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites))
-                    });
-                if favorites.is_empty() {
-                    zone = zone.child(self.render_favorite_slots(
-                        hovered,
-                        slots_reveal,
-                        sidebar_width,
-                    ));
+                    .when(hovered && (collapsed || favorites.is_empty()), |zone| {
+                        zone.bg(theme.surface_active)
+                    })
+                    .child(
+                        // Collapsed, the count says what the header hides.
+                        self.section_header("favorites-header", "FAVOURITES", collapsed, if collapsed { favorites.len() } else { 0 })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.favorites_collapsed = !this.favorites_collapsed;
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                if collapsed {
+                    // The header alone.
+                } else if favorites.is_empty() {
+                    zone = zone.child(self.section_empty("No favourites"));
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);
@@ -1624,7 +1551,14 @@ impl SidebarView {
                     if hovered {
                         grid = grid.bg(theme.surface_active);
                     }
-                    zone = zone.child(grid);
+                    zone = zone.child(
+                        div()
+                            .relative()
+                            .when(interactive, |el| {
+                                el.child(self.drop_zone_probe(super::drag::ZoneProbe::Favorites))
+                            })
+                            .child(grid),
+                    );
                 }
                 sidebar.child(zone)
             })
