@@ -38,8 +38,9 @@ std::vector<Profile*> FilterStartupProfilesToPrimary(
 // DetermineStartupTabs, the restore-failed fallback in
 // RestoreOrCreateBrowser, the last-resort empty AddTabAt in
 // OpenTabsInBrowser, SessionRestore's always-create-tabbed-browser fallback
-// (the DEFAULT no-session macOS path: kSetDefaultToContinueSession makes
-// the default startup type LAST), and OpenEmptyWindow (Cmd+N) — which
+// (a LAST restore with no session to replay: Tangent's default startup type
+// is LAST, see the session_startup_pref.cc wiring), and OpenEmptyWindow
+// (Cmd+N) — which
 // painted the full Google NTP inside Tangent chrome on every fresh-profile
 // launch.
 //

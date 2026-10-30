@@ -1601,6 +1601,13 @@ void TangentBrowserView::FinishStartupInitialization() {
       !gpui_handle_ || viewport_id_.empty() || !transplant_controller_) {
     return;
   }
+  // A window whose close has begun makes no startup decisions: its reduction
+  // would close the live shells and its selection would present into a window
+  // that is going away (a lazily restored viewport, closed as stale, would cull
+  // the live shell and leave no window).
+  if (GetWidget() && GetWidget()->IsClosed()) {
+    return;
+  }
 
   if (browser()->GetProfile()->IsOffTheRecord()) {
     startup_initialization_finished_ = true;
@@ -1669,8 +1676,12 @@ void TangentBrowserView::FinishStartupInitialization() {
                     : PreferredRestoredViewport(restored_views);
   }
   if (preferred && preferred != this) {
-    VLOG(1) << "Tangent: startup reduction culls viewport=" << viewport_id_
-            << " (preferred viewport survives)";
+    LOG(WARNING) << "Tangent: startup reduction culls viewport="
+                 << viewport_id_ << " creation_source="
+                 << static_cast<int>(creation_source)
+                 << " (preferred viewport=" << preferred->viewport_id_
+                 << " restored_with_space=" << any_restored_with_space
+                 << " survives)";
     // Never expose a shell that cannot win the one-visible-viewport startup
     // reduction. Do not rely on the preferred view to discover this loser:
     // Chromium can restore another window after the winner's posted startup

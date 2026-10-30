@@ -6,7 +6,7 @@ harness (file-polling; no UI automation): randomized, seeded sequences of
 host events (space select/create/profile-change, tab close/select/pin,
 favorite toggle, split create/dissolve, navigations, swipe scroll bursts,
 Cmd+W) aimed at real ids read back via the harness's `dump` op. Fails on:
-process death, any new Chromium crash report, or invariant violations
+process death, any new Tangent crash report, or invariant violations
 (visible-window growth, saved-row folder/instance-host disagreement, or split
 panes not claimed by one viewport).
 
@@ -14,8 +14,8 @@ With --gestures a Tier C layer joins the mix: REAL input posted at the
 on-screen window via pyobjc/Quartz CGEvents — phase-encoded trackpad-like
 scroll streams (began/changed/ended plus momentum, and adversarial
 fragments: bare maybegin finger-rests, momentum-only tails), titlebar
-press-drag-release window drags, and palette-overlay interleaves (the
-harness's own cmd+t/escape ops). Its oracles read the RUST_LOG=debug
+press-drag-release window drags, and palette-overlay interleaves (opened
+through browser_command, closed with the harness's escape op). Its oracles read the RUST_LOG=debug
 "drag zones gate ->" / "drag zones push" lines from /tmp/chromium.log:
 a gate-open drag must move the window, a gate-closed drag must NOT, and
 the zones gate must recover to open within 2.5s of every stream ending.
@@ -49,13 +49,21 @@ INPUT_PATH = "/tmp/tangent-test-input.txt"
 STATE_PATH = "/tmp/tangent-test-state.json"
 LOG_PATH = "/tmp/chromium.log"
 CRASH_GLOB = os.path.expanduser(
-    "~/Library/Logs/DiagnosticReports/Chromium-*.ips"
+    "~/Library/Logs/DiagnosticReports/Tangent-*.ips"
 )
+# The dev bundle's executable, as scripts/run-tangent.sh matches it.
+APP_PATTERN = r"/out/[^/]+/Tangent\.app/Contents/MacOS/Tangent( |$)"
+APP_NAME = "Tangent"
+# The palette opens on IDC_NEW_TAB (chrome_command_ids.h), the command a real
+# Cmd+T runs. The harness `key` op goes straight to GPUI and never reaches
+# Chromium's accelerators, so `key cmd+t` opens nothing.
+PALETTE_OPEN = 'event {"type":"browser_command","command":34014}'
 
 # The two RUST_LOG=debug lines the drag oracles key off (frame.rs /
 # drag_regions.rs). A "push" carries count+enabled; a bare "gate ->" flip
 # carries only the boolean.
 GATE_RE = re.compile(r"drag zones gate -> (true|false)")
+PALETTE_GATE_RE = re.compile(r"drag zones gate -> false:.* palette=true ")
 PUSH_RE = re.compile(r"drag zones push: count=(\d+) enabled=(true|false)")
 
 
@@ -93,7 +101,7 @@ def read_state():
 
 def chromium_pid():
     out = subprocess.run(
-        ["pgrep", "-f", "out/Tangent/Chromium.app/Contents/MacOS/Chromium"],
+        ["pgrep", "-f", APP_PATTERN],
         capture_output=True,
         text=True,
     ).stdout.split()
@@ -115,7 +123,7 @@ def import_quartz():
 
 
 def tangent_window_frame(Q):
-    """(x, y, w, h) of the largest on-screen Chromium window, or None.
+    """(x, y, w, h) of the largest on-screen Tangent window, or None.
 
     Global CG coordinates (origin top-left of the main display) — the same
     space CGEventPost expects, so points derived from this frame need no
@@ -127,7 +135,7 @@ def tangent_window_frame(Q):
         Q.kCGNullWindowID) or []
     best = None
     for info in infos:
-        if info.get("kCGWindowOwnerName") != "Chromium":
+        if info.get("kCGWindowOwnerName") != APP_NAME:
             continue
         if info.get("kCGWindowLayer", 0) != 0:
             continue  # status items / popups live on nonzero layers
@@ -139,6 +147,23 @@ def tangent_window_frame(Q):
         if best is None or frame[2] * frame[3] > best[2] * best[3]:
             best = frame
     return best
+
+
+def log_size():
+    try:
+        return os.path.getsize(LOG_PATH)
+    except OSError:
+        return 0
+
+
+def log_since(offset):
+    """The app log's lines written after byte `offset`."""
+    try:
+        with open(LOG_PATH, "rb") as f:
+            f.seek(offset)
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
 
 
 def log_tail(n):
@@ -168,6 +193,11 @@ def last_drag_gate():
         if m:
             return (m.group(1) == "true", line)
     return None
+
+
+def palette_gate_closed(lines):
+    """Whether `lines` hold the gate flip the palette opening causes."""
+    return any(PALETTE_GATE_RE.search(line) for line in lines)
 
 
 class Fuzzer:
@@ -320,7 +350,7 @@ class Fuzzer:
             elif roll < 0.88:
                 actions.append("key cmd+w")
             elif roll < 0.94:
-                actions.append("key cmd+t")
+                actions.append(PALETTE_OPEN)
                 for c in rng.choice(["ab", "xyz", "q"]):
                     actions.append(f"key {c}")
                 actions.append(
@@ -652,17 +682,29 @@ class GestureFuzzer:
         return None
 
     def _op_palette_interleave(self, frame):
-        """Overlay interleave via the harness's own op vocabulary: cmd+t opens
-        the GPUI palette (the same op the Tier A/B mix uses — there is no
-        dedicated palette op), scroll while it is open, optionally drag (the
-        gate should be closed, exercising the inverse invariant), escape to
-        close, then require zones recovery."""
-        if not write_batch(["key cmd+t"]):
+        """Overlay interleave: open the GPUI palette the way Cmd+T does,
+        require that it opened (on Landing, that it stayed closed), scroll
+        while it is open, optionally drag (the gate should be closed,
+        exercising the inverse invariant), escape to close, then require
+        zones recovery."""
+        problem = self._zones_recovery("before palette interleave")
+        if problem:
+            return problem
+        state = read_state()
+        if state is None:
+            return "dump timed out before palette interleave"
+        offset = log_size()
+        if not write_batch([PALETTE_OPEN]):
             return "harness stopped consuming while opening palette"
-        time.sleep(0.3)  # overlay opens, gate flips
-        self._note("palette interleave: opened via cmd+t")
+        if state["empty_state"]:
+            # Landing: Cmd+T focuses the page's inline input and the modal
+            # palette stays closed, keeping the drag zones (open_palette).
+            return self._palette_stayed_closed(offset)
+        problem = self._palette_opened(offset)
+        if problem:
+            return problem
+        self._note("palette interleave: opened via browser_command")
         self._post_stream_body(frame, self.rng.choice(["swipe", "vertical"]))
-        problem = None
         if self.rng.random() < 0.5:
             problem = self._op_drag(frame)
         if not write_batch(["key escape"]):
@@ -690,6 +732,36 @@ class GestureFuzzer:
         return (f"drag zones stuck closed {context} "
                 f"(last log line: {last[1].strip()}; log tail:\n    "
                 + "\n    ".join(log_tail(20)))
+
+    def _palette_opened(self, offset):
+        """The open must close the drag-zones gate on the palette's term
+        within 1.5s; the gate was open before it (checked by the caller)."""
+        if last_drag_gate() is None:
+            self._warn_no_log()
+            return None
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            if palette_gate_closed(log_since(offset)):
+                return None
+            time.sleep(0.1)
+        return ("palette did not open: no 'drag zones gate -> false' line "
+                "with palette=true after the open; log tail:\n    "
+                + "\n    ".join(log_tail(20)))
+
+    def _palette_stayed_closed(self, offset):
+        """On Landing the open must leave the palette closed for 1.5s."""
+        if last_drag_gate() is None:
+            self._warn_no_log()
+            return None
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            if palette_gate_closed(log_since(offset)):
+                return ("palette opened over Landing: Cmd+T there focuses "
+                        "the inline input; log tail:\n    "
+                        + "\n    ".join(log_tail(20)))
+            time.sleep(0.1)
+        self._note("palette interleave: Landing kept the palette closed")
+        return None
 
     def _warn_no_log(self):
         if not self.log_warned:
@@ -768,7 +840,7 @@ def main():
     if args.gestures:
         Q = import_quartz()
         if tangent_window_frame(Q) is None:
-            sys.exit("--gestures: no on-screen Chromium window found "
+            sys.exit("--gestures: no on-screen Tangent window found "
                      "(minimized? other display asleep?)")
         gestures = GestureFuzzer(Q, rng)
     history = []

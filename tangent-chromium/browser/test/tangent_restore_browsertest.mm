@@ -27,7 +27,6 @@
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -812,12 +811,9 @@ IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
       << "the alert is a Views dialog, not a native one";
   [BrowserNSWindow() endSheet:sheet];
   Profile* profile = browser()->GetProfile();
-  // Production replays the primary profile's session at startup; the harness
-  // does not, so run the same restore here.
-  ASSERT_FALSE(profile->restored_last_session());
-  SessionRestore::RestoreSession(
-      profile, /*browser=*/nullptr,
-      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER, {});
+  // Startup replayed the primary profile's session (the default startup type
+  // is LAST), as in production.
+  ASSERT_TRUE(profile->restored_last_session());
   base::RunLoop().RunUntilIdle();
 
   const std::vector<Browser*> hosts = LiveSpaceHosts(profile, kFirstSpaceId);
@@ -1088,13 +1084,12 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
 // reduction keeps both.
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
                        EveryWindowRestoresOnItsOwnSpace) {
-  // Production replays the primary profile's session at startup; the harness
-  // does not (its browser() is a runtime window), so run the same restore.
+  // Startup replays the primary profile's session: Tangent's default startup
+  // type is LAST. With DEFAULT nothing restores at startup, the lazy restore
+  // sweeps the restored windows as stale, and a relaunch shows no window.
   Profile* profile = browser()->GetProfile();
-  ASSERT_FALSE(profile->restored_last_session());
-  SessionRestore::RestoreSession(
-      profile, /*browser=*/nullptr,
-      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER, {});
+  ASSERT_TRUE(profile->restored_last_session())
+      << "startup did not restore the primary profile's session";
 
   // The restored windows are the ones carrying a session SpaceId.
   const auto restored_viewports = [&] {
