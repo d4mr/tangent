@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "base/logging.h"
-#include "base/numerics/safe_conversions.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -19,10 +18,49 @@
 #include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/native/native_view_host.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/view.h"
 
 namespace tangent {
+
+namespace {
+
+// GPU-accelerated rounded corners on `view`'s layer.
+void ApplyLayerCorners(views::View* view, const gfx::RoundedCornersF& corners) {
+  if (!view) {
+    return;
+  }
+  if (!view->layer()) {
+    view->SetPaintToLayer();
+  }
+  ui::Layer* layer = view->layer();
+  layer->SetRoundedCornerRadius(corners);
+  layer->SetIsFastRoundedCorner(true);
+  layer->SetMasksToBounds(true);
+  // A solid-colour layer (the Peek scrim) CHECKs on SetFillsBoundsOpaquely;
+  // its opaqueness follows its colour's alpha.
+  if (layer->type() != ui::LAYER_SOLID_COLOR) {
+    layer->SetFillsBoundsOpaquely(false);
+  }
+  view->SetBackground(nullptr);
+}
+
+// A card hosting a native NSView: the NativeViewHost owns the platform clip
+// for that child, so clipping only the Views layer would leave it square
+// (the source of the discoloured corner wedge).
+void ApplyNativeCorners(views::View* view,
+                        views::NativeViewHost* native,
+                        const gfx::RoundedCornersF& corners) {
+  if (!view || !native) {
+    return;
+  }
+  native->SetNativeViewCornerRadii(corners);
+  ApplyLayerCorners(view, corners);
+}
+
+}  // namespace
 
 TangentBrowserViewLayout::TangentBrowserViewLayout(
     TangentBrowserView* browser_view)
@@ -30,17 +68,90 @@ TangentBrowserViewLayout::TangentBrowserViewLayout(
 
 TangentBrowserViewLayout::~TangentBrowserViewLayout() = default;
 
-void TangentBrowserViewLayout::SetContentBounds(const gfx::Rect& bounds) {
-  if (content_bounds_ != bounds) {
-    content_bounds_ = bounds;
-    if (browser_view_) {
-      browser_view_->InvalidateLayout();
+TangentBrowserViewLayout::PageLayoutChange
+TangentBrowserViewLayout::SetPageLayout(const GpuiPageLayout& layout) {
+  if (page_layout_ == layout) {
+    return PageLayoutChange::kNone;
+  }
+  const bool island_changed = page_layout_.island != layout.island ||
+                              page_layout_.corner_radius != layout.corner_radius;
+  page_layout_ = layout;
+  return island_changed ? PageLayoutChange::kIsland : PageLayoutChange::kPanes;
+}
+
+GpuiPageLayout TangentBrowserViewLayout::Placed() const {
+  if (!page_layout_.island.IsEmpty()) {
+    return page_layout_;
+  }
+  GpuiPageLayout fallback;
+  fallback.island = island_rect_;
+  fallback.corner_radius = 8;
+  fallback.panes[0].page = island_rect_;
+  fallback.panes[0].page_corners =
+      GpuiPaneLayout::kCornerBottomLeft | GpuiPaneLayout::kCornerBottomRight;
+  return fallback;
+}
+
+void TangentBrowserViewLayout::PlacePanes() {
+  TransplantController* transplant = browser_view_->transplant_controller();
+  TangentDevToolsDockPresenter* devtools =
+      browser_view_->devtools_dock_presenter();
+  const GpuiPageLayout placed = Placed();
+  const float radius = static_cast<float>(placed.corner_radius);
+  // GPUI's page layout says which outer corners each card owns: a single
+  // page both, a split one each, and a docked DevTools card takes its
+  // pane's corner on its side (both, docked to the bottom).
+  const auto radii = [radius](uint32_t corner_bits) {
+    return gfx::RoundedCornersF(
+        0.0f, 0.0f,
+        corner_bits & GpuiPaneLayout::kCornerBottomRight ? radius : 0.0f,
+        corner_bits & GpuiPaneLayout::kCornerBottomLeft ? radius : 0.0f);
+  };
+  for (int pane = 0; pane < 2; ++pane) {
+    views::View* host = transplant ? transplant->pane_host_view(pane) : nullptr;
+    if (!host) {
+      continue;
+    }
+    const GpuiPaneLayout& layout = placed.panes[pane];
+    // The page fills its rect, unless DevTools' device toolbar (the toolbox
+    // beneath it, which then owns the card's corners) has placed it inside.
+    const gfx::Rect page =
+        devtools ? devtools->PageBounds(pane, layout.page) : layout.page;
+    host->SetBoundsRect(page);
+    ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
+                       radii(page == layout.page ? layout.page_corners : 0));
+    if (devtools) {
+      devtools->LayoutPane(pane, layout);
+      views::WebView* frontend = devtools->web_view(pane);
+      ApplyNativeCorners(frontend, frontend ? frontend->holder() : nullptr,
+                         radii(layout.devtools_corners));
+      views::WebView* toolbox = devtools->toolbox_view(pane);
+      ApplyNativeCorners(toolbox, toolbox ? toolbox->holder() : nullptr,
+                         radii(layout.page_corners));
     }
   }
 }
 
-void TangentBrowserViewLayout::SetContentCornerRadius(int radius) {
-  content_corner_radius_ = radius;
+void TangentBrowserViewLayout::PushPaneFacts() {
+  if (!browser_view_->gpui_handle()) {
+    return;
+  }
+  TransplantController* transplant = browser_view_->transplant_controller();
+  TangentDevToolsDockPresenter* devtools =
+      browser_view_->devtools_dock_presenter();
+  PaneFacts facts;
+  facts.split = transplant && transplant->is_split() &&
+                transplant->pane_host_view(1);
+  facts.split_ratio =
+      facts.split ? static_cast<float>(transplant->split_ratio()) : 0.0f;
+  facts.devtools0 = devtools && devtools->BoundFrontendContents(0);
+  facts.devtools1 = devtools && devtools->BoundFrontendContents(1);
+  if (pushed_pane_facts_ == facts) {
+    return;
+  }
+  pushed_pane_facts_ = facts;
+  SetPagePanesGpuiMac(browser_view_->gpui_handle(), facts.split,
+                      facts.split_ratio, facts.devtools0, facts.devtools1);
 }
 
 // static The recede is ONE Core Animation transform on Chromium's views
@@ -115,7 +226,7 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   // 2. Contents container: the rect GPUI reports (fallback until it does).
   //    The report is ALWAYS the flush island; the Peek recede is a layer
   //    transform applied below, never a different rect.
-  gfx::Rect content_rect = content_bounds_;
+  gfx::Rect content_rect = page_layout_.island;
   if (content_rect.IsEmpty()) {
     constexpr int kSidebarWidth = 200;
     constexpr int kUrlBarHeight = 28;
@@ -131,14 +242,11 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     contents_container->SetBoundsRect(content_rect);
   }
 
-  // Transplant pane hosts (Phase 1 view-transplant, generalized to two panes
-  // by the Phase 3.5 split presenter): NativeViewHosts hosting hidden-host
-  // tabs' NSViews, at the island rect and stacked above contents_container.
-  // Single (or nothing attached — a harmless no-op then): pane 0 fills the
-  // island. Split: both panes side-by-side, divided by the host split's
-  // SplitTabVisualData ratio (pane 0's share of the width — cached on the
-  // transplant from the authoritative host model at attach/refresh), with a
-  // small gap matching stock MultiContentsView's content inset.
+  // Transplant pane hosts: NativeViewHosts hosting hidden-host tabs' NSViews,
+  // stacked above contents_container. Where each one goes is GPUI's page
+  // layout: a single page fills the island; a split divides it by the host
+  // split's SplitTabVisualData ratio (cached on the transplant from the
+  // authoritative host model), pushed below as a fact.
   TransplantController* transplant = browser_view_->transplant_controller();
   views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
   views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
@@ -153,48 +261,17 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     // layer is not a child of this tree, so this is its one layout hook.
     peek->ApplyLayout();
   }
-  if (pane0) {
-    if (transplant->is_split() && pane1) {
-      constexpr int kPaneGap = 8;  // MultiContentsView::kSplitViewContentInset
-      const double ratio = std::clamp(transplant->split_ratio(), 0.1, 0.9);
-      const int available = std::max(0, content_rect.width() - kPaneGap);
-      const int first_width = base::ClampRound(available * ratio);
-      const gfx::Rect pane0_bounds(content_rect.x(), content_rect.y(),
-                                   first_width, content_rect.height());
-      const gfx::Rect pane1_bounds(content_rect.x() + first_width + kPaneGap,
-                                   content_rect.y(), available - first_width,
-                                   content_rect.height());
-      if (devtools) {
-        devtools->LayoutPane(0, pane0_bounds, pane0);
-        devtools->LayoutPane(1, pane1_bounds, pane1);
-      } else {
-        pane0->SetBoundsRect(pane0_bounds);
-        pane1->SetBoundsRect(pane1_bounds);
-      }
-    } else {
-      if (devtools) {
-        devtools->LayoutPane(0, content_rect, pane0);
-      } else {
-        pane0->SetBoundsRect(content_rect);
-      }
-      if (pane1) {
-        pane1->SetBounds(0, 0, 0, 0);
-      }
-      if (devtools) {
-        devtools->LayoutPane(1, gfx::Rect(), pane1);
-      }
-    }
-  }
+  // Each pane where GPUI's page layout puts it (devtools_dock.rs): the split
+  // and the docked DevTools split are both computed there, from the facts
+  // pushed here.
+  PushPaneFacts();
+  PlacePanes();
   // The native Peek scrim covers the island content rect exactly (same rect
   // as contents_container); it sits between the anchor page and the Peek
   // page in z (EnsureIslandLayerOrder) and rides the same recede transform.
   if (peek_scrim) {
     peek_scrim->SetBoundsRect(content_rect);
   }
-  // Corner ownership follows the composite page card, not whichever native
-  // child happens to host the page. Apply after pane topology is known so a
-  // Single gets both outer bottom corners and a Split gives only the left
-  // pane's outer-left and right pane's outer-right corner.
   ApplyContentCornerRadius();
   // Bounds are settled: (re)apply the island recede transform in each
   // child's new layer-local coordinates. Identity at 0.
@@ -258,70 +335,15 @@ gfx::Size TangentBrowserViewLayout::GetMinimumSize(
   return gfx::Size(600, 400);
 }
 
+// The island's own cards: the page-coloured URL strip owns both top
+// corners, so the contents container and the native Peek scrim (which
+// covers the page card exactly; a square corner would tint the frame in the
+// notch) own both bottom ones. Each pane's cards are PlacePanes'.
 void TangentBrowserViewLayout::ApplyContentCornerRadius() {
-  views::View* contents_container = browser_view_->contents_container();
-  if (!contents_container) {
-    return;
-  }
-  const float radius = static_cast<float>(content_corner_radius_);
+  const float radius = static_cast<float>(Placed().corner_radius);
   const gfx::RoundedCornersF both_bottom(0.0f, 0.0f, radius, radius);
-  const gfx::RoundedCornersF bottom_left(0.0f, 0.0f, 0.0f, radius);
-  const gfx::RoundedCornersF bottom_right(0.0f, 0.0f, radius, 0.0f);
-  const gfx::RoundedCornersF square(0.0f, 0.0f, 0.0f, 0.0f);
-
-  // GPU-accelerated rounded corners (Brave's technique). The page-coloured
-  // URL strip owns both top corners; every native content surface is square
-  // at that seam and owns only its outer bottom card corner(s).
-  auto apply_layer = [](views::View* view,
-                        const gfx::RoundedCornersF& corners) {
-    if (!view) {
-      return;
-    }
-    if (!view->layer()) {
-      view->SetPaintToLayer();
-    }
-    if (ui::Layer* layer = view->layer()) {
-      layer->SetRoundedCornerRadius(corners);
-      layer->SetIsFastRoundedCorner(true);
-      layer->SetMasksToBounds(true);
-      // A solid-colour layer (the Peek scrim) CHECKs on
-      // SetFillsBoundsOpaquely; its opaqueness follows its colour's alpha.
-      if (layer->type() != ui::LAYER_SOLID_COLOR) {
-        layer->SetFillsBoundsOpaquely(false);
-      }
-      view->SetBackground(nullptr);
-    }
-  };
-
-  apply_layer(contents_container, both_bottom);
-  // The native Peek scrim covers the page card exactly, so it shares the
-  // card's bottom corners — a square scrim corner would tint the frame in
-  // the page's corner notch.
-  apply_layer(browser_view_->peek_scrim(), both_bottom);
-
-  TransplantController* transplant = browser_view_->transplant_controller();
-  views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
-  views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
-  auto apply_native_pane = [&apply_layer](
-                               views::View* pane,
-                               const gfx::RoundedCornersF& corners) {
-    if (!pane) {
-      return;
-    }
-    // NativeViewHost owns the platform clip for the hosted WebContents NSView;
-    // clipping only the ordinary Views layer leaves that transplanted child
-    // square (the source of the discoloured corner wedge).
-    auto* native_host = static_cast<views::NativeViewHost*>(pane);
-    native_host->SetNativeViewCornerRadii(corners);
-    apply_layer(pane, corners);
-  };
-  if (transplant && transplant->is_split() && pane1) {
-    apply_native_pane(pane0, bottom_left);
-    apply_native_pane(pane1, bottom_right);
-  } else {
-    apply_native_pane(pane0, both_bottom);
-    apply_native_pane(pane1, square);
-  }
+  ApplyLayerCorners(browser_view_->contents_container(), both_bottom);
+  ApplyLayerCorners(browser_view_->peek_scrim(), both_bottom);
 }
 
 }  // namespace tangent

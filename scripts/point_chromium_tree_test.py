@@ -266,6 +266,37 @@ class PointChromiumTreeTest(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertIn("+hand edit", backups[0].read_text())
 
+    def test_nested_repo_file_is_wired_restored_and_backed_up(self) -> None:
+        # devtools-frontend is its own repository inside chromium/src; its
+        # pristine text is that repository's HEAD, never chromium/src's.
+        nested = self.tree.src / "third_party" / "front" / "src"
+        (nested / "app").mkdir(parents=True)
+        (nested / "app" / "main.ts").write_text("upstream\n")
+        for args in (("init", "-q"), ("add", "-A"),
+                     ("-c", "user.email=t@t", "-c", "user.name=t",
+                      "commit", "-qm", "front")):
+            subprocess.run(["git", "-C", str(nested), *args], check=True)
+        wiring = self.b / "tangent-chromium" / "patches" / "apply-wiring.py"
+        wiring.write_text(wiring.read_text() + textwrap.dedent("""\
+            path = src / "third_party/front/src/app/main.ts"
+            path.write_text(path.read_text().replace("upstream\\n", "wired-b\\n"))
+            """))
+        live = nested / "app" / "main.ts"
+        self.tree.point(self.b)
+        self.assertEqual(live.read_text(), "wired-b\n")
+        self.tree.point(self.a)
+        self.assertEqual(live.read_text(), "upstream\n")
+        self.tree.point(self.b)
+        live.write_text("hand edit\n")
+        self.tree.point(self.a)
+        self.assertEqual(live.read_text(), "upstream\n")
+        backups = list((self.tree.root / "chromium" /
+                        "stock-edit-backups").glob("*.diff"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn("+hand edit", backups[0].read_text())
+        self.assertIn("b/third_party/front/src/app/main.ts",
+                      backups[0].read_text())
+
     def test_random_switches_edits_and_builds_never_go_stale(self) -> None:
         rng = random.Random(20261029)
         checkouts = [self.a, self.b]

@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7908_389b_9dde_5ccd;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x61ea_5807_5375_0383;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7028_bc48_30a5_c43c;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x06e9_e98a_aa29_fb1b;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xcf5d_4495_90ff_886a;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xbbf4_521f_47d7_27a3;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x44f4_338a_1199_d3a9;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x68e7_d145_1406_83ac;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -112,6 +112,8 @@ fn rust_struct_schema(src: &str) -> String {
     let names = [
         "TabInfo",
         "SpaceInfo",
+        "PaneLayoutInfo",
+        "PageLayoutInfo",
         "ProfileInfo",
         "SavedTabInfo",
         "PeekInfo",
@@ -625,7 +627,8 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo,
+        PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
         SpaceInfo, SurfaceInfo, SurfaceItemInfo,
         TabInfo,
@@ -647,6 +650,25 @@ fn repr_c_struct_layouts_are_frozen() {
         offsets: {
             id: 0, name: 16, icon: 24, profile_id: 32,
             seed_colors: 40, grain: 52, appearance: 56, translucency: 60,
+        }
+    });
+
+    // header: TangentPaneLayout
+    assert_layout!(PaneLayoutInfo {
+        size: 40, align: 4,
+        offsets: {
+            page_x: 0, page_y: 4, page_w: 8, page_h: 12,
+            devtools_x: 16, devtools_y: 20, devtools_w: 24, devtools_h: 28,
+            page_corners: 32, devtools_corners: 36,
+        }
+    });
+
+    // header: TangentPageLayout
+    assert_layout!(PageLayoutInfo {
+        size: 100, align: 4,
+        offsets: {
+            island_x: 0, island_y: 4, island_w: 8, island_h: 12,
+            corner_radius: 16, panes: 20,
         }
     });
 
@@ -806,7 +828,9 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "DownloadRowInfo",
         "ExtensionActionInfo",
         "HistoryEntryInfo",
+        "PageLayoutInfo",
         "PaletteSuggestionInfo",
+        "PaneLayoutInfo",
         "PeekInfo",
         "ProfileInfo",
         "ReadingListEntryInfo",

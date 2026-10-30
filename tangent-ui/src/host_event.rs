@@ -134,6 +134,22 @@ pub enum HostEvent {
     InputClaims {
         zones: Vec<DragZone>,
     },
+    // --- Docked DevTools (crate::devtools_dock) ---
+    /// The user finished changing the window's DevTools split (released the
+    /// divider, or chose a side). The host saves it as the profile's split
+    /// (`tangent.devtools_dock`), which new windows restore.
+    DevtoolsDockCommitted {
+        side: crate::devtools_dock::DockSide,
+        width: f32,
+        height: f32,
+    },
+    /// The divider of `pane` was right-clicked: the host shows the native
+    /// dock menu at the pointer, `side` checked. A side choice comes back
+    /// through `tangent_gpui_window_choose_devtools_dock_side`.
+    DevtoolsDockMenu {
+        pane: u32,
+        side: crate::devtools_dock::DockSide,
+    },
     // --- Downloads ---
     DownloadsClosed,
     DownloadsOpen {

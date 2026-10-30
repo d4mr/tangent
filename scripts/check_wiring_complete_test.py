@@ -138,6 +138,82 @@ class WiringCompletenessTest(unittest.TestCase):
         result = self.run_checker(root)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    # ---- Nested repositories --------------------------------------------
+    #
+    # Chromium carries DEPS such as devtools-frontend as gitlinks, and the
+    # tree sets diff.ignoreSubmodules=dirty: chromium/src's git holds none of
+    # their files at HEAD and reports no edit inside them. Each wired file
+    # must be read from, and checked against, its own repository.
+
+    NESTED = "third_party/devtools-frontend/src"
+    FRONTEND = "front_end/panels/emulation/AdvancedApp.ts"
+
+    def make_nested_fixture(self) -> Path:
+        """A fixture that PASSES with one wired file in a nested repo."""
+        root = self.make_fixture()
+        chromium = root / "chromium" / "src"
+        nested = chromium / self.NESTED
+        target = nested / self.FRONTEND
+        target.parent.mkdir(parents=True)
+        target.write_text("upstream frontend\n")
+        commit = ["git", "-c", "user.name=Tangent Test",
+                  "-c", "user.email=test@example.invalid", "commit", "-qm"]
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        subprocess.run(["git", "add", "."], cwd=nested, check=True)
+        subprocess.run([*commit, "frontend"], cwd=nested, check=True)
+        # As in a gclient checkout: a gitlink, with edits inside it hidden.
+        subprocess.run(["git", "add", self.NESTED], cwd=chromium, check=True,
+                       capture_output=True)
+        subprocess.run([*commit, "gitlink"], cwd=chromium, check=True)
+        subprocess.run(["git", "config", "diff.ignoreSubmodules", "dirty"],
+                       cwd=chromium, check=True)
+        wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
+        wiring.write_text(
+            wiring.read_text()
+            + textwrap.dedent(
+                f"""\
+                path = src / "{self.NESTED}/{self.FRONTEND}"
+                text = path.read_text()
+                path.write_text(text.replace("upstream frontend\\n",
+                                             "wired frontend\\n"))
+                """
+            )
+        )
+        (chromium / "chrome/browser/ui/browser.cc").write_text("wired\n")
+        target.write_text("wired frontend\n")
+        result = self.run_checker(root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return root
+
+    def test_correct_nested_wiring_passes(self) -> None:
+        # Guards the rest: a checker that refused every nested file would
+        # "pass" them while making nested wiring impossible.
+        self.make_nested_fixture()
+
+    def test_missing_nested_edit_fails(self) -> None:
+        root = self.make_nested_fixture()
+        target = root / "chromium/src" / self.NESTED / self.FRONTEND
+        target.write_text("upstream frontend\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(self.FRONTEND, result.stdout + result.stderr)
+
+    def test_uncaptured_nested_edit_fails(self) -> None:
+        root = self.make_nested_fixture()
+        target = root / "chromium/src" / self.NESTED / self.FRONTEND
+        target.write_text("wired frontend\nuncaptured\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_untracked_file_in_nested_repo_fails(self) -> None:
+        root = self.make_nested_fixture()
+        stray = root / "chromium/src" / self.NESTED / "front_end/stray.ts"
+        stray.write_text("not reproducible\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"{self.NESTED}/front_end/stray.ts",
+                      result.stdout + result.stderr)
+
     # ---- Declared links -------------------------------------------------
     #
     # These paths are EXEMPT from the divergence checks above, which is only

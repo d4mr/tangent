@@ -17,6 +17,7 @@ pub mod agent;
 pub mod alerts;
 pub mod commands;
 pub mod components;
+pub mod devtools_dock;
 pub mod embedded_platform;
 pub mod embedded_window;
 #[cfg(target_os = "macos")]
@@ -39,7 +40,7 @@ pub(crate) mod window_confirm;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
+    BROWSER, PageLayoutCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
     PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
     WindowState,
 };
@@ -490,6 +491,40 @@ pub struct SpaceInfo {
     pub appearance: u8,
     /// The one Glass strength, 0..=1.
     pub translucency: f32,
+}
+
+/// One pane's placement, in window space (logical px), mirrored by
+/// `TangentPaneLayout` in include/tangent_gpui.h. An absent pane or panel is
+/// all zero; the divider is the gap between them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneLayoutInfo {
+    pub page_x: i32,
+    pub page_y: i32,
+    pub page_w: i32,
+    pub page_h: i32,
+    pub devtools_x: i32,
+    pub devtools_y: i32,
+    pub devtools_w: i32,
+    pub devtools_h: i32,
+    /// `devtools_dock::CORNER_BOTTOM_LEFT` | `CORNER_BOTTOM_RIGHT` of the page card.
+    pub page_corners: u32,
+    /// The same, for the DevTools card.
+    pub devtools_corners: u32,
+}
+
+/// The whole page placement of one viewport geometry, in window space
+/// (logical px): the island and each pane in it. Crosses the FFI by pointer,
+/// mirrored by `TangentPageLayout` in include/tangent_gpui.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageLayoutInfo {
+    pub island_x: i32,
+    pub island_y: i32,
+    pub island_w: i32,
+    pub island_h: i32,
+    pub corner_radius: i32,
+    pub panes: [PaneLayoutInfo; 2],
 }
 
 #[repr(C)]
@@ -1679,6 +1714,98 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek_bounds_callback(
     )
 }
 
+ffi_window_setter! {
+    /// The host's pane facts: whether the island shows a split and pane 0's
+    /// share of it (`split_ratio`, read only when `split`), and which panes
+    /// have DevTools docked (verified attachments). The layout follows.
+    fn tangent_gpui_window_set_page_panes(
+        split: bool,
+        split_ratio: f32,
+        devtools0: bool,
+        devtools1: bool,
+    ) => |state| {
+        let facts = crate::devtools_dock::PaneFacts {
+            split_ratio: split.then_some(split_ratio),
+            devtools: [devtools0, devtools1],
+        };
+        if state.page_panes == facts {
+            return false;
+        }
+        state.page_panes = facts;
+        state.content_bounds_report_pending = true;
+        true
+    }
+}
+
+/// The profile's saved DevTools split, at window creation: the `Restore`
+/// entry of the split gateway. An unknown side or a non-finite extent is
+/// refused, leaving the default.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_restore_devtools_dock(
+    window: *mut c_void,
+    side: u32,
+    width: f32,
+    height: f32,
+) {
+    ffi_guard(
+        "tangent_gpui_window_restore_devtools_dock",
+        || (),
+        || {
+            let Some(handle) = window_from(window) else {
+                return;
+            };
+            let Some(side) = crate::devtools_dock::DockSide::from_ffi(side) else {
+                log::warn!("devtools dock restore refused: unknown side {side}");
+                return;
+            };
+            let dock = crate::devtools_dock::DevToolsDock { side, width, height };
+            if !WindowState::commit_devtools_dock(&handle.state, crate::devtools_dock::DockCause::Restore, dock) {
+                log::warn!("devtools dock restore refused: {dock:?}");
+            }
+            frame::notify_window(&handle);
+        },
+    )
+}
+
+/// The window's DevTools dock side (`DockSide` discriminant), or `u32::MAX`
+/// for no window: what the host shows and pushes to every frontend it
+/// presents, read from the fact itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_devtools_dock_side(window: *mut c_void) -> u32 {
+    ffi_guard(
+        "tangent_gpui_window_devtools_dock_side",
+        || u32::MAX,
+        || {
+            window_from(window)
+                .and_then(|handle| handle.state.try_borrow().ok().map(|state| state.devtools_dock.side as u32))
+                .unwrap_or(u32::MAX)
+        },
+    )
+}
+
+/// A side was chosen, from the divider's native menu or by a frontend the
+/// window presents: the `Side` entry of the split gateway. The extents stay;
+/// a change persists.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_choose_devtools_dock_side(window: *mut c_void, side: u32) {
+    ffi_guard(
+        "tangent_gpui_window_choose_devtools_dock_side",
+        || (),
+        || {
+            let Some(handle) = window_from(window) else {
+                return;
+            };
+            let Some(side) = crate::devtools_dock::DockSide::from_ffi(side) else {
+                log::warn!("devtools dock side refused: unknown side {side}");
+                return;
+            };
+            let dock = crate::devtools_dock::DevToolsDock { side, ..handle.state.borrow().devtools_dock };
+            WindowState::commit_devtools_dock(&handle.state, crate::devtools_dock::DockCause::Side, dock);
+            frame::notify_window(&handle);
+        },
+    )
+}
+
 /// Install or clear the live Peek presentation reporter.
 /// Storing it repaints the window so the next frame reports the current
 /// facts; nothing is computed here (the frame owns the clocks).
@@ -2315,7 +2442,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
     sealed_ephemeral: bool,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
-    content_bounds_callback: Option<ContentBoundsCallback>,
+    page_layout_callback: Option<PageLayoutCallback>,
 ) -> *mut c_void {
     ffi_guard("tangent_gpui_create_window", ptr::null_mut, || {
         let Some(parent_view) = NonNull::new(parent_view) else {
@@ -2333,7 +2460,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
             },
             user_data,
             event_callback,
-            content_bounds_callback,
+            page_layout_callback,
         ) {
             Ok(handle) => handle as usize as *mut c_void,
             Err(error) => {
@@ -3333,10 +3460,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x7908_389b_9dde_5ccd,
-    0x61ea_5807_5375_0383,
-    0x7028_bc48_30a5_c43c,
-    0x06e9_e98a_aa29_fb1b,
+    0xcf5d_4495_90ff_886a,
+    0xbbf4_521f_47d7_27a3,
+    0x44f4_338a_1199_d3a9,
+    0x68e7_d145_1406_83ac,
 ];
 
 #[cfg(test)]

@@ -33,6 +33,19 @@ PATCHES = []
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
 TRANSITIONS = [
+    # The docked split's geometry is GPUI's: UpdateBrowserWindow no longer
+    # carries a stock resizing strategy to the presenter.
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
+        "  // topology refresh when the binding is not already in place.\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n",
+        "  // Dock topology only: in a Tangent viewport the split's geometry is\n"
+        "  // GPUI's, and no stock strategy reaches the presenter.\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n",
+    ),
     # the viewport key is read for every restored record, not only
     # the tabless ones.
     (
@@ -4756,12 +4769,149 @@ EDITS = [
         "  }\n"
         "}\n",
         "void DevToolsWindow::UpdateBrowserWindow() {\n"
-        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
-        "  // topology refresh when the binding is not already in place.\n"
+        "  // Dock topology only: in a Tangent viewport the split's geometry is\n"
+        "  // GPUI's, and no stock strategy reaches the presenter.\n"
         "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n"
         "}\n",
-        "->RequestGeometryUpdate(GetInspectedWebContents());",
+        "the split's geometry is\n"
+        "  // GPUI's",
+    ),
+    # Tangent draws the docked split where a Tangent viewport presents the
+    # inspected tab (docs/tab-model.md "Docked DevTools split"). The
+    # frontend loads with can_dock and tangent_split, decided once at
+    # Create: it keeps its dock state (kebab, close button, Cmd+Shift+D) but
+    # lays out no split of its own (the AdvancedApp gate below). Its dock
+    # state is a projection of the presenting window's dock side: read at
+    # load (GetPreferences), pushed in on every change (setDockSide), and
+    # every change it asks for (setIsDocked) is routed to that window's
+    # gateway, whose side, not the request, is then applied.
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,\n"
+        "                          has_other_clients, browser_connection));\n",
+        "  GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,\n"
+        "                          has_other_clients, browser_connection));\n"
+        "  const bool tangent_split =\n"
+        "      can_dock && frontend_type == kFrontendDefault &&\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->HostsNativeSplit(inspected_web_contents);\n"
+        "  if (tangent_split) {\n"
+        "    url = GURL(url.spec() + \"&tangent_split=true\");\n"
+        "  }\n",
+        "url = GURL(url.spec() + \"&tangent_split=true\");",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  return new DevToolsWindow(frontend_type, profile,\n"
+        "                            std::move(main_web_contents), bindings,\n"
+        "                            inspected_web_contents, can_dock, opened_by,\n"
+        "                            inspected_browser_session_id);\n"
+        "}\n",
+        "  DevToolsWindow* window = new DevToolsWindow(\n"
+        "      frontend_type, profile, std::move(main_web_contents), bindings,\n"
+        "      inspected_web_contents, can_dock, opened_by,\n"
+        "      inspected_browser_session_id);\n"
+        "  window->tangent_split_ = tangent_split;\n"
+        "  return window;\n"
+        "}\n",
+        "window->tangent_split_ = tangent_split;",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "void DevToolsWindow::SetIsDocked(bool dock_requested) {\n"
+        "  if (life_stage_ == kClosing) {\n"
+        "    return;\n"
+        "  }\n",
+        "void DevToolsWindow::SetIsDocked(bool dock_requested) {\n"
+        "  TangentApplyDocked(\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()->DockRequested(\n"
+        "          this, dock_requested, life_stage_ == kLoadCompleted));\n"
+        "}\n"
+        "\n"
+        "void DevToolsWindow::TangentConverge(bool docked, std::string_view side) {\n"
+        "  if (life_stage_ != kLoadCompleted) {\n"
+        "    return;  // Its first setIsDocked decides, from the side it loaded.\n"
+        "  }\n"
+        "  if (is_docked_ != docked) {\n"
+        "    TangentApplyDocked(docked);\n"
+        "  }\n"
+        "  if (tangent_split_) {\n"
+        "    bindings_->CallClientMethod(\"DevToolsAPI\", \"setDockSide\",\n"
+        "                                base::Value(side));\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "void DevToolsWindow::TangentApplyDocked(bool dock_requested) {\n"
+        "  if (life_stage_ == kClosing) {\n"
+        "    return;\n"
+        "  }\n",
+        "void DevToolsWindow::TangentApplyDocked(bool dock_requested) {",
+    ),
+    (
+        "chrome/browser/devtools/devtools_ui_bindings.cc",
+        '#include "ui/shell_dialogs/select_file_dialog.h"\n',
+        '#include "ui/shell_dialogs/select_file_dialog.h"\n'
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        "tangent_devtools_dock_coordinator.h",
+    ),
+    (
+        "chrome/browser/devtools/devtools_ui_bindings.cc",
+        "      key == \"hasOtherClients\" || key == \"uiDevTools\" ||\n"
+        "      key == \"browserConnection\") {\n",
+        "      key == \"hasOtherClients\" || key == \"uiDevTools\" ||\n"
+        "      key == \"browserConnection\" || key == \"tangent_split\") {\n",
+        "key == \"browserConnection\" || key == \"tangent_split\") {",
+    ),
+    (
+        "chrome/browser/devtools/devtools_ui_bindings.cc",
+        "void DevToolsUIBindings::GetPreferences(DispatchCallback callback) {\n"
+        "  base::Value settings = base::Value(settings_.Get());\n",
+        "void DevToolsUIBindings::GetPreferences(DispatchCallback callback) {\n"
+        "  base::Value settings = base::Value(settings_.Get());\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()->ProjectDockSide(\n"
+        "      web_contents_, settings.GetDict());\n",
+        "->ProjectDockSide(\n"
+        "      web_contents_, settings.GetDict());",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
+        "      /* enabled */ 0);\n"
+        "}\n",
+        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
+        "      /* enabled */ 0);\n"
+        "  tangent::RegisterDevToolsDockPrefs(registry);\n"
+        "}\n",
+        "tangent::RegisterDevToolsDockPrefs(registry);",
+    ),
+    # The presenting window's hooks (tangent_devtools_dock_coordinator): its
+    # divider menu's Close, whether the frontend loaded with tangent_split,
+    # its toolbox (device toolbar and page placeholder, placed beneath the
+    # page), the stock docking body, and converging on the window's side:
+    # the docked state it decides, and the side pushed into the frontend.
+    (
+        "chrome/browser/devtools/devtools_window.h",
+        "  void SetLoadCompletedCallback(base::OnceClosure closure);\n",
+        "  void SetLoadCompletedCallback(base::OnceClosure closure);\n"
+        "\n"
+        "  // Tangent: see tangent_devtools_dock_coordinator.h.\n"
+        "  void TangentCloseDocked() { CloseWindow(); }\n"
+        "  bool tangent_split() const { return tangent_split_; }\n"
+        "  content::WebContents* tangent_toolbox() const {\n"
+        "    return toolbox_web_contents_.get();\n"
+        "  }\n"
+        "  void TangentApplyDocked(bool docked);\n"
+        "  void TangentConverge(bool docked, std::string_view side);\n",
+        "void TangentConverge(bool docked, std::string_view side);",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.h",
+        "  const bool can_dock_;\n",
+        "  const bool can_dock_;\n"
+        "  bool tangent_split_ = false;\n",
+        "bool tangent_split_ = false;",
     ),
     (
         "chrome/browser/devtools/devtools_window_testing.h",
@@ -4783,6 +4933,108 @@ EDITS = [
         "  devtools_window_->SetIsDocked(is_docked);\n"
         "}\n",
         "void DevToolsWindowTesting::SetIsDocked(bool is_docked)",
+    ),
+    # The frontend in a Tangent viewport (docs/tab-model.md "DevTools"). The
+    # browser loads it with can_dock and tangent_split: its dock state stays
+    # live (kebab, close button, Cmd+Shift+D) but is a projection of the
+    # presenting window's dock side, pushed in through setDockSide, and every
+    # change it asks for reaches that window's gateway. It never lays out a
+    # split of its own: the device toolbar and page placeholder live in the
+    # toolbox window, which the browser places beneath the page.
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "let appInstance: AdvancedApp|null = null;\n",
+        "let appInstance: AdvancedApp|null = null;\n"
+        "\n"
+        "// Tangent: the browser draws the split; see the comment in apply-wiring.py.\n"
+        "const tangentSplit = new URLSearchParams(window.location.search).has('tangent_split');\n",
+        "const tangentSplit = new URLSearchParams(",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    if (event.data.to !== UI.DockController.DockState.UNDOCKED) {\n"
+        "      return;\n"
+        "    }\n",
+        "    if (event.data.to !== UI.DockController.DockState.UNDOCKED && !tangentSplit) {\n"
+        "      return;\n"
+        "    }\n",
+        "DockState.UNDOCKED && !tangentSplit) {",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    if (event.data.to === UI.DockController.DockState.UNDOCKED && this.toolboxRootView) {\n",
+        "    if (!tangentSplit && event.data.to === UI.DockController.DockState.UNDOCKED && this.toolboxRootView) {\n",
+        "if (!tangentSplit && event.data.to ===",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    if (toDockSide === UI.DockController.DockState.UNDOCKED) {\n",
+        "    if (tangentSplit || toDockSide === UI.DockController.DockState.UNDOCKED) {\n",
+        "if (tangentSplit || toDockSide ===",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    if (event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED) {\n",
+        "    if (!tangentSplit && event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED) {\n",
+        "if (!tangentSplit && event.data.from &&",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    return UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;\n",
+        "    return !tangentSplit &&\n"
+        "        UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;\n",
+        "return !tangentSplit &&",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts",
+        "    this.onDockSideChange();\n",
+        "    this.onDockSideChange();\n"
+        "    if (tangentSplit) {\n"
+        "      Host.InspectorFrontendHost.InspectorFrontendHostInstance.events.addEventListener(\n"
+        "          Host.InspectorFrontendHostAPI.Events.SetDockSide,\n"
+        "          event => UI.DockController.DockController.instance().setDockSide(\n"
+        "              event.data as UI.DockController.DockState));\n"
+        "    }\n",
+        "Host.InspectorFrontendHostAPI.Events.SetDockSide,",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts",
+        "  SetUseSoftMenu = 'setUseSoftMenu',\n",
+        "  SetUseSoftMenu = 'setUseSoftMenu',\n"
+        "  SetDockSide = 'setDockSide',\n",
+        "SetDockSide = 'setDockSide',",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts",
+        "  [Events.SetUseSoftMenu, ['useSoftMenu']],\n",
+        "  [Events.SetUseSoftMenu, ['useSoftMenu']],\n"
+        "  [Events.SetDockSide, ['dockSide']],\n",
+        "[Events.SetDockSide, ['dockSide']],",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts",
+        "  [Events.SetUseSoftMenu]: boolean;\n",
+        "  [Events.SetUseSoftMenu]: boolean;\n"
+        "  [Events.SetDockSide]: string;\n",
+        "[Events.SetDockSide]: string;",
+    ),
+    (
+        "third_party/devtools-frontend/src/front_end/devtools_compatibility.js",
+        "    setUseSoftMenu(useSoftMenu) {\n"
+        "      this._dispatchOnInspectorFrontendAPI('setUseSoftMenu', [useSoftMenu]);\n"
+        "    }\n",
+        "    setUseSoftMenu(useSoftMenu) {\n"
+        "      this._dispatchOnInspectorFrontendAPI('setUseSoftMenu', [useSoftMenu]);\n"
+        "    }\n"
+        "\n"
+        "    /**\n"
+        "     * Tangent: the presenting window's dock side.\n"
+        "     * @param {string} dockSide\n"
+        "     */\n"
+        "    setDockSide(dockSide) {\n"
+        "      this._dispatchOnInspectorFrontendAPI('setDockSide', [dockSide]);\n"
+        "    }\n",
+        "this._dispatchOnInspectorFrontendAPI('setDockSide', [dockSide]);",
     ),
     # Logical windows are spaces. windows.create may make a popup/panel
     # window (a stock popup Browser with a stock frame, the same home as a
@@ -6055,6 +6307,23 @@ EDITS = [
         "  }\n"
         "}\n",
         "each URL is a windowless open of `profile` (docs/tab-model.md",
+    ),
+    # Every mouse move and drag over a page asked the WindowServer for the
+    # system cursor. +[NSCursor currentSystemCursor] is a synchronous round
+    # trip (SLSCopyRegisteredCursorImages): on 2026-10-30 it held 37% of a
+    # five-hour-old Tangent's main thread through a DevTools divider drag.
+    # The cursor reset it repairs happens only under
+    # a fullscreen window's auto-hidden toolbar, so only a fullscreen window
+    # asks. scripts/check-mouse-path-cursor-query.py keeps it gated.
+    (
+        "content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm",
+        "    if ([self shouldChangeCurrentCursor] &&\n"
+        "        [NSCursor currentSystemCursor] != _currentCursor) {\n",
+        "    // Tangent: a WindowServer round trip per event; fullscreen only.\n"
+        "    if ((self.window.styleMask & NSWindowStyleMaskFullScreen) &&\n"
+        "        [self shouldChangeCurrentCursor] &&\n"
+        "        [NSCursor currentSystemCursor] != _currentCursor) {\n",
+        "Tangent: a WindowServer round trip per event; fullscreen only.",
     ),
 ]
 

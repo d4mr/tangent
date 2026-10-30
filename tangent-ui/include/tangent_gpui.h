@@ -101,6 +101,27 @@ typedef struct {
     float translucency;        /* the one Glass strength, 0..1 */
 } TangentSpaceInfo;
 
+/* One pane's placement in window space, logical px (Rust: PaneLayoutInfo,
+ * crate::devtools_dock): the page and its docked DevTools. Rust computes it;
+ * the host places the views where told. The chrome draws the divider in the gap.
+ * An absent pane or panel is all zero. Layout: size 40, align 4. */
+typedef struct {
+    int32_t page_x, page_y, page_w, page_h;
+    int32_t devtools_x, devtools_y, devtools_w, devtools_h;
+    uint32_t page_corners;      /* 1 = bottom-left, 2 = bottom-right: the
+                                 * island's outer corners this card owns */
+    uint32_t devtools_corners;  /* the same, for the DevTools card */
+} TangentPaneLayout;
+
+/* The whole page placement of one viewport geometry (Rust: PageLayoutInfo):
+ * the island and each pane in it, window space, logical px.
+ * Layout: size 100, align 4. */
+typedef struct {
+    int32_t island_x, island_y, island_w, island_h;
+    int32_t corner_radius;
+    TangentPaneLayout panes[2];
+} TangentPageLayout;
+
 /* One user-visible regular Chromium profile. Sorted for display by the host;
  * omitted and sign-in-required profiles are excluded. Layout: size 16,
  * align 8. */
@@ -515,11 +536,11 @@ typedef struct {
 /* Callbacks carry the user_data given to tangent_gpui_create_window, so the
  * host can route events without global lookups. */
 typedef void (*TangentEventCallback)(void* user_data, const char* event_json);
-/* Reports where web content should be positioned within a window. */
-typedef void (*TangentContentBoundsCallback)(void* user_data,
-                                             int32_t x, int32_t y,
-                                             int32_t width, int32_t height,
-                                             int32_t corner_radius);
+/* Places the page (see TangentPageLayout): the island and each pane's page
+ * and docked DevTools. Called on every viewport geometry delivery; `layout`
+ * is valid for the call only. */
+typedef void (*TangentPageLayoutCallback)(void* user_data,
+                                          const TangentPageLayout* layout);
 typedef void (*TangentPeekBoundsCallback)(void* user_data,
                                           int32_t x, int32_t y,
                                           int32_t width, int32_t height,
@@ -597,7 +618,7 @@ void* tangent_gpui_create_window(
     bool sealed_ephemeral,
     void* user_data,
     TangentEventCallback event_callback,
-    TangentContentBoundsCallback content_bounds_callback
+    TangentPageLayoutCallback page_layout_callback
 );
 
 /* Destroy a window created with tangent_gpui_create_window. */
@@ -877,6 +898,26 @@ void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
 /* Page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or 0 = none,
  * strip falls back to the neutral viewport-top tone). */
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
+
+/* Docked DevTools split (docs/tab-model.md §4). The host's pane facts: a split and pane 0's share of it (`split_ratio`
+ * read only when `split`), and which panes have DevTools docked. */
+void tangent_gpui_window_set_page_panes(void* window, bool split,
+                                        float split_ratio, bool devtools0,
+                                        bool devtools1);
+/* The profile's saved split at window creation (the gateway's Restore
+ * entry). side: 0 right, 1 bottom, 2 left, 3 undocked; extents in logical
+ * px. */
+void tangent_gpui_window_restore_devtools_dock(void* window, uint32_t side,
+                                               float width, float height);
+/* A side was chosen, from the divider's native menu or by a frontend the
+ * window presents (the gateway's Side entry); a change comes back as a
+ * devtools_dock_committed event. */
+void tangent_gpui_window_choose_devtools_dock_side(void* window,
+                                                   uint32_t side);
+
+/* The window's DevTools dock side (0 right, 1 bottom, 2 left, 3 undocked),
+ * or UINT32_MAX for no window. */
+uint32_t tangent_gpui_window_devtools_dock_side(void* window);
 
 /* Restore a window's sidebar width (logical px, clamped 160..420) — used by
  * the space-switch handoff so the target window keeps the source's layout. */

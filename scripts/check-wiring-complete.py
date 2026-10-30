@@ -18,6 +18,14 @@ temporary directory, runs both wiring gateways there, and byte-compares every
 locally modified stock file with the replay. It also rejects untracked stock
 files and a missing checkout. No build, network, or mutation of the real
 checkout is involved.
+
+Some wired files live in nested repositories: Chromium carries DEPS such as
+third_party/devtools-frontend/src as gitlinks, and chromium/src's git neither
+holds their files at HEAD nor reports edits inside them (the tree sets
+diff.ignoreSubmodules=dirty). Every path is therefore read from, and checked
+against, the repository that owns it (owning_repo): pristine copies come from
+that repository's own HEAD, and each nested repository that owns a wired
+file is scanned for edits like chromium/src itself.
 """
 
 import ast
@@ -37,33 +45,52 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def checkout_stock_changes(chromium_src: Path) -> tuple[list[str], list[str]]:
-    """Returns tracked and untracked changes outside tangent/.
+def owning_repo(chromium_src: Path, path: str) -> tuple[str, str]:
+    """The repository that tracks `path`: its directory under chromium/src
+    ("" for chromium/src itself) and `path` inside it.
+
+    A nested repository is the deepest ancestor directory with its own
+    `.git`: a stat per ancestor, never a git process.
+    """
+    parts = Path(path).parts
+    for depth in range(len(parts) - 1, 0, -1):
+        prefix = Path(*parts[:depth])
+        if (chromium_src / prefix / ".git").exists():
+            return prefix.as_posix(), Path(*parts[depth:]).as_posix()
+    return "", path
+
+
+def checkout_stock_changes(chromium_src: Path,
+                           nested: set[str]) -> tuple[list[str], list[str]]:
+    """Returns tracked and untracked changes outside tangent/, in
+    chromium/src and in each `nested` repository (paths under chromium/src).
 
     ``tangent/`` is the symlink to our tracked tree and is excluded. Gitignored
     build output is absent from porcelain status; every visible untracked stock
     source is divergence.
     """
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(chromium_src), "status", "--porcelain"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError) as error:
-        sys.exit(f"ERROR: cannot read the Chromium checkout at {chromium_src}: {error}")
+    lines = []
+    for repo in ["", *sorted(nested)]:
+        try:
+            out = subprocess.run(
+                ["git", "-C", str(chromium_src / repo), "status", "--porcelain"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+        except (subprocess.CalledProcessError, FileNotFoundError) as error:
+            sys.exit(f"ERROR: cannot read the Chromium checkout at "
+                     f"{chromium_src / repo}: {error}")
+        prefix = f"{repo}/" if repo else ""
+        lines += [(line[:3], prefix + line[3:].strip()) for line in out.splitlines() if line]
 
     modified = []
     untracked = []
-    for line in out.splitlines():
-        if not line:
-            continue
-        path = line[3:].strip()
+    for status, path in lines:
         # Renames read "old -> new"; the new path is what matters.
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
         if path == "tangent" or path.startswith("tangent/"):
             continue
-        if line.startswith("??"):
+        if status.startswith("??"):
             # `siso_result.json` is a documented root build receipt, never a
             # source input. Every other visible untracked stock file is
             # divergence regardless of suffix: includes, mojom/proto/grd,
@@ -197,25 +224,30 @@ def pristine_files(chromium_src: Path, paths: set[str]) -> dict[str, bytes]:
     One `git show` per path costs ~40 ms each in a tree this size; the replay
     runs before every build (point-chromium-tree.py). A string literal in a
     wiring script can look path-like without being one of its edit targets,
-    so paths absent from HEAD are simply left out.
+    so paths absent from HEAD are simply left out. A path in a nested
+    repository is read from that repository's HEAD.
     """
-    ordered = sorted(paths)
-    request = "".join(f"HEAD:{path}\n" for path in ordered).encode()
-    out = subprocess.run(
-        ["git", "-C", str(chromium_src), "cat-file", "--batch"],
-        input=request, capture_output=True, check=True,
-    ).stdout
+    by_repo: dict[str, list[tuple[str, str]]] = {}
+    for path in sorted(paths):
+        repo, inner = owning_repo(chromium_src, path)
+        by_repo.setdefault(repo, []).append((path, inner))
     files: dict[str, bytes] = {}
-    offset = 0
-    for path in ordered:
-        end = out.index(b"\n", offset)
-        header = out[offset:end].split()
-        offset = end + 1
-        if len(header) != 3 or header[1] != b"blob":
-            continue  # "<object> missing", or not a file
-        size = int(header[2])
-        files[path] = out[offset:offset + size]
-        offset += size + 1
+    for repo, entries in by_repo.items():
+        request = "".join(f"HEAD:{inner}\n" for _, inner in entries).encode()
+        out = subprocess.run(
+            ["git", "-C", str(chromium_src / repo), "cat-file", "--batch"],
+            input=request, capture_output=True, check=True,
+        ).stdout
+        offset = 0
+        for path, _ in entries:
+            end = out.index(b"\n", offset)
+            header = out[offset:end].split()
+            offset = end + 1
+            if len(header) != 3 or header[1] != b"blob":
+                continue  # "<object> missing", or not a file
+            size = int(header[2])
+            files[path] = out[offset:offset + size]
+            offset += size + 1
     return files
 
 
@@ -305,8 +337,9 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
-    modified, untracked = checkout_stock_changes(chromium_src)
     wired = wired_files(root)
+    nested = {owning_repo(chromium_src, path)[0] for path in wired} - {""}
+    modified, untracked = checkout_stock_changes(chromium_src, nested)
     links = declared_links(root)
     linked = set(links)
 

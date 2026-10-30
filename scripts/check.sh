@@ -77,6 +77,9 @@ python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/check_test_filter_test.py
 python3 scripts/reset_tangent_state_test.py
 python3 scripts/check_signin_surfaces_absent_test.py
+# A WindowServer cursor query per mouse event held DevTools drags at ~2fps.
+python3 scripts/check_mouse_path_cursor_query_test.py
+python3 scripts/check-mouse-path-cursor-query.py
 
 # An allowlist filter silently omits any suite nobody remembered to add,
 # and the omission looks exactly like a passing suite. Checked, not trusted.

@@ -19,7 +19,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -650,14 +649,18 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
     }
     for (int pane = 0; pane < 2; ++pane) {
       content::WebContents *frontend = presenter->BoundFrontendContents(pane);
-      if (!frontend) {
-        views::WebView *endpoint = presenter->web_view_for_testing(pane);
-        if (endpoint && endpoint->GetVisible()) {
+      content::WebContents *toolbox = presenter->BoundToolboxContents(pane);
+      for (const auto &[contents, endpoint] :
+           {std::pair(frontend, presenter->web_view(pane)),
+            std::pair(toolbox, presenter->toolbox_view(pane))}) {
+        if (!contents && endpoint && endpoint->GetVisible()) {
           AddError(&result,
                    base::StrCat({"viewport ", context.viewport_id,
                                  " empty dock endpoint remains visible pane=",
                                  base::NumberToString(pane)}));
         }
+      }
+      if (!frontend && !toolbox) {
         continue;
       }
       content::WebContents *inspected = presenter->BoundInspectedContents(pane);
@@ -685,12 +688,21 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
       }
       DevToolsWindow *window =
           DevToolsWindow::GetInstanceForInspectedWebContents(inspected);
-      DevToolsContentsResizingStrategy strategy;
-      if (!window || DevToolsWindow::GetInTabWebContents(
-                         inspected, &strategy) != frontend) {
+      if (!window ||
+          (frontend && DevToolsWindow::GetInTabWebContents(
+                           inspected, /*out_strategy=*/nullptr) != frontend) ||
+          (toolbox && window->tangent_toolbox() != toolbox)) {
         AddError(&result, base::StrCat({"viewport ", context.viewport_id,
                                         " dock frontend has no matching live "
                                         "DevToolsWindow pane=",
+                                        base::NumberToString(pane)}));
+        continue;
+      }
+      // The frontend's dock state is the window's side, never its own.
+      if (window->IsDocked() != (view->devtools_dock_side() != "undocked")) {
+        AddError(&result, base::StrCat({"viewport ", context.viewport_id,
+                                        " docked state differs from the "
+                                        "window's dock side pane=",
                                         base::NumberToString(pane)}));
       }
     }
