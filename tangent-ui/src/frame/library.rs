@@ -421,7 +421,6 @@ impl SidebarView {
             .flex_col()
             .gap(px(RAIL_GAP))
             .w(px(LIBRARY_RAIL_W))
-            .pt(theme.space.md)
             .px(px(RAIL_INSET))
             .role(gpui::Role::TabList)
             .aria_label("Library")
@@ -430,7 +429,7 @@ impl SidebarView {
                     .absolute()
                     .left(px(RAIL_INSET))
                     .right(px(RAIL_INSET))
-                    .top(theme.space.md + px(plate_y))
+                    .top(px(plate_y))
                     .h(px(RAIL_ITEM_H))
                     .child(crate::squircle::plate(px(10.0), Some(theme.surface_active), None)),
             )
@@ -446,7 +445,7 @@ impl SidebarView {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(px(3.0))
+                        .gap(theme.space.sm)
                         .h(px(RAIL_ITEM_H))
                         .rounded(px(10.0))
                         .cursor_pointer()
@@ -888,10 +887,10 @@ impl Default for LibraryMotion {
 pub(super) const LIBRARY_RAIL_W: f32 = 76.0;
 /// The panel's top inset, clearing the traffic lights.
 pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;
-/// The rail's side inset: the widest caption ("Downloads") keeps ~7pt of
-/// plate on each side.
-const RAIL_INSET: f32 = 6.0;
-const RAIL_ITEM_H: f32 = 50.0;
+/// The rail's side inset, on the grid: the widest caption ("Downloads")
+/// keeps ~5pt of plate on each side.
+pub(super) const RAIL_INSET: f32 = 8.0;
+const RAIL_ITEM_H: f32 = 52.0;
 const RAIL_GAP: f32 = 4.0;
 /// The rail plate travels in item units, so it rests much closer in.
 const RAIL_SPRING: SpringConfig = SpringConfig { rest: 0.002, ..LAYOUT_SPRING };

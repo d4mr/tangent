@@ -873,7 +873,8 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
     let width = state.width as f32;
     let sidebar: f32 = state.effective_sidebar_width().into();
     match surface {
-        "sidebar" | "library_media" | "library_downloads" | "library_spaces" | "library_filter" => {
+        // library_spaces is the full-window overview: no crop.
+        "sidebar" | "library_media" | "library_downloads" | "library_filter" => {
             Some((0.0, 0.0, (sidebar + 80.0).max(380.0), state.height as f32))
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),

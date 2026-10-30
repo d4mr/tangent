@@ -29,6 +29,8 @@ pub(super) enum OverviewEvent {
     Go { space: Uuid, item: Option<OverviewItem> },
     /// Move a live tab to another space of its profile.
     MoveTab { target: TabTarget, space: Uuid },
+    /// Start the create-space draft (the bottom bar's + path).
+    NewSpace,
 }
 
 impl gpui::EventEmitter<OverviewEvent> for SpacesOverview {}
@@ -77,8 +79,15 @@ type ColumnBounds = Rc<RefCell<Vec<(Uuid, Bounds<Pixels>)>>>;
 
 /// Pointer travel before a press becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.0;
-const COLUMN_GAP: f32 = 10.0;
+const COLUMN_GAP: f32 = 12.0;
+/// The strip's leading pad: with the rail plate's own inset it makes the
+/// plate-to-column gap one `COLUMN_GAP`.
+const STRIP_PAD: f32 = COLUMN_GAP - library::RAIL_INSET;
 const COLUMN_RADIUS: f32 = 14.0;
+/// The width one `components::grain_overlay` grid covers (6 tiles of 100pt).
+const GRAIN_SPAN: f32 = 600.0;
+/// The space header's height: a sidebar row plus the grid's 8.
+const HEADER_H: f32 = 36.0;
 /// `reveal` is a 0..1 fraction, so it rests much closer in than pixels do.
 const REVEAL_SPRING: SpringConfig = SpringConfig { rest: 0.002, ..LAYOUT_SPRING };
 
@@ -207,15 +216,18 @@ impl SpacesOverview {
         let next = match (self.cursor, key) {
             (_, "enter") => {
                 let (col, row) = self.cursor.unwrap_or(home);
-                if let Some(column) = columns.get(col) {
-                    let item = row.checked_sub(1).and_then(|r| column.rows.get(r)?.item.clone());
-                    self.go(column.space.id, item, cx);
+                match columns.get(col) {
+                    Some(column) => {
+                        let item = row.checked_sub(1).and_then(|r| column.rows.get(r)?.item.clone());
+                        self.go(column.space.id, item, cx);
+                    }
+                    None => cx.emit(OverviewEvent::NewSpace),
                 }
                 return;
             }
             (None, "left" | "right" | "up" | "down") => home,
             (Some((col, row)), "right") => {
-                let c = (col + 1).min(columns.len().saturating_sub(1));
+                let c = (col + 1).min(columns.len());
                 (c, row.min(rows_in(c)))
             }
             (Some((col, row)), "left") => (col.saturating_sub(1), row.min(rows_in(col.saturating_sub(1)))),
@@ -267,7 +279,7 @@ impl SpacesOverview {
             .column_bounds
             .borrow()
             .iter()
-            .find(|(_, bounds)| bounds.contains(&drag.pointer))
+            .find(|(_, b)| (b.left()..b.right()).contains(&drag.pointer.x))
             .map(|(id, _)| *id)?;
         let state = self.state.borrow();
         state
@@ -287,18 +299,16 @@ impl Render for SpacesOverview {
         }
         let viewport = window.viewport_size();
         let (win_w, win_h) = (f32::from(viewport.width), f32::from(viewport.height));
-        let (panel_w, sidebar_w, stage) = {
+        let (panel_w, stage) = {
             let state = self.state.borrow();
             let active = state
                 .active_space_id
                 .and_then(|id| state.presented_space(id))
                 .map(|space| space.theme)
                 .unwrap_or_default();
-            (
-                f32::from(state.effective_sidebar_width()),
-                f32::from(state.sidebar_width),
-                opaque(&active),
-            )
+            let mut stage = opaque(&active);
+            stage.grain = stage.grain.max(0.25);
+            (f32::from(state.effective_sidebar_width()), stage)
         };
         let left = library::LIBRARY_RAIL_W;
         let full_w = (win_w - left).max(0.0);
@@ -306,12 +316,15 @@ impl Render for SpacesOverview {
         // window's: it grows out of the Library itself.
         let start_w = (panel_w - left).max(0.0);
         let visible_w = start_w + (full_w - start_w) * p.max(0.0);
-        let column_w = sidebar_w.clamp(232.0, 288.0);
+        // Every column (and the New Space slot) fits the stage when it can;
+        // past that the strip scrolls whole columns.
+        let data = self.columns();
+        let slots = data.len() as f32 + 1.0;
+        let column_w = ((full_w - STRIP_PAD - COLUMN_GAP * slots) / slots).clamp(232.0, 288.0);
         let drop_over = self.drag.as_ref().filter(|d| d.active).and_then(|d| self.drop_target(d));
         let bounds_cell = self.column_bounds.clone();
         bounds_cell.borrow_mut().clear();
-        let columns: Vec<gpui::AnyElement> = self
-            .columns()
+        let mut columns: Vec<gpui::AnyElement> = data
             .iter()
             .enumerate()
             .map(|(ci, column)| {
@@ -320,6 +333,7 @@ impl Render for SpacesOverview {
                 self.render_column(column, column_w, win_h, lit, cursor_row, bounds_cell.clone(), cx)
             })
             .collect();
+        columns.push(self.render_new_space(column_w, self.cursor == Some((data.len(), 0)), cx));
         let ghost = self.drag.as_ref().filter(|d| d.active).map(|d| {
             { let t = self.theme.borrow(); components::card_surface(&t, t.radius.md) }
                 .absolute()
@@ -336,12 +350,6 @@ impl Render for SpacesOverview {
                 .child(favicon(d.favicon.clone(), 15.0, &stage))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.title.clone()))
         });
-        // The stage recedes behind the columns, darkening in from the rail's
-        // edge so the seam stays invisible: the active space's own column
-        // then floats on it instead of vanishing into it.
-        let depth = if stage.appearance.is_dark() { 0.5 } else { 0.16 };
-        let ramp = (140.0 / full_w.max(1.0)).min(1.0);
-
         div()
             .id("spaces-overview")
             .absolute()
@@ -375,15 +383,12 @@ impl Render for SpacesOverview {
                     .flex()
                     .flex_col()
                     .children(super::frame_fill_children(&stage, px(0.0), px(win_h), px(win_h)))
-                    .when(stage.grain > 0.0, |el| el.child(components::grain_overlay(&stage))),
+                    // One grain grid spans GRAIN_SPAN: repeat it across the window.
+                    .children((0..(win_w / GRAIN_SPAN).ceil() as usize).map(|i| {
+                        let at = div().absolute().top_0().bottom_0().left(px(i as f32 * GRAIN_SPAN));
+                        at.w(px(GRAIN_SPAN)).child(components::grain_overlay(&stage))
+                    })),
             )
-            .child(div().absolute().top_0().left_0().w(px(full_w)).h(px(win_h)).bg(
-                gpui::linear_gradient(
-                    90.0,
-                    gpui::linear_color_stop(gpui::black().opacity(0.0), 0.0),
-                    gpui::linear_color_stop(gpui::black().opacity(depth), ramp),
-                ),
-            ))
             .child(
                 div()
                     .id("spaces-overview-strip")
@@ -393,10 +398,12 @@ impl Render for SpacesOverview {
                     .w(px(full_w))
                     .h(px(win_h))
                     .flex()
+                    .items_start()
                     .gap(px(COLUMN_GAP))
                     .pt(px(library::TRAFFIC_LIGHTS_CLEAR))
-                    .pb(px(12.0))
-                    .pr(px(12.0))
+                    .pb(px(COLUMN_GAP))
+                    .pl(px(STRIP_PAD))
+                    .pr(px(COLUMN_GAP))
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll)
                     .children(columns),
@@ -412,7 +419,7 @@ impl Render for SpacesOverview {
 impl SpacesOverview {
     /// One space's column: its slice of the space's window gradient, then
     /// the header, saved rows, a hairline, open tabs. The current space
-    /// stands a little higher, with a brighter top edge; a column that would
+    /// casts a deeper shadow, with a brighter top edge; a column that would
     /// take the dragged tab lights.
     #[allow(clippy::too_many_arguments)]
     fn render_column(
@@ -428,6 +435,8 @@ impl SpacesOverview {
         let space = &column.space;
         let space_id = space.id;
         let t = opaque(&space.theme);
+        let dark = t.appearance.is_dark();
+        let edge = if dark { gpui::white().opacity(0.08) } else { gpui::black().opacity(0.08) };
         let icon = if space.icon.trim().is_empty() {
             crate::space_icon::default_emoji(&space.id).to_string()
         } else {
@@ -437,9 +446,8 @@ impl SpacesOverview {
         let header = components::sidebar_row(ElementId::Name(format!("ov-head-{space_id}").into()), &t, cursor_row == Some(0))
             .relative()
             .flex_none()
-            .gap(px(8.0))
-            .h(px(44.0))
-            .mt(px(6.0))
+            .gap(t.space.md)
+            .h(px(HEADER_H))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -455,16 +463,10 @@ impl SpacesOverview {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(13.0))
+                    .text_size(t.text.space_title)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
                     .child(space.name.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(t.text_muted)
-                    .child(if count == 1 { "1 tab".to_string() } else { format!("{count} tabs") }),
             );
 
         let mut list: Vec<gpui::AnyElement> = column
@@ -476,7 +478,7 @@ impl SpacesOverview {
                 let row = components::sidebar_row(id, &t, entry.active || cursor_row == Some(ri + 1))
                     .relative()
                     .flex_none()
-                    .gap(px(8.0));
+                    .gap(t.space.md);
                 let row = match &entry.item {
                     // A live tab: press arms a drag; release without travel
                     // is the click (pointer_released).
@@ -512,9 +514,9 @@ impl SpacesOverview {
                     }
                 };
                 row.child(if entry.folder {
-                    crate::icons::space_icon("folder-open", px(15.0), t.text_secondary).into_any_element()
+                    crate::icons::space_icon("folder-open", px(16.0), t.text_secondary).into_any_element()
                 } else {
-                    favicon(entry.favicon.clone(), 15.0, &t)
+                    favicon(entry.favicon.clone(), 16.0, &t)
                 })
                 .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(entry.title.clone()))
                 .into_any_element()
@@ -523,7 +525,7 @@ impl SpacesOverview {
         if column.saved_count > 0 && count > 0 {
             list.insert(
                 column.saved_count,
-                div().flex_none().h(px(1.0)).mx(px(14.0)).my(px(6.0)).bg(t.border).into_any_element(),
+                div().flex_none().h(px(1.0)).mx(t.space.md).my(t.space.sm).bg(t.border).into_any_element(),
             );
         }
         let empty = list.is_empty();
@@ -532,65 +534,82 @@ impl SpacesOverview {
             .id(ElementId::Name(format!("ov-col-{space_id}").into()))
             .relative()
             .flex_none()
+            .flex()
+            .flex_col()
             .w(px(width))
-            .h_full()
-            .when(column.current, |c| c.top(px(-3.0)))
+            .max_h(px(win_h - library::TRAFFIC_LIGHTS_CLEAR - COLUMN_GAP))
             .rounded(px(COLUMN_RADIUS))
             .overflow_hidden()
             .border_1()
-            .border_color(t.border)
-            .shadow(column_shadow(column.current))
+            .border_color(edge)
+            .shadow(column_shadow(column.current, t.frame_base))
             // Its slice of the space's own window gradient: each column is
-            // that space's sidebar, as it would look.
+            // that space's sidebar, as it would look. A little of the stage
+            // and its grain shows through, so neighbours share one ground.
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .flex_col()
-                    .children(super::frame_fill_children(
-                        &t,
-                        px(library::TRAFFIC_LIGHTS_CLEAR),
-                        px(win_h - 12.0),
-                        px(win_h),
-                    )),
+                    .opacity(if dark { 0.84 } else { 0.92 })
+                    // GPUI clips to the rectangle: the end slices round
+                    // themselves, inside the hairline.
+                    .children({
+                        let fill: Vec<_> = super::frame_fill_children(
+                            &t,
+                            px(library::TRAFFIC_LIGHTS_CLEAR),
+                            px(win_h - COLUMN_GAP),
+                            px(win_h),
+                        )
+                        .collect();
+                        let (last, inner) = (fill.len().saturating_sub(1), px(COLUMN_RADIUS - 1.0));
+                        fill.into_iter().enumerate().map(move |(i, slice)| {
+                            slice.when(i == 0, |s| s.rounded_t(inner)).when(i == last, |s| s.rounded_b(inner))
+                        })
+                    }),
             )
-            .when(t.grain > 0.0, |el| el.child(components::grain_overlay(&t)))
+            // Light from above, falling off toward the foot: a slab, not a swatch.
+            .child(div().absolute().inset_0().rounded(px(COLUMN_RADIUS - 1.0)).bg(gpui::linear_gradient(
+                180.0,
+                gpui::linear_color_stop(gpui::white().opacity(if dark { 0.09 } else { 0.28 }), 0.0),
+                gpui::linear_color_stop(gpui::black().opacity(if dark { 0.28 } else { 0.04 }), 1.0),
+            )))
             .child(
                 div()
                     .relative()
-                    .size_full()
+                    .min_h(px(0.0))
                     .flex()
                     .flex_col()
+                    .px(t.space.sm)
+                    .pt(t.space.sm)
                     .text_color(t.text_primary)
                     .child(header)
                     .child(
                         div()
                             .id(ElementId::Name(format!("ov-list-{space_id}").into()))
-                            .flex_1()
                             .min_h(px(0.0))
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
-                            .pb(px(10.0))
+                            .pb(t.space.md)
                             .overflow_y_scroll()
                             .children(list)
                             .when(empty, |l| {
                                 l.child(
                                     div()
-                                        .flex_1()
                                         .flex()
                                         .items_center()
-                                        .justify_center()
-                                        .pb(px(44.0))
-                                        .text_size(px(11.5))
+                                        .h(t.metrics.sidebar_row_height)
+                                        .px(t.space.md)
+                                        .text_size(t.text.sidebar_row)
                                         .text_color(t.text_muted)
-                                        .child("Nothing open here"),
+                                        .child("No open tabs"),
                                 )
                             }),
                     ),
             )
-            .when(lit, |el| el.child(div().absolute().inset_0().bg(t.surface_hover)))
+            .when(lit, |el| el.child(div().absolute().inset_0().rounded(px(COLUMN_RADIUS)).bg(t.surface_hover)))
             // Record the column's painted rect for the drag hit test.
             .child(
                 gpui::canvas(
@@ -599,6 +618,33 @@ impl SpacesOverview {
                 )
                 .absolute()
                 .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// The slot after the last column: a ghost the height of a header that
+    /// opens the create-space draft, the bottom bar's + path.
+    fn render_new_space(&self, width: f32, armed: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme.borrow();
+        div()
+            .flex_none()
+            .w(px(width))
+            .p(t.space.sm)
+            .rounded(px(COLUMN_RADIUS))
+            .border_1()
+            .border_color(t.border)
+            .child(
+                components::sidebar_row("ov-new-space", &t, armed)
+                    .gap(t.space.md)
+                    .h(px(HEADER_H))
+                    .text_size(t.text.space_title)
+                    .text_color(t.text_secondary)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(OverviewEvent::NewSpace);
+                    }))
+                    .child(crate::icons::icon(crate::icons::PLUS, px(16.0), t.text_secondary))
+                    .child("New Space"),
             )
             .into_any_element()
     }
@@ -620,9 +666,11 @@ fn favicon(png: Option<crate::state::Png>, size: f32, t: &Theme) -> gpui::AnyEle
 }
 
 /// A column's elevation: a crisp contact edge, a soft lift, and a lit top
-/// edge, so the column reads as a slab standing on the stage. The current
-/// space stands higher and catches more light.
-fn column_shadow(current: bool) -> Vec<gpui::BoxShadow> {
+/// edge, so the column reads as a slab standing on the stage, and a wide
+/// glow of its own colour, so neighbours bleed into one another on the
+/// stage instead of butting edges; it pools within a header's reach. The
+/// current space's lift is deeper and catches more light.
+fn column_shadow(current: bool, glow: gpui::Hsla) -> Vec<gpui::BoxShadow> {
     let shadow = |alpha: f32, y: f32, blur: f32, spread: f32, inset: bool, white: bool| gpui::BoxShadow {
         color: if white { gpui::white() } else { gpui::black() }.opacity(alpha),
         offset: gpui::point(px(0.0), px(y)),
@@ -635,5 +683,6 @@ fn column_shadow(current: bool) -> Vec<gpui::BoxShadow> {
         shadow(0.16, 1.0, 2.0, 0.0, false, false),
         shadow(0.20 * lift, 12.0 * lift, 32.0 * lift, -8.0, false, false),
         shadow(if current { 0.16 } else { 0.07 }, 1.0, 0.0, 0.0, true, true),
+        gpui::BoxShadow { color: glow.opacity(0.35), ..shadow(0.0, 12.0, 36.0, -6.0, false, false) },
     ]
 }

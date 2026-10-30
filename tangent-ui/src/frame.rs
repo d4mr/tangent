@@ -1592,7 +1592,7 @@ impl BrowserFrame {
                 &self.history_panel,
                 |_this, _panel, _event: &history::HistoryPanelEvent, cx| cx.notify(),
             ),
-            cx.subscribe(&self.spaces_overview, Self::on_overview_event),
+            cx.subscribe_in(&self.spaces_overview, window, Self::on_overview_event),
             cx.subscribe_in(&self.palette, window, Self::on_palette_event),
             // Landing's launcher/result projection follows
             // the child-owned input query.
@@ -1661,11 +1661,13 @@ impl BrowserFrame {
         }
     }
 
-    /// The Spaces overview picked a destination or dropped a tab.
+    /// The Spaces overview picked a destination, dropped a tab or asked for
+    /// a new space.
     fn on_overview_event(
         &mut self,
-        _overview: Entity<library_overview::SpacesOverview>,
+        _overview: &Entity<library_overview::SpacesOverview>,
         event: &library_overview::OverviewEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use library_overview::{OverviewEvent, OverviewItem};
@@ -1697,6 +1699,7 @@ impl BrowserFrame {
                     space_id: space.to_string(),
                 });
             }
+            OverviewEvent::NewSpace => self.open_space_draft(window, cx),
         }
         cx.notify();
     }
@@ -2979,7 +2982,7 @@ pub(crate) fn frame_fill_children(
     y0: gpui::Pixels,
     y1: gpui::Pixels,
     window_height: gpui::Pixels,
-) -> impl Iterator<Item = impl IntoElement + use<>> + use<> {
+) -> impl Iterator<Item = gpui::Div> + use<> {
     theme
         .frame_fill_stack(y0, y1, window_height)
         .into_iter()
