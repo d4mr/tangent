@@ -10,7 +10,6 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "ui/gfx/geometry/rounded_corners_f.h"
 
 class ScrimView;
 
@@ -67,13 +66,12 @@ class TangentDevToolsDockPresenter {
   // GPUI's page layout (devtools_dock.rs); nothing while unbound. The page
   // beside it is the layout's to place. Decides nothing.
   void LayoutPane(int pane, const GpuiPaneLayout& layout);
-  // The DevTools card's outer corners (the layout's corner bits, as radii).
-  void SetPaneCornerRadii(int pane, const gfx::RoundedCornersF& corners);
 
   bool IsManagedView(const views::View* view) const;
   void AppendAccessiblePanes(std::vector<views::View*>* panes) const;
 
-  views::WebView* web_view_for_testing(int pane) const;
+  // The pane's frontend view (the DevTools card), or null.
+  views::WebView* web_view(int pane) const;
 
  private:
   friend class TangentDevToolsDockCoordinator;

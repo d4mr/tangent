@@ -3,13 +3,16 @@
 //! pointer at display rate and never waits on either renderer. The page and
 //! DevTools follow at whatever rate their renderers reflow.
 //!
-//! The press reaches GPUI because the host claims the divider rect it is
-//! told about (the pane layout's divider) in its NSView hit test, with a
-//! resize cursor rect; the rest of the gesture follows the press natively.
-//! Moves and releases are tracked by the root's window-level listeners
-//! (frame.rs), guarded on `divider_drag`, like the sidebar resize.
+//! The press reaches the chrome because each divider is an input claim: the
+//! host claims what the chrome painted (the surfaces' InputClaims), so anything
+//! drawn over the gap (an overview, a card) takes it instead. The chrome sets
+//! the resize cursor. Moves and releases are tracked by the root's window-level
+//! listeners (frame.rs): a move with the button up, or any release, ends the
+//! drag, and a layout change that invalidates it ends it at the delivery
+//! (`WindowState::deliver_viewport_geometry`).
 
 use super::*;
+use super::surfaces::card_probe;
 use crate::devtools_dock::{DividerDrag, DockCause, DockSide};
 
 impl BrowserFrame {
@@ -25,31 +28,19 @@ impl BrowserFrame {
             if state.divider_drag.is_some() || layout.divider().is_none() {
                 return;
             }
-            let dock = state.devtools_dock;
-            let (origin, span) = if dock.side.is_column() {
-                (
-                    position.x.into(),
-                    layout.page_w + layout.divider_w + layout.devtools_w,
-                )
-            } else {
-                (
-                    position.y.into(),
-                    layout.page_h + layout.divider_h + layout.devtools_h,
-                )
-            };
             // Start from what is shown, not the stored extent: a pane that
             // clamped it would otherwise jump on the first step.
-            let shown = if dock.side.is_column() {
-                layout.devtools_w
+            let (origin, shown) = if layout.is_column() {
+                (position.x.into(), layout.devtools_w)
             } else {
-                layout.devtools_h
+                (position.y.into(), layout.devtools_h)
             };
             state.divider_drag = Some(DividerDrag {
                 pane,
-                side: dock.side,
+                side: state.devtools_dock.side,
                 origin,
                 start_extent: shown as f32,
-                span,
+                span: layout.span(),
             });
         }
         cx.notify();
@@ -89,18 +80,15 @@ impl BrowserFrame {
 
     /// One divider per pane with DevTools docked, over the gap the pane
     /// layout leaves: a grip that brightens under the pointer and while
-    /// dragged. Right-click asks the host for the native dock menu.
+    /// dragged. Right-click asks the host for the native dock menu. Mounted
+    /// before the surfaces layer, whose claims assembler collects its probes.
     pub(super) fn render_devtools_dividers(
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (panes, side, dragging) = {
+        let (panes, dragging) = {
             let state = self.state.borrow();
-            (
-                state.page_layout(),
-                state.devtools_dock.side,
-                state.divider_drag.map(|drag| drag.pane),
-            )
+            (state.page_layout(), state.divider_drag.map(|drag| drag.pane))
         };
         let theme = &self.theme;
         let mut layer = div().absolute().inset_0();
@@ -108,20 +96,12 @@ impl BrowserFrame {
             let Some((x, y, w, h)) = layout.divider() else {
                 continue;
             };
-            // One line per drawn divider frame while dragging: its cadence
-            // is the divider's frame rate.
-            if dragging == Some(pane) && crate::embedded_window::frame_stats::enabled() {
-                let at_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
-                log::info!("divider frame: pane {pane} at {x},{y} t {at_ms:.1}");
-            }
             let group = if pane == 0 {
                 "devtools-divider-0"
             } else {
                 "devtools-divider-1"
             };
-            let column = side.is_column();
+            let column = layout.is_column();
             let (grip_w, grip_h) = if column {
                 (px(4.0), px(36.0))
             } else {
@@ -173,6 +153,7 @@ impl BrowserFrame {
                         });
                     }),
                 )
+                .child(card_probe(self.surfaces_ui.clone()))
                 .child(grip);
             layer = layer.child(divider);
         }

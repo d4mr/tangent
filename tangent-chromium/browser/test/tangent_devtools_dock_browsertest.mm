@@ -182,7 +182,7 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   EXPECT_EQ(presenter->BoundFrontendContents(0),
             DevToolsWindowTesting::Get(devtools)->main_web_contents());
   EXPECT_TRUE(presenter->VerifyPane(0).verified());
-  views::WebView* frontend = presenter->web_view_for_testing(0);
+  views::WebView* frontend = presenter->web_view(0);
   ASSERT_NE(frontend, nullptr);
 
   // Tangent owns the split: the frontend was loaded

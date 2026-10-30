@@ -617,6 +617,22 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     app.chain(surfaces).collect()
 }
 
+/// Where a pane's column of cards sits: `(left, top, width)` in window
+/// space. Inside that pane's page in the page layout (its share of a split,
+/// beside any docked DevTools), the leading pane's cards hugging its leading
+/// edge and the trailing pane's its trailing edge; a single page holds both.
+/// A Peek's surfaces are the Peek card's (`render_peek_find_row`).
+fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 2]) -> (f32, f32, f32) {
+    let page = if pane == Pane::Trailing && panes[1].page_w > 0 { panes[1] } else { panes[0] };
+    let card_w = CARD_W.min(page.page_w as f32 - 2.0 * CARD_INSET).max(0.0);
+    let left = if pane == Pane::Trailing {
+        (page.page_x + page.page_w) as f32 - CARD_INSET - card_w
+    } else {
+        page.page_x as f32 + CARD_INSET
+    };
+    (left, page.page_y as f32 + CARD_INSET, card_w)
+}
+
 pub(super) fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
     gpui::canvas(
         move |bounds, _window, _cx| {
@@ -674,9 +690,9 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let (surfaces, page) = {
+        let (surfaces, panes) = {
             let state = self.state.borrow();
-            (state.surfaces.clone(), state.page_rect())
+            (state.surfaces.clone(), state.page_layout())
         };
         let now = Instant::now();
         let app_cards = self.feedback_cards();
@@ -703,19 +719,9 @@ impl BrowserFrame {
             self.sync_surface_keyboard(window, cx);
         }
 
-        let (page_x, page_y, page_w, _page_h) =
-            (page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32);
-        let card_w = CARD_W.min(page_w - 2.0 * CARD_INSET).max(0.0);
-
         let mut layer = div().absolute().inset_0();
-        // Split geometry is the host's; the trailing pane's cards hug the
-        // page's trailing edge, which is that pane's edge in every split. A
-        // Peek's surfaces are the Peek card's (`render_peek_find_row`).
-        let columns = [
-            (Pane::Leading, page_x + CARD_INSET),
-            (Pane::Trailing, page_x + page_w - CARD_INSET - card_w),
-        ];
-        for (pane, left) in columns {
+        for pane in [Pane::Leading, Pane::Trailing] {
+            let (left, top, card_w) = card_column(pane, &panes);
             let mut cards: Vec<gpui::AnyElement> = Vec::new();
             if pane == Pane::Leading {
                 cards.extend(
@@ -735,7 +741,7 @@ impl BrowserFrame {
                 div()
                     .absolute()
                     .left(px(left))
-                    .top(px(page_y + CARD_INSET))
+                    .top(px(top))
                     .w(px(card_w))
                     .flex()
                     .flex_col()
@@ -2216,6 +2222,31 @@ fn icon_title(theme: &Theme, icon: impl IntoElement, title: String) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cards sit inside their pane's page: never over a DevTools card docked
+    /// left of the page, nor over one docked right of the trailing pane.
+    #[test]
+    fn card_columns_stay_inside_their_pane_page() {
+        use crate::devtools_dock::{DevToolsDock, DockSide, PaneFacts, page_layout};
+        let island = (240, 44, 1200, 848);
+        let inside = |pane, layout: &crate::devtools_dock::PaneLayout, panes| {
+            let (left, _, width) = card_column(pane, panes);
+            assert!(width > 0.0);
+            assert!(left >= layout.page_x as f32, "{pane:?} starts before its page");
+            assert!(left + width <= (layout.page_x + layout.page_w) as f32, "{pane:?} ends past its page");
+        };
+        let left_dock = DevToolsDock { side: DockSide::Left, width: 480.0, height: 320.0 };
+        let single = PaneFacts { split_ratio: None, devtools: [true, false] };
+        let panes = page_layout(island, single, left_dock);
+        inside(Pane::Leading, &panes[0], &panes);
+        inside(Pane::Trailing, &panes[0], &panes);
+
+        let right_dock = DevToolsDock { side: DockSide::Right, ..left_dock };
+        let split = PaneFacts { split_ratio: Some(0.5), devtools: [false, true] };
+        let panes = page_layout(island, split, right_dock);
+        inside(Pane::Leading, &panes[0], &panes);
+        inside(Pane::Trailing, &panes[1], &panes);
+    }
 
     #[test]
     fn a_card_arms_only_after_the_delay() {

@@ -18,9 +18,6 @@ pub const MIN_DEVTOOLS_EXTENT: f32 = 120.0;
 /// The narrowest page beside a docked DevTools panel, in logical px.
 pub const MIN_PAGE_EXTENT: i32 = 120;
 
-/// The largest extent a commit accepts. A pane clamps it further.
-const MAX_DEVTOOLS_EXTENT: f32 = 8192.0;
-
 /// Corner bits of a page card: which of its bottom corners are the island's
 /// outer corners (the URL strip owns the top ones).
 pub const CORNER_BOTTOM_LEFT: u32 = 1;
@@ -97,22 +94,10 @@ impl DevToolsDock {
         }
     }
 
-    /// The commit validation: a non-finite extent is refused (`None`); a
-    /// finite one is clamped to what any pane could show.
+    /// The commit validation: a non-finite extent is refused (`None`). What a
+    /// pane shows of a finite one is [`shown_extent`]'s, the one clamp.
     pub fn validated(self) -> Option<Self> {
-        if !self.width.is_finite() || !self.height.is_finite() {
-            return None;
-        }
-        let clamp = |extent: f32| {
-            extent
-                .round()
-                .clamp(MIN_DEVTOOLS_EXTENT, MAX_DEVTOOLS_EXTENT)
-        };
-        Some(Self {
-            side: self.side,
-            width: clamp(self.width),
-            height: clamp(self.height),
-        })
+        (self.width.is_finite() && self.height.is_finite()).then_some(self)
     }
 }
 
@@ -153,17 +138,37 @@ impl PaneLayout {
         self.devtools_w > 0 && self.devtools_h > 0
     }
 
-    pub fn divider(&self) -> Option<(i32, i32, i32, i32)> {
-        (self.divider_w > 0 && self.divider_h > 0).then_some((
-            self.divider_x,
-            self.divider_y,
-            self.divider_w,
-            self.divider_h,
-        ))
+    /// Whether the divider is a column (DevTools beside the page).
+    pub fn is_column(&self) -> bool {
+        self.devtools_y == self.page_y
+    }
+
+    /// The gap between the page and its DevTools: the divider, `None`
+    /// without a panel.
+    pub fn divider(&self) -> Option<Rect> {
+        if !self.has_devtools() {
+            return None;
+        }
+        Some(if !self.is_column() {
+            (self.page_x, self.page_y + self.page_h, self.page_w, PANE_GAP)
+        } else if self.devtools_x > self.page_x {
+            (self.page_x + self.page_w, self.page_y, PANE_GAP, self.page_h)
+        } else {
+            (self.devtools_x + self.devtools_w, self.page_y, PANE_GAP, self.page_h)
+        })
+    }
+
+    /// The pane's length on the divider's axis: page, divider and panel.
+    pub fn span(&self) -> i32 {
+        if self.is_column() {
+            self.page_w + PANE_GAP + self.devtools_w
+        } else {
+            self.page_h + PANE_GAP + self.devtools_h
+        }
     }
 }
 
-type Rect = (i32, i32, i32, i32);
+pub type Rect = (i32, i32, i32, i32);
 
 /// The page layout: both panes of the island `(x, y, w, h)`, each split into
 /// page | divider | DevTools when DevTools is docked there. Pure; the one
@@ -204,10 +209,13 @@ pub fn page_layout(island: Rect, facts: PaneFacts, dock: DevToolsDock) -> [PaneL
     out
 }
 
-/// The largest extent DevTools can take in a pane `span` long on the dock
-/// axis: what leaves the page its minimum, never below the panel's minimum.
-pub fn max_extent(span: i32) -> f32 {
-    ((span - PANE_GAP - MIN_PAGE_EXTENT) as f32).max(MIN_DEVTOOLS_EXTENT)
+/// What a pane `span` long on the dock axis shows of a wanted `extent`: at
+/// least the panel's minimum, at most what leaves the page its minimum. The
+/// one clamp: the layout and a drag both read it, so a drag stores what is
+/// shown.
+pub fn shown_extent(extent: f32, span: i32) -> f32 {
+    let max = ((span - PANE_GAP - MIN_PAGE_EXTENT) as f32).max(MIN_DEVTOOLS_EXTENT);
+    extent.round().clamp(MIN_DEVTOOLS_EXTENT, max)
 }
 
 fn place_page((x, y, w, h): Rect, corners: u32) -> PaneLayout {
@@ -228,29 +236,23 @@ fn split_pane((x, y, w, h): Rect, corners: u32, dock: DevToolsDock) -> PaneLayou
         // but unplaced until the pane grows.
         return place_page((x, y, w, h), corners);
     }
-    let extent = dock
-        .extent()
-        .clamp(MIN_DEVTOOLS_EXTENT, max_extent(span))
-        .round() as i32;
+    let extent = shown_extent(dock.extent(), span) as i32;
     let page_span = span - PANE_GAP - extent;
-    let (page, divider, devtools, page_corners, devtools_corners) = match dock.side {
+    let (page, devtools, page_corners, devtools_corners) = match dock.side {
         DockSide::Right => (
             (x, y, page_span, h),
-            (x + page_span, y, PANE_GAP, h),
             (x + page_span + PANE_GAP, y, extent, h),
             corners & CORNER_BOTTOM_LEFT,
             corners & CORNER_BOTTOM_RIGHT,
         ),
         DockSide::Left => (
             (x + extent + PANE_GAP, y, page_span, h),
-            (x + extent, y, PANE_GAP, h),
             (x, y, extent, h),
             corners & CORNER_BOTTOM_RIGHT,
             corners & CORNER_BOTTOM_LEFT,
         ),
         DockSide::Bottom => (
             (x, y, w, page_span),
-            (x, y + page_span, w, PANE_GAP),
             (x, y + page_span + PANE_GAP, w, extent),
             0,
             corners,
@@ -265,18 +267,14 @@ fn split_pane((x, y, w, h): Rect, corners: u32, dock: DevToolsDock) -> PaneLayou
         devtools_y: devtools.1,
         devtools_w: devtools.2,
         devtools_h: devtools.3,
-        divider_x: divider.0,
-        divider_y: divider.1,
-        divider_w: divider.2,
-        divider_h: divider.3,
         page_corners,
         devtools_corners,
-        side: dock.side as u32,
     }
 }
 
-/// A live divider drag: the pane it started in, the pointer and extent at
-/// the press, and the pane's span (the clamp) at the press.
+/// A live divider drag: the pane it started in, the side and the pane's span
+/// at the press (the layout it belongs to), and the pointer and extent at the
+/// press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DividerDrag {
     pub pane: usize,
@@ -287,6 +285,13 @@ pub struct DividerDrag {
 }
 
 impl DividerDrag {
+    /// Whether this drag still belongs to its pane's layout: the same side,
+    /// a panel still docked there, and the same span. Anything else (the
+    /// panel closed, a split or ratio change, a resize) ends it.
+    pub fn fits(&self, layout: &PaneLayout, side: DockSide) -> bool {
+        side == self.side && layout.has_devtools() && layout.span() == self.span
+    }
+
     /// The extent for a pointer at `position` on the dock axis (x for a
     /// column divider, y for a row): the panel grows as the divider moves
     /// away from its own edge.
@@ -296,9 +301,7 @@ impl DividerDrag {
             DockSide::Right | DockSide::Bottom => self.start_extent - delta,
             DockSide::Left => self.start_extent + delta,
         };
-        extent
-            .round()
-            .clamp(MIN_DEVTOOLS_EXTENT, max_extent(self.span))
+        shown_extent(extent, self.span)
     }
 }
 
@@ -344,7 +347,7 @@ mod tests {
         assert_eq!(page(&l), (240, 44, 1192 - 8 - 480, 848));
         assert_eq!(l.divider(), Some((240 + 704, 44, 8, 848)));
         assert_eq!(devtools(&l), (240 + 704 + 8, 44, 480, 848));
-        assert_eq!(l.page_w + l.divider_w + l.devtools_w, ISLAND.2);
+        assert_eq!(l.span(), ISLAND.2);
         assert_eq!(l.page_corners, CORNER_BOTTOM_LEFT);
         assert_eq!(l.devtools_corners, CORNER_BOTTOM_RIGHT);
     }
@@ -428,7 +431,7 @@ mod tests {
         };
         assert_eq!(drag.extent_at(650.0), 530.0);
         assert_eq!(drag.extent_at(10_000.0), MIN_DEVTOOLS_EXTENT);
-        assert_eq!(drag.extent_at(-10_000.0), max_extent(1192));
+        assert_eq!(drag.extent_at(-10_000.0), (1192 - 8 - MIN_PAGE_EXTENT) as f32);
         let left = DividerDrag {
             side: DockSide::Left,
             ..drag
@@ -437,12 +440,30 @@ mod tests {
     }
 
     #[test]
-    fn commit_validation_refuses_non_finite_and_clamps_the_rest() {
+    fn commit_validation_refuses_only_non_finite_extents() {
         assert_eq!(right(f32::NAN).validated(), None);
-        assert_eq!(
-            right(10.0).validated().map(|d| d.width),
-            Some(MIN_DEVTOOLS_EXTENT)
-        );
-        assert_eq!(right(480.4).validated().map(|d| d.width), Some(480.0));
+        assert_eq!(right(10.0).validated(), Some(right(10.0)));
+    }
+
+    #[test]
+    fn a_drag_ends_when_its_pane_layout_changes() {
+        let facts = PaneFacts {
+            split_ratio: None,
+            devtools: [true, false],
+        };
+        let [l, _] = page_layout(ISLAND, facts, right(480.0));
+        let drag = DividerDrag {
+            pane: 0,
+            side: DockSide::Right,
+            origin: 0.0,
+            start_extent: 480.0,
+            span: l.span(),
+        };
+        assert!(drag.fits(&l, DockSide::Right));
+        assert!(!drag.fits(&l, DockSide::Left));
+        let [narrower, _] = page_layout((240, 44, 1000, 848), facts, right(480.0));
+        assert!(!drag.fits(&narrower, DockSide::Right));
+        let [closed, _] = page_layout(ISLAND, PaneFacts::default(), right(480.0));
+        assert!(!drag.fits(&closed, DockSide::Right));
     }
 }

@@ -259,25 +259,11 @@ impl SpaceSlide {
 /// contract is documented in include/tangent_gpui.h.
 pub type EventCallback = extern "C" fn(user_data: *mut c_void, event_json: *const c_char);
 
-/// Reports where web content should be positioned within a window.
-pub type ContentBoundsCallback = extern "C" fn(
-    user_data: *mut c_void,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    corner_radius: i32,
-);
-
-/// Places one pane of the island (`pane` 0 or 1): its page, its docked
-/// DevTools and the divider between them (`crate::devtools_dock`). Called
-/// for both panes on every viewport geometry delivery; an absent pane is all
-/// zero. `layout` is valid for the call only.
-pub type PaneLayoutCallback = extern "C" fn(
-    user_data: *mut c_void,
-    pane: u32,
-    layout: *const crate::devtools_dock::PaneLayout,
-);
+/// Places the page: the island and, in it, each pane's page and docked
+/// DevTools (`crate::devtools_dock`). Called on every viewport geometry
+/// delivery; `layout` is valid for the call only.
+pub type PageLayoutCallback =
+    extern "C" fn(user_data: *mut c_void, layout: *const crate::PageLayoutInfo);
 
 /// `(x, y, width, height, corner_radius)` in window space -- the shape every
 /// viewport geometry report carries across the FFI.
@@ -1327,14 +1313,12 @@ pub struct WindowState {
     pub content_frame: Option<ContentFrame>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
-    pub content_bounds_callback: Option<ContentBoundsCallback>,
+    pub page_layout_callback: Option<PageLayoutCallback>,
     pub peek_bounds_callback: Option<PeekBoundsCallback>,
     /// Live Peek presentation reporter (recede / scrim / reveal). Installed by
     /// the host; fired from the frame's animation ticks.
     pub peek_presentation_callback: Option<PeekPresentationCallback>,
     pub content_bounds_report_pending: bool,
-    /// Places each pane's page and docked DevTools; installed by the host.
-    pub pane_layout_callback: Option<PaneLayoutCallback>,
     /// The docked DevTools split. Written only by
     /// [`WindowState::commit_devtools_dock`].
     pub devtools_dock: crate::devtools_dock::DevToolsDock,
@@ -1408,7 +1392,7 @@ impl WindowState {
         height: f64,
         user_data: *mut c_void,
         event_callback: Option<EventCallback>,
-        content_bounds_callback: Option<ContentBoundsCallback>,
+        page_layout_callback: Option<PageLayoutCallback>,
     ) -> Self {
         Self {
             catalog_alert_presented: false,
@@ -1468,11 +1452,10 @@ impl WindowState {
             content_frame: None,
             user_data,
             event_callback,
-            content_bounds_callback,
+            page_layout_callback,
             peek_bounds_callback: None,
             peek_presentation_callback: None,
             content_bounds_report_pending: false,
-            pane_layout_callback: None,
             devtools_dock: Default::default(),
             page_panes: Default::default(),
             divider_drag: None,
@@ -1980,7 +1963,7 @@ impl WindowState {
         // sidebar width on `anim::PANEL_ENTER_MS` (one clock for the width,
         // the strip's slide and the exit drain), so the island reflow rides
         // the exact mechanism the collapse ease uses (a width that changes
-        // every frame + per-frame report_content_bounds from the root
+        // every frame + per-frame report_page_layout from the root
         // render) and never snaps. The close leg lands exactly
         // on the non-library width the drain reveals at t = 1.
         if let Some(lib) = &self.library {
@@ -2004,8 +1987,7 @@ impl WindowState {
     /// knows the width it must land on before the drain removes it.
     fn base_sidebar_width(&self) -> Pixels {
         if self.sidebar_collapsed {
-            // Matches `report_content_bounds`' edge_padding (8.0) — keep in
-            // sync with FrameMetrics::edge_padding in theme.rs.
+            // Matches the frame gutter ([`EDGE_PADDING`]).
             px(8.0)
         } else if self.sidebar_autohide {
             if self.sidebar_peek {
@@ -2075,8 +2057,8 @@ impl WindowState {
     /// Deliver both viewport rects now, from current state. Only the host-call
     /// gateway calls this, when no borrow is live.
     pub(crate) fn deliver_viewport_geometry(state: &Rc<RefCell<Self>>) {
-        Self::report_content_bounds(state);
-        Self::report_pane_layouts(state);
+        Self::end_stale_divider_drag(state);
+        Self::report_page_layout(state);
         Self::report_peek_bounds(state);
     }
 
@@ -2086,18 +2068,50 @@ impl WindowState {
         crate::devtools_dock::page_layout(self.page_rect(), self.page_panes, self.devtools_dock)
     }
 
-    fn report_pane_layouts(state: &Rc<RefCell<Self>>) {
+    /// Whether the live divider drag still belongs to the current layout
+    /// (`DividerDrag::fits`); false without one.
+    fn divider_drag_fits(&self) -> bool {
+        self.divider_drag.is_some_and(|drag| {
+            drag.pane < 2 && drag.fits(&self.page_layout()[drag.pane], self.devtools_dock.side)
+        })
+    }
+
+    /// A layout change that invalidates the live drag (its panel closed, a
+    /// split or ratio change, a resize) ends it, persisting what it reached.
+    fn end_stale_divider_drag(state: &Rc<RefCell<Self>>) {
+        let stale = {
+            let state = state.borrow();
+            (state.divider_drag.is_some() && !state.divider_drag_fits()).then_some(state.devtools_dock)
+        };
+        if let Some(dock) = stale {
+            Self::commit_devtools_dock(state, crate::devtools_dock::DockCause::DragEnd, dock);
+        }
+    }
+
+    fn report_page_layout(state: &Rc<RefCell<Self>>) {
         let payload = {
             let state = state.borrow();
-            let Some(callback) = state.pane_layout_callback else {
+            let Some(callback) = state.page_layout_callback else {
                 return;
             };
-            (callback, state.user_data, state.page_layout())
+            let (island_x, island_y, island_w, island_h) = state.page_rect();
+            let corner_radius = if state.fullscreen_hides_chrome() {
+                0
+            } else {
+                10
+            };
+            let layout = crate::PageLayoutInfo {
+                island_x,
+                island_y,
+                island_w,
+                island_h,
+                corner_radius,
+                panes: state.page_layout(),
+            };
+            (callback, state.user_data, layout)
         };
-        let (callback, user_data, panes) = payload;
-        for (pane, layout) in panes.iter().enumerate() {
-            callback(user_data, pane as u32, layout);
-        }
+        let (callback, user_data, layout) = payload;
+        callback(user_data, &layout);
     }
 
     /// THE gateway for the docked DevTools split: validate, commit, report the
@@ -2116,8 +2130,10 @@ impl WindowState {
             use crate::devtools_dock::DockCause;
             let mut state = state.borrow_mut();
             match cause {
-                // A drag step or release lands only while its drag is live.
-                DockCause::DragStep | DockCause::DragEnd if state.divider_drag.is_none() => return false,
+                // A drag step lands only while its drag fits the layout; a
+                // release only while one is live.
+                DockCause::DragStep if !state.divider_drag_fits() => return false,
+                DockCause::DragEnd if state.divider_drag.is_none() => return false,
                 DockCause::DragStep => {}
                 // A release, a side change or a restore ends any drag.
                 DockCause::DragEnd | DockCause::Side | DockCause::Restore => state.divider_drag = None,
@@ -2138,25 +2154,6 @@ impl WindowState {
             );
         }
         true
-    }
-
-    fn report_content_bounds(state: &Rc<RefCell<Self>>) {
-        let payload = {
-            let state = state.borrow();
-            let Some(callback) = state.content_bounds_callback else {
-                return;
-            };
-            let (x, y, width, height) = state.page_rect();
-            let corner_radius = if state.fullscreen_hides_chrome() {
-                0
-            } else {
-                10
-            };
-            let bounds = (x, y, width, height, corner_radius);
-            (callback, state.user_data, bounds)
-        };
-        let (callback, user_data, (x, y, width, height, corner_radius)) = payload;
-        callback(user_data, x, y, width, height, corner_radius);
     }
 
     /// Emit the Peek's live presentation facts to the host through the
@@ -2318,7 +2315,7 @@ impl WindowState {
     /// Drop callbacks before teardown so nothing re-enters a dying window.
     pub fn clear_callbacks(&mut self) {
         self.event_callback = None;
-        self.content_bounds_callback = None;
+        self.page_layout_callback = None;
         self.peek_bounds_callback = None;
         self.peek_presentation_callback = None;
         self.peek = None;
@@ -2770,6 +2767,12 @@ mod space_draft_layout_tests {
     }
 }
 
+/// The integer web-content rect reported to the host (`SetGpuiPageLayout`), as
+/// `(x, y, width, height)` in logical px: the page's PLACEMENT under the
+/// overlay, the flush island below the top bar, always. `FrameMetrics` in
+/// theme.rs reads the same [`TOP_BAR_HEIGHT`] / [`EDGE_PADDING`] constants, so
+/// the paint and this report cannot disagree. C++ reads this and reflows.
+///
 /// A Peek never moves this rect. The recede is a presentation fact the host
 /// applies as a native layer transform on the placed page, driven per tick by
 /// `WindowState::report_peek_presentation`; threading it through here would
@@ -3841,6 +3844,20 @@ pub(crate) mod peek_geometry_tests {
         });
     }
 
+    extern "C" fn capture_page(_user_data: *mut c_void, layout: *const crate::PageLayoutInfo) {
+        // SAFETY: the reporter passes a pointer to a live local for the call.
+        let layout = unsafe { &*layout };
+        REPORTS.with(|reports| {
+            reports.borrow_mut().push((
+                layout.island_x,
+                layout.island_y,
+                layout.island_w,
+                layout.island_h,
+                layout.corner_radius,
+            ));
+        });
+    }
+
     #[test]
     fn absent_peek_still_reports_viewport_geometry() {
         REPORTS.with(|reports| reports.borrow_mut().clear());
@@ -3965,7 +3982,7 @@ pub(crate) mod peek_geometry_tests {
             700.0,
             std::ptr::null_mut(),
             None,
-            Some(capture),
+            Some(capture_page),
         )));
         let settled = state.borrow().peek_overlay_rect();
 
@@ -3976,7 +3993,7 @@ pub(crate) mod peek_geometry_tests {
                 settled,
                 "recede {recede} moved the settled Peek rect"
             );
-            WindowState::report_content_bounds(&state);
+            WindowState::report_page_layout(&state);
         }
         REPORTS.with(|reports| {
             let reports = reports.borrow();
@@ -4207,5 +4224,54 @@ mod editor_tests {
         assert!(state.rename().is_some());
         assert!(state.take_rename().is_some());
         assert!(state.editor.is_none());
+    }
+}
+
+#[cfg(test)]
+mod divider_drag_tests {
+    use super::*;
+    use crate::devtools_dock::{DividerDrag, DockCause, PaneFacts};
+
+    fn dragging() -> Rc<RefCell<WindowState>> {
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1440.0,
+            900.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
+        let mut window = state.borrow_mut();
+        window.page_panes = PaneFacts { split_ratio: None, devtools: [true, false] };
+        let layout = window.page_layout()[0];
+        window.divider_drag = Some(DividerDrag {
+            pane: 0,
+            side: window.devtools_dock.side,
+            origin: 0.0,
+            start_extent: layout.devtools_w as f32,
+            span: layout.span(),
+        });
+        drop(window);
+        state
+    }
+
+    /// A drag belongs to the layout it started in: closing its panel or
+    /// resizing the island ends it at the next delivery, and a step sent
+    /// after that lands nowhere.
+    #[test]
+    fn a_layout_change_ends_the_divider_drag_it_invalidates() {
+        let state = dragging();
+        let dock = state.borrow().devtools_dock;
+        assert!(WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(500.0)));
+
+        state.borrow_mut().page_panes = PaneFacts::default();
+        WindowState::deliver_viewport_geometry(&state);
+        assert_eq!(state.borrow().divider_drag, None);
+        assert!(!WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(520.0)));
+
+        let state = dragging();
+        state.borrow_mut().width = 1200.0;
+        assert!(!WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(500.0)));
+        WindowState::deliver_viewport_geometry(&state);
+        assert_eq!(state.borrow().divider_drag, None);
     }
 }

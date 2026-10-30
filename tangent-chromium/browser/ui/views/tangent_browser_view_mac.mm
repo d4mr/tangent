@@ -229,13 +229,6 @@ API_AVAILABLE(macos(26.0))
 // (HostEvent::InputClaims), so a control GPUI paints over the page can never
 // be dead the way the Peek controls once were. Empty array: no claims.
 @property(nonatomic, copy) NSArray<NSValue*>* inputClaimsTopDown;
-// The docked DevTools dividers GPUI draws between pages and their DevTools
-// (TOP-DOWN view coordinates): claimed in hitTest like the resize zone, so
-// the press reaches GPUI and the whole drag follows it natively; columns
-// show the left/right resize cursor, rows the up/down one. Set via
-// SetDevToolsDividersGpuiMac.
-@property(nonatomic, copy) NSArray<NSValue*>* dividerColumnsTopDown;
-@property(nonatomic, copy) NSArray<NSValue*>* dividerRowsTopDown;
 // Colorless blur backdrop for Landing and whole-frame space glass. Lives at
 // the BACK of the same content view (below this host view and web content), so
 // it only ever shows through GPUI transparency (and Landing's transparent
@@ -275,8 +268,6 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
 @synthesize inputClaimsTopDown = _inputClaimsTopDown;
-@synthesize dividerColumnsTopDown = _dividerColumnsTopDown;
-@synthesize dividerRowsTopDown = _dividerRowsTopDown;
 @synthesize backdropView = _backdropView;
 @synthesize overlayGlassPanel = _overlayGlassPanel;
 @synthesize overlayUsesGlassEffect = _overlayUsesGlassEffect;
@@ -317,13 +308,9 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 - (BOOL)tangentHitsInputClaim:(NSPoint)local {
   const NSPoint top_down =
       NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
-  for (NSArray<NSValue*>* claims in
-       @[ self.inputClaimsTopDown ?: @[], self.dividerColumnsTopDown ?: @[],
-          self.dividerRowsTopDown ?: @[] ]) {
-    for (NSValue* claim in claims) {
-      if (NSPointInRect(top_down, claim.rectValue)) {
-        return YES;
-      }
+  for (NSValue* claim in self.inputClaimsTopDown) {
+    if (NSPointInRect(top_down, claim.rectValue)) {
+      return YES;
     }
   }
   return NO;
@@ -366,21 +353,6 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
                    NSWidth(zone), NSHeight(zone));
     [self addCursorRect:flipped cursor:[NSCursor resizeLeftRightCursor]];
   }
-  // The DevTools dividers are claimed too, so their cursor is answered here
-  // the same way.
-  const auto add_divider_rects = [self](NSArray<NSValue*>* zones,
-                                        NSCursor* cursor) {
-    for (NSValue* value in zones) {
-      const NSRect zone = value.rectValue;
-      [self addCursorRect:NSMakeRect(NSMinX(zone),
-                                     NSHeight(self.bounds) - NSMaxY(zone),
-                                     NSWidth(zone), NSHeight(zone))
-                   cursor:cursor];
-    }
-  };
-  add_divider_rects(self.dividerColumnsTopDown,
-                    [NSCursor resizeLeftRightCursor]);
-  add_divider_rects(self.dividerRowsTopDown, [NSCursor resizeUpDownCursor]);
 }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event {
   return YES;
@@ -522,7 +494,6 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_peek);
   TANGENT_GPUI_API_MEMBER(window_set_peek_bounds_callback);
   TANGENT_GPUI_API_MEMBER(window_set_peek_presentation_callback);
-  TANGENT_GPUI_API_MEMBER(window_set_pane_layout_callback);
   TANGENT_GPUI_API_MEMBER(window_set_page_panes);
   TANGENT_GPUI_API_MEMBER(window_restore_devtools_dock);
   TANGENT_GPUI_API_MEMBER(window_choose_devtools_dock_side);
@@ -827,7 +798,6 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_peek),
       TANGENT_GPUI_SYMBOL(window_set_peek_bounds_callback),
       TANGENT_GPUI_SYMBOL(window_set_peek_presentation_callback),
-      TANGENT_GPUI_SYMBOL(window_set_pane_layout_callback),
       TANGENT_GPUI_SYMBOL(window_set_page_panes),
       TANGENT_GPUI_SYMBOL(window_restore_devtools_dock),
       TANGENT_GPUI_SYMBOL(window_choose_devtools_dock_side),
@@ -938,8 +908,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x947057b623e4ede3ull, 0xe1c1c4cf4dc1627cull,
-        0x58ec19c998dff9baull, 0x5bd3d2c980abd40eull,
+        0xcf5d449590ff886aull, 0xbbf4521f47d727a3ull,
+        0x078c9d061a324498ull, 0x7511206871c2c2fdull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1111,16 +1081,27 @@ void OnGpuiEvent(void* user_data, const char* event_json) {
   }
 }
 
-void OnContentBoundsChanged(void* user_data,
-                            int32_t x,
-                            int32_t y,
-                            int32_t width,
-                            int32_t height,
-                            int32_t corner_radius) {
-  if (user_data) {
-    static_cast<TangentBrowserView*>(user_data)->SetGpuiContentBounds(
-        gfx::Rect(x, y, width, height), corner_radius);
+// The page placement GPUI computed (tangent-ui devtools_dock.rs): the
+// island and each pane's page and docked DevTools. A pure re-typing; the
+// view places what it is told.
+void OnPageLayoutChanged(void* user_data, const TangentPageLayout* layout) {
+  if (!user_data || !layout) {
+    return;
   }
+  GpuiPageLayout typed;
+  typed.island = gfx::Rect(layout->island_x, layout->island_y,
+                           layout->island_w, layout->island_h);
+  typed.corner_radius = layout->corner_radius;
+  for (size_t pane = 0; pane < typed.panes.size(); ++pane) {
+    const TangentPaneLayout& from = layout->panes[pane];
+    GpuiPaneLayout& to = typed.panes[pane];
+    to.page = gfx::Rect(from.page_x, from.page_y, from.page_w, from.page_h);
+    to.devtools = gfx::Rect(from.devtools_x, from.devtools_y,
+                            from.devtools_w, from.devtools_h);
+    to.page_corners = from.page_corners;
+    to.devtools_corners = from.devtools_corners;
+  }
+  static_cast<TangentBrowserView*>(user_data)->SetGpuiPageLayout(typed);
 }
 
 void OnPeekBoundsChanged(void* user_data,
@@ -1134,28 +1115,6 @@ void OnPeekBoundsChanged(void* user_data,
   }
   static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekBounds(
       gfx::Rect(x, y, width, height), corner_radius);
-}
-
-// One pane's page | divider | DevTools placement (tangent-ui
-// devtools_dock.rs). A pure re-typing; the view places what it is told.
-void OnPaneLayoutChanged(void* user_data,
-                         uint32_t pane,
-                         const TangentPaneLayout* layout) {
-  if (!user_data || !layout || pane > 1) {
-    return;
-  }
-  GpuiPaneLayout typed;
-  typed.page =
-      gfx::Rect(layout->page_x, layout->page_y, layout->page_w, layout->page_h);
-  typed.devtools = gfx::Rect(layout->devtools_x, layout->devtools_y,
-                             layout->devtools_w, layout->devtools_h);
-  typed.divider = gfx::Rect(layout->divider_x, layout->divider_y,
-                            layout->divider_w, layout->divider_h);
-  typed.page_corners = layout->page_corners;
-  typed.devtools_corners = layout->devtools_corners;
-  typed.divider_is_column = layout->side != 1;
-  static_cast<TangentBrowserView*>(user_data)->SetGpuiPaneLayout(
-      static_cast<int>(pane), typed);
 }
 
 // The Peek's live presentation facts: GPUI owns the recede/growth clocks and
@@ -1350,8 +1309,8 @@ NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
 // (frame.rs "sidebar-toggle") sits just right of the zoom button at x = 84
 // (cluster right edge ≤ 78 at this inset); keep the three constants in
 // sync. While the sidebar is collapsed the lights are hidden entirely
-// (SetTrafficLightsHiddenGpuiMac, driven by content bounds x <= 8 in
-// TangentBrowserView::SetGpuiContentBounds).
+// (SetTrafficLightsHiddenGpuiMac, driven by island x <= 8 in
+// TangentBrowserView::SetGpuiPageLayout).
 constexpr CGFloat kTrafficLightsLeftInset = 16.0;
 constexpr CGFloat kTrafficLightsCenterY = 18.0;
 
@@ -1563,7 +1522,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
       (__bridge void*)gpui_view, frame.size.width, frame.size.height,
       [ns_window backingScaleFactor],
       browser_view->browser()->GetProfile()->IsOffTheRecord(), browser_view,
-      OnGpuiEvent, OnContentBoundsChanged);
+      OnGpuiEvent, OnPageLayoutChanged);
   if (!handle) {
     LOG(ERROR) << "Failed to create GPUI window";
     [overlay_glass_panel removeFromSuperview];
@@ -1625,7 +1584,6 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   g_api.window_set_peek_bounds_callback(handle, OnPeekBoundsChanged);
   g_api.window_set_peek_presentation_callback(handle,
                                               OnPeekPresentationChanged);
-  g_api.window_set_pane_layout_callback(handle, OnPaneLayoutChanged);
   host_view.backdropView = backdrop_view;
   host_view.overlayGlassPanel = overlay_glass_panel;
   host_view.overlayUsesGlassEffect = overlay_uses_glass_effect;
@@ -1825,28 +1783,6 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
       NSMakeRect(zone_top_down.x(), zone_top_down.y(), zone_top_down.width(),
                  zone_top_down.height());
   // Re-evaluate cursor rects so the resize arrows track the new edge.
-  [host_view.window invalidateCursorRectsForView:host_view];
-}
-
-void SetDevToolsDividersGpuiMac(uintptr_t handle,
-                                const std::vector<gfx::Rect>& columns,
-                                const std::vector<gfx::Rect>& rows) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
-  }
-  const auto to_values = [](const std::vector<gfx::Rect>& rects) {
-    NSMutableArray<NSValue*>* values =
-        [NSMutableArray arrayWithCapacity:rects.size()];
-    for (const gfx::Rect& rect : rects) {
-      [values addObject:[NSValue valueWithRect:NSMakeRect(rect.x(), rect.y(),
-                                                          rect.width(),
-                                                          rect.height())]];
-    }
-    return values;
-  };
-  host_view.dividerColumnsTopDown = to_values(columns);
-  host_view.dividerRowsTopDown = to_values(rows);
   [host_view.window invalidateCursorRectsForView:host_view];
 }
 

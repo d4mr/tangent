@@ -70,7 +70,7 @@ enum class TabSelectionOutcome;
 
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
-struct GpuiPaneLayout;
+struct GpuiPageLayout;
 struct GpuiSiteControls;
 class TangentBrowserViewLayout;
 class TangentChromePane;
@@ -205,11 +205,9 @@ class TangentBrowserView : public BrowserView,
   // The saved-folder menu's "Delete folder and N items…".
   void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
 
-  // Called from the FFI callback when GPUI reports where web content goes.
-  void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
-  // Called from the FFI callback with one pane's page | divider | DevTools
-  // placement (tangent-ui devtools_dock.rs).
-  void SetGpuiPaneLayout(int pane, const GpuiPaneLayout& layout);
+  // Called from the FFI callback with GPUI's page placement: the island
+  // and each pane's page and docked DevTools (tangent-ui devtools_dock.rs).
+  void SetGpuiPageLayout(const GpuiPageLayout& layout);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
   struct PeekGeometryReceipt {
     gfx::Rect bounds;

@@ -2020,7 +2020,7 @@ void TangentBrowserView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
   // the whitelist sweep) lay out at the OLD geometry for a composited frame:
   // on shrink the web view juts past the new sidebar edge (its own text is the
   // stray "k" fragment at the mid-left window edge); on grow it fails to fill.
-  // tangent_gpui_window_resized calls report_content_bounds synchronously, so
+  // tangent_gpui_window_resized calls report_page_layout synchronously, so
   // gpui_content_bounds_ is current by the time the base class lays out.
   if (gpui_handle_) {
     ResizeGpuiBridgeMac(gpui_handle_, GetWidget(), width(), height());
@@ -2400,8 +2400,22 @@ void TangentBrowserView::UpdateGpuiMouseIntercept() {
                                              gpui_transient_ui_open_);
 }
 
-void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
-                                              int corner_radius) {
+void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
+  if (tangent_layout_) {
+    switch (tangent_layout_->SetPageLayout(layout)) {
+      case TangentBrowserViewLayout::PageLayoutChange::kNone:
+        return;
+      // Only the panes moved (a divider drag step, a split ratio, a panel
+      // docking): place them and nothing else. No full layout, Peek,
+      // recede or sweep.
+      case TangentBrowserViewLayout::PageLayoutChange::kPanes:
+        tangent_layout_->PlacePanes();
+        return;
+      case TangentBrowserViewLayout::PageLayoutChange::kIsland:
+        break;
+    }
+  }
+  const gfx::Rect& bounds = layout.island;
   gpui_content_bounds_ = bounds;
   // Hide the traffic lights whenever no sidebar column exists to host them:
   // x == 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and
@@ -2428,27 +2442,7 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
     resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
   }
   SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
-  if (tangent_layout_) {
-    tangent_layout_->SetContentBounds(bounds);
-    tangent_layout_->SetContentCornerRadius(corner_radius);
-  }
   UpdatePeekInputClaim();
-  InvalidateLayout();
-}
-
-void TangentBrowserView::SetGpuiPaneLayout(int pane,
-                                           const GpuiPaneLayout& layout) {
-  if (!tangent_layout_ || !tangent_layout_->SetPaneLayout(pane, layout)) {
-    return;
-  }
-  std::vector<gfx::Rect> columns;
-  std::vector<gfx::Rect> rows;
-  for (const GpuiPaneLayout& placed : tangent_layout_->pane_layouts()) {
-    if (!placed.divider.IsEmpty()) {
-      (placed.divider_is_column ? columns : rows).push_back(placed.divider);
-    }
-  }
-  SetDevToolsDividersGpuiMac(gpui_handle_, columns, rows);
   InvalidateLayout();
 }
 

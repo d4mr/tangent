@@ -50,15 +50,16 @@ class TangentBrowserViewLayout : public views::LayoutManager {
       delete;
   ~TangentBrowserViewLayout() override;
 
-  void SetContentBounds(const gfx::Rect& bounds);
-  void SetContentCornerRadius(int radius);
-
-  // GPUI's placement of pane 0 or 1 (tangent-ui devtools_dock.rs): page,
-  // docked DevTools and divider. Returns whether it changed.
-  bool SetPaneLayout(int pane, const GpuiPaneLayout& layout);
-  const std::array<GpuiPaneLayout, 2>& pane_layouts() const {
-    return pane_layouts_;
-  }
+  // What a new page placement changed: nothing, only the panes inside the
+  // island (a split or DevTools extent), or the island itself.
+  enum class PageLayoutChange { kNone, kPanes, kIsland };
+  // GPUI's page placement (tangent-ui devtools_dock.rs): the island and
+  // each pane's page and docked DevTools.
+  PageLayoutChange SetPageLayout(const GpuiPageLayout& layout);
+  // Places the panes, their docked DevTools and their card corners where
+  // the page layout says, and nothing else: all a split change needs, so a
+  // divider drag step never runs a full layout.
+  void PlacePanes();
 
   // The island recede for THIS frame, in [0, 1]. Applies the layer transform
   // to every island content view immediately (no relayout); Layout re-applies
@@ -85,11 +86,11 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   void ApplyContentRecede();
   // Pushes the pane facts GPUI's page layout needs (split, ratio, docked
   // DevTools per pane) when they change. GPUI answers through
-  // SetPaneLayout, synchronously when its app is free.
+  // SetPageLayout, synchronously when its app is free.
   void PushPaneFacts();
-  // The page rect of `pane`: GPUI's, or the island for pane 0 before GPUI
-  // has placed anything (the same pre-report fallback as the island).
-  gfx::Rect PageRect(int pane, const gfx::Rect& island) const;
+  // GPUI's page placement; before its first report (or with no GPUI), the
+  // fallback island with pane 0 filling it.
+  GpuiPageLayout Placed() const;
 
   struct PaneFacts {
     bool split = false;
@@ -100,11 +101,10 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   };
 
   raw_ptr<TangentBrowserView> browser_view_;
-  gfx::Rect content_bounds_;
+  // Empty island until GPUI's first report.
+  GpuiPageLayout page_layout_;
   gfx::Rect island_rect_;
-  int content_corner_radius_ = 8;
   float content_recede_ = 0.0f;
-  std::array<GpuiPaneLayout, 2> pane_layouts_;
   std::optional<PaneFacts> pushed_pane_facts_;
 };
 

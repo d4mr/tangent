@@ -102,19 +102,25 @@ typedef struct {
 } TangentSpaceInfo;
 
 /* One pane's placement in window space, logical px (Rust: PaneLayoutInfo,
- * crate::devtools_dock): the page, its docked DevTools and the divider
- * between them. Rust computes it; the host places the views where told and
- * claims the divider rect for GPUI. An absent pane, panel or divider is all
- * zero. Layout: size 60, align 4. */
+ * crate::devtools_dock): the page and its docked DevTools. Rust computes it;
+ * the host places the views where told. The chrome draws the divider in the gap.
+ * An absent pane or panel is all zero. Layout: size 40, align 4. */
 typedef struct {
     int32_t page_x, page_y, page_w, page_h;
     int32_t devtools_x, devtools_y, devtools_w, devtools_h;
-    int32_t divider_x, divider_y, divider_w, divider_h;
     uint32_t page_corners;      /* 1 = bottom-left, 2 = bottom-right: the
                                  * island's outer corners this card owns */
     uint32_t devtools_corners;  /* the same, for the DevTools card */
-    uint32_t side;              /* 0 right, 1 bottom, 2 left (with a panel) */
 } TangentPaneLayout;
+
+/* The whole page placement of one viewport geometry (Rust: PageLayoutInfo):
+ * the island and each pane in it, window space, logical px.
+ * Layout: size 100, align 4. */
+typedef struct {
+    int32_t island_x, island_y, island_w, island_h;
+    int32_t corner_radius;
+    TangentPaneLayout panes[2];
+} TangentPageLayout;
 
 /* One user-visible regular Chromium profile. Sorted for display by the host;
  * omitted and sign-in-required profiles are excluded. Layout: size 16,
@@ -530,15 +536,11 @@ typedef struct {
 /* Callbacks carry the user_data given to tangent_gpui_create_window, so the
  * host can route events without global lookups. */
 typedef void (*TangentEventCallback)(void* user_data, const char* event_json);
-/* Reports where web content should be positioned within a window. */
-typedef void (*TangentContentBoundsCallback)(void* user_data,
-                                             int32_t x, int32_t y,
-                                             int32_t width, int32_t height,
-                                             int32_t corner_radius);
-/* Places pane 0 or 1 (see TangentPaneLayout). Called for both panes on
- * every viewport geometry delivery; `layout` is valid for the call only. */
-typedef void (*TangentPaneLayoutCallback)(void* user_data, uint32_t pane,
-                                          const TangentPaneLayout* layout);
+/* Places the page (see TangentPageLayout): the island and each pane's page
+ * and docked DevTools. Called on every viewport geometry delivery; `layout`
+ * is valid for the call only. */
+typedef void (*TangentPageLayoutCallback)(void* user_data,
+                                          const TangentPageLayout* layout);
 typedef void (*TangentPeekBoundsCallback)(void* user_data,
                                           int32_t x, int32_t y,
                                           int32_t width, int32_t height,
@@ -616,7 +618,7 @@ void* tangent_gpui_create_window(
     bool sealed_ephemeral,
     void* user_data,
     TangentEventCallback event_callback,
-    TangentContentBoundsCallback content_bounds_callback
+    TangentPageLayoutCallback page_layout_callback
 );
 
 /* Destroy a window created with tangent_gpui_create_window. */
@@ -897,12 +899,7 @@ void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
  * strip falls back to the neutral viewport-top tone). */
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
 
-/* Docked DevTools split (docs/tab-model.md §4). Install/clear the pane
- * placement reporter; installing delivers the current layout. */
-void tangent_gpui_window_set_pane_layout_callback(
-    void* window,
-    TangentPaneLayoutCallback callback);
-/* The host's pane facts: a split and pane 0's share of it (`split_ratio`
+/* Docked DevTools split (docs/tab-model.md §4). The host's pane facts: a split and pane 0's share of it (`split_ratio`
  * read only when `split`), and which panes have DevTools docked. */
 void tangent_gpui_window_set_page_panes(void* window, bool split,
                                         float split_ratio, bool devtools0,

@@ -33,7 +33,7 @@ use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
 use crate::host_event::HostEvent;
 use crate::state::{
-    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
+    BROWSER, PageLayoutCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
     WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
@@ -1843,7 +1843,7 @@ pub fn create_window(
     options: CreateWindowOptions,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
-    content_bounds_callback: Option<ContentBoundsCallback>,
+    page_layout_callback: Option<PageLayoutCallback>,
 ) -> Result<u64, String> {
     let CreateWindowOptions {
         width,
@@ -1856,7 +1856,7 @@ pub fn create_window(
         height,
         user_data,
         event_callback,
-        content_bounds_callback,
+        page_layout_callback,
     )));
     if sealed_ephemeral {
         state.borrow_mut().prepare_incognito_boundary();
@@ -3891,10 +3891,17 @@ impl BrowserFrame {
                 }),
             )
             // The docked DevTools divider drag: the same window-level,
-            // always-registered law as the sidebar resize above.
+            // always-registered law as the sidebar resize above. A move with
+            // the button up means the release was missed: it ends the drag
+            // rather than resizing on hover.
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if this.state.borrow().divider_drag.is_some() {
+                if this.state.borrow().divider_drag.is_none() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
                     this.update_divider_drag(event.position, cx);
+                } else {
+                    this.end_divider_drag(cx);
                 }
             }))
             .on_mouse_up(
@@ -4513,7 +4520,7 @@ impl Render for BrowserFrame {
 
         // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
         // The reported content rect is the whole window
-        // (report_content_bounds returns full-window while fullscreen), so
+        // (report_page_layout returns full-window while fullscreen), so
         // the web content fills the screen; the underlay paints nothing
         // either. Keep focus + key routing so Escape/F exit fullscreen reach
         // the page.
@@ -5276,14 +5283,11 @@ mod deferred_queue_tests {
         }
     }
 
-    extern "C" fn record_bounds(
-        _user_data: *mut c_void,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        _radius: i32,
-    ) {
+    extern "C" fn record_bounds(_user_data: *mut c_void, layout: *const crate::PageLayoutInfo) {
+        // SAFETY: the reporter passes a pointer to a live local for the call.
+        let layout = unsafe { &*layout };
+        let (x, y, width, height) =
+            (layout.island_x, layout.island_y, layout.island_w, layout.island_h);
         DELIVERED.with(|delivered| {
             delivered
                 .borrow_mut()

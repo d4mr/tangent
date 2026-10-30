@@ -7,15 +7,17 @@ the cursor it set, to undo a reset macOS makes under a fullscreen window's
 auto-hidden toolbar. That call is a synchronous WindowServer round trip
 (SLSCopyRegisteredCursorImages), and its cost grows over a process's life. On
 2026-10-30 it held 37% of a five-hour-old Tangent's main thread through a
-DevTools divider drag, which ran at about 2fps; a fresh process dragged at
-display rate, so nothing short of a long session showed it.
+DevTools divider drag, which ran at about 2fps; a fresh process paid far
+less, so nothing short of a long session showed it.
 
 tangent-chromium/patches/apply-wiring.py gates the query on a fullscreen
 window. This check replays that wiring onto the pinned Chromium source
 (`git show HEAD:` in the shared tree, so neither the tree's current checkout
 nor its build state matters) and requires every currentSystemCursor call in
-the file to sit inside a condition that tests NSWindowStyleMaskFullScreen.
-A re-pin that adds another call, or a re-anchor that drops the gate, fails.
+the file to sit inside a condition that opens by requiring a fullscreen
+window, `if ((self.window.styleMask & NSWindowStyleMaskFullScreen) && ...`.
+A re-pin that adds another call, or a re-anchor that drops, negates or
+or-s away the gate, fails.
 """
 
 from __future__ import annotations
@@ -35,6 +37,11 @@ WIRING = REPO / "tangent-chromium" / "patches" / "apply-wiring.py"
 
 CALL = re.compile(r"\bcurrentSystemCursor\s*\]")
 GATE = "NSWindowStyleMaskFullScreen"
+# The gate as a required leading conjunct: a condition that merely names the
+# mask (`!(... & mask)`, `(... & mask) || ...`) does not gate the call.
+REQUIRED_GATE = re.compile(
+    r"if\s*\(\s*\(\s*self\.window\.styleMask\s*&\s*"
+    rf"{GATE}\s*\)\s*&&")
 # Presence proves the text is the real per-event mouse path. Without these an
 # empty or renamed file would pass every "no ungated call" assertion.
 REQUIRED_MARKERS = (
@@ -66,10 +73,10 @@ def check(text: str) -> list[str]:
     for match in CALL.finditer(text):
         line = text.count("\n", 0, match.start()) + 1
         condition = enclosing_condition(text, match.start())
-        if condition is None or GATE not in condition:
+        if condition is None or not REQUIRED_GATE.match(condition):
             problems.append(
                 f"{STOCK_PATH}:{line}: +[NSCursor currentSystemCursor] runs "
-                f"outside a {GATE} condition. It is a synchronous WindowServer "
+                f"outside a condition that requires {GATE}. It is a synchronous WindowServer "
                 f"round trip; on the per-event mouse path it held DevTools "
                 f"drags at about 2fps (see apply-wiring.py)."
             )

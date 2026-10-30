@@ -35,12 +35,17 @@ GATE_ELSEWHERE = HEAD + """    if (self.window.styleMask & NSWindowStyleMaskFull
     NSCursor* now = [NSCursor currentSystemCursor];
     if (now != _currentCursor) {
 """ + TAIL
+# A gate that names the mask but does not require it.
+NEGATED = GATED.replace("if ((self.window.styleMask", "if (!(self.window.styleMask")
+EITHER = GATED.replace("NSWindowStyleMaskFullScreen) &&", "NSWindowStyleMaskFullScreen) ||")
 
 CASES = (
     # (name, text, expected problem count)
     ("gated call", GATED, 0),
     ("stock ungated call", STOCK, 1),
     ("call outside any condition", GATE_ELSEWHERE, 1),
+    ("negated gate", NEGATED, 1),
+    ("gate or-ed with the rest", EITHER, 1),
     ("second ungated call", GATED + "[NSCursor currentSystemCursor];\n", 1),
     ("comment mention only", GATED.replace(
         "[NSCursor currentSystemCursor]", "self.cursor") +

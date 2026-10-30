@@ -40,7 +40,7 @@ pub(crate) mod window_confirm;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
+    BROWSER, PageLayoutCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
     PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
     WindowState,
 };
@@ -493,9 +493,9 @@ pub struct SpaceInfo {
     pub translucency: f32,
 }
 
-/// One pane's placement, in window space (logical px). Crosses the FFI by
-/// pointer: append-only, `#[repr(C)]`, mirrored by `TangentPaneLayout` in
-/// include/tangent_gpui.h. An absent pane, panel or divider is all zero.
+/// One pane's placement, in window space (logical px), mirrored by
+/// `TangentPaneLayout` in include/tangent_gpui.h. An absent pane or panel is
+/// all zero; the divider is the gap between them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaneLayoutInfo {
@@ -507,16 +507,24 @@ pub struct PaneLayoutInfo {
     pub devtools_y: i32,
     pub devtools_w: i32,
     pub devtools_h: i32,
-    pub divider_x: i32,
-    pub divider_y: i32,
-    pub divider_w: i32,
-    pub divider_h: i32,
     /// `devtools_dock::CORNER_BOTTOM_LEFT` | `CORNER_BOTTOM_RIGHT` of the page card.
     pub page_corners: u32,
     /// The same, for the DevTools card.
     pub devtools_corners: u32,
-    /// `devtools_dock::DockSide` as encoded over the FFI; meaningful with a panel.
-    pub side: u32,
+}
+
+/// The whole page placement of one viewport geometry, in window space
+/// (logical px): the island and each pane in it. Crosses the FFI by pointer,
+/// mirrored by `TangentPageLayout` in include/tangent_gpui.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageLayoutInfo {
+    pub island_x: i32,
+    pub island_y: i32,
+    pub island_w: i32,
+    pub island_h: i32,
+    pub corner_radius: i32,
+    pub panes: [PaneLayoutInfo; 2],
 }
 
 #[repr(C)]
@@ -1706,27 +1714,6 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek_bounds_callback(
     )
 }
 
-/// Install or clear the pane placement callback (`crate::devtools_dock`):
-/// each pane's page, docked DevTools and divider. Installing it delivers the
-/// current layout.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_set_pane_layout_callback(
-    window: *mut c_void,
-    callback: Option<crate::state::PaneLayoutCallback>,
-) {
-    ffi_guard(
-        "tangent_gpui_window_set_pane_layout_callback",
-        || (),
-        || {
-            let Some(handle) = window_from(window) else {
-                return;
-            };
-            handle.state.borrow_mut().pane_layout_callback = callback;
-            WindowState::report_viewport_geometry(&handle.state);
-        },
-    )
-}
-
 ffi_window_setter! {
     /// The host's pane facts: whether the island shows a split and pane 0's
     /// share of it (`split_ratio`, read only when `split`), and which panes
@@ -1745,9 +1732,6 @@ ffi_window_setter! {
             return false;
         }
         state.page_panes = facts;
-        if !facts.devtools.iter().any(|docked| *docked) {
-            state.divider_drag = None;
-        }
         state.content_bounds_report_pending = true;
         true
     }
@@ -2441,7 +2425,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
     sealed_ephemeral: bool,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
-    content_bounds_callback: Option<ContentBoundsCallback>,
+    page_layout_callback: Option<PageLayoutCallback>,
 ) -> *mut c_void {
     ffi_guard("tangent_gpui_create_window", ptr::null_mut, || {
         let Some(parent_view) = NonNull::new(parent_view) else {
@@ -2459,7 +2443,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
             },
             user_data,
             event_callback,
-            content_bounds_callback,
+            page_layout_callback,
         ) {
             Ok(handle) => handle as usize as *mut c_void,
             Err(error) => {
@@ -3459,10 +3443,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x9470_57b6_23e4_ede3,
-    0xe1c1_c4cf_4dc1_627c,
-    0x58ec_19c9_98df_f9ba,
-    0x5bd3_d2c9_80ab_d40e,
+    0xcf5d_4495_90ff_886a,
+    0xbbf4_521f_47d7_27a3,
+    0x078c_9d06_1a32_4498,
+    0x7511_2068_71c2_c2fd,
 ];
 
 #[cfg(test)]

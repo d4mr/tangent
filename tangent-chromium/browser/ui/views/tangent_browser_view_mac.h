@@ -180,29 +180,30 @@ void SetInputClaimsGpuiMac(uintptr_t handle,
                            const std::vector<gfx::RectF>& claims_top_down);
 
 // One pane's placement as GPUI computed it (TangentPaneLayout,
-// tangent-ui/src/devtools_dock.rs): the page, its docked DevTools and the
-// divider between them, widget top-down DIP. Empty rects for an absent pane,
-// panel or divider. The host places views where told and derives nothing.
+// tangent-ui/src/devtools_dock.rs): the page and its docked DevTools, widget
+// top-down DIP. Empty rects for an absent pane or panel. GPUI draws and
+// claims the divider in the gap. The host places views where told and
+// derives nothing.
 struct GpuiPaneLayout {
   static constexpr uint32_t kCornerBottomLeft = 1;
   static constexpr uint32_t kCornerBottomRight = 2;
   gfx::Rect page;
   gfx::Rect devtools;
-  gfx::Rect divider;
   uint32_t page_corners = 0;
   uint32_t devtools_corners = 0;
-  // The divider is a column (drag left/right); false: a row (bottom dock).
-  bool divider_is_column = true;
 
   bool operator==(const GpuiPaneLayout&) const = default;
 };
 
-// The docked DevTools dividers GPUI draws (top-down view coords): the GPUI
-// host NSView claims them in hitTest, like the sidebar-resize zone, and
-// shows the matching resize cursor over them. Empty clears.
-void SetDevToolsDividersGpuiMac(uintptr_t handle,
-                                const std::vector<gfx::Rect>& columns,
-                                const std::vector<gfx::Rect>& rows);
+// One viewport geometry's page placement (TangentPageLayout): the island,
+// its card corner radius, and each pane in it.
+struct GpuiPageLayout {
+  gfx::Rect island;
+  int corner_radius = 0;
+  std::array<GpuiPaneLayout, 2> panes;
+
+  bool operator==(const GpuiPageLayout&) const = default;
+};
 
 // The host's pane facts for GPUI's page layout: a split and pane 0's share,
 // and which panes have DevTools docked (verified attachments).

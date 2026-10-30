@@ -16,7 +16,6 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
-#include "ui/compositor/layer.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/external_focus_tracker.h"
@@ -237,26 +236,6 @@ void TangentDevToolsDockPresenter::LayoutPane(int pane,
   }
 }
 
-void TangentDevToolsDockPresenter::SetPaneCornerRadii(
-    int pane,
-    const gfx::RoundedCornersF& corners) {
-  if (!IsValidPane(pane) || !panes_[pane].web_view) {
-    return;
-  }
-  views::WebView* web_view = panes_[pane].web_view;
-  // The frontend's NSView is clipped by its NativeViewHost; the Views layer
-  // alone would leave that child square (the layout's pane rule).
-  web_view->holder()->SetNativeViewCornerRadii(corners);
-  if (!web_view->layer()) {
-    web_view->SetPaintToLayer();
-  }
-  ui::Layer* layer = web_view->layer();
-  layer->SetRoundedCornerRadius(corners);
-  layer->SetIsFastRoundedCorner(true);
-  layer->SetMasksToBounds(true);
-  layer->SetFillsBoundsOpaquely(false);
-}
-
 bool TangentDevToolsDockPresenter::IsManagedView(
     const views::View* view) const {
   return std::ranges::any_of(panes_, [view](const PaneEndpoint& pane) {
@@ -295,8 +274,7 @@ bool TangentDevToolsDockPresenter::SetScrimVisibilityForFrontend(
   return false;
 }
 
-views::WebView* TangentDevToolsDockPresenter::web_view_for_testing(
-    int pane) const {
+views::WebView* TangentDevToolsDockPresenter::web_view(int pane) const {
   return IsValidPane(pane) ? panes_[pane].web_view.get() : nullptr;
 }
 

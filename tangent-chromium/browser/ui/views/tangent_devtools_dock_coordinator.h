@@ -24,8 +24,8 @@ namespace tangent {
 // The profile's saved docked-DevTools split: a
 // persistence projection of each window's split fact, which GPUI owns.
 // Written on every user commit (devtools_dock_committed), read once per
-// window as the split gateway's Restore entry. {"side": 0|1|2, "width":
-// double, "height": double}.
+// window as the split gateway's Restore entry. {"side": "right" | "bottom" |
+// "left", "width": double, "height": double}.
 inline constexpr char kDevToolsDockPref[] = "tangent.devtools_dock";
 void RegisterDevToolsDockPrefs(user_prefs::PrefRegistrySyncable* registry);
 

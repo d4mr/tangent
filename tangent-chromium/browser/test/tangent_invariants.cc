@@ -650,7 +650,7 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
     for (int pane = 0; pane < 2; ++pane) {
       content::WebContents *frontend = presenter->BoundFrontendContents(pane);
       if (!frontend) {
-        views::WebView *endpoint = presenter->web_view_for_testing(pane);
+        views::WebView *endpoint = presenter->web_view(pane);
         if (endpoint && endpoint->GetVisible()) {
           AddError(&result,
                    base::StrCat({"viewport ", context.viewport_id,
