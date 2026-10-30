@@ -683,15 +683,23 @@ class GestureFuzzer:
 
     def _op_palette_interleave(self, frame):
         """Overlay interleave: open the GPUI palette the way Cmd+T does,
-        require that it opened, scroll while it is open, optionally drag (the
-        gate should be closed, exercising the inverse invariant), escape to
-        close, then require zones recovery."""
+        require that it opened (on Landing, that it stayed closed), scroll
+        while it is open, optionally drag (the gate should be closed,
+        exercising the inverse invariant), escape to close, then require
+        zones recovery."""
         problem = self._zones_recovery("before palette interleave")
         if problem:
             return problem
+        state = read_state()
+        if state is None:
+            return "dump timed out before palette interleave"
         offset = log_size()
         if not write_batch([PALETTE_OPEN]):
             return "harness stopped consuming while opening palette"
+        if state["empty_state"]:
+            # Landing: Cmd+T focuses the page's inline input and the modal
+            # palette stays closed, keeping the drag zones (open_palette).
+            return self._palette_stayed_closed(offset)
         problem = self._palette_opened(offset)
         if problem:
             return problem
@@ -739,6 +747,21 @@ class GestureFuzzer:
         return ("palette did not open: no 'drag zones gate -> false' line "
                 "with palette=true after the open; log tail:\n    "
                 + "\n    ".join(log_tail(20)))
+
+    def _palette_stayed_closed(self, offset):
+        """On Landing the open must leave the palette closed for 1.5s."""
+        if last_drag_gate() is None:
+            self._warn_no_log()
+            return None
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            if palette_gate_closed(log_since(offset)):
+                return ("palette opened over Landing: Cmd+T there focuses "
+                        "the inline input; log tail:\n    "
+                        + "\n    ".join(log_tail(20)))
+            time.sleep(0.1)
+        self._note("palette interleave: Landing kept the palette closed")
+        return None
 
     def _warn_no_log(self):
         if not self.log_warned:
