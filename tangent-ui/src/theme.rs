@@ -1091,6 +1091,24 @@ impl Theme {
             .collect()
     }
 
+    /// The sidebar fill as bands over one shape's full height: each band's
+    /// vertical extent `[t0, t1]` (fractions of the height) and its gradient
+    /// laid over the WHOLE height, stops at `t0` and `t1`. Painting each
+    /// gradient across the whole shape and clipping it to its band gives a
+    /// rounded shape the exact multi-stop fill with the shape's own corners,
+    /// where stacked square segments would poke past them.
+    pub fn fill_bands(&self) -> Vec<(f32, f32, Background)> {
+        if self.frame_stops.len() < 2 {
+            return vec![(0.0, 1.0, self.frame_base.into())];
+        }
+        let offsets = self.window_offsets();
+        self.frame_stops
+            .windows(2)
+            .zip(offsets.windows(2))
+            .map(|(pair, t)| (t[0], t[1], vertical_gradient((pair[0], t[0]), (pair[1], t[1]))))
+            .collect()
+    }
+
     // --- Window-space frame fill (seamless region slicing) -------------------
     //
     // The frame IS one full-window gradient: the UNDERLAY paints it once behind

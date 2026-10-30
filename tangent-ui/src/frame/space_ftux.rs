@@ -518,17 +518,6 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
     }
 }
 
-/// A space's own sidebar fill (its gradient segments, top to bottom) as a
-/// stack filling its parent: the swatch and the centre card both show the
-/// draft theme as the sidebar will actually paint it.
-fn space_fill(theme: &Theme) -> gpui::Div {
-    div().absolute().inset_0().flex().flex_col().children(
-        theme.sidebar_segments().into_iter().map(|(segment, weight)| {
-            div().w_full().flex_1().flex_grow(weight).bg(segment)
-        }),
-    )
-}
-
 impl SidebarView {
     pub(super) fn render_space_draft(
         &mut self,
@@ -778,7 +767,7 @@ impl SidebarView {
                                     .text_size(resolved.text.section_header)
                                     .text_color(resolved.text_secondary)
                                     .child(
-                                        "Profiles keep browsing data separate. They do not sync between computers.",
+                                        "Profiles keep browsing data separate.",
                                     ),
                             ))
                             .children((profile_menu_open && !submitting).then(|| {
@@ -899,7 +888,7 @@ impl SidebarView {
                                     .border_1()
                                     .border_color(resolved.border_strong)
                                     .relative()
-                                    .child(space_fill(&resolved)),
+                                    .child(components::rounded_space_fill(&resolved, resolved.radius.full)),
                             ),
                     ),
             )
@@ -1145,7 +1134,7 @@ impl BrowserFrame {
                             .text_size(theme.text.sidebar_row)
                             .text_color(theme.text_muted)
                             .child(
-                                "Profiles keep browsing data separate. They do not sync between computers.",
+                                "Profiles keep browsing data separate.",
                             ),
                     )
                     .child(
