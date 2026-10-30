@@ -7,8 +7,8 @@ use crate::host_event::HostEvent;
 use crate::theme::InkRole;
 
 impl SidebarView {
-    /// A section's disclosure row: small-caps label, a count chip when
-    /// `count` is nonzero, and a chevron the hover reveals. The caller
+    /// A section's disclosure row: the house section header, a count chip
+    /// when `count` is nonzero, and a chevron the hover reveals. The caller
     /// attaches the toggle.
     pub(super) fn section_header(
         &self,
@@ -27,12 +27,8 @@ impl SidebarView {
             .px(theme.space.md)
             .cursor_pointer()
             .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .group_hover(id, |s| s.text_color(theme.text_secondary))
-                    .child(label),
+                components::section_header(&theme, label)
+                    .group_hover(id, |s| s.text_color(theme.text_secondary)),
             )
             .when(count > 0, |header| {
                 header.child(
@@ -46,7 +42,7 @@ impl SidebarView {
                         .justify_center()
                         .rounded(theme.radius.full)
                         .bg(theme.surface_hover)
-                        .text_size(theme.text.section_header)
+                        .text_size(theme.text.caption)
                         .text_color(theme.text_secondary)
                         .child(format!("{count}")),
                 )
@@ -100,7 +96,7 @@ impl SidebarView {
         let overflow = list.len().saturating_sub(cap);
 
         let header = self
-            .section_header("rl-header", "READING LIST", collapsed, unread)
+            .section_header("rl-header", "Reading list", collapsed, unread)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -141,7 +137,7 @@ impl SidebarView {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .text_size(theme.text.section_header)
+                        .text_size(theme.text.caption)
                         .text_color(theme.text_muted)
                         .hover(|s| s.text_color(theme.text_secondary))
                         .child(format!("＋ {overflow} more"))
@@ -203,7 +199,7 @@ impl SidebarView {
                     .items_center()
                     .justify_center()
                     .opacity(fav_op)
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text_secondary)
                     .child(mono),
@@ -262,7 +258,7 @@ impl SidebarView {
                     .max_w(px(88.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .text_color(host_ink)
                     .group_hover("rl-row", |s| s.invisible())
                     .child(host),

@@ -22,7 +22,7 @@ use gpui::{AnyElement, Div, Hsla, PathBuilder, Pixels, SharedString, Stateful, p
 const PANEL_W: f32 = 290.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 8.0;
-const PANEL_RADIUS: f32 = 10.0;
+const PANEL_RADIUS: f32 = crate::state::ISLAND_RADIUS;
 /// The beak: 18pt wide at its base and 9pt tall, with softened shoulders and
 /// tip. Its tip enters the top bar 2pt above the strip's foot, just under the
 /// sliders button, and the panel hangs from it, its right edge on the
@@ -35,8 +35,10 @@ pub(super) const PANEL_TOP: f32 = crate::state::EDGE_PADDING + crate::state::TOP
 pub(super) const PANEL_RIGHT: f32 = crate::state::EDGE_PADDING;
 const KEY_W: f32 = 60.0;
 const KEY_H: f32 = 40.0;
-/// Keys and rows round alike.
-const PLATE_RADIUS: f32 = 9.0;
+/// A key rounds as a Favourites tile does.
+const KEY_RADIUS: f32 = components::FAVORITE_TILE_RADIUS;
+/// A setting row is two lines (Chromium's title over its state) beside a
+/// disc, so it stands taller than a one-line menu row.
 const ROW_H: f32 = 44.0;
 /// A row's hover plate reaches this far past the content edge, so its icon
 /// sits on the edge itself.
@@ -272,7 +274,7 @@ impl BrowserFrame {
             setting_rows(facts.as_ref(), zoom, theme).into_iter().map(|row| self.render_setting_row(row, cx)).collect();
         let site = facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty());
         let glass = components::menu_glass(theme, components::GlassWeight::Regular);
-        let panel = components::menu_surface(theme, &self.overlay_glass, px(PANEL_RADIUS))
+        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
             // The beak draws the edge, so the outline runs unbroken around it.
             .border_color(gpui::transparent_black())
             .shadow(theme.panel_shadow())
@@ -285,11 +287,11 @@ impl BrowserFrame {
             .child(self.render_site_keys(cx))
             .child(self.render_site_extensions(actions, cx))
             .child(section(
-                components::menu_section_header(theme, site.unwrap_or_else(|| String::from("This Site"))),
+                components::section_header(theme, site.unwrap_or_else(|| String::from("This site"))),
                 // The rows' own padding is the section's gap.
                 div().flex().flex_col().my(px(-(ROW_H - DISC) / 2.0)).children(rows),
             ))
-            .child(div().h(px(1.0)).bg(glass.hairline))
+            .child(components::divider(theme))
             .child(self.render_site_footer(facts.as_ref(), cx));
         let (fill, hairline, highlight) = (glass.over(strip), glass.hairline, glass.highlight);
         let regions = self.drag_regions.clone();
@@ -335,7 +337,7 @@ impl BrowserFrame {
             ("site-key-inspect", "Developer Tools", icons::CODE_XML, Command::DeveloperTools),
         ];
         div().flex().flex_wrap().gap(px(GAP)).children(keys.map(|(id, label, icon, command)| {
-            key(id, label, Key::Raised, &self.theme, cx, move |this, window, cx| {
+            key(id, label, &self.theme, cx, move |this, window, cx| {
                 this.close_transient_ui(cx);
                 this.run_command(command, window, cx);
             })
@@ -347,7 +349,7 @@ impl BrowserFrame {
         let theme = &self.theme;
         let keys: Vec<AnyElement> =
             actions.into_iter().map(|action| self.render_extension_key(action, cx).into_any_element()).collect();
-        let add = key("site-ext-add", "Add Extensions", Key::Flat, theme, cx, |this, _, cx| {
+        let add = key("site-ext-add", "Add Extensions", theme, cx, |this, _, cx| {
             let input = WEB_STORE.into();
             this.leave_site_menu(HostEvent::Navigate { target: "new_tab", input }, cx);
         })
@@ -355,7 +357,7 @@ impl BrowserFrame {
         let manage = text_button("site-ext-manage", "Manage", theme, cx, |this, _, cx| {
             this.leave_site_menu(HostEvent::ExtensionsManage, cx)
         });
-        let header = components::menu_section_header(theme, "Extensions").justify_between();
+        let header = components::section_header(theme, "Extensions").justify_between();
         let grid = div().flex().flex_wrap().gap(px(GAP)).children(keys).child(add);
         section(header.child(manage.mr(px(-ROW_BLEED))), grid)
     }
@@ -367,7 +369,7 @@ impl BrowserFrame {
         let id = action.id.clone();
         // The menu stays up, the key spinning, until the popup shows and
         // takes its place (or at once when there is no popup).
-        let key = key(format!("site-ext-{id}"), title, Key::Flat, theme, cx, move |this, _, cx| {
+        let key = key(format!("site-ext-{id}"), title, theme, cx, move |this, _, cx| {
             this.run_extension_action(id.clone(), None, cx)
         })
         // Its items act on the page or open pages, so the site menu closes
@@ -389,16 +391,13 @@ impl BrowserFrame {
                 |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
             ))
         } else if let Some(png) = &action.icon_png {
-            key.child(img(png.clone()).size(px(20.0)).rounded(px(4.0)))
+            key.child(img(png.clone()).size(px(20.0)).rounded(theme.radius.sm))
         } else {
             key.child(glyph(crate::icons::PUZZLE, 18.0, theme))
         };
         let pin_id = action.id.clone();
         key.when(!action.badge.is_empty(), |key| {
-            let badge = div().absolute().top(px(3.0)).right(px(3.0)).min_w(px(15.0)).h(px(15.0)).px(px(4.0));
-            let badge = badge.flex().items_center().justify_center().rounded_full().bg(theme.badge_bg);
-            let badge = badge.text_size(px(9.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme.badge_text);
-            key.child(badge.child(action.badge.clone()))
+            key.child(components::badge(theme, action.badge.clone()).top(px(3.0)).right(px(3.0)))
         })
         .child(
             div()
@@ -427,7 +426,7 @@ impl BrowserFrame {
         let line = match row.control {
             RowControl::Switch { on, action } => {
                 let id = row.id.clone();
-                let plate = crate::squircle::state_plate(GROUP, px(PLATE_RADIUS), None, Some(theme.surface_hover));
+                let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
                 control(row.id.clone(), plate, theme, cx, move |this, _, cx| this.flip(id.clone(), action, cx))
                     .role(gpui::Role::Switch)
                     .aria_toggled(on.into())
@@ -444,15 +443,15 @@ impl BrowserFrame {
                 disc.child(dot.bg(ink).border_1().border_color(theme.palette_bg))
             });
         let words =
-            |size: f32, ink: Hsla, words: String| div().text_size(px(size)).text_color(ink).truncate().child(words);
+            |size: Pixels, ink: Hsla, words: String| div().text_size(size).text_color(ink).truncate().child(words);
         let line = line.h(px(ROW_H)).mx(px(-ROW_BLEED)).px(px(ROW_BLEED)).justify_start().gap(px(10.0)).child(disc).child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(words(13.0, theme.text_primary, row.title).font_weight(gpui::FontWeight::MEDIUM))
-                .child(words(12.0, theme.text_muted, row.state)),
+                .child(words(px(components::MENU_ROW_TEXT), theme.text_primary, row.title).font_weight(gpui::FontWeight::MEDIUM))
+                .child(words(theme.text.sidebar_row, theme.text_muted, row.state)),
         );
         match row.control {
             RowControl::Switch { on, .. } => line.child(components::switch(self.site_menu.knob(&row.id, on), theme)),
@@ -500,7 +499,7 @@ impl BrowserFrame {
             .aria_label(label.unwrap_or("Connection"))
             .child(crate::icons::icon(glyph, px(13.0), ink))
             .when_some(label, |pill, label| {
-                pill.child(div().text_size(px(12.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(ink).child(label))
+                pill.child(div().text_size(theme.text.sidebar_row).font_weight(gpui::FontWeight::MEDIUM).text_color(ink).child(label))
             })
         });
         let more = crate::icons::MORE_HORIZONTAL;
@@ -610,30 +609,18 @@ fn glyph(glyph: &'static str, size: f32, theme: &Theme) -> impl IntoElement {
     crate::icons::icon(glyph, px(size), theme.text_secondary).group_hover(GROUP, move |s| s.text_color(bright))
 }
 
-/// How loud a grid key is. The page actions are the menu's verbs and stand
-/// up as raised keys; extensions sit beneath them on flat plates, so the
-/// grid reads as two tiers instead of eight equal bricks.
-#[derive(Clone, Copy)]
-enum Key {
-    Raised,
-    Flat,
-}
-
-/// One key of the grid: no words on it, named by its tooltip and to a
-/// screen reader.
+/// One key of the grid, a page action or an extension alike: the raised
+/// key material, no words on it, named by its tooltip and to a screen
+/// reader.
 fn key(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
-    tier: Key,
     theme: &Theme,
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let plate = match tier {
-        Key::Raised => crate::squircle::raised_plate(GROUP, px(PLATE_RADIUS), components::key_material(theme)),
-        Key::Flat => crate::squircle::state_plate(GROUP, px(PLATE_RADIUS), Some(theme.surface_hover), Some(theme.surface_active)),
-    };
+    let plate = crate::squircle::raised_plate(GROUP, px(KEY_RADIUS), components::key_material(theme));
     let key = control(id, plate, theme, cx, activate).w(px(KEY_W)).h(px(KEY_H)).flex_none();
     components::with_tooltip(key.aria_label(label.clone()), label, theme)
 }
@@ -660,8 +647,8 @@ fn text_button(
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
     let bright = theme.text_primary;
-    let plate = crate::squircle::state_plate(GROUP, px(6.0), None, Some(theme.surface_hover));
-    let words = div().relative().text_size(px(12.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_muted);
+    let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
+    let words = div().relative().text_size(theme.text.sidebar_row).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_muted);
     control(id, plate, theme, cx, activate)
         .h(px(22.0))
         .px(px(ROW_BLEED))

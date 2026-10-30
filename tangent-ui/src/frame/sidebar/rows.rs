@@ -5,7 +5,7 @@ use super::*;
 
 /// A trailing hover control's box (close, unload): 18px around a 13px glyph
 /// so its hover pill has inset breathing room instead of clipping strokes.
-const TRAILING_CONTROL: f32 = 18.0;
+const TRAILING_CONTROL: f32 = components::ROW_CONTROL_SIZE;
 
 /// A row's trailing hover control reserves no room: at rest the title runs
 /// the row's full width, and while the row is hovered its end padding grows
@@ -281,7 +281,7 @@ impl SidebarView {
             row = row.child(
                 div()
                     .ml(theme.space.sm)
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .text_color(theme.text_muted)
                     .child(child_count.to_string()),
             );
@@ -553,14 +553,15 @@ impl SidebarView {
                 })
             })
             .group("tab-close-ctl")
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .size(px(TRAILING_CONTROL))
-            .rounded(theme.radius.sm)
+            // The row control's plate (`components::row_control`).
+            .child(crate::squircle::hover_plate("tab-close-ctl", theme.radius.sm, Some(theme.surface_hover), None))
             .opacity(0.0)
             .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.opacity(1.0))
-            .hover(|s| s.bg(theme.surface_hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

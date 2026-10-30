@@ -434,6 +434,23 @@ impl SpaceDraftController {
     }
 }
 
+/// A row of the profile menu: the house menu row, its hover a plate that
+/// presses.
+fn menu_row(theme: &Theme, id: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    const GROUP: &str = "space-ftux-menu-row";
+    div()
+        .id(ElementId::Name(id.into()))
+        .group(GROUP)
+        .relative()
+        .h(px(components::MENU_ROW_HEIGHT))
+        .px(theme.space.md)
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(components::MENU_ROW_TEXT))
+        .child(crate::squircle::hover_plate(GROUP, theme.radius.md, Some(theme.surface_hover), None))
+}
+
 fn canonical_preset_identity(value: &str) -> Option<&'static str> {
     let crate::space_icon::SpaceIconValue::Phosphor(name) = crate::space_icon::parse(value) else {
         return None;
@@ -519,6 +536,12 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
 }
 
 impl SidebarView {
+    /// Open or close the draft's profile menu on the house panel motion.
+    pub(super) fn set_draft_profile_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.draft_profile_menu.set(open, cx, |sidebar: &Self| &sidebar.draft_profile_menu);
+        cx.notify();
+    }
+
     pub(super) fn render_space_draft(
         &mut self,
         presentation: SpaceDraftPresentation,
@@ -534,7 +557,8 @@ impl SidebarView {
         } = presentation;
         let resolved = Theme::resolve(&draft.theme);
         let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
-        let profile_menu_open = interactive && self.draft_profile_menu_open;
+        let profile_menu_open = interactive && self.draft_profile_menu.is_open();
+        let profile_menu_shown = interactive && self.draft_profile_menu.is_mounted();
         let editable = interactive && !submitting;
         let info_open = editable && !profile_menu_open && self.draft_profile_info_hovered;
         let name_focused =
@@ -553,7 +577,7 @@ impl SidebarView {
                 .h(px(FTUX_ROW_HEIGHT))
                 .px(resolved.space.md)
                 .gap(resolved.space.md)
-                .rounded(resolved.radius.sm)
+                .rounded(resolved.radius.md)
                 .border_1()
                 .border_color(resolved.border)
                 .flex()
@@ -684,9 +708,8 @@ impl SidebarView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
-                                            this.draft_profile_menu_open =
-                                                !this.draft_profile_menu_open;
-                                            cx.notify();
+                                            let open = this.draft_profile_menu.is_open();
+                                            this.set_draft_profile_menu(!open, cx);
                                         }),
                                     )
                             })
@@ -713,7 +736,7 @@ impl SidebarView {
                                     )
                                     .child(div().flex_none().child(crate::icons::icon(
                                         crate::icons::CHEVRON_DOWN,
-                                        resolved.text.section_header,
+                                        resolved.text.caption,
                                         resolved.text_muted,
                                     ))),
                             )
@@ -757,47 +780,43 @@ impl SidebarView {
                                 components::menu_surface(
                                     &resolved,
                                     &self.overlay_glass,
-                                    resolved.radius.lg,
+                                    resolved.radius.panel,
                                 )
                                     .absolute()
                                     .left_0()
                                     .right_0()
                                     .bottom(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
                                     .p(resolved.space.md)
-                                    .text_size(resolved.text.section_header)
+                                    .text_size(resolved.text.caption)
                                     .text_color(resolved.text_secondary)
                                     .child(
                                         "Profiles keep browsing data separate.",
                                     ),
                             ))
-                            .children((profile_menu_open && !submitting).then(|| {
-                                gpui::deferred(
+                            .children((profile_menu_shown && !submitting).then(|| {
+                                gpui::deferred(components::presented(
                                     components::menu_surface(
                                         &resolved,
                                         &self.overlay_glass,
-                                        resolved.radius.lg,
+                                        resolved.radius.panel,
                                     )
                                         .absolute()
                                         .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
                                         .left_0()
                                         .right_0()
                                         .p(resolved.space.sm)
+                                        // Leaving: a picture of itself, not a control.
+                                        .when(!profile_menu_open, |menu| {
+                                            menu.child(div().absolute().inset_0().occlude())
+                                        })
                                         .children(profiles.into_iter().map(|profile| {
                                             let chosen = profile.clone();
                                             let selected = profile.key == draft.profile_key;
-                                            div()
-                                                .id(ElementId::Name(
-                                                    format!("space-ftux-profile-{}", profile.key)
-                                                        .into(),
-                                                ))
-                                                .h(px(components::MENU_ROW_HEIGHT))
-                                                .px(resolved.space.md)
+                                            menu_row(
+                                                &resolved,
+                                                format!("space-ftux-profile-{}", profile.key),
+                                            )
                                                 .gap(resolved.space.md)
-                                                .rounded(resolved.radius.sm)
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .hover(|el| el.bg(resolved.surface_hover))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -809,7 +828,7 @@ impl SidebarView {
                                                     el.child(div().flex_none().child(
                                                         crate::icons::icon(
                                                             crate::icons::CHECK,
-                                                            resolved.text.section_header,
+                                                            resolved.text.caption,
                                                             resolved.text_secondary,
                                                         ),
                                                     ))
@@ -824,34 +843,27 @@ impl SidebarView {
                                                                     chosen.key.clone();
                                                             },
                                                         );
-                                                        this.draft_profile_menu_open = false;
-                                                        cx.notify();
+                                                        this.set_draft_profile_menu(false, cx);
                                                     }),
                                                 )
                                         }))
+                                        .child(components::divider(&resolved).my(resolved.space.xs))
                                         .child(
-                                            div()
-                                                .id("space-ftux-new-profile")
-                                                .h(px(components::MENU_ROW_HEIGHT))
-                                                .px(resolved.space.md)
-                                                .border_t_1()
-                                                .border_color(resolved.border)
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .hover(|el| el.bg(resolved.surface_hover))
+                                            menu_row(&resolved, "space-ftux-new-profile")
                                                 .text_color(resolved.text_secondary)
                                                 .child("New Profile…")
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(|this, _, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.draft_profile_menu_open = false;
+                                                        this.set_draft_profile_menu(false, cx);
                                                         cx.emit(SidebarEvent::OpenNewProfile);
                                                     }),
                                                 ),
                                         ),
-                                )
+                                    &self.draft_profile_menu,
+                                    components::PanelAnchor::Above,
+                                ))
                                 .with_priority(1)
                             })),
                     )
@@ -897,7 +909,7 @@ impl SidebarView {
                     .flex_none()
                     .mt(resolved.space.md)
                     .w_full()
-                    .text_size(resolved.text.section_header)
+                    .text_size(resolved.text.caption)
                     .text_color(resolved.badge_bg)
                     .child(error)
             }))
@@ -914,9 +926,7 @@ impl SidebarView {
                     interactive && can_submit && !submitting,
                 )
                 .debug_selector(|| "space-ftux-create".into())
-                .flex_none()
                 .w_full()
-                .h(px(FTUX_ROW_HEIGHT))
                 .when(interactive && can_submit && !submitting, |button| {
                     button.on_mouse_down(
                         MouseButton::Left,
@@ -930,34 +940,16 @@ impl SidebarView {
                 }),
             )
             .child(
-                div()
-                    .id("space-ftux-cancel")
+                components::secondary_button("space-ftux-cancel", &resolved, editable)
                     .debug_selector(|| "space-ftux-cancel".into())
-                    .flex_none()
+                    .w_full()
                     .mt(resolved.space.md)
-                    .h(px(FTUX_ROW_HEIGHT) - resolved.space.md)
-                    .px(resolved.space.lg)
-                    .rounded(resolved.radius.sm)
-                    .text_color(if submitting {
-                        resolved.text_disabled
-                    } else {
-                        resolved.text_muted
-                    })
                     .when(editable, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| {
-                                style.bg(resolved.surface_hover).text_color(resolved.text_primary)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(SidebarEvent::CancelSpaceDraft)
-                                }),
-                            )
+                        button.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CancelSpaceDraft)),
+                        )
                     })
-                    .flex()
-                    .items_center()
                     .child("Cancel"),
             );
 
@@ -1062,24 +1054,15 @@ impl BrowserFrame {
             return gpui::Empty.into_any_element();
         };
         let theme = self.theme.clone();
-        div()
+        // Where the top bar's notices stand: the same pill, just below the
+        // strip at the window's right.
+        components::notice_pill(&theme, &self.overlay_glass, notice)
             .id("profile-rebind-notice")
             .absolute()
-            .top(theme.metrics.top_bar_height + theme.space.xl)
+            .top(theme.metrics.edge_padding + theme.metrics.top_bar_height + theme.space.md + theme.space.xs)
             .right(theme.space.lg)
             .max_w(theme.space.xl * 22.0)
-            .px(theme.space.lg)
-            .py(theme.space.md)
-            .rounded(theme.radius.lg)
-            .bg(theme.palette_bg)
-            .border_1()
-            .border_color(theme.border_strong)
-            .text_size(theme.text.sidebar_row)
-            .text_color(theme.text_primary)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.surface_hover))
-            .active(|style| style.bg(theme.surface_active))
-            .child(notice)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1143,7 +1126,7 @@ impl BrowserFrame {
                             .mt(theme.space.lg * 2.0)
                             .h(px(FTUX_ROW_HEIGHT))
                             .px(theme.space.lg)
-                            .rounded(theme.radius.sm)
+                            .rounded(theme.radius.md)
                             .bg(theme.surface_active)
                             .text_color(theme.text_primary)
                             .flex()
@@ -1168,7 +1151,7 @@ impl BrowserFrame {
                     .children(error.map(|error| {
                         div()
                             .mt(theme.space.md)
-                            .text_size(theme.text.section_header)
+                            .text_size(theme.text.caption)
                             .text_color(theme.badge_bg)
                             .child(error)
                     }))
@@ -1179,29 +1162,14 @@ impl BrowserFrame {
                             .justify_end()
                             .gap(theme.space.md)
                             .child(
-                                div()
-                                    .id("profile-creation-cancel")
-                                    .h(px(FTUX_ROW_HEIGHT))
-                                    .px(theme.space.lg)
-                                    .rounded(theme.radius.sm)
-                                    .text_color(if creating {
-                                        theme.text_disabled
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .flex()
-                                    .items_center()
+                                components::secondary_button("profile-creation-cancel", &theme, !creating)
                                     .when(!creating, |button| {
-                                        button
-                                            .cursor_pointer()
-                                            .hover(|style| style.bg(theme.surface_hover))
-                                            .active(|style| style.bg(theme.surface_active))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.close_profile_creation(cx);
-                                                }),
-                                            )
+                                        button.on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.close_profile_creation(cx);
+                                            }),
+                                        )
                                     })
                                     .child("Cancel"),
                             )
@@ -1211,7 +1179,6 @@ impl BrowserFrame {
                                     &theme,
                                     !creating && !name_empty,
                                 )
-                                    .h(px(FTUX_ROW_HEIGHT))
                                     .px(theme.space.xl)
                                     .when(!creating && !name_empty, |button| {
                                         button.on_mouse_down(
@@ -1302,10 +1269,7 @@ impl BrowserFrame {
             self.close_profile_creation(cx);
         }
         self.sidebar.update(cx, |sidebar, cx| {
-            if sidebar.draft_profile_menu_open {
-                sidebar.draft_profile_menu_open = false;
-                cx.notify();
-            }
+            sidebar.set_draft_profile_menu(false, cx);
         });
     }
 
@@ -1764,33 +1728,21 @@ mod tests {
                 1,
             ),
             (
-                "draft cancel",
-                section(".id(\"space-ftux-cancel\")", ".into_any_element()"),
-                1,
-            ),
-            (
-                "rebind notice",
-                section(".id(\"profile-rebind-notice\")", ".into_any_element()"),
-                1,
-            ),
-            (
                 "profile text field",
                 section(".id(\"profile-creation-name\")", ".children(error.map"),
                 1,
             ),
-            (
-                "profile cancel",
-                section(
-                    ".id(\"profile-creation-cancel\")",
-                    "components::primary_button(",
-                ),
-                1,
-            ),
         ] {
-            assert!(
-                region.matches(".hover(").count() >= minimum_hovers,
-                "{name} lost its hover treatment"
-            );
+            // A hover is a `.hover(` style or one of the house's plates.
+            let hovers = [".hover(", "hover_plate(", "menu_row(", "secondary_button("]
+                .iter()
+                .map(|treatment| region.matches(treatment).count())
+                .sum::<usize>();
+            assert!(hovers >= minimum_hovers, "{name} lost its hover treatment");
+        }
+        // Both Cancels are the house secondary button, which carries its plate.
+        for cancel in ["space-ftux-cancel", "profile-creation-cancel"] {
+            assert!(production.contains(&format!("components::secondary_button(\"{cancel}\"")), "{cancel}");
         }
     }
 

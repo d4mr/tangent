@@ -282,7 +282,7 @@ pub(super) struct SidebarView {
     _rename_subscription: gpui::Subscription,
     /// Draft-only profile dropdown; selecting a row edits the root-owned
     /// command buffer and never touches a catalog projection.
-    pub(super) draft_profile_menu_open: bool,
+    pub(super) draft_profile_menu: crate::frame::anim::Presence,
     /// The draft's profile-info glyph is under the pointer (its explanation
     /// shows, row-wide, above the profile row).
     pub(super) draft_profile_info_hovered: bool,
@@ -513,7 +513,7 @@ impl SidebarView {
             rename_input,
             rename_loaded: None,
             _rename_subscription: rename_subscription,
-            draft_profile_menu_open: false,
+            draft_profile_menu: crate::frame::anim::Presence::default(),
             draft_profile_info_hovered: false,
             today_gaps: Vec::new(),
             saved_gaps: Vec::new(),
@@ -1502,7 +1502,7 @@ impl SidebarView {
                     })
                     .child(
                         // Collapsed, the count says what the header hides.
-                        self.section_header("favorites-header", "FAVOURITES", collapsed, if collapsed { favorites.len() } else { 0 })
+                        self.section_header("favorites-header", "Favourites", collapsed, if collapsed { favorites.len() } else { 0 })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {

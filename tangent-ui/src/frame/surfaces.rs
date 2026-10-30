@@ -55,8 +55,7 @@ const CARD_INSET: f32 = 12.0;
 /// page cannot spawn a prompt under a click already in flight (clickjacking).
 /// Expanding a quiet card restarts it: its buttons are new under the cursor.
 const ARM_DELAY: Duration = Duration::from_millis(500);
-const BUTTON_H: f32 = 30.0;
-const TEXT: f32 = 13.0;
+const TEXT: f32 = components::MENU_ROW_TEXT;
 const ICON: f32 = 14.0;
 const EXTENSION_ICON: f32 = 28.0;
 const OPTION_H: f32 = 30.0;
@@ -355,6 +354,15 @@ impl SurfacesUi {
 
     fn selection(&self, id: SurfaceId) -> &[u64] {
         self.selected.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// How far through its arrival a card is, on the house panel motion,
+    /// from when it first showed: 1 once it has landed.
+    fn arrival(&self, id: impl Into<CardId>, reduce_motion: bool) -> f32 {
+        self.shown_at.get(&id.into()).map_or(1.0, |shown| {
+            let t = super::anim::motion_progress(*shown, super::anim::PANEL_ENTER_MS, reduce_motion);
+            super::anim::eased_out_cubic(t)
+        })
     }
 
     fn armed(&self, id: impl Into<CardId>, now: Instant) -> bool {
@@ -717,17 +725,27 @@ impl BrowserFrame {
         ];
         for (pane, left) in columns {
             let mut cards: Vec<gpui::AnyElement> = Vec::new();
+            // Each card arrives on the house panel motion from when it first
+            // showed; it leaves when the host removes it.
+            let reduce = cx.reduce_motion();
+            let mut arriving = false;
+            let mut arrive = |card: Stateful<Div>, id: CardId| {
+                let visibility = self.surfaces_ui.borrow().arrival(id, reduce);
+                arriving |= visibility < 1.0;
+                components::arriving(card, visibility, components::PanelAnchor::Above).into_any_element()
+            };
             if pane == Pane::Leading {
-                cards.extend(
-                    app_cards.iter().map(|card| self.render_feedback_card(card, cx).into_any_element()),
-                );
+                cards.extend(app_cards.iter().map(|card| arrive(self.render_feedback_card(card, cx), card.key())));
             }
             cards.extend(
                 surfaces
                     .iter()
                     .filter(|s| s.pane == pane)
-                    .map(|surface| self.render_surface_card(surface, cx).into_any_element()),
+                    .map(|surface| arrive(self.render_surface_card(surface, cx), surface.id.into())),
             );
+            if arriving {
+                window.request_animation_frame();
+            }
             if cards.is_empty() || card_w <= 0.0 {
                 continue;
             }
@@ -792,9 +810,11 @@ impl BrowserFrame {
     /// Every card's frame, a surface's or an app card's.
     fn card_shell(&self, id: ElementId) -> Stateful<Div> {
         let theme = &self.theme;
-        // Opaque: the card sits on the native page, where a tint would let
+        // Opaque: the card sits on the native page and stays while menus
+        // come and go. The window has one native glass rect, which the
+        // frontmost menu takes, so a glass card would lose its frost and let
         // page content bleed through the copy.
-        components::card_surface(theme, theme.radius.lg)
+        components::card_surface(theme, theme.radius.panel)
             .id(id)
             .relative()
             .w_full()
@@ -1006,10 +1026,11 @@ impl BrowserFrame {
             self.key_ring(
                 id,
                 &dismiss,
-                components::icon_button_small(
+                components::row_control(
+                    theme,
                     ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
                     crate::icons::X,
-                    theme,
+                    theme.text_muted,
                 ),
             )
             .on_mouse_down(
@@ -1356,10 +1377,11 @@ impl BrowserFrame {
             .filter(|_| has_text)
             .map(|result| format!("{}/{}", result.active, result.matches));
         let step = |action: SurfaceAction, icon: &'static str| {
-            let button = components::icon_button_small(
+            let button = components::row_control(
+                theme,
                 ElementId::Name(format!("surface-{}-{action:?}", id.0).into()),
                 icon,
-                theme,
+                theme.text_muted,
             );
             if can_step {
                 button.on_mouse_down(
@@ -1389,10 +1411,11 @@ impl BrowserFrame {
                 .child(step(SurfaceAction::FindPrevious, crate::icons::ARROW_UP))
                 .child(step(SurfaceAction::FindNext, crate::icons::ARROW_DOWN))
                 .child(
-                    components::icon_button_small(
+                    components::row_control(
+                        theme,
                         ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
                         crate::icons::X,
-                        theme,
+                        theme.text_muted,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1635,7 +1658,6 @@ impl BrowserFrame {
                         true,
                     ),
                 )
-                .h(px(BUTTON_H))
                 .child(format!("Sign in as {}", saved.username))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2115,19 +2137,7 @@ impl Look {
     fn element(self, id: ElementId, theme: &Theme) -> Stateful<Div> {
         match self {
             Look::Filled => components::primary_button(id, theme, true),
-            // The quiet fill, edged so it still reads as a button on the
-            // darkest themes.
-            Look::Ghost => div()
-                .id(id)
-                .rounded(theme.radius.sm)
-                .bg(theme.surface_hover)
-                .border_1()
-                .border_color(theme.border)
-                .hover(|style| style.bg(theme.surface_active))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center(),
+            Look::Ghost => components::secondary_button(id, theme, true),
             Look::Quiet => div()
                 .id(id)
                 .flex()
@@ -2165,7 +2175,7 @@ fn answer_stack(theme: &Theme, pair: Vec<Stateful<Div>>, quiet: Vec<Stateful<Div
         .flex()
         .gap(theme.space.sm)
         .map(|stack| if row { stack.flex_row_reverse() } else { stack.flex_col() })
-        .children(pair.into_iter().map(|button| button.h(px(BUTTON_H)).when(row, |b| b.flex_1())));
+        .children(pair.into_iter().map(|button| button.when(row, |b| b.flex_1())));
     div()
         .flex()
         .flex_col()
@@ -2178,9 +2188,9 @@ fn answer_stack(theme: &Theme, pair: Vec<Stateful<Div>>, quiet: Vec<Stateful<Div
 /// component's default is a step larger and padded twice).
 fn card_field(theme: &Theme, input: &Entity<InputState>) -> Div {
     div()
-        .h(px(BUTTON_H))
+        .h(px(components::BUTTON_HEIGHT))
         .px(theme.space.sm)
-        .rounded(theme.radius.sm)
+        .rounded(theme.radius.md)
         .bg(theme.surface_hover)
         .flex()
         .items_center()

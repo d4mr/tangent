@@ -608,8 +608,7 @@ fn open_surface(
             });
             frame.open_space_draft(window, cx);
             frame.sidebar.update(cx, |sidebar, cx| {
-                sidebar.draft_profile_menu_open = true;
-                cx.notify();
+                sidebar.set_draft_profile_menu(true, cx);
             });
         }
         "toast" => {
@@ -627,10 +626,8 @@ fn open_surface(
         "library_filter" => {
             frame.open_library(LibrarySection::Downloads, window, cx);
             frame.sidebar.update(cx, |sidebar, cx| {
-                if let Some(panel) = sidebar.downloads_panel.as_mut() {
-                    panel.filter_open = true;
-                }
-                cx.notify();
+                let kind = sidebar.downloads_panel.as_ref().and_then(|panel| panel.kind);
+                sidebar.set_filter(kind, true, cx);
             });
         }
         "icon_picker" => frame.open_icon_picker(crate::state::IconPickerTarget::Space(space_id(0)), window, cx),

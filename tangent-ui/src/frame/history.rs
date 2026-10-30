@@ -227,15 +227,11 @@ impl HistoryPanelView {
                     n => format!("{n} days ago"),
                 };
                 rows.push(
-                    div()
+                    components::section_header(theme, label)
                         // On the rows' leading edge: row inset plus row padding.
                         .px(theme.space.md + theme.space.lg)
                         .pt(theme.space.sm)
                         .pb(theme.space.xs)
-                        .text_size(theme.text.section_header)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(label)
                         .into_any_element(),
                 );
             }
@@ -331,6 +327,7 @@ impl HistoryPanelView {
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(components::search_field(theme, "history-search", &self.search))
+                    .child(components::divider(theme))
                     .child(
                         div()
                             .flex_1()
@@ -338,8 +335,6 @@ impl HistoryPanelView {
                             .flex()
                             .flex_col()
                             .py(theme.space.md)
-                            .border_t_1()
-                            .border_color(theme.border)
                             .overflow_hidden()
                             .when(empty, |c| {
                                 c.child(
@@ -358,16 +353,16 @@ impl HistoryPanelView {
                             })
                             .children(rows),
                     )
+                    .child(components::divider(theme))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .h(px(28.0))
-                            .px(px(14.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .text_size(theme.text.section_header)
+                            // On the search's and the rows' leading edge.
+                            .px(theme.space.md + theme.space.lg)
+                            .text_size(theme.text.caption)
                             .text_color(theme.text_muted)
                             .child("History")
                             .child(key_hints(theme)),
