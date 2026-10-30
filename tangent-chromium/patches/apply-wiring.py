@@ -6056,6 +6056,24 @@ EDITS = [
         "}\n",
         "each URL is a windowless open of `profile` (docs/tab-model.md",
     ),
+    # Every mouse move and drag over a page asked the WindowServer for the
+    # system cursor. +[NSCursor currentSystemCursor] is a synchronous round
+    # trip (SLSCopyRegisteredCursorImages) whose cost grows over a process's
+    # life: on 2026-10-30 it held 37% of a five-hour-old Tangent's main thread
+    # through a DevTools divider drag (about 2fps) while a fresh process
+    # dragged at display rate. The cursor reset it repairs happens only under
+    # a fullscreen window's auto-hidden toolbar, so only a fullscreen window
+    # asks. scripts/check-mouse-path-cursor-query.py keeps it gated.
+    (
+        "content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm",
+        "    if ([self shouldChangeCurrentCursor] &&\n"
+        "        [NSCursor currentSystemCursor] != _currentCursor) {\n",
+        "    // Tangent: a WindowServer round trip per event; fullscreen only.\n"
+        "    if ((self.window.styleMask & NSWindowStyleMaskFullScreen) &&\n"
+        "        [self shouldChangeCurrentCursor] &&\n"
+        "        [NSCursor currentSystemCursor] != _currentCursor) {\n",
+        "Tangent: a WindowServer round trip per event; fullscreen only.",
+    ),
 ]
 
 
