@@ -1,42 +1,33 @@
-# === Build artifacts ===
+# Build output
 **/target/
 *.dSYM/
-site/dist/
 **/*.rs.bk
 /release/out/
 
 # Fetched by scripts (see CONTRIBUTING.md)
 /chromium/
-/gpui-fork/
-/gpui-component/
 /.depot_tools/
 
 # Development profiles and logs
 /.dev-profile/
 *.log
 
-# === Node ===
+# Node and Python
 **/node_modules/
+__pycache__/
+*.py[cod]
 
 # Secrets
 .env
 .env.*
 !.env.example
 
-# === Editors / OS ===
+# Editors and macOS
 .idea/
 .vscode/
 *.swp
 *.swo
 .DS_Store
 
-# === Env ===
-.env
-.env.local
-
-# === Local ===
-/archive/
-/tangent-sound/
-/gpui-shell/
-/.opencode/
-.dev-profile-backups/
+# Local settings of coding agents
+/.claude/
