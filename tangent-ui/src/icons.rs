@@ -121,6 +121,10 @@ pub const SQUARE_LIBRARY: &str = "square-library";
 /// − — unload a loaded saved tab (closes its contents, row stays).
 pub const MINUS: &str = "minus";
 
+/// Theme picker: the light and dark appearances.
+pub const SUN: &str = "sun";
+pub const MOON: &str = "moon";
+
 /// ★ — Favorites empty-state card.
 pub const STAR: &str = "star";
 
@@ -273,6 +277,10 @@ fn markup(name: &str) -> Option<&'static str> {
             r#"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>"#
         ),
         MINUS => lucide!(r#"<path d="M5 12h14"/>"#),
+        SUN => lucide!(
+            r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#
+        ),
+        MOON => lucide!(r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#),
         DOWNLOAD => lucide!(
             r#"<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>"#
         ),

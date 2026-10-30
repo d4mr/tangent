@@ -46,6 +46,12 @@ const FIELD_DOT: f32 = 6.0;
 const FIELD_INSET: f32 = 24.0;
 /// Hue snap half-band around preset hues, degrees.
 const HUE_SNAP_DEG: f32 = 7.0;
+/// The disc's centre detent, as a fraction of its travel radius.
+const NEUTRAL_SNAP: f32 = 0.06;
+/// How much richer than the frame's chroma curve the disc is drawn.
+const DISC_RICHNESS: f32 = 1.8;
+/// The depth wave's felt ticks across its travel.
+const DEPTH_STEPS: f32 = 8.0;
 
 /// Saturation dial height (it spans the panel) and vertically stable
 /// pill-thumb geometry.
@@ -53,7 +59,8 @@ const DIAL_H: f32 = 28.0;
 const DIAL_THUMB_W: f32 = 8.0;
 const DIAL_THUMB_H: f32 = 20.0;
 /// Whole-frame glass slider geometry (kept aligned with the saturation dial).
-const GLASS_W: f32 = 136.0;
+/// Spans the finish row from its column to the panel's right edge.
+const GLASS_W: f32 = 176.0;
 const GLASS_H: f32 = 20.0;
 const GLASS_THUMB: f32 = 16.0;
 /// Wave amplitude at s = 1 (`A(s) = 6px·s`).
@@ -147,32 +154,34 @@ impl Working {
 
 use crate::oklch::hue_delta;
 
-/// Translate a linked seed arrangement toward one dragged pointer position.
-/// One group-wide L delta is bounded by the first seed that reaches the puck
-/// band, preserving every pairwise delta-L; one circular H delta rotates all
-/// hues exactly. Chroma is intentionally re-derived by [`SeedPos::color`]
-/// through Tangent's gamut-aware constraint.
-fn translate_linked_seeds(
-    seeds: &mut [SeedPos],
-    active: usize,
-    requested_l: f32,
-    requested_h: f32,
-) {
+/// Move a linked arrangement's depth by the one L delta the wave asks of the
+/// active seed, bounded as a group by the first seed to reach the puck band,
+/// so every pairwise delta-L survives.
+fn translate_linked_depth(seeds: &mut [SeedPos], active: usize, requested_l: f32) {
     let Some(anchor) = seeds.get(active).copied() else {
         return;
     };
-    let min_delta = seeds
-        .iter()
-        .map(|seed| oklch::PUCK_L_MIN - seed.l)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let max_delta = seeds
-        .iter()
-        .map(|seed| oklch::PUCK_L_MAX - seed.l)
-        .fold(f32::INFINITY, f32::min);
-    let l_delta = (requested_l - anchor.l).clamp(min_delta, max_delta);
+    let lo = seeds.iter().map(|seed| oklch::PUCK_L_MIN - seed.l).fold(f32::NEG_INFINITY, f32::max);
+    let hi = seeds.iter().map(|seed| oklch::PUCK_L_MAX - seed.l).fold(f32::INFINITY, f32::min);
+    let delta = (requested_l - anchor.l).clamp(lo, hi);
+    for seed in seeds {
+        seed.l = (seed.l + delta).clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
+    }
+}
+
+/// Move a linked arrangement across the disc toward the active seed's new
+/// (s, h): one group-bounded `s` delta (every pairwise delta-s survives) and
+/// one shortest-arc hue rotation (hue is circular, so nothing is lost).
+fn translate_linked_colour(seeds: &mut [SeedPos], active: usize, requested_s: f32, requested_h: f32) {
+    let Some(anchor) = seeds.get(active).copied() else {
+        return;
+    };
+    let lo = seeds.iter().map(|seed| -seed.s).fold(f32::NEG_INFINITY, f32::max);
+    let hi = seeds.iter().map(|seed| 1.0 - seed.s).fold(f32::INFINITY, f32::min);
+    let s_delta = (requested_s - anchor.s).clamp(lo, hi);
     let h_delta = hue_delta(requested_h, anchor.h_deg);
     for seed in seeds {
-        seed.l = (seed.l + l_delta).clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
+        seed.s = (seed.s + s_delta).clamp(0.0, 1.0);
         seed.h_deg = (seed.h_deg + h_delta).rem_euclid(360.0);
     }
 }
@@ -254,13 +263,10 @@ impl BrowserFrame {
     }
 }
 
-/// The depth the disc spans for one appearance, centre to rim. The rim is
-/// always the range's most chromatic end (OKLCH chroma peaks in the
-/// mid-tones), so hue glows around the edge and recedes inward: airy toward
-/// white in a light space, deep toward black in a dark one. A disc that
-/// spanned every legal depth put the other appearance's half on screen as
-/// unusable darkness (or glare). Both ranges reach into the mid band, where
-/// the dark mid-tone presets (Slate, Mauve) and light ones (Sage, Clay) sit.
+/// The depth the wave spans for one appearance, left to right: deep toward
+/// black in a dark space, airy toward white in a light one, both reaching
+/// into the mid band where the mid-tone presets (Slate, Mauve, Sage, Clay)
+/// sit. Depth is the wave's alone; the disc is colour (hue and chroma).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FieldBand {
     centre: f32,
@@ -276,41 +282,41 @@ impl FieldBand {
         }
     }
 
-    /// Seed lightness at normalized travel radius `rho` (0 centre, 1 rim).
-    fn lightness(self, rho: f32) -> f32 {
-        self.centre + (self.rim - self.centre) * rho.clamp(0.0, 1.0)
+    /// Seed lightness at wave travel `t` (0 deep end, 1 the other).
+    fn lightness(self, t: f32) -> f32 {
+        self.centre + (self.rim - self.centre) * t.clamp(0.0, 1.0)
     }
 
-    /// Where a seed of lightness `l` sits; outside the range pins to the
-    /// nearer end.
+    /// Where a seed of lightness `l` sits on the wave; outside the range
+    /// pins to the nearer end.
     fn radius(self, l: f32) -> f32 {
         ((l - self.centre) / (self.rim - self.centre)).clamp(0.0, 1.0)
     }
 }
 
-/// The picker field's dots for one (side, saturation, band): offsets from
+/// How light the disc is drawn for an appearance. The disc shows COLOUR, not
+/// the theme's depth: a wheel drawn at the seed's own dark lightness reads as
+/// mud, so every appearance draws it luminous and the puck carries the real
+/// paint, dark or light, against it.
+fn disc_lightness(appearance: Appearance) -> f32 {
+    if appearance.is_dark() { 0.72 } else { 0.8 }
+}
+
+/// The picker field's dots for one (side, display lightness): offsets from
 /// the field centre and each dot's tint, computed once per change.
 struct FieldDots {
     side: f32,
-    saturation: f32,
-    band: FieldBand,
+    l: f32,
     dots: Vec<(f32, f32, gpui::Hsla)>,
 }
 
 impl FieldDots {
     /// The cached grid when it matches, else a recomputed one stored in its
     /// place.
-    fn for_field(
-        cached: &mut Option<FieldDots>,
-        side: f32,
-        saturation: f32,
-        band: FieldBand,
-    ) -> &FieldDots {
-        let stale = cached.as_ref().is_none_or(|dots| {
-            dots.side != side || dots.saturation != saturation || dots.band != band
-        });
+    fn for_field(cached: &mut Option<FieldDots>, side: f32, l: f32) -> &FieldDots {
+        let stale = cached.as_ref().is_none_or(|dots| dots.side != side || dots.l != l);
         if stale {
-            *cached = Some(FieldDots::compute(side, saturation, band));
+            *cached = Some(FieldDots::compute(side, l));
         }
         cached.as_ref().expect("filled above")
     }
@@ -319,15 +325,21 @@ impl FieldDots {
     /// are evenly spaced around it, so the outermost ring draws a true
     /// circle (a lattice leaves a stair-stepped rim), and the dots overlap
     /// into one continuous surface of colour.
-    fn compute(side: f32, saturation: f32, band: FieldBand) -> FieldDots {
+    fn compute(side: f32, l: f32) -> FieldDots {
         let radius = side * 0.5;
         let travel_radius = (radius - FIELD_INSET).max(1.0);
         let outer = (radius - FIELD_DOT * 0.5).max(0.0);
         let rings = (outer / FIELD_STEP).ceil().max(1.0) as usize;
+        // Hue around, chroma outward: the centre is the neutral, the rim the
+        // most vivid paint the gamut allows at that hue.
+        // The frame's chroma curve is deliberately quiet; drawn at that
+        // strength the wheel reads grey, so it is shown richer (inside the
+        // gamut) and the puck carries the true paint.
         let tint = |distance: f32, theta: f32| {
             let rho = (distance / travel_radius).clamp(0.0, 1.0);
-            oklch::constrain(band.lightness(rho), saturation, theta.to_degrees())
-                .to_hsla()
+            let mut paint = oklch::constrain(l, rho, theta.to_degrees());
+            paint.c = (paint.c * DISC_RICHNESS).min(oklch::gamut_max_chroma(l, paint.h_deg));
+            paint.to_hsla()
         };
         let mut dots = vec![(0.0, 0.0, tint(0.0, 0.0))];
         for ring in 1..=rings {
@@ -340,12 +352,7 @@ impl FieldDots {
                 dots.push((distance * theta.cos(), distance * theta.sin(), tint(distance, theta)));
             }
         }
-        FieldDots {
-            side,
-            saturation,
-            band,
-            dots,
-        }
+        FieldDots { side, l, dots }
     }
 }
 
@@ -387,6 +394,10 @@ pub(super) struct ThemePickerView {
     /// The preset hue the puck is currently snapped to, if any — used to fire
     /// the alignment haptic only on ENTERING a snap, not every move within it.
     snapped_hue: Option<f32>,
+    /// Whether the puck sits in the disc's neutral detent (same purpose).
+    at_neutral: bool,
+    /// The depth wave's last tick, for its ratchet haptic.
+    depth_step: Option<u8>,
     /// When the saturation dial drag started (drives the wave's swim phase).
     wave_drag_started: Option<Instant>,
     /// Release settle: (release time, phase at release). The wave eases to
@@ -420,6 +431,8 @@ impl ThemePickerView {
             field_dots: Rc::new(RefCell::new(None)),
             working: None,
             snapped_hue: None,
+            at_neutral: false,
+            depth_step: None,
             wave_drag_started: None,
             wave_settle: None,
             knob_prev_y: None,
@@ -487,6 +500,8 @@ impl ThemePickerView {
     fn reset_transients(&mut self) {
         self.drag = None;
         self.snapped_hue = None;
+        self.at_neutral = false;
+        self.depth_step = None;
         self.wave_drag_started = None;
         self.wave_settle = None;
         self.knob_prev_y = None;
@@ -627,6 +642,9 @@ impl ThemePickerView {
     /// appearance bands so the stored list stays
     /// band-matched.
     fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.bridge.emit(HostEvent::Haptic {
+            pattern: HapticPattern::LevelChange,
+        });
         if let Some(working) = self.working.as_mut() {
             for pos in &mut working.seeds {
                 let reprojected = oklch::seed_for_appearance(pos.color(), pos.s, appearance);
@@ -645,6 +663,9 @@ impl ThemePickerView {
     /// Presets are single-seed one-tap themes: the tap replaces the WHOLE
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
+        self.bridge.emit(HostEvent::Haptic {
+            pattern: HapticPattern::Alignment,
+        });
         let target = self.target;
         if let (Some(target), Some((id, theme))) = (
             target,
@@ -750,13 +771,9 @@ impl ThemePickerView {
         let Some(bounds) = self.bounds.borrow().field else {
             return;
         };
-        let Some(appearance) = self.target_space_theme().map(|theme| theme.appearance) else {
-            return;
-        };
         if self.working.is_none() {
             return;
         }
-        let band = FieldBand::for_appearance(appearance);
         let width: f32 = bounds.size.width.into();
         let height: f32 = bounds.size.height.into();
         if width <= 0.0 || height <= 0.0 {
@@ -767,7 +784,12 @@ impl ThemePickerView {
         let dx = f32::from(position.x) - center_x;
         let dy = f32::from(position.y) - center_y;
         let travel_radius = (width.min(height) * 0.5 - FIELD_INSET).max(1.0);
-        let rho = (dx.hypot(dy) / travel_radius).clamp(0.0, 1.0);
+        let mut rho = (dx.hypot(dy) / travel_radius).clamp(0.0, 1.0);
+        // The centre is a detent: the neutral (no colour) catches the puck.
+        let neutral = rho < NEUTRAL_SNAP;
+        if neutral {
+            rho = 0.0;
+        }
         let mut hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
 
         // Snap the hue to the nearest preset hue within the ±7° band.
@@ -784,24 +806,20 @@ impl ThemePickerView {
             _ => false,
         };
         self.snapped_hue = snapped_to;
-        if entered_snap {
+        let entered_neutral = neutral && !self.at_neutral;
+        self.at_neutral = neutral;
+        if entered_snap || entered_neutral {
             self.bridge.emit(HostEvent::Haptic {
                 pattern: HapticPattern::Alignment,
             });
         }
 
         if let Some(working) = self.working.as_mut() {
-            let requested_l = band.lightness(rho);
             if working.linked && working.seeds.len() > 1 {
-                // Translate the whole arrangement by one bounded L delta so
-                // every pairwise delta-L survives. Hue is circular, so one
-                // shared shortest-arc rotation preserves every delta-H with
-                // no boundary loss. Each seed's own `s` then re-enters through
-                // `constrain`, which clamps chroma to that new L/H gamut.
-                translate_linked_seeds(&mut working.seeds, working.active, requested_l, hue);
+                translate_linked_colour(&mut working.seeds, working.active, rho, hue);
             } else {
                 let pos = working.active_pos_mut();
-                pos.l = requested_l;
+                pos.s = rho;
                 pos.h_deg = hue;
             }
         }
@@ -810,24 +828,25 @@ impl ThemePickerView {
         cx.notify();
     }
 
-    // --- The saturation dial -------------------------------------------------
+    // --- The depth wave -----------------------------------------------------
 
-    fn begin_saturation_drag(
-        &mut self,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.drag = Some(PickerDrag::Saturation);
+    fn begin_depth_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.drag = Some(PickerDrag::Depth);
         self.wave_settle = None;
         self.wave_drag_started = Some(Instant::now());
-        self.update_saturation(position, cx);
+        self.depth_step = None;
+        self.update_depth(position, cx);
     }
 
-    /// Map the pointer x onto the dial track and live re-derive the ACTIVE
-    /// seed's chroma through the constraint curve at its current (L, H) —
-    /// the dial edits that seed's own `s`; the other seeds keep theirs.
-    fn update_saturation(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    /// Map the pointer x onto the wave and set the ACTIVE seed's depth
+    /// within the appearance's band (a linked arrangement moves together).
+    /// Crossing each of the wave's [`DEPTH_STEPS`] ticks is an alignment
+    /// haptic, so depth has a felt grain.
+    fn update_depth(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(bounds) = self.bounds.borrow().dial else {
+            return;
+        };
+        let Some(appearance) = self.target_space_theme().map(|theme| theme.appearance) else {
             return;
         };
         let origin_x: f32 = bounds.origin.x.into();
@@ -835,12 +854,24 @@ impl ThemePickerView {
         if width <= DIAL_THUMB_W {
             return;
         }
-        let px_x: f32 = position.x.into();
+        let t = ((f32::from(position.x) - origin_x - DIAL_THUMB_W * 0.5) / (width - DIAL_THUMB_W))
+            .clamp(0.0, 1.0);
+        let step = (t * DEPTH_STEPS).round() as u8;
+        if self.depth_step.is_some_and(|prev| prev != step) {
+            self.bridge.emit(HostEvent::Haptic {
+                pattern: HapticPattern::Alignment,
+            });
+        }
+        self.depth_step = Some(step);
+        let l = FieldBand::for_appearance(appearance).lightness(t);
         let Some(working) = self.working.as_mut() else {
             return;
         };
-        working.active_pos_mut().s =
-            ((px_x - origin_x - DIAL_THUMB_W * 0.5) / (width - DIAL_THUMB_W)).clamp(0.0, 1.0);
+        if working.linked && working.seeds.len() > 1 {
+            translate_linked_depth(&mut working.seeds, working.active, l);
+        } else {
+            working.active_pos_mut().l = l;
+        }
         self.write_working_seeds();
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
@@ -1006,7 +1037,7 @@ impl ThemePickerView {
             // drag never implies the other appearance; the chip's swatches
             // are the one place appearance changes.
             PickerDrag::ColorField => {}
-            PickerDrag::Saturation => {
+            PickerDrag::Depth => {
                 let (phase, _) = self.wave_phase();
                 self.wave_drag_started = None;
                 self.wave_settle = Some((Instant::now(), phase));
@@ -1050,7 +1081,7 @@ impl ThemePickerView {
                 if let Ok(mut probes) = cell.try_borrow_mut() {
                     match target {
                         PickerDrag::ColorField => probes.field = Some(bounds),
-                        PickerDrag::Saturation => probes.dial = Some(bounds),
+                        PickerDrag::Depth => probes.dial = Some(bounds),
                         PickerDrag::Knob { .. } => probes.knob = Some(bounds),
                         PickerDrag::Translucency => probes.translucency = Some(bounds),
                     }
@@ -1076,7 +1107,7 @@ impl ThemePickerView {
             .on_mouse_move(cx.listener(
                 |this, event: &gpui::MouseMoveEvent, _, cx| match this.drag {
                     Some(PickerDrag::ColorField) => this.update_color_field(event.position, cx),
-                    Some(PickerDrag::Saturation) => this.update_saturation(event.position, cx),
+                    Some(PickerDrag::Depth) => this.update_depth(event.position, cx),
                     Some(PickerDrag::Knob { .. }) => this.update_knob(event.position, cx),
                     Some(target @ PickerDrag::Translucency) => {
                         this.update_glass_slider(target, event.position, cx)
@@ -1127,7 +1158,7 @@ impl ThemePickerView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.render_picker_chip(space_theme, working, theme, cx))
                     .child(self.render_picker_field(space_theme, working, theme, cx))
-                    .child(self.render_picker_dial(working.active_pos(), theme, cx))
+                    .child(self.render_picker_dial(working.active_pos(), space_theme.appearance, theme, cx))
                     .child(self.render_picker_presets(space_theme, theme, cx))
                     .child(self.render_picker_finish(working, theme, cx))
                     .with_animation(
@@ -1159,46 +1190,67 @@ impl ThemePickerView {
             .map(|preset| preset.name)
             .unwrap_or("Custom");
         let is_dark = space_theme.appearance.is_dark();
-        let lead = working.seeds[0];
-        let swatch = |appearance: Appearance| {
-            let active = appearance.is_dark() == is_dark;
-            let paint = oklch::seed_for_appearance(lead.color(), lead.s, appearance).to_hsla();
-            let id = if appearance.is_dark() {
-                "picker-appearance-dark"
-            } else {
-                "picker-appearance-light"
-            };
+        let _ = working;
+        // One pill, two glyphs, a plate that slides to the chosen one.
+        const SEG: f32 = 30.0;
+        const PILL_PAD: f32 = 3.0;
+        let segment = |appearance: Appearance, glyph: &'static str| {
+            let chosen = appearance.is_dark() == is_dark;
             div()
-                .id(id)
-                .size(theme.space.xl * 1.5)
-                .p(theme.space.xs)
+                .id(if appearance.is_dark() { "picker-appearance-dark" } else { "picker-appearance-light" })
+                .relative()
+                .size(px(SEG))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded_full()
-                .border_1()
-                .border_color(if active {
-                    preview.text_primary
-                } else {
-                    gpui::transparent_black()
-                })
                 .cursor_pointer()
-                .child(
-                    div()
-                        .size_full()
-                        .rounded_full()
-                        .bg(paint)
-                        .border_1()
-                        .border_color(preview.border_strong),
-                )
-                .when(!active, |swatch| {
-                    swatch
-                        .hover(|style| style.border_color(preview.border_strong))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_picker_appearance(appearance, cx)
-                            }),
-                        )
+                .child(crate::icons::icon(
+                    glyph,
+                    px(15.0),
+                    if chosen { preview.text_primary } else { preview.text_secondary },
+                ))
+                .when(!chosen, |segment| {
+                    segment.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_picker_appearance(appearance, cx)
+                        }),
+                    )
                 })
         };
+        let plate_left = |dark: bool| if dark { PILL_PAD + SEG } else { PILL_PAD };
+        let toggle = div()
+            .relative()
+            .flex()
+            .p(px(PILL_PAD))
+            .rounded_full()
+            .bg(preview.text_primary.alpha(0.1))
+            .border_1()
+            .border_color(preview.text_primary.alpha(0.08))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(PILL_PAD))
+                    .size(px(SEG))
+                    .rounded_full()
+                    .bg(preview.text_primary.alpha(0.16))
+                    .border_1()
+                    .border_color(preview.text_primary.alpha(0.18))
+                    .shadow(theme.panel_shadow())
+                    .left(px(plate_left(is_dark)))
+                    .with_animation(
+                        ElementId::Name(format!("picker-appearance-plate-{is_dark}").into()),
+                        Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
+                        move |plate, delta| {
+                            let (from, to) = (plate_left(!is_dark), plate_left(is_dark));
+                            plate.left(px(from + (to - from) * delta))
+                        },
+                    ),
+            )
+            .child(segment(Appearance::Light, crate::icons::SUN))
+            .child(segment(Appearance::Dark, crate::icons::MOON));
         let mut chip = div()
             .w_full()
             .h(theme.space.xl * 4.0)
@@ -1231,7 +1283,7 @@ impl ThemePickerView {
                 .inset_0()
                 .p(theme.space.lg)
                 .flex()
-                .items_end()
+                .items_center()
                 .justify_between()
                 .child(
                     div()
@@ -1240,13 +1292,7 @@ impl ThemePickerView {
                         .text_color(preview.text_primary)
                         .child(name),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(theme.space.xs)
-                        .child(swatch(Appearance::Dark))
-                        .child(swatch(Appearance::Light)),
-                ),
+                .child(toggle),
         )
     }
 
@@ -1260,9 +1306,7 @@ impl ThemePickerView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let active = working.active_pos();
-        let s = active.s;
-        let band = FieldBand::for_appearance(space_theme.appearance);
+        let disc_l = disc_lightness(space_theme.appearance);
         let field_dots = self.field_dots.clone();
         let paint = gpui::canvas(
             |_, _, _| {},
@@ -1271,7 +1315,7 @@ impl ThemePickerView {
                 let centre =
                     gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
                 let mut cached = field_dots.borrow_mut();
-                let dots = FieldDots::for_field(&mut cached, side.into(), s, band);
+                let dots = FieldDots::for_field(&mut cached, side.into(), disc_l);
                 let r = FIELD_DOT * 0.5;
                 for &(dx, dy, tint) in &dots.dots {
                     let origin = gpui::point(centre.x + px(dx - r), centre.y + px(dy - r));
@@ -1297,7 +1341,7 @@ impl ThemePickerView {
         let pucks = puck_order.map(|ix| {
             let seed = working.seeds[ix];
             let selected = ix == working.active;
-            let radial = band.radius(seed.l);
+            let radial = seed.s;
             let angle = seed.h_deg.to_radians();
             let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
             let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
@@ -1360,15 +1404,20 @@ impl ThemePickerView {
                     .rounded_full()
                     .cursor_crosshair()
                     .child(paint)
-                    // The disc's rim: a hairline that catches light, so
-                    // the paint reads as a surface rather than a cut-out.
+                    // Light falls on the disc from above and its rim catches
+                    // it, so the paint reads as a lens, not a cut-out.
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded_full()
+                            .bg(gpui::linear_gradient(
+                                180.0,
+                                gpui::linear_color_stop(gpui::white().alpha(0.16), 0.0),
+                                gpui::linear_color_stop(gpui::white().alpha(0.0), 0.55),
+                            ))
                             .border_1()
-                            .border_color(theme.border),
+                            .border_color(gpui::white().alpha(0.22)),
                     )
                     .child(self.picker_bounds_probe(PickerDrag::ColorField))
                     .children(pucks)
@@ -1427,17 +1476,22 @@ impl ThemePickerView {
             )
     }
 
+    /// The depth wave: the active seed's own paint swept from the band's
+    /// deep end to its bright end, drawn as a living line (it swims while
+    /// dragged and settles on release). The thumb is a drop of the chosen
+    /// paint, the same drop the disc's puck is.
     fn render_picker_dial(
         &self,
         active: SeedPos,
+        appearance: Appearance,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let s = active.s;
+        let band = FieldBand::for_appearance(appearance);
+        let t = band.radius(active.l);
         let (phase, animating) = self.wave_phase();
-        let accent = theme.accent;
-        let rest = theme.border_strong;
-        let thumb_fill = theme.text_primary;
+        let paint = active.color().to_hsla();
+        let shadow = theme.panel_shadow();
         let wave = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -1447,83 +1501,68 @@ impl ThemePickerView {
                 let origin_x: f32 = bounds.origin.x.into();
                 let width: f32 = bounds.size.width.into();
                 let mid_y: f32 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                let amplitude = WAVE_AMP * s;
-                let lambda = WAVE_LAMBDA_MAX - (WAVE_LAMBDA_MAX - WAVE_LAMBDA_MIN) * s;
-                let wave_y =
-                    |x: f32| mid_y + amplitude * (std::f32::consts::TAU * x / lambda + phase).sin();
-                let thumb_x = DIAL_THUMB_W * 0.5 + s * (width - DIAL_THUMB_W);
-
-                // Two stroked polylines split at the thumb: accent to its
-                // left, quiet line to its right. Sampled every 2 px.
-                let mut left = gpui::PathBuilder::stroke(px(2.0));
-                let mut right = gpui::PathBuilder::stroke(px(2.0));
-                let (mut left_started, mut right_started) = (false, false);
+                let lambda = (WAVE_LAMBDA_MAX + WAVE_LAMBDA_MIN) * 0.5;
+                let wave_y = |x: f32| {
+                    mid_y + WAVE_AMP * 0.7 * (std::f32::consts::TAU * x / lambda + phase).sin()
+                };
+                let thumb_x = DIAL_THUMB_H * 0.5 + t * (width - DIAL_THUMB_H);
+                // Short stroked runs, each in the paint at its own depth; the
+                // run past the thumb is the same ramp, quieter.
+                const RUN: f32 = 6.0;
                 let mut x = 0.0_f32;
-                loop {
-                    let x_clamped = x.min(width);
-                    let pt = gpui::point(px(origin_x + x_clamped), px(wave_y(x_clamped)));
-                    if x_clamped <= thumb_x {
-                        if left_started {
-                            left.line_to(pt);
-                        } else {
-                            left.move_to(pt);
-                            left_started = true;
-                        }
+                while x < width {
+                    let end = (x + RUN).min(width);
+                    let mut run = gpui::PathBuilder::stroke(px(3.0));
+                    run.move_to(gpui::point(px(origin_x + x), px(wave_y(x))));
+                    let mut sx = x + 2.0;
+                    while sx < end {
+                        run.line_to(gpui::point(px(origin_x + sx), px(wave_y(sx))));
+                        sx += 2.0;
                     }
-                    if x_clamped >= thumb_x {
-                        if right_started {
-                            right.line_to(pt);
-                        } else {
-                            right.move_to(pt);
-                            right_started = true;
-                        }
+                    run.line_to(gpui::point(px(origin_x + end), px(wave_y(end))));
+                    // Drawn in a lightness range the panel can show (the deep
+                    // end of a dark band would vanish into a dark panel); the
+                    // thumb carries the true paint.
+                    let depth = ((x + end) * 0.5 / width).clamp(0.0, 1.0);
+                    let tint = oklch::constrain(0.42 + 0.42 * depth, active.s.max(0.45), active.h_deg)
+                        .to_hsla();
+                    let tint = if (x + end) * 0.5 > thumb_x { tint.alpha(0.45) } else { tint };
+                    if let Ok(path) = run.build() {
+                        window.paint_path(path, tint);
                     }
-                    if x >= width {
-                        break;
-                    }
-                    x += 2.0;
+                    x = end;
                 }
-                if left_started && let Ok(path) = left.build() {
-                    window.paint_path(path, accent);
-                }
-                if right_started && let Ok(path) = right.build() {
-                    window.paint_path(path, rest);
-                }
-
-                // Fixed vertical extent: only x follows saturation. The wave
-                // continues swimming independently behind this pill.
+                let r = DIAL_THUMB_H * 0.5;
+                let thumb = gpui::Bounds::new(
+                    gpui::point(px(origin_x + thumb_x - r), px(mid_y - r)),
+                    gpui::size(px(DIAL_THUMB_H), px(DIAL_THUMB_H)),
+                );
+                window.paint_drop_shadows(thumb, gpui::Corners::all(px(r)), &shadow);
                 window.paint_quad(gpui::quad(
-                    gpui::Bounds::new(
-                        gpui::point(
-                            px(origin_x + thumb_x - DIAL_THUMB_W * 0.5),
-                            px(mid_y - DIAL_THUMB_H * 0.5),
-                        ),
-                        gpui::size(px(DIAL_THUMB_W), px(DIAL_THUMB_H)),
-                    ),
-                    px(DIAL_THUMB_W * 0.5),
-                    thumb_fill,
-                    1.0,
-                    rest,
+                    thumb,
+                    px(r),
+                    paint,
+                    px(2.5),
+                    gpui::white().alpha(0.96),
                     gpui::BorderStyle::default(),
                 ));
             },
         )
         .size_full();
 
-        // The wave's amplitude IS the value: no label, no percentage.
         div()
-            .id("picker-saturation-dial")
+            .id("picker-depth-wave")
             .relative()
             .w_full()
             .h(px(DIAL_H))
             .cursor_pointer()
-            .child(self.picker_bounds_probe(PickerDrag::Saturation))
+            .child(self.picker_bounds_probe(PickerDrag::Depth))
             .child(wave)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.begin_saturation_drag(event.position, cx);
+                    this.begin_depth_drag(event.position, cx);
                 }),
             )
     }
@@ -1599,7 +1638,7 @@ impl ThemePickerView {
         };
         div()
             .flex()
-            .gap(theme.space.xl * 2.0)
+            .justify_between()
             .pt(theme.space.lg)
             .border_t_1()
             .border_color(theme.border)
@@ -1844,7 +1883,9 @@ mod tests {
             },
         ];
         let before = seeds.clone();
-        translate_linked_seeds(&mut seeds, 1, 0.58, 85.0);
+        translate_linked_depth(&mut seeds, 1, 0.58);
+        let s = seeds[1].s;
+        translate_linked_colour(&mut seeds, 1, s, 85.0);
 
         for ix in 1..seeds.len() {
             close(seeds[ix].l - seeds[0].l, before[ix].l - before[0].l);
@@ -1870,14 +1911,19 @@ mod tests {
             },
             SeedPos {
                 l: 0.88,
-                s: 0.5,
+                s: 0.8,
                 h_deg: 70.0,
             },
         ];
-        translate_linked_seeds(&mut seeds, 0, 0.90, 40.0);
+        translate_linked_depth(&mut seeds, 0, 0.90);
+        translate_linked_colour(&mut seeds, 0, 1.0, 40.0);
         close(seeds[1].l, oklch::PUCK_L_MAX);
         close(seeds[1].l - seeds[0].l, 0.48);
         close(hue_delta(seeds[1].h_deg, seeds[0].h_deg), 60.0);
+        // Chroma clamps as a group too: the rim stops the vivid seed and the
+        // pair keeps its 0.3 spread.
+        close(seeds[1].s, 1.0);
+        close(seeds[0].s, 0.7);
     }
 
     /// The + control derives from the PRIMARY at the arrangement's own harmony
@@ -2059,44 +2105,41 @@ mod tests {
 
 #[cfg(test)]
 mod field_dots_tests {
-    use super::{FieldBand, FieldDots};
+    use super::{FieldBand, FieldDots, disc_lightness};
     use crate::theme::Appearance;
 
     /// the field's ~1,000 gamut-mapped dots were recomputed on every
-    /// paint. They are a pure function of (side, saturation).
+    /// paint. They are a pure function of (side, display lightness).
     #[test]
     fn the_field_recomputes_only_when_its_inputs_change() {
-        let dark = FieldBand::for_appearance(Appearance::Dark);
-        let light = FieldBand::for_appearance(Appearance::Light);
+        let dark = disc_lightness(Appearance::Dark);
+        let light = disc_lightness(Appearance::Light);
         let mut cached = None;
-        let first = FieldDots::for_field(&mut cached, 240.0, 0.6, dark).dots.as_ptr();
-        let again = FieldDots::for_field(&mut cached, 240.0, 0.6, dark).dots.as_ptr();
+        let first = FieldDots::for_field(&mut cached, 240.0, dark).dots.as_ptr();
+        let again = FieldDots::for_field(&mut cached, 240.0, dark).dots.as_ptr();
         assert_eq!(first, again, "an unchanged field was recomputed");
 
-        let resaturated = FieldDots::for_field(&mut cached, 240.0, 0.3, dark).dots.clone();
-        assert_eq!(resaturated, FieldDots::compute(240.0, 0.3, dark).dots);
-        let resized = FieldDots::for_field(&mut cached, 200.0, 0.3, dark).dots.clone();
-        assert_eq!(resized, FieldDots::compute(200.0, 0.3, dark).dots);
-        assert_ne!(resaturated.len(), resized.len());
-        let relit = FieldDots::for_field(&mut cached, 200.0, 0.3, light).dots.clone();
-        assert_eq!(relit, FieldDots::compute(200.0, 0.3, light).dots);
+        let resized = FieldDots::for_field(&mut cached, 200.0, dark).dots.clone();
+        assert_eq!(resized, FieldDots::compute(200.0, dark).dots);
+        let relit = FieldDots::for_field(&mut cached, 200.0, light).dots.clone();
+        assert_eq!(relit, FieldDots::compute(200.0, light).dots);
         assert_ne!(relit, resized, "an appearance change kept the old disc");
     }
 
-    /// The disc spans only its appearance's usable depths, rim at the
-    /// vivid end: no near-black rim in a light space, no glare in a dark
-    /// one. Every preset seed of an appearance is reachable on its disc.
+    /// The wave spans only its appearance's usable depths: no near-black end
+    /// in a light space, no glare in a dark one. Every preset seed of an
+    /// appearance is reachable on its wave.
     #[test]
-    fn each_disc_spans_its_appearance_and_reaches_its_presets() {
+    fn each_wave_spans_its_appearance_and_reaches_its_presets() {
         let dark = FieldBand::for_appearance(Appearance::Dark);
         let light = FieldBand::for_appearance(Appearance::Light);
-        assert!(light.lightness(1.0) >= 0.5, "the light disc's rim went dark");
-        assert!(dark.lightness(1.0) <= 0.65, "the dark disc's rim went pale");
+        assert!(light.lightness(1.0) >= 0.5, "the light wave went dark");
+        assert!(dark.lightness(1.0) <= 0.65, "the dark wave went pale");
         for preset in crate::theme::PRESETS {
             let band = FieldBand::for_appearance(preset.appearance);
             let l = preset.seed().l;
             let back = band.lightness(band.radius(l));
-            assert!((back - l).abs() < 1e-3, "{} is unreachable on its disc", preset.name);
+            assert!((back - l).abs() < 1e-3, "{} is unreachable on its wave", preset.name);
         }
     }
 }
