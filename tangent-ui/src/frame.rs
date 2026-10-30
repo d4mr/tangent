@@ -3964,21 +3964,24 @@ impl BrowserFrame {
             // a stale page covering the island until the host's clear lands.
             .when_some(content_frame, |root, frame| {
                 let glass = self.overlay_glass.clone();
-                let crate::state::ContentFrame { buffer, bounds } = frame;
+                let page = frame.bounds;
                 root.child(
                     div()
                         .debug_selector(|| "captured-page".into())
                         .absolute()
-                        .left(bounds.origin.x)
-                        .top(bounds.origin.y)
-                        .w(bounds.size.width)
-                        .h(bounds.size.height)
+                        .left(page.origin.x)
+                        .top(page.origin.y)
+                        .w(page.size.width)
+                        .h(page.size.height)
                         .child(
                             gpui::canvas(
                                 |_, _, _| {},
                                 move |bounds, _, window, _| {
                                     if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
-                                        window.paint_surface(bounds, buffer);
+                                        let mask = gpui::ContentMask { bounds };
+                                        window.with_content_mask(Some(mask), |window| {
+                                            window.paint_surface(frame.buffer_bounds(bounds), frame.buffer.clone());
+                                        });
                                     }
                                 },
                             )

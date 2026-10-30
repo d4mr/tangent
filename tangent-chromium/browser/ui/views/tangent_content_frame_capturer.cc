@@ -12,6 +12,7 @@
 #include "media/capture/mojom/video_capture_buffer.mojom.h"
 #include "media/capture/mojom/video_capture_types.mojom.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_conversions.h"
 
 namespace tangent {
@@ -118,7 +119,7 @@ void TangentContentFrameCapturer::Stop() {
   capture_handle_.RunAndReset();
   target_ = nullptr;
   if (was_capturing) {
-    frame_callback_.Run(nullptr, gfx::Rect());
+    frame_callback_.Run(nullptr, gfx::RectF(), gfx::Rect());
     VLOG(1) << "Tangent content-frame capture stopped";
   }
 }
@@ -145,25 +146,26 @@ void TangentContentFrameCapturer::OnFrameCaptured(
     callbacks_remote->Done();
     return;
   }
-  // With min==max resolution constraints the content should fill the buffer;
-  // letterboxing would render stretched under the overlay, so make it loud.
-  if (content_rect.size() != info->coded_size) {
-    LOG(WARNING) << "Tangent content-frame letterboxed: content "
-                 << content_rect.ToString() << " in buffer "
-                 << info->coded_size.ToString();
-  }
-
-  // The frame is placed where its view is: the same bounds the buffer is
-  // sized from, which docked DevTools or a split make smaller than the
-  // island. A view gone mid-delivery leaves nowhere to place it.
+  // The frame is sized by its own facts, from when it was captured: the
+  // page's size then (source_size), and the part of the buffer viz drew it
+  // into (content_rect, letterboxed while the page and the pinned buffer
+  // disagree, as on every step of a DevTools divider drag). Only its place
+  // comes from the view now: viz does not know where the view sits, which
+  // docked DevTools or a split make other than the island. A view gone
+  // mid-delivery leaves nowhere to place it.
   content::WebContents* contents = target();
   content::RenderWidgetHostView* view =
       contents ? contents->GetRenderWidgetHostView() : nullptr;
-  if (!view) {
+  if (!view || !info->metadata.source_size ||
+      info->metadata.source_size->IsEmpty() || content_rect.IsEmpty()) {
     callbacks_remote->Done();
     return;
   }
-  frame_callback_.Run(io_surface.get(), view->GetViewBounds());
+  const gfx::RectF page_in_screen(
+      gfx::PointF(view->GetViewBounds().origin()),
+      gfx::ScaleSize(gfx::SizeF(*info->metadata.source_size),
+                     1.0f / view->GetDeviceScaleFactor()));
+  frame_callback_.Run(io_surface.get(), page_in_screen, content_rect);
 
   InFlightFrame frame;
   frame.io_surface = std::move(io_surface);
@@ -183,7 +185,7 @@ void TangentContentFrameCapturer::OnFrameWithEmptyRegionCapture() {}
 void TangentContentFrameCapturer::OnStopped() {
   // viz ended the stream (e.g. the target's frame sink went away mid-menu).
   ReleaseInFlightFrames();
-  frame_callback_.Run(nullptr, gfx::Rect());
+  frame_callback_.Run(nullptr, gfx::RectF(), gfx::Rect());
 }
 
 void TangentContentFrameCapturer::OnLog(const std::string& message) {

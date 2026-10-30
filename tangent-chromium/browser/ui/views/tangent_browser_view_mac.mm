@@ -903,7 +903,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x7908389b9dde5ccdull, 0x61ea580753750383ull,
-        0x19e63bc5af938c9aull, 0x448dbe04a5d5fae1ull,
+        0x7028bc4830a5c43cull, 0x06e9e98aaa29fb1bull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1726,15 +1726,17 @@ void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {
 
 void WindowSetContentFrameGpuiMac(uintptr_t handle,
                                   IOSurfaceRef io_surface,
-                                  const gfx::Rect& captured_bounds) {
+                                  const gfx::RectF& page_in_window,
+                                  const gfx::Rect& content_rect) {
   if (handle) {
     // The IOSurfaceRef is borrowed for the duration of the call; the Rust
     // side retains it for as long as the frame is displayed.
     g_api.window_set_content_frame(
         reinterpret_cast<void*>(handle),
         const_cast<void*>(static_cast<const void*>(io_surface)),
-        captured_bounds.x(), captured_bounds.y(), captured_bounds.width(),
-        captured_bounds.height());
+        page_in_window.x(), page_in_window.y(), page_in_window.width(),
+        page_in_window.height(), content_rect.x(), content_rect.y(),
+        content_rect.width(), content_rect.height());
   }
 }
 

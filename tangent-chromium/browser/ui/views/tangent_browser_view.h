@@ -954,7 +954,8 @@ class TangentBrowserView : public BrowserView,
   void SyncContentFrameCapture();
   void StopContentFrameCapture();
   void OnContentFrameCaptured(IOSurfaceRef io_surface,
-                              const gfx::Rect& bounds_in_screen);
+                              const gfx::RectF& page_in_screen,
+                              const gfx::Rect& content_rect);
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's
