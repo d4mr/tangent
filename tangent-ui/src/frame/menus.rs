@@ -335,7 +335,7 @@ impl BrowserFrame {
             ("site-key-inspect", "Developer Tools", icons::CODE_XML, Command::DeveloperTools),
         ];
         div().flex().flex_wrap().gap(px(GAP)).children(keys.map(|(id, label, icon, command)| {
-            key(id, label, &self.theme, cx, move |this, window, cx| {
+            key(id, label, Key::Raised, &self.theme, cx, move |this, window, cx| {
                 this.close_transient_ui(cx);
                 this.run_command(command, window, cx);
             })
@@ -347,7 +347,7 @@ impl BrowserFrame {
         let theme = &self.theme;
         let keys: Vec<AnyElement> =
             actions.into_iter().map(|action| self.render_extension_key(action, cx).into_any_element()).collect();
-        let add = key("site-ext-add", "Add Extensions", theme, cx, |this, _, cx| {
+        let add = key("site-ext-add", "Add Extensions", Key::Flat, theme, cx, |this, _, cx| {
             let input = WEB_STORE.into();
             this.leave_site_menu(HostEvent::Navigate { target: "new_tab", input }, cx);
         })
@@ -367,7 +367,7 @@ impl BrowserFrame {
         let id = action.id.clone();
         // The menu stays up, the key spinning, until the popup shows and
         // takes its place (or at once when there is no popup).
-        let key = key(format!("site-ext-{id}"), title, theme, cx, move |this, _, cx| {
+        let key = key(format!("site-ext-{id}"), title, Key::Flat, theme, cx, move |this, _, cx| {
             this.run_extension_action(id.clone(), None, cx)
         })
         // Its items act on the page or open pages, so the site menu closes
@@ -610,17 +610,30 @@ fn glyph(glyph: &'static str, size: f32, theme: &Theme) -> impl IntoElement {
     crate::icons::icon(glyph, px(size), theme.text_secondary).group_hover(GROUP, move |s| s.text_color(bright))
 }
 
-/// One key of the grid, page action and extension alike: a raised key with
-/// no words on it, named by its tooltip and to a screen reader.
+/// How loud a grid key is. The page actions are the menu's verbs and stand
+/// up as raised keys; extensions sit beneath them on flat plates, so the
+/// grid reads as two tiers instead of eight equal bricks.
+#[derive(Clone, Copy)]
+enum Key {
+    Raised,
+    Flat,
+}
+
+/// One key of the grid: no words on it, named by its tooltip and to a
+/// screen reader.
 fn key(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
+    tier: Key,
     theme: &Theme,
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let plate = crate::squircle::raised_plate(GROUP, px(PLATE_RADIUS), components::key_material(theme));
+    let plate = match tier {
+        Key::Raised => crate::squircle::raised_plate(GROUP, px(PLATE_RADIUS), components::key_material(theme)),
+        Key::Flat => crate::squircle::state_plate(GROUP, px(PLATE_RADIUS), Some(theme.surface_hover), Some(theme.surface_active)),
+    };
     let key = control(id, plate, theme, cx, activate).w(px(KEY_W)).h(px(KEY_H)).flex_none();
     components::with_tooltip(key.aria_label(label.clone()), label, theme)
 }
