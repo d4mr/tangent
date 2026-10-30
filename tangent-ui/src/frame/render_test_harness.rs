@@ -61,6 +61,7 @@ pub const SURFACES: &[&str] = &[
     "history_close",
     "row_press",
     "row_hover_out",
+    "site_menu_press",
 ];
 
 /// The surfaces that draw GPUI glass (`components::menu_surface`), for
@@ -877,6 +878,7 @@ fn default_crop(surface: &str, state: &WindowState) -> Option<(f32, f32, f32, f3
         }
         "top_bar" => Some((0.0, 0.0, width, 120.0)),
         "row_press" | "row_hover_out" => Some((0.0, 236.0, sidebar.min(200.0), 220.0)),
+        "site_menu_press" => Some((width - 310.0, 40.0, 310.0, 80.0)),
         _ => None,
     }
 }
@@ -1907,10 +1909,11 @@ fn run_one(
     tick(&mut clock.cx, &mounted)?;
     clock.advance(500);
     tick(&mut clock.cx, &mounted)?;
-    if surface == "history_close" {
+    if matches!(surface, "history_close" | "site_menu_press") {
+        let opened = if surface == "history_close" { "history" } else { "site_menu" };
         clock.cx.update_window(mounted.frame.into(), |_, window, cx| {
             if let Some(root) = window.root::<BrowserFrame>().flatten() {
-                root.update(cx, |frame, cx| open_surface("history", frame, window, cx));
+                root.update(cx, |frame, cx| open_surface(opened, frame, window, cx));
             }
         })?;
         tick(&mut clock.cx, &mounted)?;
@@ -1919,13 +1922,15 @@ fn run_one(
     }
     // Pointer scripts rest the pointer on the row first, so the open
     // instant is the press (or the leave), not the hover.
-    if matches!(surface, "row_press" | "row_hover_out") {
-        pointer(&mut clock.cx, &mounted, ROW_POINT, false);
+    if matches!(surface, "row_press" | "row_hover_out" | "site_menu_press") {
+        // The site menu's first key, on the default 1440pt window.
+        let point = if surface == "site_menu_press" { (1185.0, 84.0) } else { ROW_POINT };
+        pointer(&mut clock.cx, &mounted, point, false);
         tick(&mut clock.cx, &mounted)?;
         clock.advance(300);
         tick(&mut clock.cx, &mounted)?;
         match surface {
-            "row_press" => pointer(&mut clock.cx, &mounted, ROW_POINT, true),
+            "row_press" | "site_menu_press" => pointer(&mut clock.cx, &mounted, point, true),
             _ => pointer(&mut clock.cx, &mounted, EMPTY_SIDEBAR_POINT, false),
         }
     }

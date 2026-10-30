@@ -98,7 +98,6 @@ pub enum Command {
     History,
     Downloads,
     // Sent to the host as an event.
-    AddToReadingList,
     PictureInPicture,
     Settings,
     Extensions,
@@ -359,14 +358,6 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["copy current url", "copy url"],
             crate::icons::LINK,
         ),
-        CommandRow::new(C::AddToReadingList)
-            .palette(
-                c"Add to Reading List",
-                "reading list read later save article",
-                &["add to reading list", "reading list"],
-                crate::icons::BOOKMARK_PLUS,
-            )
-            .durable(),
         CommandRow::new(C::History)
             .claims(&[COMMAND_IDC_SHOW_HISTORY])
             .key(CMD, b'Y' as u16, COMMAND_MENU_NONE)
@@ -576,8 +567,6 @@ impl Command {
             C::CopyCurrentUrl => Route::Window(W::CopyCurrentUrl),
             C::History => Route::Window(W::History),
             C::Downloads => Route::Window(W::Downloads),
-            // Host adds the active tab's URL+title to the profile's ReadingList.
-            C::AddToReadingList => Route::Host(HostEvent::ReadingListAdd),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.
@@ -960,7 +949,6 @@ mod tests {
             ("extensions", Command::Extensions),
             ("zoom in", Command::ZoomIn),
             ("find in page", Command::FindInPage),
-            ("reading list", Command::AddToReadingList),
         ] {
             assert_eq!(strong(typed), Some(command), "{typed:?}");
         }

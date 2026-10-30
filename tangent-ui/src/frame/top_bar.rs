@@ -1655,7 +1655,11 @@ impl Render for TopBar {
                                 ink,
                                 None,
                             )
-                            .aria_expanded(self.site_menu_held),
+                            .aria_expanded(self.site_menu_held)
+                            .child(drag_regions::drag_region_probe(
+                                self.drag_regions.clone(),
+                                drag_regions::DragProbe::SiteMenuButton,
+                            )),
                             components::activation(cx, |_, _, cx| {
                                 cx.emit(TopBarEvent::ToggleSiteMenu)
                             }),
