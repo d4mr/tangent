@@ -84,6 +84,8 @@ const COLUMN_GAP: f32 = 12.0;
 /// plate-to-column gap one `COLUMN_GAP`.
 const STRIP_PAD: f32 = COLUMN_GAP - library::RAIL_INSET;
 const COLUMN_RADIUS: f32 = 14.0;
+/// The width one `components::grain_overlay` grid covers (6 tiles of 100pt).
+const GRAIN_SPAN: f32 = 600.0;
 /// The space header's height: a sidebar row plus the grid's 8.
 const HEADER_H: f32 = 36.0;
 /// `reveal` is a 0..1 fraction, so it rests much closer in than pixels do.
@@ -348,12 +350,6 @@ impl Render for SpacesOverview {
                 .child(favicon(d.favicon.clone(), 15.0, &stage))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.title.clone()))
         });
-        // The stage recedes behind the columns, darkening in from the rail's
-        // edge so the seam stays invisible: the active space's own column
-        // then floats on it instead of vanishing into it.
-        let depth = if stage.appearance.is_dark() { 0.5 } else { 0.16 };
-        let ramp = (140.0 / full_w.max(1.0)).min(1.0);
-
         div()
             .id("spaces-overview")
             .absolute()
@@ -387,15 +383,12 @@ impl Render for SpacesOverview {
                     .flex()
                     .flex_col()
                     .children(super::frame_fill_children(&stage, px(0.0), px(win_h), px(win_h)))
-                    .child(components::grain_overlay(&stage)),
+                    // One grain grid spans GRAIN_SPAN: repeat it across the window.
+                    .children((0..(win_w / GRAIN_SPAN).ceil() as usize).map(|i| {
+                        let at = div().absolute().top_0().bottom_0().left(px(i as f32 * GRAIN_SPAN));
+                        at.w(px(GRAIN_SPAN)).child(components::grain_overlay(&stage))
+                    })),
             )
-            .child(div().absolute().top_0().left_0().w(px(full_w)).h(px(win_h)).bg(
-                gpui::linear_gradient(
-                    90.0,
-                    gpui::linear_color_stop(gpui::black().opacity(0.0), 0.0),
-                    gpui::linear_color_stop(gpui::black().opacity(depth), ramp),
-                ),
-            ))
             .child(
                 div()
                     .id("spaces-overview-strip")
@@ -426,7 +419,7 @@ impl Render for SpacesOverview {
 impl SpacesOverview {
     /// One space's column: its slice of the space's window gradient, then
     /// the header, saved rows, a hairline, open tabs. The current space
-    /// stands a little higher, with a brighter top edge; a column that would
+    /// casts a deeper shadow, with a brighter top edge; a column that would
     /// take the dragged tab lights.
     #[allow(clippy::too_many_arguments)]
     fn render_column(
@@ -545,7 +538,6 @@ impl SpacesOverview {
             .flex_col()
             .w(px(width))
             .max_h(px(win_h - library::TRAFFIC_LIGHTS_CLEAR - COLUMN_GAP))
-            .when(column.current, |c| c.top(px(-3.0)))
             .rounded(px(COLUMN_RADIUS))
             .overflow_hidden()
             .border_1()
@@ -676,8 +668,8 @@ fn favicon(png: Option<crate::state::Png>, size: f32, t: &Theme) -> gpui::AnyEle
 /// A column's elevation: a crisp contact edge, a soft lift, and a lit top
 /// edge, so the column reads as a slab standing on the stage, and a wide
 /// glow of its own colour, so neighbours bleed into one another on the
-/// stage instead of butting edges. The current space stands higher and
-/// catches more light.
+/// stage instead of butting edges; it pools within a header's reach. The
+/// current space's lift is deeper and catches more light.
 fn column_shadow(current: bool, glow: gpui::Hsla) -> Vec<gpui::BoxShadow> {
     let shadow = |alpha: f32, y: f32, blur: f32, spread: f32, inset: bool, white: bool| gpui::BoxShadow {
         color: if white { gpui::white() } else { gpui::black() }.opacity(alpha),
@@ -691,6 +683,6 @@ fn column_shadow(current: bool, glow: gpui::Hsla) -> Vec<gpui::BoxShadow> {
         shadow(0.16, 1.0, 2.0, 0.0, false, false),
         shadow(0.20 * lift, 12.0 * lift, 32.0 * lift, -8.0, false, false),
         shadow(if current { 0.16 } else { 0.07 }, 1.0, 0.0, 0.0, true, true),
-        gpui::BoxShadow { color: glow.opacity(0.35), ..shadow(0.0, 24.0, 64.0, -4.0, false, false) },
+        gpui::BoxShadow { color: glow.opacity(0.35), ..shadow(0.0, 12.0, 36.0, -6.0, false, false) },
     ]
 }
