@@ -250,9 +250,12 @@ void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
 void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark);
 
 // Latest captured web-content frame for glass overlays to blur (borrowed for
-// the duration of the call; Rust retains it while displayed). Null clears the
+// the duration of the call; Rust retains it while displayed), with the window
+// rect (DIPs, top-down) of the view it was captured from. Null clears the
 // frame when capture stops.
-void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface);
+void WindowSetContentFrameGpuiMac(uintptr_t handle,
+                                  IOSurfaceRef io_surface,
+                                  const gfx::Rect& captured_bounds);
 
 // Trackpad haptics for GPUI interactions (tab drag row-crossings, slider
 // detents). `pattern` is "alignment" | "level_change" | "generic".

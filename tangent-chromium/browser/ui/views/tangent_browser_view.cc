@@ -2819,7 +2819,7 @@ void TangentBrowserView::SyncContentFrameCapture() {
           : nullptr;
   if (!target) {
     StopContentFrameCapture();
-    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr, gfx::Rect());
     return;
   }
   // Geometry pushes re-run this with the same target: a running capture of
@@ -2845,8 +2845,14 @@ void TangentBrowserView::StopContentFrameCapture() {
   }
 }
 
-void TangentBrowserView::OnContentFrameCaptured(IOSurfaceRef io_surface) {
-  WindowSetContentFrameGpuiMac(gpui_handle_, io_surface);
+void TangentBrowserView::OnContentFrameCaptured(
+    IOSurfaceRef io_surface,
+    const gfx::Rect& bounds_in_screen) {
+  // This view spans the window, so its screen origin maps screen DIPs to the
+  // window's top-down points, the space GPUI paints in.
+  WindowSetContentFrameGpuiMac(
+      gpui_handle_, io_surface,
+      bounds_in_screen - GetBoundsInScreen().OffsetFromOrigin());
 }
 
 void TangentBrowserView::OnChromeKeyboard(bool held) {

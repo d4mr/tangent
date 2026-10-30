@@ -12,6 +12,7 @@
 #include "components/viz/host/client_frame_sink_video_capturer.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/mac/io_surface.h"
 
 namespace content {
@@ -28,8 +29,10 @@ namespace tangent {
 class TangentContentFrameCapturer : public viz::mojom::FrameSinkVideoConsumer {
  public:
   // Invoked on the UI thread with each captured frame's IOSurface (borrowed
-  // for the duration of the call), and with null when capture stops.
-  using FrameCallback = base::RepeatingCallback<void(IOSurfaceRef)>;
+  // for the duration of the call) and the captured view's bounds in screen
+  // DIPs, and with null and an empty rect when capture stops.
+  using FrameCallback =
+      base::RepeatingCallback<void(IOSurfaceRef, const gfx::Rect&)>;
 
   explicit TangentContentFrameCapturer(FrameCallback frame_callback);
   TangentContentFrameCapturer(const TangentContentFrameCapturer&) = delete;

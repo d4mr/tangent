@@ -299,6 +299,33 @@ pub struct PeekPresentationReport {
     pub plate_argb: u32,
 }
 
+/// One captured web-content frame (an IOSurface-backed CVPixelBuffer) and
+/// the window rect it was captured from, in points, top-down. Both are host
+/// facts and cross the FFI in one call, so a frame is never placed by another
+/// frame's rect. The rect is the captured page view's own bounds, which is
+/// the island only while nothing shares it: docked DevTools and a split's
+/// other pane take part of the island, and a frame painted across the whole
+/// island stretches the page.
+#[derive(Clone)]
+pub struct ContentFrame {
+    pub buffer: CFRetained<CVPixelBuffer>,
+    pub bounds: gpui::Bounds<Pixels>,
+}
+
+impl ContentFrame {
+    /// The host's capture rect as paint bounds, or `None` for a rect no
+    /// pixel can land in (not finite, or empty).
+    pub fn host_bounds(x: f64, y: f64, width: f64, height: f64) -> Option<gpui::Bounds<Pixels>> {
+        let finite = [x, y, width, height].iter().all(|value| value.is_finite());
+        (finite && width > 0.0 && height > 0.0).then(|| {
+            gpui::Bounds::new(
+                gpui::point(px(x as f32), px(y as f32)),
+                gpui::size(px(width as f32), px(height as f32)),
+            )
+        })
+    }
+}
+
 /// Matches `TangentPeekPresentationCallback`: the Peek's LIVE presentation
 /// facts for the host's native layer effects. The chrome owns the clocks and
 /// reports; the host applies and never interprets.
@@ -1238,10 +1265,10 @@ pub struct WindowState {
     pub media: Option<MediaStatus>,
     pub width: f64,
     pub height: f64,
-    /// Latest captured web-content frame (IOSurface-backed CVPixelBuffer),
-    /// streamed by the host while a glass overlay needs live page pixels to
-    /// blur. `None` whenever capture is idle.
-    pub content_frame: Option<CFRetained<CVPixelBuffer>>,
+    /// Latest captured web-content frame, streamed by the host while a glass
+    /// overlay needs live page pixels to blur. `None` whenever capture is
+    /// idle.
+    pub content_frame: Option<ContentFrame>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,

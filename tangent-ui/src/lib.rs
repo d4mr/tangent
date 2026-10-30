@@ -2710,12 +2710,26 @@ ffi_window_setter! {
 ffi_window_setter! {
     /// Push the latest captured web-content frame for glass overlays to draw and
     /// blur. `io_surface` is a borrowed IOSurfaceRef, retained here for as long as
-    /// the frame is displayed; null clears the frame when capture stops.
-    fn tangent_gpui_window_set_content_frame(io_surface: *mut c_void) => |state| {
+    /// the frame is displayed; null clears the frame when capture stops. The
+    /// rect is where the captured view sits in the window (points, top-down):
+    /// the frame paints there and nowhere else.
+    fn tangent_gpui_window_set_content_frame(
+        io_surface: *mut c_void,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) => |state| {
+        let bounds = crate::state::ContentFrame::host_bounds(x, y, width, height);
+        if !io_surface.is_null() && bounds.is_none() {
+            log::warn!("content frame dropped: unpaintable capture rect {x},{y} {width}x{height}");
+        }
         let frame = std::ptr::NonNull::new(io_surface.cast::<objc2_io_surface::IOSurfaceRef>())
-            .and_then(|surface| {
+            .zip(bounds)
+            .and_then(|(surface, bounds)| {
                 // SAFETY: the host passes a live IOSurfaceRef borrowed for this call.
                 pixel_buffer_over_io_surface(unsafe { surface.as_ref() })
+                    .map(|buffer| crate::state::ContentFrame { buffer, bounds })
             });
         // Dedup the idle case: repeated null pushes while nothing is shown.
         if frame.is_none() && state.content_frame.is_none() {
@@ -3310,8 +3324,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x7908_389b_9dde_5ccd,
     0x61ea_5807_5375_0383,
-    0x4616_43df_f125_b558,
-    0x436b_af5d_9b05_db27,
+    0x19e6_3bc5_af93_8c9a,
+    0x448d_be04_a5d5_fae1,
 ];
 
 #[cfg(test)]

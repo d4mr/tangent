@@ -953,7 +953,8 @@ class TangentBrowserView : public BrowserView,
   // Points the capture at what the island shows (see the .cc).
   void SyncContentFrameCapture();
   void StopContentFrameCapture();
-  void OnContentFrameCaptured(IOSurfaceRef io_surface);
+  void OnContentFrameCaptured(IOSurfaceRef io_surface,
+                              const gfx::Rect& bounds_in_screen);
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's

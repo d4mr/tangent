@@ -927,8 +927,16 @@ void tangent_gpui_window_set_empty(void* window, bool empty);
  * borrowed IOSurfaceRef, retained by the callee for as long as the frame is
  * displayed; the host may release its reference after return). NULL clears
  * the frame when capture stops. Streamed per captured frame while a glass
- * overlay is open. */
-void tangent_gpui_window_set_content_frame(void* window, void* io_surface);
+ * overlay is open. x/y/width/height: where the captured view sits in the
+ * window, in points, top-down. It is the page view's own rect, which docked
+ * DevTools or a split's other pane make smaller than the island; GPUI paints
+ * the frame there. */
+void tangent_gpui_window_set_content_frame(void* window,
+                                           void* io_surface,
+                                           double x,
+                                           double y,
+                                           double width,
+                                           double height);
 
 /* Project DisplayedPresentation::RemoteActive on the empty island. The
  * favicon bytes are copied during the call. */

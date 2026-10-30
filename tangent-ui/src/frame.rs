@@ -65,6 +65,8 @@ mod palette;
 #[cfg(test)]
 mod anim_tests;
 #[cfg(test)]
+mod content_frame_tests;
+#[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
 pub mod render_test_harness;
@@ -3932,7 +3934,7 @@ impl BrowserFrame {
         root: gpui::Stateful<gpui::Div>,
         layout: SidebarLayout,
         island: IslandFrame,
-        content_frame: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
+        content_frame: Option<crate::state::ContentFrame>,
         draft_open: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -3950,29 +3952,38 @@ impl BrowserFrame {
             //
             // Captured web-content frame, streamed by the host while a glass
             // overlay is open: painted into GPUI's own framebuffer at the
-            // exact content rect so backdrop blur has real page pixels to
-            // sample (a native layer below this surface is invisible to the
-            // renderer). Painted below all chrome, and only while a glass
+            // rect the host captured it from, so backdrop blur has real page
+            // pixels to sample (a native layer below this surface is
+            // invisible to the renderer). That rect is the page view's, not
+            // the island's: with DevTools docked or a split, the page holds
+            // only part of the island, and the island rect stretched it
+            //. Painted below all chrome, and only while a glass
             // panel is on screen in THIS frame: the probes record during
             // prepaint, which finishes before any paint, so the frame that
             // closes the last panel also stops painting the page instead of
             // a stale page covering the island until the host's clear lands.
-            .when_some(content_frame, |root, buffer| {
+            .when_some(content_frame, |root, frame| {
                 let glass = self.overlay_glass.clone();
+                let crate::state::ContentFrame { buffer, bounds } = frame;
                 root.child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
-                                window.paint_surface(bounds, buffer);
-                            }
-                        },
-                    )
-                    .absolute()
-                        .left(island.left)
-                        .top(island.edge + island.bar_height)
-                        .right(island.edge)
-                        .bottom(island.edge),
+                    div()
+                        .debug_selector(|| "captured-page".into())
+                        .absolute()
+                        .left(bounds.origin.x)
+                        .top(bounds.origin.y)
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
+                                        window.paint_surface(bounds, buffer);
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
                 )
             })
             .children(self.render_sidebar_column(layout, cx))
