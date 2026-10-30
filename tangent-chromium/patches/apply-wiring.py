@@ -6058,10 +6058,9 @@ EDITS = [
     ),
     # Every mouse move and drag over a page asked the WindowServer for the
     # system cursor. +[NSCursor currentSystemCursor] is a synchronous round
-    # trip (SLSCopyRegisteredCursorImages) whose cost grows over a process's
-    # life: on 2026-10-30 it held 37% of a five-hour-old Tangent's main thread
-    # through a DevTools divider drag (about 2fps) while a fresh process
-    # dragged at display rate. The cursor reset it repairs happens only under
+    # trip (SLSCopyRegisteredCursorImages): on 2026-10-30 it held 37% of a
+    # five-hour-old Tangent's main thread through a DevTools divider drag.
+    # The cursor reset it repairs happens only under
     # a fullscreen window's auto-hidden toolbar, so only a fullscreen window
     # asks. scripts/check-mouse-path-cursor-query.py keeps it gated.
     (
