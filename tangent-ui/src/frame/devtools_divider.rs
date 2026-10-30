@@ -108,6 +108,14 @@ impl BrowserFrame {
             let Some((x, y, w, h)) = layout.divider() else {
                 continue;
             };
+            // One line per drawn divider frame while dragging: its cadence
+            // is the divider's frame rate.
+            if dragging == Some(pane) && crate::embedded_window::frame_stats::enabled() {
+                let at_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+                log::info!("divider frame: pane {pane} at {x},{y} t {at_ms:.1}");
+            }
             let group = if pane == 0 {
                 "devtools-divider-0"
             } else {

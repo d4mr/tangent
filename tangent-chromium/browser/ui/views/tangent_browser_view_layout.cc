@@ -350,6 +350,5 @@ void TangentBrowserViewLayout::ApplyContentCornerRadius() {
     devtools->SetPaneCornerRadii(1, radii(pane_layouts_[1].devtools_corners));
   }
 }
-}
 
 }  // namespace tangent

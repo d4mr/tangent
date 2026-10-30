@@ -3634,7 +3634,7 @@ void TangentBrowserView::OnEventDevtoolsDockCommitted(
     return;
   }
   ScopedDictPrefUpdate update(
-      browser()->profile()->GetOriginalProfile()->GetPrefs(),
+      browser()->GetProfile()->GetOriginalProfile()->GetPrefs(),
       kDevToolsDockPref);
   update->Set("side", *side);
   update->Set("width", *width);
@@ -3643,7 +3643,7 @@ void TangentBrowserView::OnEventDevtoolsDockCommitted(
 
 void TangentBrowserView::RestoreDevToolsDockToGpui() {
   const base::DictValue& saved =
-      browser()->profile()->GetOriginalProfile()->GetPrefs()->GetDict(
+      browser()->GetProfile()->GetOriginalProfile()->GetPrefs()->GetDict(
           kDevToolsDockPref);
   const std::string* side = saved.FindString("side");
   const std::optional<uint32_t> index =

@@ -70,6 +70,7 @@ enum class TabSelectionOutcome;
 
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
+struct GpuiPaneLayout;
 struct GpuiSiteControls;
 class TangentBrowserViewLayout;
 class TangentChromePane;
