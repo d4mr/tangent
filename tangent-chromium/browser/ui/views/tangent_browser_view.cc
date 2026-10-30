@@ -748,13 +748,14 @@ enum SpaceMenuCommand {
   kDevToolsMenuDockRight = 800,
   kDevToolsMenuDockBottom,
   kDevToolsMenuDockLeft,
+  kDevToolsMenuUndock,
   kDevToolsMenuClose,
 };
 
 // The docked DevTools split's side on the wire (tangent-ui DockSide, snake
 // case) and over the FFI (its discriminant). A pure re-typing.
-constexpr std::array<std::string_view, 3> kDevToolsDockSides = {
-    "right", "bottom", "left"};
+constexpr std::array<std::string_view, 4> kDevToolsDockSides = {
+    "right", "bottom", "left", "undocked"};
 std::optional<uint32_t> DevToolsDockSideIndex(std::string_view side) {
   for (uint32_t index = 0; index < kDevToolsDockSides.size(); ++index) {
     if (kDevToolsDockSides[index] == side) {
@@ -3633,6 +3634,24 @@ void TangentBrowserView::OnEventDevtoolsDockCommitted(
   update->Set("side", *side);
   update->Set("width", *width);
   update->Set("height", *height);
+  // Every frontend this window presents follows the side: docked or
+  // undocked, and the dock state it shows.
+  TangentDevToolsDockCoordinator::GetInstance()->RequestRefresh();
+}
+
+std::optional<std::string_view> TangentBrowserView::devtools_dock_side()
+    const {
+  const uint32_t index = DevToolsDockSideGpuiMac(gpui_handle_);
+  if (index >= kDevToolsDockSides.size()) {
+    return std::nullopt;
+  }
+  return kDevToolsDockSides[index];
+}
+
+void TangentBrowserView::ChooseDevToolsDockSide(std::string_view side) {
+  if (const std::optional<uint32_t> index = DevToolsDockSideIndex(side)) {
+    ChooseDevToolsDockSideGpuiMac(gpui_handle_, *index);
+  }
 }
 
 void TangentBrowserView::RestoreDevToolsDockToGpui() {
@@ -6851,6 +6870,7 @@ void TangentBrowserView::ShowDevToolsDockMenu(int pane, std::string side) {
   model->AddCheckItem(kDevToolsMenuDockRight, u"Dock to Right");
   model->AddCheckItem(kDevToolsMenuDockBottom, u"Dock to Bottom");
   model->AddCheckItem(kDevToolsMenuDockLeft, u"Dock to Left");
+  model->AddCheckItem(kDevToolsMenuUndock, u"Undock into Separate Window");
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kDevToolsMenuClose, u"Close DevTools");
   RunContextMenu(std::move(model));
@@ -6861,6 +6881,7 @@ bool TangentBrowserView::IsCommandIdChecked(int command_id) const {
     case kDevToolsMenuDockRight:
     case kDevToolsMenuDockBottom:
     case kDevToolsMenuDockLeft:
+    case kDevToolsMenuUndock:
       return DevToolsDockSideIndex(menu_devtools_side_) ==
              static_cast<uint32_t>(command_id - kDevToolsMenuDockRight);
   }
@@ -6898,6 +6919,7 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     case kDevToolsMenuDockRight:
     case kDevToolsMenuDockBottom:
     case kDevToolsMenuDockLeft:
+    case kDevToolsMenuUndock:
       // The side is GPUI's fact: the choice enters its split gateway.
       ChooseDevToolsDockSideGpuiMac(
           gpui_handle_,

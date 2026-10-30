@@ -497,6 +497,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_page_panes);
   TANGENT_GPUI_API_MEMBER(window_restore_devtools_dock);
   TANGENT_GPUI_API_MEMBER(window_choose_devtools_dock_side);
+  TANGENT_GPUI_API_MEMBER(window_devtools_dock_side);
   TANGENT_GPUI_API_MEMBER(window_attach_underlay);
   TANGENT_GPUI_API_MEMBER(window_set_reading_list);
   TANGENT_GPUI_API_MEMBER(window_set_active_space);
@@ -801,6 +802,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_page_panes),
       TANGENT_GPUI_SYMBOL(window_restore_devtools_dock),
       TANGENT_GPUI_SYMBOL(window_choose_devtools_dock_side),
+      TANGENT_GPUI_SYMBOL(window_devtools_dock_side),
       TANGENT_GPUI_SYMBOL(window_attach_underlay),
       TANGENT_GPUI_SYMBOL(window_set_reading_list),
       TANGENT_GPUI_SYMBOL(window_set_active_space),
@@ -909,7 +911,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xcf5d449590ff886aull, 0xbbf4521f47d727a3ull,
-        0x078c9d061a324498ull, 0x7511206871c2c2fdull,
+        0x44f4338a1199d3a9ull, 0x68e7d145140683acull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1805,6 +1807,12 @@ void RestoreDevToolsDockGpuiMac(uintptr_t handle,
 
 void ChooseDevToolsDockSideGpuiMac(uintptr_t handle, uint32_t side) {
   CallWindow(handle, &TangentGpuiApi::window_choose_devtools_dock_side, side);
+}
+
+uint32_t DevToolsDockSideGpuiMac(uintptr_t handle) {
+  return handle ? g_api.window_devtools_dock_side(
+                      reinterpret_cast<void*>(handle))
+                : UINT32_MAX;
 }
 
 void SetInputClaimsGpuiMac(uintptr_t handle,

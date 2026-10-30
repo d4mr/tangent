@@ -113,14 +113,21 @@ void TangentBrowserViewLayout::PlacePanes() {
       continue;
     }
     const GpuiPaneLayout& layout = placed.panes[pane];
-    host->SetBoundsRect(layout.page);
+    // The page fills its rect, unless DevTools' device toolbar (the toolbox
+    // beneath it, which then owns the card's corners) has placed it inside.
+    const gfx::Rect page =
+        devtools ? devtools->PageBounds(pane, layout.page) : layout.page;
+    host->SetBoundsRect(page);
     ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
-                       radii(layout.page_corners));
+                       radii(page == layout.page ? layout.page_corners : 0));
     if (devtools) {
       devtools->LayoutPane(pane, layout);
       views::WebView* frontend = devtools->web_view(pane);
       ApplyNativeCorners(frontend, frontend ? frontend->holder() : nullptr,
                          radii(layout.devtools_corners));
+      views::WebView* toolbox = devtools->toolbox_view(pane);
+      ApplyNativeCorners(toolbox, toolbox ? toolbox->holder() : nullptr,
+                         radii(layout.page_corners));
     }
   }
 }

@@ -1,9 +1,17 @@
 //! The docked DevTools split.
 //!
+//! Tangent owns the split between a page and its docked DevTools: the frontend
+//! draws no split of its own (the host loads it with `tangent_split`), and the
+//! layout of page | divider | DevTools is computed here, per pane, and pushed
+//! to the host as facts. The divider is the chrome's: it tracks the pointer at
+//! display rate because no drag step waits on either renderer.
 //!
 //! [`DevToolsDock`] is one fact per window, owned by
 //! `WindowState::devtools_dock` and written only through
-//! `WindowState::commit_devtools_dock`. The profile's saved copy (the host's
+//! `WindowState::commit_devtools_dock`. Its side, undocked included, is also
+//! the dock state of every frontend the window presents: the frontend shows
+//! it as a projection the host pushes in, and a change the frontend asks for
+//! is a `Side` request to this gateway. The profile's saved copy (the host's
 //! `tangent.devtools_dock` pref) is a persistence projection of the last
 //! commit; it is read once, as the `Restore` entry of the same gateway.
 
@@ -23,8 +31,9 @@ pub const MIN_PAGE_EXTENT: i32 = 120;
 pub const CORNER_BOTTOM_LEFT: u32 = 1;
 pub const CORNER_BOTTOM_RIGHT: u32 = 2;
 
-/// Where a docked DevTools panel sits in its pane. The discriminants are the
-/// FFI encoding.
+/// Where a window's DevTools panels sit in their panes, or that they are
+/// undocked into their own windows. The discriminants are the FFI encoding;
+/// the snake-case names are the frontend's dock states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockSide {
@@ -32,6 +41,7 @@ pub enum DockSide {
     Right = 0,
     Bottom = 1,
     Left = 2,
+    Undocked = 3,
 }
 
 impl DockSide {
@@ -40,6 +50,7 @@ impl DockSide {
             0 => Some(Self::Right),
             1 => Some(Self::Bottom),
             2 => Some(Self::Left),
+            3 => Some(Self::Undocked),
             _ => None,
         }
     }
@@ -47,6 +58,11 @@ impl DockSide {
     /// The divider is a column (drag left/right) unless DevTools is below.
     pub fn is_column(self) -> bool {
         self != Self::Bottom
+    }
+
+    /// Whether this side places DevTools in the window's panes.
+    pub fn is_docked(self) -> bool {
+        self != Self::Undocked
     }
 }
 
@@ -257,6 +273,8 @@ fn split_pane((x, y, w, h): Rect, corners: u32, dock: DevToolsDock) -> PaneLayou
             0,
             corners,
         ),
+        // Undocked: the panel is in its own window and the page keeps the pane.
+        DockSide::Undocked => return place_page((x, y, w, h), corners),
     };
     PaneLayout {
         page_x: page.0,
@@ -298,7 +316,7 @@ impl DividerDrag {
     pub fn extent_at(&self, position: f32) -> f32 {
         let delta = position - self.origin;
         let extent = match self.side {
-            DockSide::Right | DockSide::Bottom => self.start_extent - delta,
+            DockSide::Right | DockSide::Bottom | DockSide::Undocked => self.start_extent - delta,
             DockSide::Left => self.start_extent + delta,
         };
         shown_extent(extent, self.span)
@@ -401,6 +419,22 @@ mod tests {
         };
         let [l, _] = page_layout((0, 0, 200, 400), facts, right(480.0));
         assert_eq!(page(&l), (0, 0, 200, 400));
+        assert!(!l.has_devtools());
+        assert_eq!(l.divider(), None);
+    }
+
+    #[test]
+    fn an_undocked_side_keeps_every_page_whole() {
+        let facts = PaneFacts {
+            split_ratio: None,
+            devtools: [true, false],
+        };
+        let undocked = DevToolsDock {
+            side: DockSide::Undocked,
+            ..right(480.0)
+        };
+        let [l, _] = page_layout(ISLAND, facts, undocked);
+        assert_eq!(page(&l), ISLAND);
         assert!(!l.has_devtools());
         assert_eq!(l.divider(), None);
     }

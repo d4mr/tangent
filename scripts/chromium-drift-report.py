@@ -86,9 +86,18 @@ def materialize(chromium_src: Path, ref: str, tree: Path) -> set[str]:
     checker = load("check_wiring_complete", ROOT / "scripts" /
                    "check-wiring-complete.py")
     present: set[str] = set()
+    pins: dict[str, str] = {}
     for relative in sorted(checker.wired_files(ROOT)):
+        repo, inner = checker.owning_repo(chromium_src, relative)
+        if repo and repo not in pins:
+            # A nested repository is read at the commit `ref` pins it to
+            # (its gitlink), which gclient sync has fetched for a synced ref.
+            pins[repo] = subprocess.run(
+                ["git", "-C", str(chromium_src), "rev-parse", f"{ref}:{repo}"],
+                capture_output=True, text=True, check=False).stdout.strip()
         blob = subprocess.run(
-            ["git", "-C", str(chromium_src), "show", f"{ref}:{relative}"],
+            ["git", "-C", str(chromium_src / repo), "show",
+             f"{pins[repo]}:{inner}" if repo else f"{ref}:{relative}"],
             capture_output=True,
             check=False,
         )

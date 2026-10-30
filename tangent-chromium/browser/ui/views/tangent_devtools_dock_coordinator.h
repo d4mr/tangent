@@ -8,8 +8,10 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/values.h"
 
 class BrowserWindowInterface;
+class DevToolsWindow;
 
 namespace content {
 class WebContents;
@@ -21,11 +23,11 @@ class PrefRegistrySyncable;
 
 namespace tangent {
 
-// The profile's saved docked-DevTools split: a
-// persistence projection of each window's split fact, which GPUI owns.
-// Written on every user commit (devtools_dock_committed), read once per
-// window as the split gateway's Restore entry. {"side": "right" | "bottom" |
-// "left", "width": double, "height": double}.
+// The profile's saved docked-DevTools split: a persistence projection of each
+// window's split fact, which GPUI owns. Written on every user commit
+// (devtools_dock_committed), read once per window as the split gateway's
+// Restore entry. {"side": "right" | "bottom" | "left" | "undocked", "width":
+// double, "height": double}.
 inline constexpr char kDevToolsDockPref[] = "tangent.devtools_dock";
 void RegisterDevToolsDockPrefs(user_prefs::PrefRegistrySyncable* registry);
 
@@ -35,6 +37,12 @@ class TangentBrowserView;
 // presentation. Pure window/capability reads resolve through DisplayContext;
 // endpoint writes are coalesced into one UI-task drain which always unbinds
 // losing panes before binding winners.
+//
+// A frontend a Tangent viewport presents (loaded with tangent_split) has no
+// dock state of its own: the viewport's dock side (GPUI's fact, one per
+// window) is the projection it shows, and a dock change it asks for is a
+// request to that window's gateway. Each drain converges every such
+// frontend on its window's side: docked or undocked, and the side it shows.
 class TangentDevToolsDockCoordinator {
  public:
   static TangentDevToolsDockCoordinator* GetInstance();
@@ -43,10 +51,25 @@ class TangentDevToolsDockCoordinator {
   bool CanDock(content::WebContents* inspected_contents);
 
   // Whether a Tangent viewport presents `inspected_contents`, so Tangent
-  // draws and owns the docked split: DevToolsWindow::Create then omits
-  // `can_dock` from the frontend URL (the frontend draws no divider, dock
-  // menu or placeholder of its own) and marks the window docked itself.
+  // draws the docked split: DevToolsWindow::Create then loads the frontend
+  // with tangent_split (it lays out no split, divider or placeholder of its
+  // own, and its device toolbar lives in the toolbox).
   bool HostsNativeSplit(content::WebContents* inspected_contents);
+
+  // DevToolsWindow::SetIsDocked: the docked state to apply for a frontend's
+  // request. Stock outside a Tangent viewport. In one, a tangent_split
+  // frontend's request (after load: the side it just stored) enters the
+  // window's gateway and the window's side decides; a frontend without
+  // tangent_split, which cannot show Tangent's split, stays undocked.
+  bool DockRequested(DevToolsWindow* window,
+                     bool dock_requested,
+                     bool load_completed);
+
+  // DevToolsUIBindings::GetPreferences: a tangent_split frontend reads its
+  // dock state as its presenting window's side, so a load or reload starts
+  // from the fact.
+  void ProjectDockSide(content::WebContents* frontend,
+                       base::DictValue& preferences);
 
   // The physical Tangent viewport presenting the inspected tab, or the stock
   // owner for a non-Tangent browser. An undisplayed internal host has no
@@ -74,6 +97,7 @@ class TangentDevToolsDockCoordinator {
   ~TangentDevToolsDockCoordinator();
 
   void RunRefresh();
+  void ConvergeDockStates();
   void RefreshAllEndpoints();
   void RefreshStockEndpoints(
       std::vector<base::WeakPtr<content::WebContents>> changed_contents);

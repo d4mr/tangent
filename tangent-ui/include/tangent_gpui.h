@@ -905,13 +905,19 @@ void tangent_gpui_window_set_page_panes(void* window, bool split,
                                         float split_ratio, bool devtools0,
                                         bool devtools1);
 /* The profile's saved split at window creation (the gateway's Restore
- * entry). side: 0 right, 1 bottom, 2 left; extents in logical px. */
+ * entry). side: 0 right, 1 bottom, 2 left, 3 undocked; extents in logical
+ * px. */
 void tangent_gpui_window_restore_devtools_dock(void* window, uint32_t side,
                                                float width, float height);
-/* The user chose a side from the divider's native menu (the gateway's Side
- * entry); the commit comes back as a devtools_dock_committed event. */
+/* A side was chosen, from the divider's native menu or by a frontend the
+ * window presents (the gateway's Side entry); a change comes back as a
+ * devtools_dock_committed event. */
 void tangent_gpui_window_choose_devtools_dock_side(void* window,
                                                    uint32_t side);
+
+/* The window's DevTools dock side (0 right, 1 bottom, 2 left, 3 undocked),
+ * or UINT32_MAX for no window. */
+uint32_t tangent_gpui_window_devtools_dock_side(void* window);
 
 /* Restore a window's sidebar width (logical px, clamped 160..420) — used by
  * the space-switch handoff so the target window keeps the source's layout. */

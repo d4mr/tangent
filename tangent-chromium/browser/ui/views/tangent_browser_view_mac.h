@@ -213,14 +213,16 @@ void SetPagePanesGpuiMac(uintptr_t handle,
                          bool devtools0,
                          bool devtools1);
 
-// The docked DevTools split gateway's host entries:
-// the profile's saved split at window creation, and a side chosen from the
-// divider's native menu. `side`: 0 right, 1 bottom, 2 left.
+// The docked DevTools split gateway's host entries: the profile's saved split
+// at window creation, and a side chosen from the divider's native menu or by a
+// frontend. `side`: 0 right, 1 bottom, 2 left, 3 undocked.
 void RestoreDevToolsDockGpuiMac(uintptr_t handle,
                                 uint32_t side,
                                 float width,
                                 float height);
 void ChooseDevToolsDockSideGpuiMac(uintptr_t handle, uint32_t side);
+// The window's side, as above; UINT32_MAX without a window.
+uint32_t DevToolsDockSideGpuiMac(uintptr_t handle);
 
 // The island recede as ONE Core Animation transform on Chromium's views
 // compositor superview (the NSView whose CALayer tree carries every page the

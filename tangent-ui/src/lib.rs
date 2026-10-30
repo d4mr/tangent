@@ -1767,8 +1767,25 @@ pub unsafe extern "C" fn tangent_gpui_window_restore_devtools_dock(
     )
 }
 
-/// The user chose a side from the divider's native menu: the `Side` entry of
-/// the split gateway. The extents stay; the commit persists.
+/// The window's DevTools dock side (`DockSide` discriminant), or `u32::MAX`
+/// for no window: what the host shows and pushes to every frontend it
+/// presents, read from the fact itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_devtools_dock_side(window: *mut c_void) -> u32 {
+    ffi_guard(
+        "tangent_gpui_window_devtools_dock_side",
+        || u32::MAX,
+        || {
+            window_from(window)
+                .and_then(|handle| handle.state.try_borrow().ok().map(|state| state.devtools_dock.side as u32))
+                .unwrap_or(u32::MAX)
+        },
+    )
+}
+
+/// A side was chosen, from the divider's native menu or by a frontend the
+/// window presents: the `Side` entry of the split gateway. The extents stay;
+/// a change persists.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_choose_devtools_dock_side(window: *mut c_void, side: u32) {
     ffi_guard(
@@ -3445,8 +3462,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xcf5d_4495_90ff_886a,
     0xbbf4_521f_47d7_27a3,
-    0x078c_9d06_1a32_4498,
-    0x7511_2068_71c2_c2fd,
+    0x44f4_338a_1199_d3a9,
+    0x68e7_d145_1406_83ac,
 ];
 
 #[cfg(test)]

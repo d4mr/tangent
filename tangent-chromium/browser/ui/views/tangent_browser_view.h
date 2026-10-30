@@ -134,6 +134,13 @@ class TangentBrowserView : public BrowserView,
   const TangentDevToolsDockPresenter* devtools_dock_presenter() const {
     return devtools_dock_presenter_.get();
   }
+  // This window's DevTools dock side ("right", "bottom", "left" or
+  // "undocked"), read from GPUI's fact; nullopt without a GPUI window. Every
+  // DevTools frontend the window presents shows this side.
+  std::optional<std::string_view> devtools_dock_side() const;
+  // A side chosen by a frontend this window presents: the split gateway's
+  // Side entry, as the divider's menu enters it. An unknown name is refused.
+  void ChooseDevToolsDockSide(std::string_view side);
   // The native Peek scrim (sandwich compositing): a solid-colour layer the
   // layout lays at the island content rect, ordered between the island
   // content views and the Peek page host. Null until AddedToWidget.

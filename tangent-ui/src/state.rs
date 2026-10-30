@@ -2138,7 +2138,9 @@ impl WindowState {
                 // A release, a side change or a restore ends any drag.
                 DockCause::DragEnd | DockCause::Side | DockCause::Restore => state.divider_drag = None,
             }
-            if state.devtools_dock == next && !cause.persists() {
+            // An unchanged value is no change; only a release persists it,
+            // being the value its last step already committed.
+            if state.devtools_dock == next && cause != DockCause::DragEnd {
                 return true;
             }
             state.devtools_dock = next;
@@ -4230,7 +4232,7 @@ mod editor_tests {
 #[cfg(test)]
 mod divider_drag_tests {
     use super::*;
-    use crate::devtools_dock::{DividerDrag, DockCause, PaneFacts};
+    use crate::devtools_dock::{DevToolsDock, DividerDrag, DockCause, PaneFacts};
 
     fn dragging() -> Rc<RefCell<WindowState>> {
         let state = Rc::new(RefCell::new(WindowState::new(
@@ -4273,5 +4275,37 @@ mod divider_drag_tests {
         assert!(!WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(500.0)));
         WindowState::deliver_viewport_geometry(&state);
         assert_eq!(state.borrow().divider_drag, None);
+    }
+
+    thread_local! {
+        static COMMITTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn count_commits(_: *mut c_void, event_json: *const std::ffi::c_char) {
+        let json = unsafe { std::ffi::CStr::from_ptr(event_json) }.to_string_lossy();
+        if json.contains("devtools_dock_committed") {
+            COMMITTED.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    /// A frontend echoes the side the host pushed into it back as a request:
+    /// choosing the side a window already has changes and persists nothing,
+    /// so the echo ends there.
+    #[test]
+    fn choosing_the_current_side_persists_nothing() {
+        use crate::devtools_dock::DockSide;
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1440.0,
+            900.0,
+            std::ptr::null_mut(),
+            Some(count_commits),
+            None,
+        )));
+        let undocked = DevToolsDock { side: DockSide::Undocked, ..state.borrow().devtools_dock };
+        assert!(WindowState::commit_devtools_dock(&state, DockCause::Side, undocked));
+        assert_eq!(COMMITTED.with(|count| count.get()), 1);
+        assert!(WindowState::commit_devtools_dock(&state, DockCause::Side, undocked));
+        assert_eq!(COMMITTED.with(|count| count.get()), 1);
+        assert_eq!(state.borrow().devtools_dock.side, DockSide::Undocked);
     }
 }
