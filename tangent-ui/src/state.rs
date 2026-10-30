@@ -914,6 +914,9 @@ pub struct BrowserState {
     /// The latest profile deletion the host cancelled, shown once per
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
+    /// True once the "Drag to add Favorites" empty-state card was dismissed
+    /// (session-scoped; it still re-appears as a drop target during a drag).
+    pub favorites_hint_dismissed: bool,
     /// Extension calls Tangent refused and what the user has been told
     ///: the one writer of which refusal alerts exist. Which window
     /// holds each is [`WindowState::extension_alerts`].

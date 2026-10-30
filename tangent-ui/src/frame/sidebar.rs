@@ -239,8 +239,6 @@ pub(super) struct SidebarView {
     /// Saved-tabs reveal/collapse ease; direction is `saved_collapsed` at
     /// stamp time (the transition always animates TOWARD the current flag).
     saved_clock: AnimClock,
-    /// Favourites section collapsed (per-session, default expanded).
-    favorites_collapsed: bool,
     /// Reading List section collapsed (per-session, default expanded).
     pub(super) rl_collapsed: bool,
     /// Reading List overflow expanded past the 6-row cap (per-session).
@@ -498,7 +496,6 @@ impl SidebarView {
             rail_morph_clock: AnimClock::new(),
             saved_collapsed: false,
             saved_clock: AnimClock::new(),
-            favorites_collapsed: false,
             rl_collapsed: false,
             rl_show_all: false,
             downloads_panel: None,
@@ -1051,6 +1048,102 @@ impl SidebarView {
             || self.folder_open.values().any(|open| !open.is_at_rest())
             || self.today_gaps.iter().chain(&self.saved_gaps).any(|gap| !gap.is_at_rest())
     }
+
+
+    pub(super) fn render_favorites_card(
+        &self,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = self.theme_tokens();
+        let mut card = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
+            .pt(px(18.0))
+            .pb(px(16.0))
+            .px(theme.space.md)
+            .rounded(theme.radius.md)
+            .border_1()
+            // Star badge: a quiet filled circle, the card's one bright note.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.0))
+                    .rounded_full()
+                    .mb(px(8.0))
+                    .bg(theme.surface_active)
+                    .child(crate::icons::icon(
+                        crate::icons::STAR,
+                        px(14.0),
+                        if hovered {
+                            theme.text_muted
+                        } else {
+                            theme.text_primary
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(if hovered {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    })
+                    .child("Drag to add Favorites"),
+            )
+            .child(
+                div()
+                    .mt(px(2.0))
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_muted)
+                    .max_w(px(160.0))
+                    .child("Favorites keep your most used sites and apps close"),
+            )
+            // Dismiss ✕, top-right: the row-control grammar (18px box, 13px
+            // glyph). Sets the process-level hint flag — after this, the card
+            // only materializes mid-drag as the live drop target.
+            .child(
+                div()
+                    .id("favorites-card-dismiss")
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            BROWSER.with(|browser| {
+                                browser.borrow_mut().favorites_hint_dismissed = true;
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::X,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            );
+        if hovered {
+            // Armed drop target: solid border, copy recedes, plate lights.
+            card = card.bg(theme.surface_hover).border_color(theme.text_muted);
+        } else {
+            card = card.border_dashed().border_color(theme.border);
+        }
+        card
+    }
 }
 
 /// Aim a list's insertion rooms (one spring per slot) at `slot`, or at
@@ -1466,6 +1559,22 @@ impl SidebarView {
             Vec::new()
         };
 
+        // The card shows until dismissed; after that it comes back only as
+        // a drag's target, once the pointer is up at the space header (sooner
+        // would push the list down under a drag reordering it).
+        let favorites_card = !sealed && favorites.is_empty() && {
+            let dismissed = BROWSER.with(|browser| browser.borrow().favorites_hint_dismissed);
+            !dismissed
+                || dragging_regular && {
+                    let ui = self.drag_ui.borrow();
+                    ui.tab_drag
+                        .as_ref()
+                        .zip(ui.zones.saved_header_bounds())
+                        .is_some_and(|(drag, header)| drag.position.y <= header.bottom())
+                }
+        };
+        let show_favorites = !favorites.is_empty() || favorites_card;
+
         let column = div()
             .size_full()
             .flex()
@@ -1482,39 +1591,11 @@ impl SidebarView {
                     drag_regions::DragProbe::SidebarContentTop,
                 ))
             })
-            // Favourites: a disclosure in every unsealed window, so the
-            // section is always there to see and to collapse. Its drop region
-            // is its place above the space header (PaintedZones::hit), not
-            // anything painted here, so empty, collapsed and full all take
-            // a drop alike; while one is armed and no grid shows, the whole
-            // section lights.
-            .when(!sealed, |sidebar| {
+            .when(show_favorites, |sidebar| {
                 let hovered = drag_over_favorites && dragging_regular;
-                let collapsed = self.favorites_collapsed;
-                let mut zone = div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .mb(theme.space.md)
-                    .rounded(theme.radius.md)
-                    .when(hovered && (collapsed || favorites.is_empty()), |zone| {
-                        zone.bg(theme.surface_active)
-                    })
-                    .child(
-                        // Collapsed, the count says what the header hides.
-                        self.section_header("favorites-header", "FAVOURITES", collapsed, if collapsed { favorites.len() } else { 0 })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.favorites_collapsed = !this.favorites_collapsed;
-                                    cx.notify();
-                                }),
-                            ),
-                    );
-                if collapsed {
-                    // The header alone.
-                } else if favorites.is_empty() {
-                    zone = zone.child(self.section_empty("No favourites"));
+                let mut zone = div().relative().mb(theme.space.md).rounded(theme.radius.md);
+                if favorites.is_empty() {
+                    zone = zone.child(self.render_favorites_card(hovered, cx));
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);
