@@ -311,6 +311,39 @@ impl Layer {
     }
 }
 
+/// A raised key's material: a lit gradient body (`top` to `bottom`), a `ring`
+/// hairline, a `rim` of light along its top edge and a `shadow` under it.
+/// Hover lifts it (lighter, the shadow reaching further); a press sinks it
+/// (darker, rim and shadow gone) as the plate gives.
+#[derive(Clone, Copy)]
+pub struct Raised {
+    pub top: Hsla,
+    pub bottom: Hsla,
+    pub ring: Hsla,
+    pub rim: Hsla,
+    pub shadow: Hsla,
+}
+
+impl Raised {
+    fn paint(self, bounds: Bounds<Pixels>, radius: Pixels, hover: f32, depth: f32, window: &mut Window) {
+        let lift = hover * (1.0 - depth);
+        let shade = |c: Hsla| c.blend(gpui::white().alpha(0.06 * lift)).blend(gpui::black().alpha(0.1 * depth));
+        let gradient = |a: Hsla, b: Hsla, end: f32| linear_gradient(180.0, linear_color_stop(a, 0.0), linear_color_stop(b, end));
+        let (color, offset) = (self.shadow.opacity((1.0 + 0.3 * lift) * (1.0 - 0.8 * depth)), point(px(0.0), px(1.0 + 0.5 * lift - depth)));
+        let shadow = gpui::BoxShadow { color, offset, blur_radius: px(2.0 + 2.0 * lift), spread_radius: px(0.0), inset: false };
+        window.paint_drop_shadows(bounds, gpui::Corners::all(radius), &[shadow]);
+        if let Some(body) = build_path(bounds, radius, PathBuilder::fill()) {
+            window.paint_path(body, gradient(shade(self.top), shade(self.bottom), 1.0));
+        }
+        paint_plate(bounds, radius, None, Some((px(1.0), self.ring)), window);
+        // The rim lights the top edge and dies away down the sides.
+        let inner = Bounds { origin: bounds.origin + point(px(0.5), px(0.5)), size: bounds.size - gpui::size(px(1.0), px(1.0)) };
+        if let Some(rim) = build_path(inner, radius - px(0.5), PathBuilder::stroke(px(1.0))) {
+            window.paint_path(rim, gradient(self.rim.opacity(1.0 - depth), self.rim.alpha(0.0), 0.45));
+        }
+    }
+}
+
 /// The squircle plate that answers the pointer: its rest look gives way to
 /// its hover look the instant the pointer arrives and trails back over
 /// [`anim::HOVER_OUT_MS`] when it leaves, and a press shrinks the plate to
@@ -334,6 +367,8 @@ pub struct StatePlate {
     radius: Pixels,
     rest: Layer,
     hover: Layer,
+    /// Painted instead of the two looks: a key that lifts and sinks.
+    raised: Option<Raised>,
 }
 
 /// Per-plate motion, carried frame to frame in GPUI element state.
@@ -408,7 +443,7 @@ impl Element for StatePlate {
         let reduce_motion = cx.reduce_motion();
         let hovered = hitbox.is_hovered(window);
         let now = Instant::now();
-        let (rest, hover, radius) = (self.rest, self.hover, self.radius);
+        let (rest, hover, raised, radius) = (self.rest, self.hover, self.raised, self.radius);
         let hitbox_id = hitbox.id;
         window.with_element_state(id, |state: Option<PlateMotion>, window| {
             let mut state = state.unwrap_or_else(|| PlateMotion {
@@ -462,8 +497,12 @@ impl Element for StatePlate {
                 ),
             };
             let deepen = 1.0 + anim::PRESS_DEEPEN * depth;
-            rest.paint(pressed_bounds, radius, (1.0 - hover_weight) * deepen, window);
-            hover.paint(pressed_bounds, radius, hover_weight * deepen, window);
+            if let Some(raised) = raised {
+                raised.paint(pressed_bounds, radius, hover_weight, depth, window);
+            } else {
+                rest.paint(pressed_bounds, radius, (1.0 - hover_weight) * deepen, window);
+                hover.paint(pressed_bounds, radius, hover_weight * deepen, window);
+            }
 
             let current_view = window.current_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -504,7 +543,13 @@ pub fn state_plate(
         radius,
         rest: Layer { fill: rest, stroke: None },
         hover: Layer { fill: hover, stroke: None },
+        raised: None,
     }
+}
+
+/// A [`StatePlate`] wearing the [`Raised`] key material.
+pub fn raised_plate(group: impl Into<SharedString>, radius: Pixels, material: Raised) -> StatePlate {
+    StatePlate { key: ElementId::Name(group.into()), radius, rest: Layer::default(), hover: Layer::default(), raised: Some(material) }
 }
 
 /// A plate painted only while `group` is hovered (the squircle replacement
@@ -521,6 +566,7 @@ pub fn hover_plate(
         radius,
         rest: Layer::default(),
         hover: Layer { fill, stroke },
+        raised: None,
     }
 }
 
@@ -539,6 +585,7 @@ pub fn rest_plate(
         radius,
         rest: Layer { fill, stroke },
         hover: Layer::default(),
+        raised: None,
     }
 }
 

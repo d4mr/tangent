@@ -66,6 +66,8 @@ pub(super) struct DragRegionUi {
     pub copy_button: Option<Bounds<Pixels>>,
     /// The right control cluster (zoom chip / site menu).
     pub right_cluster: Option<Bounds<Pixels>>,
+    /// The sliders button in it: no zone, where the site menu's beak points.
+    pub site_menu_button: Option<Bounds<Pixels>>,
     /// The URL strip itself (the island's top row).
     pub strip: Option<Bounds<Pixels>>,
     /// The top frame gutter above the strip (loading pill only — never
@@ -115,6 +117,7 @@ pub(super) enum DragProbe {
     UrlPill,
     CopyButton,
     RightCluster,
+    SiteMenuButton,
     Strip,
     Gutter,
     ToggleButton,
@@ -154,6 +157,7 @@ fn probe_canvas(cell: Rc<RefCell<DragRegionUi>>, probe: DragProbe) -> gpui::Canv
                     DragProbe::UrlPill => ui.url_pill = Some(bounds),
                     DragProbe::CopyButton => ui.copy_button = Some(bounds),
                     DragProbe::RightCluster => ui.right_cluster = Some(bounds),
+                    DragProbe::SiteMenuButton => ui.site_menu_button = Some(bounds),
                     DragProbe::Strip => ui.strip = Some(bounds),
                     DragProbe::Gutter => ui.gutter = Some(bounds),
                     DragProbe::ToggleButton => ui.toggle_button = Some(bounds),

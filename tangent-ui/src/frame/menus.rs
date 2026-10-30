@@ -3,42 +3,46 @@
 //! Every per-site fact on it is Chromium's — one PageInfo session for the
 //! page the menu opened on ([`SiteControls`]) — and every write goes back
 //! through Chromium's own gateway for it ([`HostEvent::SiteControl`]): a
-//! switch moves when Chromium says it moved. The panel grows out of its
-//! button and folds back into it on the house [`Presence`], and its height
-//! chases its content on [`anim::LAYOUT_SPRING`].
+//! switch moves when Chromium says it moved. The panel hangs from a beak
+//! that points at its button, and arrives and leaves on the house panel
+//! motion ([`components::presented`] over a [`Presence`]).
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::anim::{self, AnimClock, Presence, Spring, eased_out_cubic};
+use super::anim::{AnimClock, Presence, eased_out_cubic};
 use super::*;
 use crate::host_event::{HostEvent, SiteControlAction};
 use crate::state::{SecurityLevel, SiteControls, SiteCookies};
 use crate::surfaces::PermissionKind;
-use gpui::{AnyElement, Div, Hsla, SharedString, Stateful};
+use gpui::{AnyElement, Div, Hsla, PathBuilder, Pixels, SharedString, Stateful, point};
 
-/// 1px border + 12px padding leave 276px: four 63px keys with 8px gaps, or
-/// six 41px tiles with 6px gaps, edge to edge on whole pixels.
-const PANEL_W: f32 = 302.0;
-const PANEL_PAD: f32 = 12.0;
-const PANEL_RADIUS: f32 = 16.0;
-const PANEL_TOP: f32 = 42.0;
-const PANEL_RIGHT: f32 = 14.0;
-/// The sliders button the panel grows out of.
-const ORIGIN_TOP: f32 = 12.0;
-const ORIGIN_SIZE: f32 = 28.0;
-const ORIGIN_RADIUS: f32 = 8.0;
-const FOOTER_H: f32 = 48.0;
-/// A body height to grow toward before the first paint has measured one.
-const BODY_GUESS: f32 = 320.0;
-const KEY_H: f32 = 58.0;
-const KEY_RADIUS: f32 = 12.0;
-const TILE: f32 = 41.0;
-const TILE_RADIUS: f32 = 11.0;
+/// One left edge, one grid: 12pt of padding inside the 1px border, four
+/// 60pt keys and their three 8pt gaps make the 264pt content width.
+const PANEL_W: f32 = 290.0;
+const PAD: f32 = 12.0;
+const GAP: f32 = 8.0;
+const PANEL_RADIUS: f32 = 10.0;
+/// The beak: 18pt wide at its base and 9pt tall, with softened shoulders and
+/// tip. Its tip enters the top bar 2pt above the strip's foot, just under the
+/// sliders button, and the panel hangs from it, its right edge on the
+/// window's frame edge.
+const BEAK_HALF: f32 = 9.0;
+const BEAK_H: f32 = 9.0;
+const BEAK_SHOULDER: f32 = 3.0;
+const BEAK_TIP: f32 = 2.0;
+pub(super) const PANEL_TOP: f32 = crate::state::EDGE_PADDING + crate::state::TOP_BAR_HEIGHT - 2.0 + BEAK_H;
+pub(super) const PANEL_RIGHT: f32 = crate::state::EDGE_PADDING;
+const KEY_W: f32 = 60.0;
+const KEY_H: f32 = 40.0;
+/// Keys and rows round alike.
+const PLATE_RADIUS: f32 = 9.0;
 const ROW_H: f32 = 44.0;
-const ROW_RADIUS: f32 = 10.0;
-const CHIP: f32 = 28.0;
+/// A row's hover plate reaches this far past the content edge, so its icon
+/// sits on the edge itself.
+const ROW_BLEED: f32 = 6.0;
+const DISC: f32 = 32.0;
+const FOOTER_H: f32 = 28.0;
 /// The knob's travel after a toggle Chromium confirmed.
 const TOGGLE_MS: f32 = 200.0;
 /// Every control's hover group: groups resolve to the nearest, so a glyph
@@ -57,10 +61,6 @@ pub(super) struct SiteMenu {
     presence: Presence,
     /// The current opening. The host's facts and every write carry it.
     generation: u64,
-    /// The body's height, chasing the natural height the last paint measured.
-    body: Spring,
-    body_target: f32,
-    measured: Rc<Cell<f32>>,
     clock: AnimClock,
     /// The row whose switch the user flipped, and when: its knob travels
     /// once Chromium's push shows the new state.
@@ -71,28 +71,19 @@ pub(super) struct SiteMenu {
 
 impl SiteMenu {
     pub(super) fn new() -> Self {
-        SiteMenu {
-            presence: Presence::default(),
-            generation: 0,
-            body: Spring::at(0.0),
-            body_target: 0.0,
-            measured: Rc::new(Cell::new(0.0)),
-            clock: AnimClock::new(),
-            toggled: None,
-            ended_at_open: 0,
-        }
+        SiteMenu { presence: Presence::default(), generation: 0, clock: AnimClock::new(), toggled: None, ended_at_open: 0 }
     }
 
     pub(super) fn is_open(&self) -> bool {
         self.presence.is_open()
     }
 
-    /// Open, or still folding away.
+    /// Open, or still leaving.
     pub(super) fn is_visible(&self) -> bool {
         self.presence.is_mounted()
     }
 
-    /// Start folding away. False if it was not open.
+    /// Start leaving. False if it was not open.
     pub(super) fn close(&mut self, cx: &mut Context<BrowserFrame>) -> bool {
         let was_open = self.is_open();
         self.presence.set(false, cx, |frame| &frame.site_menu.presence);
@@ -100,11 +91,10 @@ impl SiteMenu {
     }
 
     fn step(&mut self) -> bool {
-        let body = self.body.step(Instant::now(), anim::LAYOUT_SPRING, self.clock.reduced());
         if self.toggled.as_ref().is_some_and(|(_, at)| ms_since(*at) >= TOGGLE_MS) {
             self.toggled = None;
         }
-        body || self.toggled.is_some()
+        self.toggled.is_some()
     }
 
     /// Knob position 0 (off) ..= 1 (on) for row `id`'s switch showing `on`.
@@ -122,10 +112,6 @@ impl SiteMenu {
 
 fn ms_since(at: Instant) -> f32 {
     at.elapsed().as_secs_f32() * 1000.0
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// A signal color at `hue` (OKLCH degrees) that reads on this surface: one
@@ -199,11 +185,7 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, theme: &Theme) -> Vec<S
                 in_use: permission.in_use.then(|| signal(theme, hue)),
                 title: permission.title.clone(),
                 state: permission.state.clone(),
-                control: if permission.settable {
-                    RowControl::Switch { on: permission.on, action }
-                } else {
-                    RowControl::None
-                },
+                control: if permission.settable { RowControl::Switch { on: permission.on, action } } else { RowControl::None },
             }
         }));
         if facts.cookies != SiteCookies::Hidden {
@@ -216,11 +198,7 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, theme: &Theme) -> Vec<S
                 state += &format!(" · {count} site{} allowed", if count == 1 { "" } else { "s" });
             }
             let action = SiteControlAction::ThirdPartyCookies { blocked: allowed };
-            let control = if facts.cookies_enforced {
-                RowControl::None
-            } else {
-                RowControl::Switch { on: allowed, action }
-            };
+            let control = if facts.cookies_enforced { RowControl::None } else { RowControl::Switch { on: allowed, action } };
             let title = String::from("Third-Party Cookies");
             let (id, glyph) = ("site-cookies".into(), crate::icons::COOKIE);
             rows.push(SettingRow { id, glyph, in_use: None, title, state, control });
@@ -243,7 +221,7 @@ impl BrowserFrame {
         let ended = self.state.borrow().site_controls_ended;
         let menu = &mut self.site_menu;
         menu.ended_at_open = ended;
-        // From wherever a fold-away left it.
+        // From wherever a departure left it.
         menu.presence.set(true, cx, |frame| &frame.site_menu.presence);
         menu.generation += 1;
         menu.toggled = None;
@@ -253,31 +231,12 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    fn animate_site_menu(&mut self, cx: &mut Context<Self>) {
-        self.site_menu.clock.ensure_running(cx, |frame: &mut BrowserFrame| frame.site_menu.step());
-    }
-
     /// Render-time, at the top of the root render before any other borrow:
-    /// close if the host ended this opening's session, and chase the body
-    /// height the last paint measured.
+    /// close if the host ended this opening's session.
     pub(super) fn sync_site_menu(&mut self, cx: &mut Context<Self>) {
         let ended = self.state.borrow().site_controls_ended;
         if self.site_menu.is_open() && ended != self.site_menu.ended_at_open {
             self.close_transient_ui(cx);
-        }
-        let menu = &mut self.site_menu;
-        let measured = menu.measured.get();
-        if !menu.is_visible() || measured <= 0.0 || (measured - menu.body_target).abs() < 0.5 {
-            return;
-        }
-        menu.body_target = measured;
-        // The first measurement lands while the panel is still a button:
-        // nothing to animate from.
-        if menu.body.value() <= 0.0 || menu.presence.visibility() < 0.1 || cx.reduce_motion() {
-            menu.body.jump(measured);
-        } else {
-            menu.body.set_target(measured);
-            self.animate_site_menu(cx);
         }
     }
 
@@ -288,7 +247,7 @@ impl BrowserFrame {
     fn flip(&mut self, id: SharedString, control: SiteControlAction, cx: &mut Context<Self>) {
         if !cx.reduce_motion() {
             self.site_menu.toggled = Some((id, Instant::now()));
-            self.animate_site_menu(cx);
+            self.site_menu.clock.ensure_running(cx, |frame: &mut BrowserFrame| frame.site_menu.step());
         }
         self.site_control(control);
         cx.notify();
@@ -303,77 +262,58 @@ impl BrowserFrame {
     pub(super) fn render_site_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let menu = &self.site_menu;
-        let (actions, facts, zoom) = {
+        let (actions, facts, zoom, strip) = {
             let state = self.state.borrow();
             let facts = state.site_controls.clone().filter(|facts| facts.generation == menu.generation);
-            (state.extension_actions.clone(), facts, state.zoom_percent)
+            let strip = page_card_surface(theme, PageCardSurface::Web(state.url_bar_color));
+            (state.extension_actions.clone(), facts, state.zoom_percent, strip)
         };
-        // Width leads, then the panel drops open (and folds up before it
-        // narrows), so content is revealed top to bottom, never clipped
-        // mid-word. Content arrives at full width and leaves first.
-        let p = menu.presence.visibility();
-        let body_h = if menu.body.value() > 0.0 { menu.body.value() } else { BODY_GUESS };
-        let width = lerp(ORIGIN_SIZE, PANEL_W, eased_out_cubic((p / 0.6).clamp(0.0, 1.0)));
-        let height = lerp(ORIGIN_SIZE, body_h + FOOTER_H, p);
-        let radius = px(lerp(ORIGIN_RADIUS, PANEL_RADIUS, p));
-        let content_alpha = eased_out_cubic(((p - 0.4) / 0.4).clamp(0.0, 1.0));
-        let mut shadow = theme.panel_shadow();
-        shadow.iter_mut().for_each(|s| s.color = s.color.alpha(s.color.a * p));
-
         let rows: Vec<Stateful<Div>> =
             setting_rows(facts.as_ref(), zoom, theme).into_iter().map(|row| self.render_setting_row(row, cx)).collect();
         let site = facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty());
-        let measured = menu.measured.clone();
-        let body = div().absolute().top_0().right_0().w(px(PANEL_W - 2.0)).p(px(PANEL_PAD)).pb(px(8.0));
-        let body = body
+        let glass = components::menu_glass(theme, components::GlassWeight::Regular);
+        let panel = components::menu_surface(theme, &self.overlay_glass, px(PANEL_RADIUS))
+            // The beak draws the edge, so the outline runs unbroken around it.
+            .border_color(gpui::transparent_black())
+            .shadow(theme.panel_shadow())
+            .mt(px(BEAK_H))
+            .w(px(PANEL_W))
+            .p(px(PAD))
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(PAD))
             .child(self.render_site_keys(cx))
             .child(self.render_site_extensions(actions, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(components::menu_section_header(theme, site.unwrap_or_else(|| String::from("This Site"))))
-                    .child(div().flex().flex_col().gap(px(2.0)).children(rows)),
-            )
-            // Measures the natural body height every paint; a change asks for
-            // one more frame so the height spring can chase it.
-            .child(
-                gpui::canvas(
-                    move |bounds, window, _| {
-                        let h = f32::from(bounds.size.height);
-                        if (h - measured.get()).abs() > 0.5 {
-                            measured.set(h);
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-
-        let clip = div().absolute().top_0().right_0().w(px(PANEL_W - 2.0));
-        let footer = self.render_site_footer(facts.as_ref(), cx);
-        let panel = components::menu_surface(theme, &self.overlay_glass, radius)
+            .child(section(
+                components::menu_section_header(theme, site.unwrap_or_else(|| String::from("This Site"))),
+                // The rows' own padding is the section's gap.
+                div().flex().flex_col().my(px(-(ROW_H - DISC) / 2.0)).children(rows),
+            ))
+            .child(div().h(px(1.0)).bg(glass.hairline))
+            .child(self.render_site_footer(facts.as_ref(), cx));
+        let (fill, hairline, highlight) = (glass.over(strip), glass.hairline, glass.highlight);
+        let regions = self.drag_regions.clone();
+        let beak = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let tip = regions.try_borrow().ok().and_then(|ui| ui.site_menu_button).map(|b| f32::from(b.center().x));
+                paint_beak(bounds, tip, (fill, hairline, highlight), window);
+            },
+        )
+        .absolute()
+        .inset_0();
+        let panel = div()
             .id("site-menu")
             .absolute()
-            .top(px(lerp(ORIGIN_TOP, PANEL_TOP, p)))
+            .top(px(PANEL_TOP - BEAK_H))
             .right(px(PANEL_RIGHT))
-            .w(px(width))
-            .h(px(height))
-            .overflow_hidden()
-            // The shadow grows in with the panel.
-            .when(p < 1.0, |panel| panel.shadow(shadow))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(clip.h(px((height - FOOTER_H - 2.0).max(0.0))).overflow_hidden().opacity(content_alpha).child(body))
-            .child(footer.absolute().bottom_0().right_0().w(px(PANEL_W - 2.0)).opacity(content_alpha))
-            // Folding away: the panel is a picture of itself, not a control.
+            .child(panel)
+            .child(beak)
+            // Leaving: the panel is a picture of itself, not a control.
             .when(!menu.is_open(), |panel| panel.child(div().absolute().inset_0().occlude()));
+        let panel = components::presented(panel, &menu.presence, components::PanelAnchor::Above);
 
         let root = div().absolute().inset_0();
         if menu.is_open() {
@@ -389,47 +329,45 @@ impl BrowserFrame {
         use crate::commands::Command;
         use crate::icons;
         let keys = [
-            ("site-key-find", "Find", icons::SEARCH, Command::FindInPage),
-            ("site-key-read-later", "Read Later", icons::BOOKMARK_PLUS, Command::AddToReadingList),
+            ("site-key-copy-link", "Copy Link", icons::LINK, Command::CopyCurrentUrl),
+            ("site-key-find", "Find in Page", icons::SEARCH, Command::FindInPage),
             ("site-key-print", "Print", icons::PRINTER, Command::Print),
-            ("site-key-inspect", "Inspect", icons::CODE_XML, Command::DeveloperTools),
+            ("site-key-inspect", "Developer Tools", icons::CODE_XML, Command::DeveloperTools),
         ];
-        div().flex().gap(px(8.0)).children(keys.map(|(id, label, glyph, command)| {
-            key(id, label, glyph, &self.theme, cx, move |this, window, cx| {
+        div().flex().flex_wrap().gap(px(GAP)).children(keys.map(|(id, label, icon, command)| {
+            key(id, label, Key::Raised, &self.theme, cx, move |this, window, cx| {
                 this.close_transient_ui(cx);
                 this.run_command(command, window, cx);
             })
+            .child(glyph(icon, 18.0, &self.theme))
         }))
     }
 
     fn render_site_extensions(&self, actions: Vec<crate::state::ExtensionAction>, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
-        let tiles: Vec<AnyElement> =
-            actions.into_iter().map(|action| self.render_extension_tile(action, cx).into_any_element()).collect();
-        let add = tile("site-ext-add", "Add Extensions", theme, cx, |this, _, cx| {
+        let keys: Vec<AnyElement> =
+            actions.into_iter().map(|action| self.render_extension_key(action, cx).into_any_element()).collect();
+        let add = key("site-ext-add", "Add Extensions", Key::Flat, theme, cx, |this, _, cx| {
             let input = WEB_STORE.into();
             this.leave_site_menu(HostEvent::Navigate { target: "new_tab", input }, cx);
         })
-        .child(glyph(crate::icons::PLUS, 16.0, theme));
+        .child(glyph(crate::icons::PLUS, 18.0, theme));
         let manage = text_button("site-ext-manage", "Manage", theme, cx, |this, _, cx| {
             this.leave_site_menu(HostEvent::ExtensionsManage, cx)
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(components::menu_section_header(theme, "Extensions").justify_between().child(manage))
-            .child(div().flex().flex_wrap().gap(px(6.0)).children(tiles).child(add))
+        let header = components::menu_section_header(theme, "Extensions").justify_between();
+        let grid = div().flex().flex_wrap().gap(px(GAP)).children(keys).child(add);
+        section(header.child(manage.mr(px(-ROW_BLEED))), grid)
     }
 
-    fn render_extension_tile(&self, action: crate::state::ExtensionAction, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_extension_key(&self, action: crate::state::ExtensionAction, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
         let pending = self.extension_pending_id.as_deref() == Some(action.id.as_str());
         let title = if action.title.is_empty() { String::from("Extension") } else { action.title.clone() };
         let id = action.id.clone();
-        // The menu stays up, the tile spinning, until the popup shows and
+        // The menu stays up, the key spinning, until the popup shows and
         // takes its place (or at once when there is no popup).
-        let tile = tile(format!("site-ext-{id}"), title, theme, cx, move |this, _, cx| {
+        let key = key(format!("site-ext-{id}"), title, Key::Flat, theme, cx, move |this, _, cx| {
             this.run_extension_action(id.clone(), None, cx)
         })
         // Its items act on the page or open pages, so the site menu closes
@@ -444,49 +382,30 @@ impl BrowserFrame {
                 }
             }),
         );
-        let tile = if pending {
-            tile.child(crate::icons::icon(crate::icons::LOADER, px(18.0), theme.accent).with_animation(
+        let key = if pending {
+            key.child(crate::icons::icon(crate::icons::LOADER, px(18.0), theme.accent).with_animation(
                 ElementId::Name(format!("site-ext-loader-{}", action.id).into()),
-                Animation::new(Duration::from_millis(anim::SPIN_MS)).repeat(),
+                Animation::new(Duration::from_millis(super::anim::SPIN_MS)).repeat(),
                 |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
             ))
         } else if let Some(png) = &action.icon_png {
-            tile.child(img(png.clone()).size(px(20.0)).rounded(px(4.0)))
+            key.child(img(png.clone()).size(px(20.0)).rounded(px(4.0)))
         } else {
-            tile.child(crate::icons::icon(crate::icons::PUZZLE, px(18.0), theme.text_secondary))
+            key.child(glyph(crate::icons::PUZZLE, 18.0, theme))
         };
         let pin_id = action.id.clone();
-        let pin_ink = if action.pinned { theme.accent } else { theme.text_muted };
-        tile.when(!action.badge.is_empty(), |tile| {
-            let badge = div().absolute().right(px(2.0)).bottom(px(2.0)).min_w(px(15.0)).h(px(15.0)).px(px(4.0));
+        key.when(!action.badge.is_empty(), |key| {
+            let badge = div().absolute().top(px(3.0)).right(px(3.0)).min_w(px(15.0)).h(px(15.0)).px(px(4.0));
             let badge = badge.flex().items_center().justify_center().rounded_full().bg(theme.badge_bg);
-            tile.child(
-                badge
-                    .border_1()
-                    .border_color(theme.palette_bg)
-                    .text_size(px(9.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.badge_text)
-                    .child(action.badge.clone()),
-            )
+            let badge = badge.text_size(px(9.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme.badge_text);
+            key.child(badge.child(action.badge.clone()))
         })
-        // Pinned tiles wear the pin; any tile shows it under the pointer as
-        // the affordance to pin. Chromium's ToolbarActionsModel owns the fact.
         .child(
             div()
                 .id(ElementId::Name(format!("site-ext-pin-{}", action.id).into()))
-                .absolute()
-                .top(px(-3.0))
-                .right(px(-3.0))
-                .size(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.palette_bg)
-                .border_1()
-                .border_color(theme.border)
-                .cursor_pointer()
+                .absolute().bottom(px(-4.0)).right(px(-4.0)).size(px(16.0))
+                .flex().items_center().justify_center().rounded_full().cursor_pointer().shadow_sm()
+                .bg(if action.pinned { theme.text_primary } else { theme.palette_bg })
                 .when(!action.pinned, |pin| pin.invisible().group_hover(GROUP, |s| s.visible()))
                 .role(gpui::Role::Button)
                 .aria_label(if action.pinned { "Unpin" } else { "Pin" })
@@ -497,45 +416,43 @@ impl BrowserFrame {
                         this.emit(HostEvent::ExtensionPinToggled { id: pin_id.clone() });
                     }),
                 )
-                .child(crate::icons::icon(crate::icons::PIN, px(9.0), pin_ink)),
+                .child(crate::icons::icon(crate::icons::PIN, px(10.0), if action.pinned { theme.palette_bg } else { theme.text_secondary })),
         )
     }
 
-    /// One row over its fact: chip, Chromium's title and state line, and the
-    /// row's control.
+    /// One row over its fact: icon disc, Chromium's title and state line,
+    /// and the row's control.
     fn render_setting_row(&self, row: SettingRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
         let line = match row.control {
             RowControl::Switch { on, action } => {
                 let id = row.id.clone();
-                control(row.id.clone(), ROW_RADIUS, (None, theme.surface_hover), theme, cx, move |this, _, cx| {
-                    this.flip(id.clone(), action, cx)
-                })
-                .role(gpui::Role::Switch)
-                .aria_toggled(on.into())
+                let plate = crate::squircle::state_plate(GROUP, px(PLATE_RADIUS), None, Some(theme.surface_hover));
+                control(row.id.clone(), plate, theme, cx, move |this, _, cx| this.flip(id.clone(), action, cx))
+                    .role(gpui::Role::Switch)
+                    .aria_toggled(on.into())
             }
             _ => div().id(ElementId::Name(row.id.clone())).relative().flex().items_center(),
         };
-        let chip_fill = components::favorite_tile_style(theme, theme.palette_bg, &[]).fill;
-        let chip = div().relative().size(px(CHIP)).flex_none().flex().items_center().justify_center().rounded_full();
-        let chip = chip
-            .bg(row.in_use.map_or(chip_fill, |ink| ink.alpha(0.16)))
-            .child(crate::icons::icon(row.glyph, px(14.0), row.in_use.unwrap_or(theme.text_secondary)))
-            .when_some(row.in_use, |chip, ink| {
-                let dot = div().absolute().top_0().right_0().size(px(8.0)).rounded_full();
-                chip.child(dot.bg(ink).border_1().border_color(theme.palette_bg))
+        let disc_fill = components::favorite_tile_style(theme, theme.palette_bg, &[]).fill;
+        let disc = div().relative().size(px(DISC)).flex_none().flex().items_center().justify_center().rounded_full();
+        let disc = disc
+            .bg(row.in_use.map_or(disc_fill, |ink| ink.alpha(0.16)))
+            .child(crate::icons::icon(row.glyph, px(16.0), row.in_use.unwrap_or(theme.text_primary)))
+            .when_some(row.in_use, |disc, ink| {
+                let dot = div().absolute().top_0().right_0().size(px(9.0)).rounded_full();
+                disc.child(dot.bg(ink).border_1().border_color(theme.palette_bg))
             });
         let words =
             |size: f32, ink: Hsla, words: String| div().text_size(px(size)).text_color(ink).truncate().child(words);
-        let line = line.h(px(ROW_H)).px(px(8.0)).justify_start().gap(px(10.0)).child(chip).child(
+        let line = line.h(px(ROW_H)).mx(px(-ROW_BLEED)).px(px(ROW_BLEED)).justify_start().gap(px(10.0)).child(disc).child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(1.0))
-                .child(words(13.0, theme.text_primary, row.title))
-                .child(words(11.0, theme.text_muted, row.state)),
+                .child(words(13.0, theme.text_primary, row.title).font_weight(gpui::FontWeight::MEDIUM))
+                .child(words(12.0, theme.text_muted, row.state)),
         );
         match row.control {
             RowControl::Switch { on, .. } => line.child(components::switch(self.site_menu.knob(&row.id, on), theme)),
@@ -556,7 +473,7 @@ impl BrowserFrame {
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(GAP))
             .child(step("site-zoom-out", "Zoom Out", crate::icons::MINUS, Command::ZoomOut))
             .when(zoomed, |stepper| {
                 stepper.child(text_button("site-zoom-reset", "Reset", theme, cx, |this, window, cx| {
@@ -569,16 +486,16 @@ impl BrowserFrame {
     fn render_site_footer(&self, facts: Option<&SiteControls>, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let (glyph, label, hue) = security_badge(facts.map_or(SecurityLevel::Neutral, |facts| facts.security_level));
-        let ink = hue.map_or(theme.text_secondary, |hue| signal(theme, hue));
-        let plate = if hue.is_some() { (Some(ink.alpha(0.14)), ink.alpha(0.22)) } else { filled(theme) };
+        let ink = hue.map_or(theme.text_primary, |hue| signal(theme, hue));
         // Chromium's own Page Info: its words for this connection, its
         // certificate viewer.
         let pill = facts.map(|_| {
-            control("site-security", 14.0, plate, theme, cx, |this, _, cx| {
+            let plate = crate::squircle::raised_plate(GROUP, px(FOOTER_H / 2.0), components::key_material(theme));
+            control("site-security", plate, theme, cx, |this, _, cx| {
                 this.leave_site_menu(HostEvent::SiteSettingsRequested { page: None, anchor: None }, cx)
             })
-            .h(px(28.0))
-            .px(px(if label.is_some() { 10.0 } else { 7.0 }))
+            .h(px(FOOTER_H))
+            .px(px(if label.is_some() { 11.0 } else { 7.0 }))
             .gap(px(6.0))
             .aria_label(label.unwrap_or("Connection"))
             .child(crate::icons::icon(glyph, px(13.0), ink))
@@ -587,45 +504,97 @@ impl BrowserFrame {
             })
         });
         let more = crate::icons::MORE_HORIZONTAL;
-        let settings = round_button("site-settings", "Site Settings", more, 28.0, theme, cx, |this, _, cx| {
+        let settings = round_button("site-settings", "Site Settings", more, FOOTER_H, theme, cx, |this, _, cx| {
             this.site_control(SiteControlAction::SiteSettings);
             this.close_transient_ui(cx);
         });
-        let footer = div().h(px(FOOTER_H)).px(px(PANEL_PAD)).flex().items_center();
-        footer.border_t_1().border_color(theme.border).children(pill).child(settings.ml_auto())
+        div().h(px(FOOTER_H)).flex().items_center().children(pill).child(settings.ml_auto())
     }
 }
 
-/// The filled plate keys, tiles and round buttons wear: rest, then hover.
-fn filled(theme: &Theme) -> (Option<Hsla>, Hsla) {
-    let style = components::favorite_tile_style(theme, theme.palette_bg, &[]);
-    (Some(style.fill), style.fill_hover)
+/// A section: its header, then its content, on the menu's one left edge.
+fn section(header: Div, content: Div) -> Div {
+    div().flex().flex_col().gap(px(GAP)).child(header).child(content)
 }
 
-/// A menu control: one squircle plate wearing `rest` until hovered and
-/// `hover` under the pointer, which gives and springs back on a press in the
-/// same frame (`squircle::state_plate`). A click, Enter/Space and a screen
-/// reader's press all run `activate`.
+/// The beak's two edges from (`tip` - reach, `base`) to (`tip` + reach,
+/// `base`): a shoulder rounding off the panel's top edge, a straight run, a
+/// rounded tip, and back down.
+fn beak_edges(path: &mut PathBuilder, tip: f32, base: f32) {
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let len = BEAK_HALF.hypot(BEAK_H);
+    let (dx, dy) = (BEAK_HALF / len, BEAK_H / len);
+    let (s, r, apex) = (BEAK_SHOULDER, BEAK_TIP, base - BEAK_H);
+    path.curve_to(at(tip - BEAK_HALF + dx * s, base - dy * s), at(tip - BEAK_HALF, base));
+    path.line_to(at(tip - dx * r, apex + dy * r));
+    path.curve_to(at(tip + dx * r, apex + dy * r), at(tip, apex));
+    path.line_to(at(tip + BEAK_HALF - dx * s, base - dy * s));
+    path.curve_to(at(tip + BEAK_HALF + s, base), at(tip + BEAK_HALF, base));
+}
+
+/// The panel's edge and its beak, over `bounds` (the panel and the beak's
+/// height above it). The beak is the glass as it shows over the top bar's
+/// flat strip, the page's own top colour, so it reads as one surface with the
+/// panel. The hairline and the
+/// top highlight run around both as one outline, inset half a pixel like the
+/// border they replace. The tip points at `tip` (the sliders button's
+/// centre), kept clear of the rounded corners.
+fn paint_beak(bounds: Bounds<Pixels>, tip: Option<f32>, (fill, hairline, highlight): (Hsla, Hsla, Hsla), window: &mut Window) {
+    let (x0, x1) = (f32::from(bounds.left()), f32::from(bounds.right()));
+    let (top, bottom) = (f32::from(bounds.top()) + BEAK_H, f32::from(bounds.bottom()));
+    let reach = BEAK_HALF + BEAK_SHOULDER;
+    let (lo, hi) = (x0 + PANEL_RADIUS + reach, x1 - PANEL_RADIUS - reach);
+    let tip = tip.unwrap_or(hi).clamp(lo, hi);
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let mut beak = PathBuilder::fill();
+    beak.move_to(at(tip - reach, top));
+    beak_edges(&mut beak, tip, top);
+    beak.close();
+    if let Ok(beak) = beak.build() {
+        window.paint_path(beak, fill);
+    }
+    let outline = |drop: f32| {
+        let (l, r, t, b, radius) = (x0 + 0.5, x1 - 0.5, top + 0.5 + drop, bottom - 0.5, PANEL_RADIUS - 0.5);
+        let corner = point(px(radius), px(radius));
+        let mut path = PathBuilder::stroke(px(1.0));
+        path.move_to(at(l + radius, t));
+        path.line_to(at(tip - reach, t));
+        beak_edges(&mut path, tip, t);
+        // Clockwise: each straight edge, then the corner it runs into.
+        for (edge, end) in [((r - radius, t), (r, t + radius)), ((r, b - radius), (r - radius, b)),
+            ((l + radius, b), (l, b - radius)), ((l, t + radius), (l + radius, t))] {
+            path.line_to(at(edge.0, edge.1));
+            path.arc_to(corner, px(0.0), false, true, at(end.0, end.1));
+        }
+        path.close();
+        path.build().ok()
+    };
+    if let Some(edge) = outline(0.0) {
+        window.paint_path(edge, hairline);
+    }
+    // The glass's 1px top highlight, under the hairline, fading out down the
+    // corners as the inset highlight it replaces does.
+    if let Some(edge) = outline(1.0) {
+        let fade = (BEAK_H + PANEL_RADIUS) / f32::from(bounds.size.height);
+        let stops = (gpui::linear_color_stop(highlight, 0.0), gpui::linear_color_stop(highlight.alpha(0.0), fade));
+        window.paint_path(edge, gpui::linear_gradient(180.0, stops.0, stops.1));
+    }
+}
+
+/// A menu control: one plate (a raised key, or a hover fill) that gives and
+/// springs back on a press in the same frame (`squircle::StatePlate`). A
+/// click, Enter/Space and a screen reader's press all run `activate`.
 fn control(
     id: impl Into<SharedString>,
-    radius: f32,
-    (rest, hover): (Option<Hsla>, Hsla),
+    plate: crate::squircle::StatePlate,
     theme: &Theme,
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
     let activate = Rc::new(activate);
     let from_key = activate.clone();
-    let element = div()
-        .id(ElementId::Name(id.into()))
-        .group(GROUP)
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .role(gpui::Role::Button)
-        .child(crate::squircle::state_plate(GROUP, px(radius), rest, Some(hover)));
+    let element = div().id(ElementId::Name(id.into())).group(GROUP).relative().flex().items_center().justify_center();
+    let element = element.cursor_pointer().role(gpui::Role::Button).child(plate);
     let activation = components::activation(cx, move |this, window, cx| from_key(this, window, cx));
     components::chrome_control(theme, element, activation).on_click(cx.listener(
         move |this, _: &gpui::ClickEvent, window, cx| {
@@ -641,48 +610,32 @@ fn glyph(glyph: &'static str, size: f32, theme: &Theme) -> impl IntoElement {
     crate::icons::icon(glyph, px(size), theme.text_secondary).group_hover(GROUP, move |s| s.text_color(bright))
 }
 
-/// Words that brighten while their control is hovered.
-fn caption(label: &'static str, size: f32, ink: Hsla, theme: &Theme) -> Div {
-    let bright = theme.text_primary;
-    div()
-        .relative()
-        .text_size(px(size))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(ink)
-        .group_hover(GROUP, move |s| s.text_color(bright))
-        .child(label)
+/// How loud a grid key is. The page actions are the menu's verbs and stand
+/// up as raised keys; extensions sit beneath them on flat plates, so the
+/// grid reads as two tiers instead of eight equal bricks.
+#[derive(Clone, Copy)]
+enum Key {
+    Raised,
+    Flat,
 }
 
-/// A big action key: glyph over a caption.
+/// One key of the grid: no words on it, named by its tooltip and to a
+/// screen reader.
 fn key(
-    id: &'static str,
-    label: &'static str,
-    icon: &'static str,
-    theme: &Theme,
-    cx: &Context<BrowserFrame>,
-    activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
-) -> Stateful<Div> {
-    control(id, KEY_RADIUS, filled(theme), theme, cx, activate)
-        .flex_1()
-        .h(px(KEY_H))
-        .flex_col()
-        .gap(px(6.0))
-        .aria_label(label)
-        .child(glyph(icon, 18.0, theme))
-        .child(caption(label, 11.0, theme.text_secondary, theme))
-}
-
-/// An extension-sized tile, named on a hover dwell.
-fn tile(
     id: impl Into<SharedString>,
-    title: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    tier: Key,
     theme: &Theme,
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
-    let title: SharedString = title.into();
-    let tile = control(id, TILE_RADIUS, filled(theme), theme, cx, activate);
-    components::with_tooltip(tile.size(px(TILE)).flex_none().aria_label(title.clone()), title, theme)
+    let label: SharedString = label.into();
+    let plate = match tier {
+        Key::Raised => crate::squircle::raised_plate(GROUP, px(PLATE_RADIUS), components::key_material(theme)),
+        Key::Flat => crate::squircle::state_plate(GROUP, px(PLATE_RADIUS), Some(theme.surface_hover), Some(theme.surface_active)),
+    };
+    let key = control(id, plate, theme, cx, activate).w(px(KEY_W)).h(px(KEY_H)).flex_none();
+    components::with_tooltip(key.aria_label(label.clone()), label, theme)
 }
 
 fn round_button(
@@ -694,11 +647,8 @@ fn round_button(
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
-    control(id, size / 2.0, filled(theme), theme, cx, activate)
-        .size(px(size))
-        .flex_none()
-        .aria_label(label)
-        .child(glyph(icon, 13.0, theme))
+    let plate = crate::squircle::raised_plate(GROUP, px(size / 2.0), components::key_material(theme));
+    control(id, plate, theme, cx, activate).size(px(size)).flex_none().aria_label(label).child(glyph(icon, 14.0, theme))
 }
 
 /// A quiet inline text action ("Manage", "Reset").
@@ -709,10 +659,13 @@ fn text_button(
     cx: &Context<BrowserFrame>,
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
-    control(id, 6.0, (None, theme.surface_hover), theme, cx, activate)
+    let bright = theme.text_primary;
+    let plate = crate::squircle::state_plate(GROUP, px(6.0), None, Some(theme.surface_hover));
+    let words = div().relative().text_size(px(12.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_muted);
+    control(id, plate, theme, cx, activate)
         .h(px(22.0))
-        .px(px(6.0))
-        .child(caption(label, 12.0, theme.text_muted, theme))
+        .px(px(ROW_BLEED))
+        .child(words.group_hover(GROUP, move |s| s.text_color(bright)).child(label))
 }
 
 #[cfg(test)]

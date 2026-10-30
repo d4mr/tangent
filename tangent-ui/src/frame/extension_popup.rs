@@ -25,8 +25,7 @@ const PAD: f32 = 4.0;
 const MARGIN: f32 = 8.0;
 /// The site menu's slot (menus.rs), which a popup opened from it takes: its
 /// top, and its right edge's inset from the window's.
-const SITE_MENU_TOP: f32 = 42.0;
-const SITE_MENU_RIGHT: f32 = 14.0;
+use super::menus::{PANEL_RIGHT as SITE_MENU_RIGHT, PANEL_TOP as SITE_MENU_TOP};
 
 /// What the page probe last reported: the page's rect and corner radius.
 pub(super) type PopupPlaced = Rc<Cell<Option<(Bounds<Pixels>, Pixels)>>>;

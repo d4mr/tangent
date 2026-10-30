@@ -259,6 +259,41 @@ pub(crate) struct MenuGlass {
     pub hairline: Hsla,
 }
 
+impl MenuGlass {
+    /// The material over a flat `backdrop`, which blurs to itself: the
+    /// shader's grade (`fs_backdrop_blur`: saturation, then the luma range,
+    /// in linear light) under the tint. Glass drawn as a plain fill (the site
+    /// menu's beak over the top bar) reads as the panel beside it.
+    pub(crate) fn over(&self, backdrop: Hsla) -> Hsla {
+        use crate::oklch::{linear_to_srgb, srgb_to_linear};
+        let bg = gpui::Rgba::from(backdrop);
+        let lin = [bg.r, bg.g, bg.b].map(srgb_to_linear);
+        let luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        let target = self.luma_min + (self.luma_max - self.luma_min) * luma;
+        let [r, g, b] = lin.map(|c| {
+            let c = luma + (c - luma) * self.saturation;
+            linear_to_srgb((if target < luma { c * target / luma.max(1e-4) } else { c + target - luma }).clamp(0.0, 1.0))
+        });
+        Hsla::from(gpui::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
+    }
+}
+
+/// The raised key on menu glass (`squircle::Raised`): an opaque, nearly
+/// neutral body as light as the glass at its top and a step darker at its
+/// foot, a light rim, a hairline and a tight shadow. On milk glass, a white key.
+pub(crate) fn key_material(theme: &Theme) -> crate::squircle::Raised {
+    let base = crate::oklch::Oklch::from_hsla(theme.palette_bg);
+    let at = |l: f32| crate::oklch::Oklch { l, c: base.c.min(0.012), h_deg: base.h_deg }.to_hsla();
+    let (black, white) = (gpui::black(), gpui::white());
+    if crate::theme::relative_luminance(theme.palette_bg) >= 0.5 {
+        let (ring, shadow) = (black.alpha(0.13), black.alpha(0.16));
+        crate::squircle::Raised { top: at(0.995), bottom: at(0.94), ring, rim: white, shadow }
+    } else {
+        let (ring, rim, shadow) = (black.alpha(0.5), white.alpha(0.3), black.alpha(0.4));
+        crate::squircle::Raised { top: at(base.l + 0.135), bottom: at(base.l + 0.04), ring, rim, shadow }
+    }
+}
+
 /// Backdrop blur radius shared by every menu surface. 72pt is the
 /// renderer's strongest blur on a Retina display (four kawase levels at the
 /// widest sample spread, gpui_wgpu `backdrop_scratch`); at 40 the letterforms
@@ -627,7 +662,6 @@ fn panel_edge(theme: &Theme, glass: &MenuGlass, radius: Pixels) -> Div {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelAnchor {
     /// Hangs below its trigger (a top-bar menu): arrives travelling down.
-    #[expect(dead_code, reason = "for the routed top-bar menus in docs/motion.md")]
     Above,
     /// Stands above its trigger, or floats (a palette): arrives rising.
     Below,
@@ -687,9 +721,6 @@ pub fn dismiss_backdrop_on(
             on_right(event, window, cx)
         })
 }
-
-/// The height of the library's nav items (icon over caption).
-pub const MENU_TILE_H: f32 = 44.0;
 
 pub const MENU_ROW_HEIGHT: f32 = 34.0;
 
@@ -1101,12 +1132,11 @@ pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div
     div()
         .flex()
         .items_center()
-        .h(px(24.0))
-        .px(theme.space.md)
+        .h(px(16.0))
         .text_size(px(MENU_ROW_TEXT))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text_primary.alpha(0.88))
-        .child(label.into())
+        .text_color(theme.text_secondary)
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 // =============================================================================
@@ -1730,14 +1760,6 @@ mod tests {
         }
     }
 
-    fn linear_to_srgb(c: f32) -> f32 {
-        if c <= 0.0031308 {
-            c * 12.92
-        } else {
-            1.055 * c.powf(1.0 / 2.4) - 0.055
-        }
-    }
-
     fn hsla_to_rgb(color: Hsla) -> [f32; 3] {
         let c = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s;
         let h6 = color.h * 6.0;
@@ -1768,17 +1790,7 @@ mod tests {
     /// Composite the glass over a uniform gray backdrop (sRGB `pole`),
     /// returning the surface's sRGB color.
     fn glass_composite(glass: &MenuGlass, pole: f32) -> [f32; 3] {
-        let luma = srgb_to_linear(pole);
-        // Shader: luma remapped into [min, max]; on a gray backdrop both the
-        // scale-down and add-up branches land exactly on the target.
-        let graded = linear_to_srgb(glass.luma_min + luma * (glass.luma_max - glass.luma_min));
-        let tint = hsla_to_rgb(glass.tint);
-        let a = glass.tint.a;
-        [
-            a * tint[0] + (1.0 - a) * graded,
-            a * tint[1] + (1.0 - a) * graded,
-            a * tint[2] + (1.0 - a) * graded,
-        ]
+        hsla_to_rgb(glass.over(gpui::hsla(0.0, 0.0, pole, 1.0)))
     }
 
     #[test]
