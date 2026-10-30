@@ -883,12 +883,9 @@ impl Default for LibraryMotion {
     }
 }
 
-/// The rail's width: the overview layer starts at its right edge.
-pub(super) const LIBRARY_RAIL_W: f32 = 76.0;
 /// The panel's top inset, clearing the traffic lights.
 pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;
-/// The rail's side inset, on the grid: the widest caption ("Downloads")
-/// keeps ~5pt of plate on each side.
+/// The rail's side inset, on the grid.
 pub(super) const RAIL_INSET: f32 = 8.0;
 const RAIL_ITEM_H: f32 = 52.0;
 const RAIL_GAP: f32 = 4.0;
