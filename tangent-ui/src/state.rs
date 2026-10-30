@@ -964,10 +964,10 @@ pub enum PaletteMode {
 /// drag that travels over the web-content region keeps updating the value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PickerDrag {
-    /// The circular manifold field (angle -> hue, radius -> depth).
+    /// The colour disc (angle -> hue, radius -> chroma).
     ColorField,
-    /// The wavy saturation dial (x -> s).
-    Saturation,
+    /// The depth wave (x -> lightness within the appearance's band).
+    Depth,
     /// The rotating texture knob. `angular` when the grab started on the
     /// ring (pointer angle drives the value); otherwise vertical drag-to-
     /// rotate (1 degree per 1.2 px).

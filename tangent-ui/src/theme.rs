@@ -775,18 +775,20 @@ impl Theme {
         let place = |fraction: f32, min_lc: f32| (reachable * fraction).max(min_lc);
         let ramp_ink = |desired: Hsla, target_lc: f32, min_lc: f32| -> Hsla {
             let start = Oklch::from_hsla(desired);
-            // Walk the whole axis on the ink's side and take the L whose
-            // contrast is closest to the target. Unlike a floor this can move
-            // a token DOWN, which is what separates a compressed ramp.
-            // Two passes, because closest-to-target alone can land a hair
-            // UNDER a hard floor -- disabled came out 0.56 Lc short at surface
-            // 0.425. Legibility is never traded for proximity: prefer the
-            // admissible candidate nearest the target, and only if the surface
-            // admits none at all fall back to its most contrasty point.
+            // Walk the axis on the ink's side, surface to endpoint, never
+            // across the surface, and take the L whose contrast is closest to
+            // the target. Unlike a floor this can move a token DOWN, which is
+            // what separates a compressed ramp. The far side is not an option
+            // even when it scores: on a mid surface (a Dark-appearance space at
+            // L 0.59) near-black reaches the quiet target too, and would put a
+            // black muted ink under light primary ink. Two passes, because
+            // closest-to-target alone can land a hair UNDER a hard floor.
+            // Legibility is never traded for proximity: prefer the admissible
+            // candidate nearest the target, and only if the surface admits none
+            // at all fall back to its most contrasty point.
             let steps = 128;
             let candidates = (0..=steps).map(|step| {
-                let t = step as f32 / steps as f32;
-                if limit > 0.5 { t } else { 1.0 - t }
+                surface_l + (limit - surface_l) * (step as f32 / steps as f32)
             });
             let mut best_l = None;
             let mut best_err = f32::INFINITY;
@@ -1977,6 +1979,10 @@ mod tests {
     /// The ramp must stay ORDERED on every surface: primary is the loudest ink,
     /// disabled the quietest. A floor applied per-token could otherwise lift a
     /// quiet token past a loud one.
+    ///
+    /// And every level sits on primary's SIDE of the surface. Contrast is a
+    /// magnitude, so a level on the far side passes every Lc check while
+    /// showing black words in a light-ink sidebar.
     #[test]
     fn the_ink_ramp_never_inverts() {
         for step in 0..=40 {
@@ -2001,6 +2007,19 @@ mod tests {
                     lc(th.text_secondary),
                     lc(th.text_muted),
                 );
+                let above = Oklch::from_hsla(th.text_primary).l > s;
+                for (name, ink) in [
+                    ("secondary", th.text_secondary),
+                    ("muted", th.text_muted),
+                    ("disabled", th.text_disabled),
+                ] {
+                    let ink_l = Oklch::from_hsla(ink).l;
+                    assert_eq!(
+                        ink_l > s,
+                        above,
+                        "{name} L {ink_l:.3} is across surface {s:.3} from primary ({app:?})"
+                    );
+                }
                 assert!(
                     p >= sec - 0.5 && p >= m - 0.5,
                     "primary {p:.1} is weaker than secondary {sec:.1} / muted {m:.1} \
