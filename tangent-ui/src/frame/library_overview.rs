@@ -132,6 +132,11 @@ impl SpacesOverview {
         self.reveal.value() > 0.0 || self.reveal_target > 0.0
     }
 
+    /// The stage's opacity: it is fully in by a third of the reveal.
+    pub(super) fn stage_opacity(&self) -> f32 {
+        (self.reveal.value() / 0.35).clamp(0.0, 1.0)
+    }
+
     /// Follow the Library: aim the spring at the stage's wanted state, and
     /// start each visit from a fresh cursor and scroll.
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -358,7 +363,7 @@ impl Render for SpacesOverview {
             .w(px(visible_w))
             .h(px(win_h))
             .overflow_hidden()
-            .opacity((p / 0.35).clamp(0.0, 1.0))
+            .opacity(self.stage_opacity())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 this.pointer_moved(e.position, cx);

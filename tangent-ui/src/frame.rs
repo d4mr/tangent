@@ -3937,6 +3937,7 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
+        let overview_cover = self.spaces_overview.read(cx).stage_opacity();
         root
             // Theme-picker puck / grain drags track the pointer through the
             // picker entity's own full-window capture layer (see
@@ -4075,10 +4076,14 @@ impl BrowserFrame {
             // report that covers the x==0 fullscreen case) and this button
             // disappear; the expand affordance moves inline into the top
             // bar's nav cluster (top_bar.rs "sidebar-expand").
-            .when(!layout.collapsed, |root| {
+            // The Spaces stage starts at the Library rail's edge, which this
+            // button straddles: it fades out as the stage fades in, so no
+            // sliver of it shows at the stage's edge.
+            .when(!layout.collapsed && overview_cover < 1.0, |root| {
                 root.child(
                     div()
                         .id("sidebar-toggle")
+                        .opacity(1.0 - overview_cover)
                         // Pressable by a screen reader. Not a Tab stop: ⌘S is
                         // its keyboard, and a stop here would sit at the END
                         // of the chrome's walk, after the last tab.
