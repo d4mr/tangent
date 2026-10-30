@@ -2030,6 +2030,22 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_content_chips.h"\n',
         "tangent_content_chips.h",
     ),
+    # Tangent: relaunch continues the session. The
+    # default startup type is the ONE authority every reader consults:
+    # StartupBrowserCreator, SessionService, exit-time data clearing. Chromium
+    # 156 ships continue_session off, so the default was DEFAULT, startup never
+    # restored, and the primary profile fell to the workspace service's lazy
+    # restore, whose stale-window sweep closed the restored viewports and left
+    # no window. Stock symbols only: the tree is shared.
+    (
+        "chrome/browser/prefs/session_startup_pref.cc",
+        "  if (features::kSetDefaultToContinueSession.Get()) {\n",
+        "  // Tangent: relaunch continues the session, every window on its own\n"
+        "  // space (docs/tab-model.md PX-4).\n"
+        "  if (BUILDFLAG(IS_MAC) || features::kSetDefaultToContinueSession.Get())"
+        " {\n",
+        "Tangent: relaunch continues the session, every window",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in
