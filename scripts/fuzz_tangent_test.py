@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for fuzz-tangent.py's app identity and palette-opened oracle."""
+"""Tests for fuzz-tangent.py: app identity, the palette-opened oracle, and
+that every line it sends is one the host acts on."""
 
 from pathlib import Path
 import importlib.util
+import json
+import random
 import re
 import unittest
 
@@ -59,6 +62,135 @@ class AppIdentityTest(unittest.TestCase):
                   "Frameworks/Tangent Helper (Renderer).app/Contents/MacOS/"
                   "Tangent Helper (Renderer) --type=renderer")
         self.assertNotRegex(helper, fuzz.APP_PATTERN)
+
+
+HOST = ROOT / "tangent-chromium" / "browser" / "ui"
+VIEW = HOST / "views" / "tangent_browser_view.cc"
+
+# What a handler's parse calls require of the payload. A TabTarget or
+# SavedTarget is a nested "target" object (ParseTabTarget / ParseSavedTarget).
+TARGET_KEYS = {
+    "ParseTabTarget": ("profile_key", "tab_id"),
+    "ParseSavedTarget": ("profile_key", "space_id", "saved_id"),
+}
+FIND_TYPES = {"FindString": str, "FindBool": bool, "FindInt": int,
+              "FindDouble": (int, float), "FindList": list, "FindDict": dict}
+
+
+def method_body(source, method):
+    """The brace-matched body of TangentBrowserView::`method`, or None."""
+    start = re.search(
+        rf"void TangentBrowserView::{method}\([^)]*\)\s*{{", source)
+    if not start:
+        return None
+    depth, index = 1, start.end()
+    while depth:
+        depth += {"{": 1, "}": -1}.get(source[index], 0)
+        index += 1
+    return source[start.end():index]
+
+
+def handler_bodies():
+    """Host event type -> the body of the handler the host dispatches it to."""
+    names = dict(re.findall(
+        r'inline constexpr std::string_view (k\w+) = "([^"]+)";',
+        (HOST / "tangent_event_names.h").read_text()))
+    table = re.findall(
+        r"TANGENT_GPUI_EVENT_HANDLER\((k\w+),\s*(\w+)\)",
+        (HOST / "views" / "tangent_gpui_event_handlers.inc").read_text())
+    source = VIEW.read_text()
+    bodies = {}
+    for constant, method in table:
+        body = method_body(source, method)
+        if body is not None:
+            bodies[names[constant]] = body
+    return bodies
+
+
+def harness_verbs():
+    """The first words PollTestInput acts on."""
+    body = method_body(VIEW.read_text(), "PollTestInput")
+    return set(re.findall(r'parts\[0\] == "(\w+)"', body))
+
+
+def contract_problems(payload, body):
+    problems = []
+    for parser, keys in TARGET_KEYS.items():
+        if f"{parser}(event)" in body:
+            target = payload.get("target")
+            if not isinstance(target, dict):
+                problems.append(f"{parser} needs a target object")
+                continue
+            problems += [f"target.{key} missing" for key in keys
+                         if not isinstance(target.get(key), str)]
+    for find, kind in FIND_TYPES.items():
+        for key in re.findall(rf'event\.{find}\("(\w+)"\)', body):
+            if not isinstance(payload.get(key), kind):
+                problems.append(f"{key} must be {find[4:].lower()}")
+    for key in re.findall(r'ParseInsertAnchor\(event, "(\w+)"\)', body):
+        if key not in payload:
+            problems.append(f"{key} missing (null appends)")
+    return problems
+
+
+def dump_state():
+    """A dump with two spaces, saved rows and a split, so every op can fire."""
+    def details(ids, split=""):
+        return [{"id": tab, "split_id": split if index < 2 else "",
+                 "claimed_viewport": "v1" if index == 0 else ""}
+                for index, tab in enumerate(ids)]
+    first = ["t1", "t2", "t3"]
+    return {
+        "visible_browser_count": 1,
+        "active_space": "s1",
+        "spaces": [
+            {"id": "s1", "profile_key": "Default", "tabs": first,
+             "active_tab": "t1", "tab_details": details(first, "split1"),
+             "saved_tabs": [{"saved_id": "r1", "tab_id": "t3",
+                             "favorite": False, "loaded": True}]},
+            {"id": "s2", "profile_key": "Profile 1", "tabs": ["t4"],
+             "active_tab": "t4", "tab_details": details(["t4"]),
+             "saved_tabs": []},
+        ],
+        "viewports": [{"id": "v1", "focused": True, "committed_space": "s1",
+                       "presentation": "single",
+                       "displayed_tabs": [{"id": "t1"}]}],
+    }
+
+
+class HostContractTest(unittest.TestCase):
+    """Every fuzzer line must be one the host acts on. The host
+    ignores an unknown event, verb or shape without an error."""
+
+    def test_every_line_reaches_a_handler_in_its_shape(self):
+        bodies, verbs = handler_bodies(), harness_verbs()
+        self.assertIn("browser_command", bodies)
+        self.assertIn("key", verbs)
+        seen, problems = set(), []
+        for seed in range(400):
+            fuzzer = fuzz.Fuzzer(random.Random(seed), dump_state())
+            for line in fuzzer.batch(dump_state()):
+                verb, _, rest = line.partition(" ")
+                if verb != "event":
+                    seen.add(verb)
+                    if verb not in verbs:
+                        problems.append(f"{line!r}: no harness verb {verb!r}")
+                    continue
+                payload = json.loads(rest)
+                kind = payload.get("type")
+                seen.add(kind)
+                if kind not in bodies:
+                    problems.append(f"{line!r}: the host has no {kind!r} event")
+                    continue
+                problems += [f"{kind}: {problem}" for problem in
+                             contract_problems(payload, bodies[kind])]
+        self.assertEqual(sorted(set(problems)), [])
+        # The test sees every op the fuzzer has, or it proves nothing.
+        self.assertLessEqual(
+            {"space_selected", "navigate", "tab_selected", "tab_closed",
+             "tab_save_requested", "tab_favorite_set", "browser_command",
+             "saved_tab_favorite_changed", "split_close", "scroll", "key"},
+            seen)
 
 
 if __name__ == "__main__":
