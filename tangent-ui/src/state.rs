@@ -299,6 +299,79 @@ pub struct PeekPresentationReport {
     pub plate_argb: u32,
 }
 
+/// One captured web-content frame (an IOSurface-backed CVPixelBuffer), where
+/// its page belongs in the window, and which part of the buffer holds it. All
+/// three are host facts about this one frame and cross the FFI in one call,
+/// so a frame is never placed or sized by another frame's facts.
+#[derive(Clone)]
+pub struct ContentFrame {
+    pub buffer: CFRetained<CVPixelBuffer>,
+    /// The captured page view's rect in the window, in points, top-down, at
+    /// the size the page had when this frame was captured. It is the island
+    /// only while nothing shares it: docked DevTools and a split's other pane
+    /// take part of the island, and a frame painted across the whole island
+    /// stretches the page.
+    pub bounds: gpui::Bounds<Pixels>,
+    /// The part of the buffer the page fills, in buffer pixels. The buffer
+    /// keeps its pinned size while the page resizes, and viz letterboxes a
+    /// page of another size inside it, so this is the whole buffer only once
+    /// the two agree.
+    pub content: gpui::Bounds<f32>,
+}
+
+impl ContentFrame {
+    /// The host's facts as a frame, or `None` when no pixel can land: a page
+    /// rect that is not finite or is empty, or a content rect that is empty or
+    /// leaves the buffer.
+    pub fn new(
+        buffer: CFRetained<CVPixelBuffer>,
+        (x, y, width, height): (f64, f64, f64, f64),
+        (content_x, content_y, content_width, content_height): (i32, i32, i32, i32),
+    ) -> Option<Self> {
+        let finite = [x, y, width, height].iter().all(|value| value.is_finite());
+        if !finite || width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let buffer_width = objc2_core_video::CVPixelBufferGetWidth(&buffer) as i64;
+        let buffer_height = objc2_core_video::CVPixelBufferGetHeight(&buffer) as i64;
+        let (content_x, content_y) = (i64::from(content_x), i64::from(content_y));
+        let (content_width, content_height) = (i64::from(content_width), i64::from(content_height));
+        let inside = content_x >= 0
+            && content_y >= 0
+            && content_width > 0
+            && content_height > 0
+            && content_x + content_width <= buffer_width
+            && content_y + content_height <= buffer_height;
+        inside.then(|| Self {
+            buffer,
+            bounds: gpui::Bounds::new(
+                gpui::point(px(x as f32), px(y as f32)),
+                gpui::size(px(width as f32), px(height as f32)),
+            ),
+            content: gpui::Bounds::new(
+                gpui::point(content_x as f32, content_y as f32),
+                gpui::size(content_width as f32, content_height as f32),
+            ),
+        })
+    }
+
+    /// Where the whole buffer paints so that its content lands exactly on
+    /// `target`. Painted clipped to `target`, so letterbox bars stay outside.
+    pub fn buffer_bounds(&self, target: gpui::Bounds<Pixels>) -> gpui::Bounds<Pixels> {
+        let scale_x = f32::from(target.size.width) / self.content.size.width;
+        let scale_y = f32::from(target.size.height) / self.content.size.height;
+        let buffer_width = objc2_core_video::CVPixelBufferGetWidth(&self.buffer) as f32;
+        let buffer_height = objc2_core_video::CVPixelBufferGetHeight(&self.buffer) as f32;
+        gpui::Bounds::new(
+            gpui::point(
+                target.origin.x - px(self.content.origin.x * scale_x),
+                target.origin.y - px(self.content.origin.y * scale_y),
+            ),
+            gpui::size(px(buffer_width * scale_x), px(buffer_height * scale_y)),
+        )
+    }
+}
+
 /// Matches `TangentPeekPresentationCallback`: the Peek's LIVE presentation
 /// facts for the host's native layer effects. The chrome owns the clocks and
 /// reports; the host applies and never interprets.
@@ -1238,10 +1311,10 @@ pub struct WindowState {
     pub media: Option<MediaStatus>,
     pub width: f64,
     pub height: f64,
-    /// Latest captured web-content frame (IOSurface-backed CVPixelBuffer),
-    /// streamed by the host while a glass overlay needs live page pixels to
-    /// blur. `None` whenever capture is idle.
-    pub content_frame: Option<CFRetained<CVPixelBuffer>>,
+    /// Latest captured web-content frame, streamed by the host while a glass
+    /// overlay needs live page pixels to blur. `None` whenever capture is
+    /// idle.
+    pub content_frame: Option<ContentFrame>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,

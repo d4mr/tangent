@@ -927,8 +927,22 @@ void tangent_gpui_window_set_empty(void* window, bool empty);
  * borrowed IOSurfaceRef, retained by the callee for as long as the frame is
  * displayed; the host may release its reference after return). NULL clears
  * the frame when capture stops. Streamed per captured frame while a glass
- * overlay is open. */
-void tangent_gpui_window_set_content_frame(void* window, void* io_surface);
+ * overlay is open. x/y/width/height: where the captured page belongs in
+ * the window, in points, top-down: the page view's place now, at the size the
+ * page had when this frame was captured. Docked DevTools or a split's other
+ * pane make it smaller than the island. content_*: the part of the buffer
+ * that holds the page, in buffer pixels; viz letterboxes a page whose size
+ * differs from the pinned buffer. The chrome paints that part onto that rect. */
+void tangent_gpui_window_set_content_frame(void* window,
+                                           void* io_surface,
+                                           double x,
+                                           double y,
+                                           double width,
+                                           double height,
+                                           int32_t content_x,
+                                           int32_t content_y,
+                                           int32_t content_width,
+                                           int32_t content_height);
 
 /* Project DisplayedPresentation::RemoteActive on the empty island. The
  * favicon bytes are copied during the call. */
