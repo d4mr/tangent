@@ -62,6 +62,8 @@ git diff --check
 
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/check-wiring-complete.py
+# Every build re-applies the wiring, so a second application must be a no-op.
+python3 scripts/apply_wiring_idempotent_test.py
 # Every checkout builds in one shared tree; switching it must never leave a
 # stale output (point-chromium-tree.py) and must stay cheap.
 python3 scripts/point_chromium_tree_test.py

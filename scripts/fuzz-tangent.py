@@ -3,9 +3,11 @@
 
 Drives a REAL running Tangent instance through the --tangent-test-input
 harness (file-polling; no UI automation): randomized, seeded sequences of
-host events (space select/create/profile-change, tab close/select/pin,
-favorite toggle, split create/dissolve, navigations, swipe scroll bursts,
-Cmd+W) aimed at real ids read back via the harness's `dump` op. Fails on:
+host events (space select/profile-change, tab close/select/save/favorite,
+saved-row favorite toggle, split dissolve, navigations, swipe scroll
+bursts, Cmd+W) aimed at real ids read back via the harness's `dump` op.
+Every event is one the host dispatches, in the shape its handler parses
+(fuzz_tangent_test.py pins that). Fails on:
 process death, any new Tangent crash report, or invariant violations
 (visible-window growth, saved-row folder/instance-host disagreement, or split
 panes not claimed by one viewport).
@@ -207,7 +209,6 @@ class Fuzzer:
         self.pending_oracle = None
         self.semantic_counts = {
             "favorite-toggle": 0,
-            "split-create": 0,
             "split-dissolve": 0,
         }
 
@@ -244,24 +245,22 @@ class Fuzzer:
                     "was_loaded": row.get("loaded", False),
                 }
                 self.semantic_counts["favorite-toggle"] += 1
-                return [
-                    f"favorite-toggle {row['saved_id']} "
-                    f"{1 if favorite else 0}"
-                ]
+                return [ev({
+                    "type": "saved_tab_favorite_changed",
+                    "target": {"profile_key": active_space["profile_key"],
+                               "space_id": active_space_id,
+                               "saved_id": row["saved_id"]},
+                    "favorite": favorite,
+                })]
 
         if semantic_roll < 0.12 and active_space:
+            # Only a split already in the profile can be dissolved: Tangent
+            # has no product event that creates one (HandleSplitCreate is a
+            # test seam), so the fuzzer creates none.
             details = active_space.get("tab_details", [])
             active_tab = active_space.get("active_tab")
             active_detail = next(
                 (tab for tab in details if tab.get("id") == active_tab), None
-            )
-            focused_viewport = next(
-                (
-                    viewport for viewport in state.get("viewports", [])
-                    if viewport.get("focused")
-                    and viewport.get("committed_space") == active_space_id
-                ),
-                None,
             )
             if active_detail and active_detail.get("split_id"):
                 split_id = active_detail["split_id"]
@@ -277,31 +276,16 @@ class Fuzzer:
                         "panes": panes,
                     }
                     self.semantic_counts["split-dissolve"] += 1
-                    return ["split-dissolve"]
-            elif (
-                active_detail
-                and focused_viewport
-                and focused_viewport.get("presentation") == "single"
-                and focused_viewport.get("displayed_tabs")
-                and focused_viewport["displayed_tabs"][0].get("id")
-                == active_tab
-                and not focused_viewport["displayed_tabs"][0].get("favorite")
-            ):
-                candidates = [
-                    tab for tab in details
-                    if tab.get("id") != active_tab and not tab.get("split_id")
-                ]
-                if candidates:
-                    other = rng.choice(candidates)["id"]
-                    self.pending_oracle = {
-                        "kind": "split-create",
-                        "space_id": active_space_id,
-                        "panes": [active_tab, other],
-                    }
-                    self.semantic_counts["split-create"] += 1
-                    return [f"split-create {other}"]
+                    return [ev({
+                        "type": "split_close",
+                        "target": {"profile_key": active_space["profile_key"],
+                                   "tab_id": active_tab},
+                    })]
 
         actions = []
+        # A host event names a tab by its TabTarget: profile and tab id.
+        tabs = [{"profile_key": s["profile_key"], "tab_id": tab}
+                for s in spaces for tab in s["tabs"]]
         n = rng.randint(1, 6)
         for _ in range(n):
             roll = rng.random()
@@ -314,17 +298,24 @@ class Fuzzer:
                 actions.append(ev({"type": "navigate", "target": "new_tab",
                                    "input": "about:blank"}))
             elif roll < 0.46:
-                tabs = [t for s in spaces for t in s["tabs"]]
                 if tabs:
                     actions.append(ev({"type": "tab_selected",
-                                       "tab_id": rng.choice(tabs)}))
+                                       "target": rng.choice(tabs)}))
             elif roll < 0.56:
-                tabs = [t for s in spaces for t in s["tabs"]]
                 if tabs:
                     actions.append(ev({"type": "tab_closed",
-                                       "tab_id": rng.choice(tabs)}))
+                                       "target": rng.choice(tabs)}))
             elif roll < 0.62:
-                actions.append(ev({"type": "space_create_requested"}))
+                # Save a tab (Cmd+S): the saved rows the favorite probe
+                # toggles. Spaces are not created here: creation is a
+                # GPUI-owned draft flow with no single host event.
+                saved = {row.get("tab_id") for s in spaces
+                         for row in s.get("saved_tabs", [])}
+                unsaved = [tab for tab in tabs if tab["tab_id"] not in saved]
+                if unsaved:
+                    actions.append(ev({"type": "tab_save_requested",
+                                       "target": rng.choice(unsaved),
+                                       "before_saved_id": None}))
             elif roll < 0.70 and spaces:
                 # Cross-profile switch pressure: prefer selecting a space
                 # whose profile differs from the active space's (exercises
@@ -356,10 +347,9 @@ class Fuzzer:
                 actions.append(
                     "key enter" if rng.random() < 0.5 else "key escape")
             else:
-                tabs = [t for s in spaces for t in s["tabs"]]
                 if tabs:
                     actions.append(ev({"type": "tab_favorite_set",
-                                       "tab_id": rng.choice(tabs),
+                                       "target": rng.choice(tabs),
                                        "favorite": rng.random() < 0.5}))
         return actions
 
@@ -468,42 +458,15 @@ class Fuzzer:
             return problems
 
         details = space.get("tab_details", [])
-        if oracle["kind"] == "split-dissolve":
-            remaining = [
-                tab.get("id") for tab in details
-                if tab.get("id") in oracle["panes"] and tab.get("split_id")
-            ]
-            if remaining:
-                problems.append(
-                    f"split-dissolve {oracle['split_id']} left split panes "
-                    f"{remaining}"
-                )
-            return problems
-
-        expected_panes = set(oracle["panes"])
-        matching = []
-        for viewport in state.get("viewports", []):
-            panes = viewport.get("displayed_tabs", [])
-            if (
-                viewport.get("presentation") == "split"
-                and {pane.get("id") for pane in panes} == expected_panes
-            ):
-                matching.append(viewport)
-        if len(matching) != 1:
+        remaining = [
+            tab.get("id") for tab in details
+            if tab.get("id") in oracle["panes"] and tab.get("split_id")
+        ]
+        if remaining:
             problems.append(
-                f"split-create panes {sorted(expected_panes)} projected by "
-                f"{len(matching)} viewports"
+                f"split-dissolve {oracle['split_id']} left split panes "
+                f"{remaining}"
             )
-        else:
-            viewport = matching[0]
-            if any(
-                pane.get("claimed_viewport") != viewport.get("id")
-                for pane in viewport.get("displayed_tabs", [])
-            ):
-                problems.append(
-                    f"split-create panes {sorted(expected_panes)} are not both "
-                    f"claimed by viewport {viewport.get('id')}"
-                )
         return problems
 
 

@@ -229,31 +229,34 @@ def replay_wiring(root: Path,
             target = replay / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(contents)
-
-        commands = [
-            [
-                sys.executable,
-                str(root / "tangent-chromium" / "patches" /
-                    "apply-wiring.py"),
-                str(replay),
-            ],
-            [
-                sys.executable,
-                str(root / "scripts" / "apply-chromium-compat.py"),
-                str(replay),
-            ],
-        ]
-        for command in commands:
-            result = subprocess.run(command, capture_output=True, text=True)
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"wiring replay failed: {' '.join(command)}\n"
-                    f"{result.stdout}{result.stderr}"
-                )
+        run_wiring_gateways(root, replay)
         return replay
     except Exception:
         shutil.rmtree(replay, ignore_errors=True)
         raise
+
+
+def run_wiring_gateways(root: Path, tree: Path) -> None:
+    """Runs both wiring gateways over `tree`, in the order a build does."""
+    commands = [
+        [
+            sys.executable,
+            str(root / "tangent-chromium" / "patches" / "apply-wiring.py"),
+            str(tree),
+        ],
+        [
+            sys.executable,
+            str(root / "scripts" / "apply-chromium-compat.py"),
+            str(tree),
+        ],
+    ]
+    for command in commands:
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"wiring replay failed: {' '.join(command)}\n"
+                f"{result.stdout}{result.stderr}"
+            )
 
 
 def normalized_contents(tools_root: Path,

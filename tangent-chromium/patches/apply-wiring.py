@@ -6081,6 +6081,40 @@ def reflowed_marker_present(marker: str, text: str) -> bool:
     return collapse(marker) in collapse(text)
 
 
+def transition_settled(text: str, old_text: str, new_text: str) -> bool:
+    """A transition is settled once its replacement is present, or when the
+    text it migrates never existed. Checking only for the old text is not
+    enough: a replacement that contains its own old text (an include added
+    after another) matched again on every run and grew the file each time
+    (2026-10-30, browser_tabrestore.cc)."""
+    return new_text in text or old_text not in text
+
+
+def edit_applied(text: str, anchor: str, applied_marker: str) -> bool:
+    return applied_marker in text or (
+        anchor not in text and reflowed_marker_present(applied_marker, text))
+
+
+def unsettled_steps(src: pathlib.Path) -> list[str]:
+    """Steps whose own "already applied" test fails on the wired tree.
+
+    Every step is skipped exactly when its test passes, so a tree where every
+    test passes is one a second run leaves byte-identical. A step whose result
+    its test cannot see (a marker outside its insertion, a later edit or a
+    removal pass undoing an earlier one) would be applied again next run.
+    """
+    unsettled = []
+    for rel_path, old_text, new_text in TRANSITIONS:
+        if not transition_settled((src / rel_path).read_text(), old_text,
+                                  new_text):
+            unsettled.append(f"transition in {rel_path}: {old_text[:80]!r}")
+    for rel_path, anchor, _, applied_marker in EDITS:
+        if not edit_applied((src / rel_path).read_text(), anchor,
+                            applied_marker):
+            unsettled.append(f"edit in {rel_path}: {applied_marker[:80]!r}")
+    return unsettled
+
+
 def main() -> int:
     if len(sys.argv) > 2:
         print(f"usage: {pathlib.Path(sys.argv[0]).name} [chromium-src]", file=sys.stderr)
@@ -6119,7 +6153,7 @@ def main() -> int:
     for rel_path, old_text, new_text in TRANSITIONS:
         path = src / rel_path
         text = path.read_text()
-        if old_text not in text:
+        if transition_settled(text, old_text, new_text):
             print(f"transition not needed: {rel_path}")
             continue
         path.write_text(text.replace(old_text, new_text, 1))
@@ -6128,14 +6162,10 @@ def main() -> int:
     for rel_path, anchor, insertion, applied_marker in EDITS:
         path = src / rel_path
         text = path.read_text()
-        if applied_marker in text:
+        if edit_applied(text, anchor, applied_marker):
             print(f"already applied: {rel_path} ({applied_marker})")
             continue
         if anchor not in text:
-            if reflowed_marker_present(applied_marker, text):
-                print(f"already applied (reflowed): {rel_path} "
-                      f"({applied_marker})")
-                continue
             print(f"ERROR: anchor not found in {rel_path}:\n{anchor!r}")
             print("Upstream changed; update this script's anchors.")
             return 1
@@ -6167,6 +6197,13 @@ def main() -> int:
         print(result.stderr, end="", file=sys.stderr)
         return result.returncode
     print(result.stdout, end="")
+    unsettled = unsettled_steps(src)
+    if unsettled:
+        print("ERROR: these steps would apply again on the next run "
+              "(their own already-applied test fails on the wired tree):")
+        for step in unsettled:
+            print(f"  {step}")
+        return 1
     print("done — rebuild with: autoninja -C out/Tangent chrome")
     return 0
 
