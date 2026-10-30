@@ -19,7 +19,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -685,9 +684,8 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
       }
       DevToolsWindow *window =
           DevToolsWindow::GetInstanceForInspectedWebContents(inspected);
-      DevToolsContentsResizingStrategy strategy;
       if (!window || DevToolsWindow::GetInTabWebContents(
-                         inspected, &strategy) != frontend) {
+                         inspected, /*out_strategy=*/nullptr) != frontend) {
         AddError(&result, base::StrCat({"viewport ", context.viewport_id,
                                         " dock frontend has no matching live "
                                         "DevToolsWindow pane=",

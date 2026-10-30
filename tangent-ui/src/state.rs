@@ -269,6 +269,16 @@ pub type ContentBoundsCallback = extern "C" fn(
     corner_radius: i32,
 );
 
+/// Places one pane of the island (`pane` 0 or 1): its page, its docked
+/// DevTools and the divider between them (`crate::devtools_dock`). Called
+/// for both panes on every viewport geometry delivery; an absent pane is all
+/// zero. `layout` is valid for the call only.
+pub type PaneLayoutCallback = extern "C" fn(
+    user_data: *mut c_void,
+    pane: u32,
+    layout: *const crate::devtools_dock::PaneLayout,
+);
+
 /// `(x, y, width, height, corner_radius)` in window space -- the shape every
 /// viewport geometry report carries across the FFI.
 pub type ViewportRect = (i32, i32, i32, i32, i32);
@@ -1323,6 +1333,15 @@ pub struct WindowState {
     /// the host; fired from the frame's animation ticks.
     pub peek_presentation_callback: Option<PeekPresentationCallback>,
     pub content_bounds_report_pending: bool,
+    /// Places each pane's page and docked DevTools; installed by the host.
+    pub pane_layout_callback: Option<PaneLayoutCallback>,
+    /// The docked DevTools split. Written only by
+    /// [`WindowState::commit_devtools_dock`].
+    pub devtools_dock: crate::devtools_dock::DevToolsDock,
+    /// The host's pane facts: split ratio and which panes have DevTools.
+    pub page_panes: crate::devtools_dock::PaneFacts,
+    /// The live divider drag, if any.
+    pub divider_drag: Option<crate::devtools_dock::DividerDrag>,
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
@@ -1453,6 +1472,10 @@ impl WindowState {
             peek_bounds_callback: None,
             peek_presentation_callback: None,
             content_bounds_report_pending: false,
+            pane_layout_callback: None,
+            devtools_dock: Default::default(),
+            page_panes: Default::default(),
+            divider_drag: None,
             viewport_geometry_queued: false,
             space_theme_preview: None,
         }
@@ -2053,7 +2076,68 @@ impl WindowState {
     /// gateway calls this, when no borrow is live.
     pub(crate) fn deliver_viewport_geometry(state: &Rc<RefCell<Self>>) {
         Self::report_content_bounds(state);
+        Self::report_pane_layouts(state);
         Self::report_peek_bounds(state);
+    }
+
+    /// Each pane's page | divider | DevTools placement: a function of the
+    /// page rect, the host's pane facts and the split fact.
+    pub fn page_layout(&self) -> [crate::devtools_dock::PaneLayout; 2] {
+        crate::devtools_dock::page_layout(self.page_rect(), self.page_panes, self.devtools_dock)
+    }
+
+    fn report_pane_layouts(state: &Rc<RefCell<Self>>) {
+        let payload = {
+            let state = state.borrow();
+            let Some(callback) = state.pane_layout_callback else {
+                return;
+            };
+            (callback, state.user_data, state.page_layout())
+        };
+        let (callback, user_data, panes) = payload;
+        for (pane, layout) in panes.iter().enumerate() {
+            callback(user_data, pane as u32, layout);
+        }
+    }
+
+    /// THE gateway for the docked DevTools split: validate, commit, report the
+    /// new layout, and, for a user's finished change only, tell the host to
+    /// persist it. A restore is the persisted value coming back, so it never
+    /// echoes. Returns whether it committed.
+    pub fn commit_devtools_dock(
+        state: &Rc<RefCell<Self>>,
+        cause: crate::devtools_dock::DockCause,
+        next: crate::devtools_dock::DevToolsDock,
+    ) -> bool {
+        let Some(next) = next.validated() else {
+            return false;
+        };
+        {
+            use crate::devtools_dock::DockCause;
+            let mut state = state.borrow_mut();
+            match cause {
+                // A drag step or release lands only while its drag is live.
+                DockCause::DragStep | DockCause::DragEnd if state.divider_drag.is_none() => return false,
+                DockCause::DragStep => {}
+                // A release, a side change or a restore ends any drag.
+                DockCause::DragEnd | DockCause::Side | DockCause::Restore => state.divider_drag = None,
+            }
+            if state.devtools_dock == next && !cause.persists() {
+                return true;
+            }
+            state.devtools_dock = next;
+        }
+        Self::report_viewport_geometry(state);
+        if cause.persists() {
+            crate::frame::HostBridge::for_window(state.clone()).emit(
+                crate::host_event::HostEvent::DevtoolsDockCommitted {
+                    side: next.side,
+                    width: next.width,
+                    height: next.height,
+                },
+            );
+        }
+        true
     }
 
     fn report_content_bounds(state: &Rc<RefCell<Self>>) {

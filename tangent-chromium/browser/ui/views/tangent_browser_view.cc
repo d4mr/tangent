@@ -5,7 +5,9 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -42,6 +44,7 @@
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -80,6 +83,8 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/reading_list/core/reading_list_entry.h"
 #include "components/reading_list/core/reading_list_model.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
@@ -740,7 +745,24 @@ enum SpaceMenuCommand {
   kExtensionMenuOptions,
   kExtensionMenuManage,
   kExtensionMenuRemove,
+  kDevToolsMenuDockRight = 800,
+  kDevToolsMenuDockBottom,
+  kDevToolsMenuDockLeft,
+  kDevToolsMenuClose,
 };
+
+// The docked DevTools split's side on the wire (tangent-ui DockSide, snake
+// case) and over the FFI (its discriminant). A pure re-typing.
+constexpr std::array<std::string_view, 3> kDevToolsDockSides = {
+    "right", "bottom", "left"};
+std::optional<uint32_t> DevToolsDockSideIndex(std::string_view side) {
+  for (uint32_t index = 0; index < kDevToolsDockSides.size(); ++index) {
+    if (kDevToolsDockSides[index] == side) {
+      return index;
+    }
+  }
+  return std::nullopt;
+}
 
 std::vector<ProfileAttributesEntry*> VisibleProfiles(ProfileManager* manager) {
   if (!manager) {
@@ -2414,6 +2436,22 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
   InvalidateLayout();
 }
 
+void TangentBrowserView::SetGpuiPaneLayout(int pane,
+                                           const GpuiPaneLayout& layout) {
+  if (!tangent_layout_ || !tangent_layout_->SetPaneLayout(pane, layout)) {
+    return;
+  }
+  std::vector<gfx::Rect> columns;
+  std::vector<gfx::Rect> rows;
+  for (const GpuiPaneLayout& placed : tangent_layout_->pane_layouts()) {
+    if (!placed.divider.IsEmpty()) {
+      (placed.divider_is_column ? columns : rows).push_back(placed.divider);
+    }
+  }
+  SetDevToolsDividersGpuiMac(gpui_handle_, columns, rows);
+  InvalidateLayout();
+}
+
 void TangentBrowserView::SetGpuiPeekPresentation(float recede,
                                                  SkColor scrim,
                                                  const gfx::Rect& presented,
@@ -3582,6 +3620,55 @@ void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
 void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
   sidebar_resizing_ = false;
   UpdateGpuiMouseIntercept();
+}
+
+// The user finished changing this window's split: persist it as the
+// profile's (the projection RestoreDevToolsDockToGpui reads back).
+void TangentBrowserView::OnEventDevtoolsDockCommitted(
+    const base::DictValue& event) {
+  const std::string* side = event.FindString("side");
+  const std::optional<double> width = event.FindDouble("width");
+  const std::optional<double> height = event.FindDouble("height");
+  if (!side || !DevToolsDockSideIndex(*side) || !width || !height) {
+    LOG(ERROR) << "tangent-diag: malformed devtools_dock_committed";
+    return;
+  }
+  ScopedDictPrefUpdate update(
+      browser()->profile()->GetOriginalProfile()->GetPrefs(),
+      kDevToolsDockPref);
+  update->Set("side", *side);
+  update->Set("width", *width);
+  update->Set("height", *height);
+}
+
+void TangentBrowserView::RestoreDevToolsDockToGpui() {
+  const base::DictValue& saved =
+      browser()->profile()->GetOriginalProfile()->GetPrefs()->GetDict(
+          kDevToolsDockPref);
+  const std::string* side = saved.FindString("side");
+  const std::optional<uint32_t> index =
+      side ? DevToolsDockSideIndex(*side) : std::nullopt;
+  const std::optional<double> width = saved.FindDouble("width");
+  const std::optional<double> height = saved.FindDouble("height");
+  if (!index || !width || !height) {
+    return;  // Nothing saved yet: GPUI's default split stands.
+  }
+  RestoreDevToolsDockGpuiMac(gpui_handle_, *index, static_cast<float>(*width),
+                             static_cast<float>(*height));
+}
+
+void TangentBrowserView::OnEventDevtoolsDockMenu(
+    const base::DictValue& event) {
+  const std::optional<int> pane = event.FindInt("pane");
+  const std::string* side = event.FindString("side");
+  if (!pane || (*pane != 0 && *pane != 1) || !side) {
+    return;
+  }
+  // A native menu pumps a nested run loop: post past the GPUI dispatch
+  // (OnEventSpaceMenuRequested).
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&TangentBrowserView::ShowDevToolsDockMenu,
+                                weak_factory_.GetWeakPtr(), *pane, *side));
 }
 
 void TangentBrowserView::OnEventTransientUiOpened(const base::DictValue&) {
@@ -6759,7 +6846,30 @@ void TangentBrowserView::ShowTabContextMenu(workspace::TabTarget command) {
   RunContextMenu(std::move(model));
 }
 
+void TangentBrowserView::ShowDevToolsDockMenu(int pane, std::string side) {
+  if (!devtools_dock_presenter() ||
+      !devtools_dock_presenter()->BoundFrontendContents(pane)) {
+    return;
+  }
+  menu_target_devtools_pane_ = pane;
+  menu_devtools_side_ = std::move(side);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddCheckItem(kDevToolsMenuDockRight, u"Dock to Right");
+  model->AddCheckItem(kDevToolsMenuDockBottom, u"Dock to Bottom");
+  model->AddCheckItem(kDevToolsMenuDockLeft, u"Dock to Left");
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kDevToolsMenuClose, u"Close DevTools");
+  RunContextMenu(std::move(model));
+}
+
 bool TangentBrowserView::IsCommandIdChecked(int command_id) const {
+  switch (command_id) {
+    case kDevToolsMenuDockRight:
+    case kDevToolsMenuDockBottom:
+    case kDevToolsMenuDockLeft:
+      return DevToolsDockSideIndex(menu_devtools_side_) ==
+             static_cast<uint32_t>(command_id - kDevToolsMenuDockRight);
+  }
   return false;
 }
 
@@ -6791,6 +6901,27 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
                     : nullptr;
   };
   switch (command_id) {
+    case kDevToolsMenuDockRight:
+    case kDevToolsMenuDockBottom:
+    case kDevToolsMenuDockLeft:
+      // The side is GPUI's fact: the choice enters its split gateway.
+      ChooseDevToolsDockSideGpuiMac(
+          gpui_handle_,
+          static_cast<uint32_t>(command_id - kDevToolsMenuDockRight));
+      return;
+    case kDevToolsMenuClose: {
+      content::WebContents* frontend =
+          devtools_dock_presenter()
+              ? devtools_dock_presenter()->BoundFrontendContents(
+                    menu_target_devtools_pane_)
+              : nullptr;
+      if (DevToolsWindow* window =
+              frontend ? DevToolsWindow::AsDevToolsWindow(frontend)
+                       : nullptr) {
+        window->TangentCloseDocked();
+      }
+      return;
+    }
     case kExtensionMenuTogglePin:
       if (IsCommandIdEnabled(command_id)) {
         ToolbarActionsModel* model =
@@ -7707,6 +7838,7 @@ bool TangentBrowserView::InitGpuiBridge() {
     // Vsync-phase ticks from the display link (timer fallback); GPUI
     // internally skips frames with no dirty state.
     StartFrameClock();
+    RestoreDevToolsDockToGpui();
     displayed_loading_observer_ =
         std::make_unique<DisplayedLoadingObserver>(this);
     window_page_security_observer_ = std::make_unique<PageSecurityObserver>();

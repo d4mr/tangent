@@ -15,7 +15,19 @@ namespace content {
 class WebContents;
 }
 
+namespace user_prefs {
+class PrefRegistrySyncable;
+}
+
 namespace tangent {
+
+// The profile's saved docked-DevTools split: a
+// persistence projection of each window's split fact, which GPUI owns.
+// Written on every user commit (devtools_dock_committed), read once per
+// window as the split gateway's Restore entry. {"side": 0|1|2, "width":
+// double, "height": double}.
+inline constexpr char kDevToolsDockPref[] = "tangent.devtools_dock";
+void RegisterDevToolsDockPrefs(user_prefs::PrefRegistrySyncable* registry);
 
 class TangentBrowserView;
 
@@ -30,6 +42,12 @@ class TangentDevToolsDockCoordinator {
   // Content-aware capability decision used only after stock capability gates.
   bool CanDock(content::WebContents* inspected_contents);
 
+  // Whether a Tangent viewport presents `inspected_contents`, so Tangent
+  // draws and owns the docked split: DevToolsWindow::Create then omits
+  // `can_dock` from the frontend URL (the frontend draws no divider, dock
+  // menu or placeholder of its own) and marks the window docked itself.
+  bool HostsNativeSplit(content::WebContents* inspected_contents);
+
   // The physical Tangent viewport presenting the inspected tab, or the stock
   // owner for a non-Tangent browser. An undisplayed internal host has no
   // presentation window and resolves null.
@@ -40,13 +58,6 @@ class TangentDevToolsDockCoordinator {
   // stack; in particular, GPUI-originated presentation commits have fully
   // unwound before the posted drain attaches or detaches a WebView.
   void RequestRefresh(content::WebContents* changed_contents = nullptr);
-
-  // Resize-drag path: DevTools reports new inspected-page bounds many times
-  // per second while the divider is dragged. Dock TOPOLOGY cannot change on
-  // those calls, so this updates the already-bound pane's geometry in place
-  // and falls back to the full serialized refresh only when the binding is
-  // not what the geometry update expects.
-  void RequestGeometryUpdate(content::WebContents* inspected_contents);
 
   // Focus only the physical viewport (or a non-Tangent stock owner). Chromium
   // model activation remains on the inspected tab's owner and is performed by

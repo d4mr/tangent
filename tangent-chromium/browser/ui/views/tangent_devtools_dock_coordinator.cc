@@ -4,7 +4,6 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
 
 #include <algorithm>
-#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -14,13 +13,13 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
-#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/devtools/devtools_ui_controller.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "components/pref_registry/pref_registry_syncable.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -37,10 +36,13 @@ struct DesiredPane {
   int pane = 0;
   raw_ptr<content::WebContents> inspected = nullptr;
   raw_ptr<content::WebContents> frontend = nullptr;
-  std::unique_ptr<DevToolsContentsResizingStrategy> strategy;
 };
 
 }  // namespace
+
+void RegisterDevToolsDockPrefs(user_prefs::PrefRegistrySyncable* registry) {
+  registry->RegisterDictionaryPref(kDevToolsDockPref);
+}
 
 TangentDevToolsDockCoordinator::TangentDevToolsDockCoordinator() = default;
 TangentDevToolsDockCoordinator::~TangentDevToolsDockCoordinator() = default;
@@ -79,32 +81,11 @@ TangentDevToolsDockCoordinator::PresentationBrowserForContents(
   return owner && !IsInternalBrowser(owner) ? owner : nullptr;
 }
 
-void TangentDevToolsDockCoordinator::RequestGeometryUpdate(
+bool TangentDevToolsDockCoordinator::HostsNativeSplit(
     content::WebContents* inspected_contents) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (!inspected_contents) {
-    return;
-  }
-  const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForContents(inspected_contents);
-  TangentBrowserView* view =
-      context.contents == inspected_contents
-          ? TangentBrowserView::ForBrowser(context.viewport_browser)
-          : nullptr;
-  TangentDevToolsDockPresenter* presenter =
-      view ? view->devtools_dock_presenter() : nullptr;
-  if (presenter) {
-    DevToolsContentsResizingStrategy strategy;
-    content::WebContents* frontend =
-        DevToolsWindow::GetInTabWebContents(inspected_contents, &strategy);
-    if (presenter->UpdateStrategyForBoundPane(inspected_contents, frontend,
-                                              strategy)) {
-      return;
-    }
-  }
-  // Binding is not what a geometry update assumed (dock/undock, displacement,
-  // claim transfer): the gateway remains the sole topology authority.
-  RequestRefresh(inspected_contents);
+  return inspected_contents &&
+         TangentBrowserView::ForBrowser(
+             PresentationBrowserForContents(inspected_contents));
 }
 
 void TangentDevToolsDockCoordinator::RequestRefresh(
@@ -175,8 +156,6 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
       target.view = view;
       target.pane = pane;
       target.inspected = transplant->pane_contents(pane);
-      target.strategy =
-          std::make_unique<DevToolsContentsResizingStrategy>();
 
       if (target.inspected) {
         const DisplayContext presenting =
@@ -184,8 +163,10 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
                 target.inspected);
         if (presenting.viewport_browser == viewport.viewport_browser &&
             presenting.contents == target.inspected) {
+          // The split's geometry is GPUI's (devtools_dock.rs); the stock
+          // resizing strategy has no say in a Tangent viewport.
           target.frontend = DevToolsWindow::GetInTabWebContents(
-              target.inspected, target.strategy.get());
+              target.inspected, /*out_strategy=*/nullptr);
           if (target.frontend &&
               !assigned_frontends.insert(target.frontend).second) {
             duplicate_frontends.insert(target.frontend);
@@ -221,8 +202,7 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
   }
 
   for (const DesiredPane& target : desired) {
-    if (!target.view || !target.inspected || !target.frontend ||
-        !target.strategy) {
+    if (!target.view || !target.inspected || !target.frontend) {
       continue;
     }
     TangentDevToolsDockPresenter* presenter =
@@ -230,8 +210,8 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
     if (!presenter) {
       continue;
     }
-    const DevToolsDockAttachmentReceipt receipt = presenter->AttachPane(
-        target.pane, target.inspected, target.frontend, *target.strategy);
+    const DevToolsDockAttachmentReceipt receipt =
+        presenter->AttachPane(target.pane, target.inspected, target.frontend);
     if (!receipt.verified()) {
       LOG(ERROR) << "tangent-diag: dock attach receipt failed pane="
                  << target.pane
@@ -240,7 +220,6 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
                  << " parent=" << receipt.native_parent_matches
                  << " window=" << receipt.native_window_matches
                  << " pane_match=" << receipt.pane_matches
-                 << " z_order=" << receipt.z_order_matches
                  << "; keeping DevTools docked-but-hidden";
       presenter->DetachPane(target.pane);
     }

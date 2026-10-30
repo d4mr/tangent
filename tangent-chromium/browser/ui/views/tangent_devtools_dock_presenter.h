@@ -10,8 +10,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
-#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 
 class ScrimView;
 
@@ -28,15 +27,16 @@ class WebView;
 namespace tangent {
 
 class TangentBrowserView;
+struct GpuiPaneLayout;
 
 // Evidence returned by the per-pane native presentation effect. Success is
 // deliberately stronger than SetWebContents returning: it proves the expected
-// frontend identity, Views binding, live native parent/window, pane identity,
-// and the stock inspected/devtools z-order.
+// frontend identity, Views binding, live native parent/window and pane
+// identity. (No z-order: the page and DevTools rects never overlap.)
 struct DevToolsDockAttachmentReceipt {
   bool verified() const {
     return frontend_identity && web_view_binding && native_parent_matches &&
-           native_window_matches && pane_matches && z_order_matches;
+           native_window_matches && pane_matches;
   }
 
   raw_ptr<content::WebContents> frontend = nullptr;
@@ -45,7 +45,6 @@ struct DevToolsDockAttachmentReceipt {
   bool native_parent_matches = false;
   bool native_window_matches = false;
   bool pane_matches = false;
-  bool z_order_matches = false;
 };
 
 // Per-viewport endpoint owned by TangentBrowserView. It owns one WebView
@@ -64,12 +63,12 @@ class TangentDevToolsDockPresenter {
   content::WebContents* BoundFrontendContents(int pane) const;
   DevToolsDockAttachmentReceipt VerifyPane(int pane) const;
 
-  // Applies Chromium's stock resizing helper inside one Tangent pane share.
-  // The frontend fills the share while the inspected host receives the
-  // complementary/overlapping stock bounds.
-  void LayoutPane(int pane,
-                  const gfx::Rect& pane_bounds,
-                  views::View* inspected_host);
+  // Places one pane's bound frontend and its scrim at the DevTools rect of
+  // GPUI's page layout (devtools_dock.rs); nothing while unbound. The page
+  // beside it is the layout's to place. Decides nothing.
+  void LayoutPane(int pane, const GpuiPaneLayout& layout);
+  // The DevTools card's outer corners (the layout's corner bits, as radii).
+  void SetPaneCornerRadii(int pane, const gfx::RoundedCornersF& corners);
 
   bool IsManagedView(const views::View* view) const;
   void AppendAccessiblePanes(std::vector<views::View*>* panes) const;
@@ -79,23 +78,10 @@ class TangentDevToolsDockPresenter {
  private:
   friend class TangentDevToolsDockCoordinator;
 
-  DevToolsDockAttachmentReceipt AttachPane(
-      int pane,
-      content::WebContents* inspected,
-      content::WebContents* frontend,
-      const DevToolsContentsResizingStrategy& strategy);
+  DevToolsDockAttachmentReceipt AttachPane(int pane,
+                                           content::WebContents* inspected,
+                                           content::WebContents* frontend);
   void DetachPane(int pane);
-
-  // GEOMETRY-only update for an ALREADY-bound pane: the resize-drag path.
-  // Dock topology (which frontend is presented where) is unchanged, so this
-  // deliberately skips the coordinator's detach/attach + receipt
-  // verification and just re-partitions the pane it already owns. Returns
-  // false when no pane holds exactly this (inspected, frontend) binding —
-  // the caller must then run the full topology refresh.
-  bool UpdateStrategyForBoundPane(
-      content::WebContents* inspected,
-      content::WebContents* frontend,
-      const DevToolsContentsResizingStrategy& strategy);
   bool SetScrimVisibilityForFrontend(content::WebContents* frontend,
                                      bool visible);
 
@@ -104,17 +90,10 @@ class TangentDevToolsDockPresenter {
     raw_ptr<ScrimView> scrim = nullptr;
     base::WeakPtr<content::WebContents> inspected;
     base::WeakPtr<content::WebContents> frontend;
-    DevToolsContentsResizingStrategy strategy;
     std::unique_ptr<views::ExternalFocusTracker> focus_tracker;
-    // Last geometry this pane was laid out with, so a strategy-only change
-    // (a resize drag) can re-partition in place — see
-    // UpdateStrategyForBoundPane.
-    gfx::Rect last_pane_bounds;
-    raw_ptr<views::View> last_inspected_host = nullptr;
   };
 
   bool IsValidPane(int pane) const;
-  void ApplyRequiredZOrder(int pane);
 
   raw_ptr<TangentBrowserView> browser_view_;
   std::array<PaneEndpoint, 2> panes_;

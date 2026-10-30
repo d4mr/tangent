@@ -51,6 +51,7 @@ mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
 pub(crate) mod anim;
+mod devtools_divider;
 mod drag;
 mod drag_regions;
 mod extension_popup;
@@ -3889,6 +3890,29 @@ impl BrowserFrame {
                     }
                 }),
             )
+            // The docked DevTools divider drag: the same window-level,
+            // always-registered law as the sidebar resize above.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.state.borrow().divider_drag.is_some() {
+                    this.update_divider_drag(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.state.borrow().divider_drag.is_some() {
+                        this.end_divider_drag(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.state.borrow().divider_drag.is_some() {
+                        this.end_divider_drag(cx);
+                    }
+                }),
+            )
             // Tab drags (drag-to-pin / drag-to-save) track the pointer at the
             // window level for the same reason: the gesture may cross the
             // web-content island (the host forwards the full stream while a
@@ -4669,6 +4693,9 @@ impl Render for BrowserFrame {
             root = root.child(landing);
         }
 
+        // The docked DevTools dividers sit in the gaps between pages and
+        // their DevTools: over the island, under everything that covers it.
+        root = root.child(self.render_devtools_dividers(cx));
         // Library · Spaces covers the page; mounted before the surface layer
         // so its claim probe paints ahead of that layer's claim assembler.
         root = root.child(self.spaces_overview.clone());

@@ -101,6 +101,21 @@ typedef struct {
     float translucency;        /* the one Glass strength, 0..1 */
 } TangentSpaceInfo;
 
+/* One pane's placement in window space, logical px (Rust: PaneLayoutInfo,
+ * crate::devtools_dock): the page, its docked DevTools and the divider
+ * between them. Rust computes it; the host places the views where told and
+ * claims the divider rect for GPUI. An absent pane, panel or divider is all
+ * zero. Layout: size 60, align 4. */
+typedef struct {
+    int32_t page_x, page_y, page_w, page_h;
+    int32_t devtools_x, devtools_y, devtools_w, devtools_h;
+    int32_t divider_x, divider_y, divider_w, divider_h;
+    uint32_t page_corners;      /* 1 = bottom-left, 2 = bottom-right: the
+                                 * island's outer corners this card owns */
+    uint32_t devtools_corners;  /* the same, for the DevTools card */
+    uint32_t side;              /* 0 right, 1 bottom, 2 left (with a panel) */
+} TangentPaneLayout;
+
 /* One user-visible regular Chromium profile. Sorted for display by the host;
  * omitted and sign-in-required profiles are excluded. Layout: size 16,
  * align 8. */
@@ -520,6 +535,10 @@ typedef void (*TangentContentBoundsCallback)(void* user_data,
                                              int32_t x, int32_t y,
                                              int32_t width, int32_t height,
                                              int32_t corner_radius);
+/* Places pane 0 or 1 (see TangentPaneLayout). Called for both panes on
+ * every viewport geometry delivery; `layout` is valid for the call only. */
+typedef void (*TangentPaneLayoutCallback)(void* user_data, uint32_t pane,
+                                          const TangentPaneLayout* layout);
 typedef void (*TangentPeekBoundsCallback)(void* user_data,
                                           int32_t x, int32_t y,
                                           int32_t width, int32_t height,
@@ -877,6 +896,25 @@ void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
 /* Page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or 0 = none,
  * strip falls back to the neutral viewport-top tone). */
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
+
+/* Docked DevTools split (docs/tab-model.md §4). Install/clear the pane
+ * placement reporter; installing delivers the current layout. */
+void tangent_gpui_window_set_pane_layout_callback(
+    void* window,
+    TangentPaneLayoutCallback callback);
+/* The host's pane facts: a split and pane 0's share of it (`split_ratio`
+ * read only when `split`), and which panes have DevTools docked. */
+void tangent_gpui_window_set_page_panes(void* window, bool split,
+                                        float split_ratio, bool devtools0,
+                                        bool devtools1);
+/* The profile's saved split at window creation (the gateway's Restore
+ * entry). side: 0 right, 1 bottom, 2 left; extents in logical px. */
+void tangent_gpui_window_restore_devtools_dock(void* window, uint32_t side,
+                                               float width, float height);
+/* The user chose a side from the divider's native menu (the gateway's Side
+ * entry); the commit comes back as a devtools_dock_committed event. */
+void tangent_gpui_window_choose_devtools_dock_side(void* window,
+                                                   uint32_t side);
 
 /* Restore a window's sidebar width (logical px, clamped 160..420) — used by
  * the space-switch handoff so the target window keeps the source's layout. */

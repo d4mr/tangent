@@ -14,7 +14,10 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "ui/compositor/layer.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/external_focus_tracker.h"
 #include "ui/views/focus/focus_manager.h"
@@ -68,8 +71,7 @@ TangentDevToolsDockPresenter::BoundFrontendContents(int pane) const {
 DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::AttachPane(
     int pane,
     content::WebContents* inspected,
-    content::WebContents* frontend,
-    const DevToolsContentsResizingStrategy& strategy) {
+    content::WebContents* frontend) {
   if (!IsValidPane(pane) || !browser_view_ || !inspected || !frontend) {
     return {};
   }
@@ -112,9 +114,14 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::AttachPane(
 
   endpoint.inspected = inspected->GetWeakPtr();
   endpoint.frontend = frontend->GetWeakPtr();
-  endpoint.strategy.CopyFrom(strategy);
   endpoint.web_view->SetVisible(true);
-  ApplyRequiredZOrder(pane);
+  // The modal scrim covers the frontend: keep it above every sibling.
+  if (endpoint.scrim->parent() == browser_view_) {
+    browser_view_->ReorderChildView(endpoint.scrim,
+                                    browser_view_->children().size() - 1);
+  }
+  // Layout pushes the new DevTools bit to GPUI, whose page layout places
+  // this pane.
   browser_view_->InvalidateLayout();
 
   DevToolsDockAttachmentReceipt receipt = VerifyPane(pane);
@@ -149,13 +156,6 @@ void TangentDevToolsDockPresenter::DetachPane(int pane) {
   endpoint.focus_tracker.reset();
   endpoint.inspected.reset();
   endpoint.frontend.reset();
-  endpoint.strategy.CopyFrom(DevToolsContentsResizingStrategy());
-  // Invalidate the geometry cache with the binding it was derived from.
-  // Transplant pane structures are swapped when a pane dies, so a stale
-  // host pointer could otherwise receive bounds after a re-attach but
-  // before the next layout pass (derived caches die with their source).
-  endpoint.last_pane_bounds = gfx::Rect();
-  endpoint.last_inspected_host = nullptr;
   if (endpoint.scrim) {
     endpoint.scrim->SetVisible(false);
   }
@@ -165,37 +165,6 @@ void TangentDevToolsDockPresenter::DetachPane(int pane) {
   }
   if (browser_view_) {
     browser_view_->InvalidateLayout();
-  }
-}
-
-void TangentDevToolsDockPresenter::ApplyRequiredZOrder(int pane) {
-  if (!IsValidPane(pane) || !browser_view_ || !panes_[pane].web_view) {
-    return;
-  }
-  views::View* inspected_host =
-      browser_view_->transplant_controller()
-          ? browser_view_->transplant_controller()->pane_host_view(pane)
-          : nullptr;
-  if (!inspected_host || inspected_host->parent() != browser_view_ ||
-      panes_[pane].web_view->parent() != browser_view_) {
-    return;
-  }
-
-  const size_t devtools_index =
-      browser_view_->GetIndexOf(panes_[pane].web_view).value();
-  const size_t inspected_index =
-      browser_view_->GetIndexOf(inspected_host).value();
-  const bool devtools_is_on_top = devtools_index > inspected_index;
-  if (panes_[pane].strategy.hide_inspected_contents() !=
-      devtools_is_on_top) {
-    // This is the same relative reordering performed by
-    // DevtoolsUIController::DevtoolsWebViewController.
-    browser_view_->ReorderChildView(inspected_host, devtools_index);
-  }
-  if (panes_[pane].scrim &&
-      panes_[pane].scrim->parent() == browser_view_) {
-    browser_view_->ReorderChildView(
-        panes_[pane].scrim, browser_view_->children().size() - 1);
   }
 }
 
@@ -248,106 +217,44 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
         [actual_parent window] == expected_window;
   }
 
-  views::View* inspected_host =
-      browser_view_->transplant_controller()
-          ? browser_view_->transplant_controller()->pane_host_view(pane)
-          : nullptr;
-  if (endpoint.web_view && inspected_host &&
-      endpoint.web_view->parent() == browser_view_ &&
-      inspected_host->parent() == browser_view_) {
-    const size_t devtools_index =
-        browser_view_->GetIndexOf(endpoint.web_view).value();
-    const size_t inspected_index =
-        browser_view_->GetIndexOf(inspected_host).value();
-    const bool views_z_order_matches =
-        endpoint.strategy.hide_inspected_contents() ==
-        (devtools_index > inspected_index);
-    NSView* inspected_view =
-        inspected ? inspected->GetNativeView().GetNativeNSView() : nil;
-    const NSUInteger native_devtools_index =
-        expected_parent && frontend_view
-            ? [[expected_parent subviews]
-                  indexOfObjectIdenticalTo:frontend_view]
-            : NSNotFound;
-    const NSUInteger native_inspected_index =
-        expected_parent && inspected_view
-            ? [[expected_parent subviews]
-                  indexOfObjectIdenticalTo:inspected_view]
-            : NSNotFound;
-    const bool native_z_order_matches =
-        native_devtools_index != NSNotFound &&
-        native_inspected_index != NSNotFound &&
-        endpoint.strategy.hide_inspected_contents() ==
-            (native_devtools_index > native_inspected_index);
-    receipt.z_order_matches =
-        views_z_order_matches && native_z_order_matches;
-  }
   return receipt;
 }
 
-bool TangentDevToolsDockPresenter::UpdateStrategyForBoundPane(
-    content::WebContents* inspected,
-    content::WebContents* frontend,
-    const DevToolsContentsResizingStrategy& strategy) {
-  if (!inspected || !frontend) {
-    return false;
-  }
-  for (int pane = 0; pane < static_cast<int>(panes_.size()); ++pane) {
-    PaneEndpoint& endpoint = panes_[pane];
-    if (endpoint.inspected.get() != inspected ||
-        endpoint.frontend.get() != frontend || !endpoint.web_view ||
-        !endpoint.web_view->GetVisible()) {
-      continue;
-    }
-    // Binding matches: this is a pure geometry change.
-    if (endpoint.strategy.Equals(strategy)) {
-      return true;
-    }
-    endpoint.strategy.CopyFrom(strategy);
-    if (endpoint.last_inspected_host && !endpoint.last_pane_bounds.IsEmpty()) {
-      // Re-partition this pane only. A full InvalidateLayout would re-run
-      // the whole frame (island rect, transplant hosts, GPUI content-bounds
-      // push) on every drag delta — that is what made resize drags crawl.
-      LayoutPane(pane, endpoint.last_pane_bounds, endpoint.last_inspected_host);
-    } else {
-      browser_view_->InvalidateLayout();
-    }
-    return true;
-  }
-  return false;
-}
-
-void TangentDevToolsDockPresenter::LayoutPane(
-    int pane,
-    const gfx::Rect& pane_bounds,
-    views::View* inspected_host) {
-  if (!IsValidPane(pane) || !inspected_host) {
+void TangentDevToolsDockPresenter::LayoutPane(int pane,
+                                              const GpuiPaneLayout& layout) {
+  if (!IsValidPane(pane)) {
     return;
   }
   PaneEndpoint& endpoint = panes_[pane];
-  // Remember the geometry so a strategy-only change can re-partition
-  // without a full BrowserView relayout (UpdateStrategyForBoundPane).
-  endpoint.last_pane_bounds = pane_bounds;
-  endpoint.last_inspected_host = inspected_host;
-  if (!endpoint.web_view || !endpoint.web_view->GetVisible() ||
-      !endpoint.web_view->web_contents()) {
-    inspected_host->SetBoundsRect(pane_bounds);
-    if (endpoint.web_view) {
-      endpoint.web_view->SetBounds(0, 0, 0, 0);
-    }
-    if (endpoint.scrim) {
-      endpoint.scrim->SetBounds(0, 0, 0, 0);
-    }
+  const bool bound = endpoint.web_view && endpoint.web_view->GetVisible() &&
+                     endpoint.web_view->web_contents();
+  const gfx::Rect devtools = bound ? layout.devtools : gfx::Rect();
+  if (endpoint.web_view) {
+    endpoint.web_view->SetBoundsRect(devtools);
+  }
+  if (endpoint.scrim) {
+    endpoint.scrim->SetBoundsRect(devtools);
+  }
+}
+
+void TangentDevToolsDockPresenter::SetPaneCornerRadii(
+    int pane,
+    const gfx::RoundedCornersF& corners) {
+  if (!IsValidPane(pane) || !panes_[pane].web_view) {
     return;
   }
-
-  gfx::Rect devtools_bounds;
-  gfx::Rect inspected_bounds;
-  ApplyDevToolsContentsResizingStrategy(endpoint.strategy, pane_bounds,
-                                        &devtools_bounds, &inspected_bounds);
-  endpoint.web_view->SetBoundsRect(devtools_bounds);
-  endpoint.scrim->SetBoundsRect(devtools_bounds);
-  inspected_host->SetBoundsRect(inspected_bounds);
+  views::WebView* web_view = panes_[pane].web_view;
+  // The frontend's NSView is clipped by its NativeViewHost; the Views layer
+  // alone would leave that child square (the layout's pane rule).
+  web_view->holder()->SetNativeViewCornerRadii(corners);
+  if (!web_view->layer()) {
+    web_view->SetPaintToLayer();
+  }
+  ui::Layer* layer = web_view->layer();
+  layer->SetRoundedCornerRadius(corners);
+  layer->SetIsFastRoundedCorner(true);
+  layer->SetMasksToBounds(true);
+  layer->SetFillsBoundsOpaquely(false);
 }
 
 bool TangentDevToolsDockPresenter::IsManagedView(

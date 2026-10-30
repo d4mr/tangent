@@ -33,6 +33,19 @@ PATCHES = []
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
 TRANSITIONS = [
+    # The docked split's geometry is GPUI's: UpdateBrowserWindow no longer
+    # carries a stock resizing strategy to the presenter.
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
+        "  // topology refresh when the binding is not already in place.\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n",
+        "  // Dock topology only: in a Tangent viewport the split's geometry is\n"
+        "  // GPUI's, and no stock strategy reaches the presenter.\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n",
+    ),
     # the viewport key is read for every restored record, not only
     # the tabless ones.
     (
@@ -4756,12 +4769,72 @@ EDITS = [
         "  }\n"
         "}\n",
         "void DevToolsWindow::UpdateBrowserWindow() {\n"
-        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
-        "  // topology refresh when the binding is not already in place.\n"
+        "  // Dock topology only: in a Tangent viewport the split's geometry is\n"
+        "  // GPUI's, and no stock strategy reaches the presenter.\n"
         "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n"
         "}\n",
-        "->RequestGeometryUpdate(GetInspectedWebContents());",
+        "the split's geometry is\n"
+        "  // GPUI's",
+    ),
+    # Tangent owns the docked split where a Tangent viewport presents the
+    # inspected tab: the frontend is loaded WITHOUT
+    # can_dock, so it draws no divider, dock menu, close button or page
+    # placeholder of its own (and never sends setIsDocked), and the window
+    # marks itself docked instead of waiting for that call. can_dock_ stays
+    # true: the window is docked, Tangent just draws the dock.
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,\n"
+        "                          has_other_clients, browser_connection));\n",
+        "  const bool tangent_native_split =\n"
+        "      can_dock && tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "                      ->HostsNativeSplit(inspected_web_contents);\n"
+        "  GURL url(GetDevToolsURL(profile, frontend_type, frontend_url,\n"
+        "                          can_dock && !tangent_native_split, panel,\n"
+        "                          has_other_clients, browser_connection));\n",
+        "can_dock && !tangent_native_split, panel,",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  return new DevToolsWindow(frontend_type, profile,\n"
+        "                            std::move(main_web_contents), bindings,\n"
+        "                            inspected_web_contents, can_dock, opened_by,\n"
+        "                            inspected_browser_session_id);\n"
+        "}\n",
+        "  DevToolsWindow* window = new DevToolsWindow(\n"
+        "      frontend_type, profile, std::move(main_web_contents), bindings,\n"
+        "      inspected_web_contents, can_dock, opened_by,\n"
+        "      inspected_browser_session_id);\n"
+        "  if (tangent_native_split) {\n"
+        "    // The frontend will never send setIsDocked: docked is decided.\n"
+        "    window->life_stage_ = kIsDockedSet;\n"
+        "  }\n"
+        "  return window;\n"
+        "}\n",
+        "The frontend will never send setIsDocked: docked is decided.",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
+        "      /* enabled */ 0);\n"
+        "}\n",
+        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
+        "      /* enabled */ 0);\n"
+        "  tangent::RegisterDevToolsDockPrefs(registry);\n"
+        "}\n",
+        "tangent::RegisterDevToolsDockPrefs(registry);",
+    ),
+    # The frontend's own close button is hidden where Tangent owns the split;
+    # the divider's native menu closes through the same path it took.
+    (
+        "chrome/browser/devtools/devtools_window.h",
+        "  void SetLoadCompletedCallback(base::OnceClosure closure);\n",
+        "  void SetLoadCompletedCallback(base::OnceClosure closure);\n"
+        "\n"
+        "  // Tangent: what the docked frontend's close button does.\n"
+        "  void TangentCloseDocked() { CloseWindow(); }\n",
+        "void TangentCloseDocked() { CloseWindow(); }",
     ),
     (
         "chrome/browser/devtools/devtools_window_testing.h",

@@ -4,10 +4,13 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_LAYOUT_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_LAYOUT_H_
 
+#include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/layout/layout_manager.h"
 
@@ -50,6 +53,13 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   void SetContentBounds(const gfx::Rect& bounds);
   void SetContentCornerRadius(int radius);
 
+  // GPUI's placement of pane 0 or 1 (tangent-ui devtools_dock.rs): page,
+  // docked DevTools and divider. Returns whether it changed.
+  bool SetPaneLayout(int pane, const GpuiPaneLayout& layout);
+  const std::array<GpuiPaneLayout, 2>& pane_layouts() const {
+    return pane_layouts_;
+  }
+
   // The island recede for THIS frame, in [0, 1]. Applies the layer transform
   // to every island content view immediately (no relayout); Layout re-applies
   // it whenever bounds settle. Identity is set explicitly at 0.
@@ -73,12 +83,29 @@ class TangentBrowserViewLayout : public views::LayoutManager {
  private:
   void ApplyContentCornerRadius();
   void ApplyContentRecede();
+  // Pushes the pane facts GPUI's page layout needs (split, ratio, docked
+  // DevTools per pane) when they change. GPUI answers through
+  // SetPaneLayout, synchronously when its app is free.
+  void PushPaneFacts();
+  // The page rect of `pane`: GPUI's, or the island for pane 0 before GPUI
+  // has placed anything (the same pre-report fallback as the island).
+  gfx::Rect PageRect(int pane, const gfx::Rect& island) const;
+
+  struct PaneFacts {
+    bool split = false;
+    float split_ratio = 0.0f;
+    bool devtools0 = false;
+    bool devtools1 = false;
+    bool operator==(const PaneFacts&) const = default;
+  };
 
   raw_ptr<TangentBrowserView> browser_view_;
   gfx::Rect content_bounds_;
   gfx::Rect island_rect_;
   int content_corner_radius_ = 8;
   float content_recede_ = 0.0f;
+  std::array<GpuiPaneLayout, 2> pane_layouts_;
+  std::optional<PaneFacts> pushed_pane_facts_;
 };
 
 }  // namespace tangent

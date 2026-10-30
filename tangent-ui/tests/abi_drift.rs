@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7908_389b_9dde_5ccd;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x61ea_5807_5375_0383;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7028_bc48_30a5_c43c;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x06e9_e98a_aa29_fb1b;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x9470_57b6_23e4_ede3;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xe1c1_c4cf_4dc1_627c;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x58ec_19c9_98df_f9ba;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x5bd3_d2c9_80ab_d40e;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -112,6 +112,7 @@ fn rust_struct_schema(src: &str) -> String {
     let names = [
         "TabInfo",
         "SpaceInfo",
+        "PaneLayoutInfo",
         "ProfileInfo",
         "SavedTabInfo",
         "PeekInfo",
@@ -625,7 +626,8 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo,
+        PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
         SpaceInfo, SurfaceInfo, SurfaceItemInfo,
         TabInfo,
@@ -647,6 +649,17 @@ fn repr_c_struct_layouts_are_frozen() {
         offsets: {
             id: 0, name: 16, icon: 24, profile_id: 32,
             seed_colors: 40, grain: 52, appearance: 56, translucency: 60,
+        }
+    });
+
+    // header: TangentPaneLayout
+    assert_layout!(PaneLayoutInfo {
+        size: 60, align: 4,
+        offsets: {
+            page_x: 0, page_y: 4, page_w: 8, page_h: 12,
+            devtools_x: 16, devtools_y: 20, devtools_w: 24, devtools_h: 28,
+            divider_x: 32, divider_y: 36, divider_w: 40, divider_h: 44,
+            page_corners: 48, devtools_corners: 52, side: 56,
         }
     });
 
@@ -807,6 +820,7 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "ExtensionActionInfo",
         "HistoryEntryInfo",
         "PaletteSuggestionInfo",
+        "PaneLayoutInfo",
         "PeekInfo",
         "ProfileInfo",
         "ReadingListEntryInfo",

@@ -185,62 +185,35 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   views::WebView* frontend = presenter->web_view_for_testing(0);
   ASSERT_NE(frontend, nullptr);
 
-  // The partition is asserted as something the dock CONVERGES to, not as
-  // something true on the next layout pass.
-  //
-  // Docking is a two-step handshake we are only one half of: attaching the
-  // frontend invalidates layout, and DevTools publishes its
-  // DevToolsContentsResizingStrategy — the thing that says how the pane
-  // splits — only after its own first sizing. So there is a window, at least
-  // one layout pass wide, where both views legitimately still hold the full
-  // pane rect. The live browser is never caught in it because it keeps laying
-  // out; a test that sampled once, immediately, was.
-  //
-  // The original form did exactly that (a single LayoutRootViewIfNecessary
-  // then an EXPECT_NE) and had therefore NEVER passed — it was authored while
-  // the whole browser-test tier was timing out on the WebUI toolbar wait, so
-  // its first real execution was 2026-07-29, months later, and it read as a
-  // product regression. It was not: docked DevTools was verified working by
-  // hand, page resizing correctly. Polling asserts the same invariant the
-  // original meant to — a docked open must partition the pane — without
-  // asserting it about one arbitrary frame.
+  // Tangent owns the split: the frontend was loaded
+  // without can_dock, so it draws no divider, dock menu or page placeholder
+  // of its own -- the divider is GPUI's.
+  EXPECT_EQ(DevToolsWindowTesting::Get(devtools)
+                ->main_web_contents()
+                ->GetVisibleURL()
+                .spec()
+                .find("can_dock"),
+            std::string::npos);
+
+  // The split is something the dock CONVERGES to: attaching invalidates
+  // layout, layout pushes the docked bit to GPUI, and GPUI's page layout
+  // comes back through the pane layout callback.
+  views::View* page_host = view_->transplant_controller()->pane_host_view(0);
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return !frontend->bounds().IsEmpty() &&
-           view_->transplant_controller()->pane_host_view(0)->bounds() !=
-               frontend->bounds();
-  })) << "docked DevTools never partitioned the pane: page host and frontend "
-         "both settled on "
+           !frontend->bounds().Intersects(page_host->bounds());
+  })) << "docked DevTools never split the pane: page "
+      << page_host->bounds().ToString() << " vs frontend "
       << frontend->bounds().ToString();
 
-  // Having converged, assert the relationship docked DevTools ACTUALLY has --
-  // which is not two side-by-side rectangles.
-  //
-  // Chromium's model is that the DevTools frontend view occupies the WHOLE
-  // container and `DevToolsContentsResizingStrategy` insets the inspected
-  // contents within it; z-order then lifts the page above the frontend
-  // (`ApplyRequiredZOrder`, verified separately by VerifyPane). So the page is
-  // strictly CONTAINED by the frontend rather than disjoint from it.
-  //
-  // Measured on a real docked open: page 1820x955 inside frontend 1820x1255 at
-  // the same origin. An earlier revision of this test asserted the two must
-  // NOT intersect, which encodes a side-by-side partition this product has
-  // never had; it failed on correct behaviour. Assert containment
-  // and a genuine inset instead — that is what "the dock took space from the
-  // page" means here, and it still fails if the frontend covers the page
-  // entirely or takes no space at all.
-  const gfx::Rect page_bounds =
-      view_->transplant_controller()->pane_host_view(0)->bounds();
+  // Page | divider | DevTools, side by side (a fresh profile docks right):
+  // the same height, a divider-wide gap, never overlapping.
+  const gfx::Rect page_bounds = page_host->bounds();
   const gfx::Rect frontend_bounds = frontend->bounds();
-  EXPECT_FALSE(page_bounds.IsEmpty());
-  EXPECT_FALSE(frontend_bounds.IsEmpty());
-  EXPECT_TRUE(frontend_bounds.Contains(page_bounds))
-      << "the inspected page must sit inside the frontend's container: page "
-      << page_bounds.ToString() << " vs frontend "
-      << frontend_bounds.ToString();
-  EXPECT_LT(page_bounds.height() * page_bounds.width(),
-            frontend_bounds.height() * frontend_bounds.width())
-      << "the dock took no space from the page: page "
-      << page_bounds.ToString() << " vs frontend "
+  EXPECT_EQ(page_bounds.y(), frontend_bounds.y());
+  EXPECT_EQ(page_bounds.height(), frontend_bounds.height());
+  EXPECT_EQ(page_bounds.right() + 8, frontend_bounds.x())
+      << "page " << page_bounds.ToString() << " vs frontend "
       << frontend_bounds.ToString();
   ExpectInvariants();
   DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
