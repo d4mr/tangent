@@ -1501,7 +1501,8 @@ impl SidebarView {
                         zone.bg(theme.surface_active)
                     })
                     .child(
-                        self.section_header("favorites-header", "FAVOURITES", collapsed, 0)
+                        // Collapsed, the count says what the header hides.
+                        self.section_header("favorites-header", "FAVOURITES", collapsed, if collapsed { favorites.len() } else { 0 })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
