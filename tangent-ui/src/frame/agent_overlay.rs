@@ -66,6 +66,9 @@ pub(crate) fn shapes((w, h): (f64, f64), shown: &TabIndicators) -> Vec<Shape> {
     out
 }
 
+/// The outline's corner: a hairline box, barely softened.
+const OUTLINE_RADIUS: f32 = 3.0;
+
 fn outline(r: Rect, ink: Hsla, fill: Hsla, width: f32) -> Div {
     div()
         .absolute()
@@ -76,7 +79,7 @@ fn outline(r: Rect, ink: Hsla, fill: Hsla, width: f32) -> Div {
         .border(px(width))
         .border_color(ink)
         .bg(fill)
-        .rounded(px(3.0))
+        .rounded(px(OUTLINE_RADIUS))
 }
 
 /// The layer for one window: empty unless the tab it displays is driven.

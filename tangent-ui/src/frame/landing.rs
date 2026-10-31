@@ -121,14 +121,15 @@ impl LandingInputView {
 impl Render for LandingInputView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        components::menu_surface(&theme, &self.overlay_glass, theme.radius.lg * 1.5)
+        components::menu_surface(&theme, &self.overlay_glass, theme.radius.panel)
             .id("landing-new-tab")
             .w(px(LANDING_FIELD_W))
-            .h(theme.space.xl * 3.5)
+            .h(px(components::FIELD_HEIGHT))
             .when(self.focused, |field| field.border_color(theme.accent.alpha(0.55)))
             .flex()
             .items_center()
-            .px(theme.space.xl)
+            // The command bar's field: its inset, its gap.
+            .px(theme.space.md + theme.space.lg)
             .gap(theme.space.lg)
             // Keep clicks within the real-page affordance from bubbling to
             // BrowserFrame's outside-click blur listener.

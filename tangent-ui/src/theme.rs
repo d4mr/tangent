@@ -374,8 +374,13 @@ impl Default for SpacingScale {
 pub struct RadiusScale {
     pub xs: Pixels,
     pub sm: Pixels,
+    /// Every plate inside a panel: a row's hover or armed fill, a field, a
+    /// button.
     pub md: Pixels,
     pub lg: Pixels,
+    /// Every floating panel (menus, pickers, the command bar, cards, Peek)
+    /// wears the island's own corner ([`crate::state::ISLAND_RADIUS`]).
+    pub panel: Pixels,
     pub full: Pixels,
 }
 
@@ -386,6 +391,7 @@ impl Default for RadiusScale {
             sm: px(4.0),
             md: px(6.0),
             lg: px(8.0),
+            panel: px(crate::state::ISLAND_RADIUS),
             full: px(999.0),
         }
     }
@@ -396,8 +402,9 @@ impl Default for RadiusScale {
 pub struct TypeScale {
     /// Sidebar tab-row title.
     pub sidebar_row: Pixels,
-    /// Muted ALL-CAPS-ish section headers ("PINNED", "TODAY").
-    pub section_header: Pixels,
+    /// The smallest type: counts, hosts, hints, a tooltip under a rail dot.
+    /// Section headers are row-sized ([`crate::components::section_header`]).
+    pub caption: Pixels,
     /// The space name in the sidebar header — the sidebar's strongest identity
     /// element, set clearly above tab-row size.
     pub space_title: Pixels,
@@ -413,7 +420,7 @@ impl Default for TypeScale {
     fn default() -> Self {
         Self {
             sidebar_row: px(12.0),
-            section_header: px(10.0),
+            caption: px(10.0),
             space_title: px(13.0),
             url_text: px(11.0),
             palette_input: px(14.0),
@@ -442,7 +449,7 @@ impl Default for FrameMetrics {
         Self {
             top_bar_height: px(crate::state::TOP_BAR_HEIGHT),
             edge_padding: px(crate::state::EDGE_PADDING),
-            island_radius: px(10.0),
+            island_radius: px(crate::state::ISLAND_RADIUS),
             sidebar_row_height: px(28.0),
         }
     }

@@ -62,13 +62,13 @@ impl SidebarView {
             div()
                 .id("downloads-zone")
                 .group("downloads-zone")
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(28.0))
-                .rounded(theme.radius.md)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
+                .child(crate::squircle::hover_plate("downloads-zone", theme.radius.md, Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     // Routed through the root: opening the library first
@@ -110,8 +110,6 @@ impl SidebarView {
             });
         }
         self.downloads_panel = Some(DownloadsPanel::default());
-        // The rail's plate starts under the section it opened on.
-        self.lib_motion.rail.jump(section_index(section));
         self.reset_downloads_search(section, window, cx);
         // First frame of the width ease; the root render re-reports every
         // frame while the slide runs, so the island reflow tracks it.
@@ -147,6 +145,7 @@ impl SidebarView {
         if let Some(p) = self.downloads_panel.as_mut() {
             *p = DownloadsPanel::default();
         }
+        self.lib_motion.filter = super::anim::Presence::default();
         self.lib_motion.list_scroll = gpui::ScrollHandle::new();
         if keyed {
             self.lib_motion.rail.jump(section_index(section));
@@ -253,14 +252,14 @@ impl SidebarView {
         self.close_downloads_panel(cx);
     }
 
-    fn set_filter(&mut self, kind: Option<DownloadKind>, open: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_filter(&mut self, kind: Option<DownloadKind>, open: bool, cx: &mut Context<Self>) {
         if let Some(p) = self.downloads_panel.as_mut() {
             if p.kind != kind {
                 p.selection = 0;
                 self.lib_motion.list_scroll = gpui::ScrollHandle::new();
             }
             p.kind = kind;
-            p.filter_open = open;
+            self.lib_motion.filter.set(open, cx, |sidebar: &Self| &sidebar.lib_motion.filter);
         }
         cx.notify();
     }
@@ -278,7 +277,7 @@ impl SidebarView {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         if key == "escape" {
-            match self.downloads_panel.as_ref().filter(|p| p.filter_open) {
+            match self.downloads_panel.as_ref().filter(|_| self.lib_motion.filter.is_open()) {
                 Some(p) => self.set_filter(p.kind, false, cx),
                 None => self.close_downloads_panel(cx),
             }
@@ -354,13 +353,14 @@ impl SidebarView {
             theme,
             div()
                 .id("library-back")
+                .group("library-back")
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(28.0))
-                .rounded(theme.radius.md)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
+                .child(crate::squircle::hover_plate("library-back", theme.radius.md, Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
@@ -431,7 +431,7 @@ impl SidebarView {
                     .right(px(RAIL_INSET))
                     .top(px(plate_y))
                     .h(px(RAIL_ITEM_H))
-                    .child(crate::squircle::plate(px(10.0), Some(theme.surface_active), None)),
+                    .child(crate::squircle::plate(theme.radius.lg, Some(theme.surface_active), None)),
             )
             .children(items.into_iter().map(|(target, label, glyph)| {
                 let selected = target == section;
@@ -441,15 +441,17 @@ impl SidebarView {
                     div()
                         .id(ElementId::Name(format!("lib-nav-{label}").into()))
                         .group("lib-nav")
+                        .relative()
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_center()
                         .gap(theme.space.sm)
                         .h(px(RAIL_ITEM_H))
-                        .rounded(px(10.0))
                         .cursor_pointer()
-                        .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                        .when(!selected, |el| {
+                            el.child(crate::squircle::hover_plate("lib-nav", theme.radius.lg, Some(theme.surface_hover), None))
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -470,7 +472,7 @@ impl SidebarView {
                 }))
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(theme.text.caption)
                         .font_weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                         .child(label),
                 )
@@ -490,33 +492,9 @@ impl SidebarView {
             .downloads_panel
             .as_ref()
             .is_some_and(|p| !p.input.is_empty());
-        let field = div()
+        let field = components::compact_search_field(theme, "lib-search", &self.downloads_search)
             .flex_1()
             .min_w(px(0.0))
-            .flex()
-            .items_center()
-            .gap(theme.space.md)
-            .h(px(32.0))
-            .px(px(ALIGN_X))
-            .rounded(px(9.0))
-            .bg(theme.input_bg)
-            .overflow_hidden()
-            .child(crate::icons::icon(crate::icons::SEARCH, px(13.0), theme.text_muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text_primary)
-                    .child(crate::components::caret_follows_text())
-                    .child(
-                        gpui_component::input::Input::new(&self.downloads_search)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .w_full(),
-                    ),
-            )
             .when(has_text, |pill| {
                 pill.child(
                     components::row_control(theme, "lib-search-clear", crate::icons::X, theme.text_muted)
@@ -543,22 +521,23 @@ impl SidebarView {
     /// The Filter pill beside search: names the kind in force and toggles
     /// the kind menu.
     fn render_filter_pill(&self, panel: &DownloadsPanel, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (kind, open) = (panel.kind, panel.filter_open);
+        let (kind, open) = (panel.kind, self.lib_motion.filter.is_open());
+        let rest = if kind.is_some() || open { theme.surface_active } else { theme.input_bg };
         div()
             .id("lib-filter")
+            .group("lib-filter")
+            .relative()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .h(px(32.0))
-            .px(px(10.0))
-            .rounded(px(9.0))
+            .gap(theme.space.sm)
+            .h(px(components::BUTTON_HEIGHT))
+            .px(theme.space.md + theme.space.xs)
             .cursor_pointer()
-            .text_size(px(12.0))
+            .text_size(theme.text.sidebar_row)
             .font_weight(gpui::FontWeight::MEDIUM)
-            .bg(if kind.is_some() || open { theme.surface_active } else { theme.input_bg })
             .text_color(if kind.is_some() { theme.text_primary } else { theme.text_secondary })
-            .hover(|s| s.bg(theme.surface_hover))
+            .child(crate::squircle::state_plate("lib-filter", theme.radius.md, Some(rest), Some(theme.surface_active)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -601,12 +580,12 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .gap(theme.space.md)
-                .h(px(32.0))
+                .h(px(components::MENU_ROW_HEIGHT))
                 .px(theme.space.sm)
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(px(components::MENU_ROW_TEXT))
                 .text_color(theme.text_primary)
-                .child(crate::squircle::hover_plate("lib-kind", theme.radius.sm, Some(theme.surface_hover), None))
+                .child(crate::squircle::hover_plate("lib-kind", theme.radius.md, Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -622,24 +601,33 @@ impl SidebarView {
                 }))
         });
         // The catcher spans the section; the menu stops its own presses.
+        let presence = &self.lib_motion.filter;
+        let open = presence.is_open();
         components::dismiss_backdrop("lib-filter-dismiss")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.set_filter(current, false, cx)),
-            )
-            .child(
-                components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
+            .when(open, |layer| {
+                layer.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.set_filter(current, false, cx)),
+                )
+            })
+            .child(components::presented(
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                     .id("lib-filter-menu")
                     .absolute()
-                    .top(px(38.0))
+                    // Under the pill, a small gap between.
+                    .top(px(components::BUTTON_HEIGHT) + theme.space.sm)
                     .right_0()
                     .w(px(212.0))
                     .p(theme.space.xs)
                     .flex()
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(rows),
-            )
+                    .children(rows)
+                    // Leaving: a picture of itself, not a control.
+                    .when(!open, |menu| menu.child(div().absolute().inset_0().occlude())),
+                presence,
+                components::PanelAnchor::Above,
+            ))
             .into_any_element()
     }
 
@@ -663,7 +651,7 @@ impl SidebarView {
         counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let filterable = counts.len() > 1;
         let pill = filterable.then(|| self.render_filter_pill(&panel, theme, cx));
-        let menu = (filterable && panel.filter_open)
+        let menu = (filterable && self.lib_motion.filter.is_mounted())
             .then(|| self.render_filter_menu(&counts, downloads.len(), panel.kind, theme, cx));
 
         // The live download leads, above the day groups.
@@ -676,7 +664,7 @@ impl SidebarView {
                 .gap(px(10.0))
                 .mt(theme.space.md)
                 .p(px(ALIGN_X))
-                .rounded(px(10.0))
+                .rounded(theme.radius.lg)
                 .bg(theme.surface_hover)
                 .child(kind_plate(DownloadKind::of_name(&dl.filename), 32.0, theme))
                 .child(
@@ -871,6 +859,8 @@ pub(super) struct LibraryMotion {
     clock: AnimClock,
     /// The Downloads list's scroll, so the keyboard can bring a row into view.
     list_scroll: gpui::ScrollHandle,
+    /// Whether the kind menu is open, with its entry and exit.
+    pub(super) filter: super::anim::Presence,
 }
 
 impl Default for LibraryMotion {
@@ -879,6 +869,7 @@ impl Default for LibraryMotion {
             rail: Spring::at(1.0),
             clock: AnimClock::new(),
             list_scroll: gpui::ScrollHandle::new(),
+            filter: super::anim::Presence::default(),
         }
     }
 }
@@ -895,6 +886,11 @@ const MEDIA_COLUMNS: usize = 2;
 /// The content column's one inner edge: the search glyph, day headers and
 /// row thumbnails all start on it.
 const ALIGN_X: f32 = 8.0;
+/// A kind plate's corner, as a share of its size.
+const KIND_PLATE_ROUNDING: f32 = 0.28;
+/// The empty state's fanned plates and the frame around each.
+const FAN_PLATE: f32 = 50.0;
+const FAN_PAD: f32 = 3.0;
 
 /// Move a 1-based selection by `delta` within `count` items. From nothing
 /// armed, any move arms the first item.
@@ -918,10 +914,7 @@ fn group_header(label: String, first: bool, theme: &Theme) -> gpui::AnyElement {
         .h(px(if first { 28.0 } else { 36.0 }))
         .pb(px(5.0))
         .px(px(ALIGN_X))
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(label)
+        .child(components::section_header(theme, label))
         .into_any_element()
 }
 
@@ -931,7 +924,7 @@ fn name_line(name: String, theme: &Theme) -> impl IntoElement {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis_middle()
-        .text_size(px(12.5))
+        .text_size(px(components::MENU_ROW_TEXT))
         .text_color(theme.text_primary)
         .child(name)
 }
@@ -941,7 +934,7 @@ fn subtitle_line(text: String, theme: &Theme) -> impl IntoElement {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(11.0))
+        .text_size(theme.text.url_text)
         .text_color(theme.text_muted)
         .child(text)
 }
@@ -1013,7 +1006,7 @@ fn glyph_plate(glyph: &'static str, (plate, ink): (Hsla, Hsla), size: f32) -> gp
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(size * 0.28))
+        .rounded(px(size * KIND_PLATE_ROUNDING))
         .bg(plate)
         .child(crate::icons::space_icon(glyph, px(size * 0.52), ink))
 }
@@ -1051,21 +1044,21 @@ fn media_tile(
             .whitespace_nowrap()
             .text_ellipsis_middle()
             .text_center()
-            .text_size(px(10.5))
+            .text_size(theme.text.caption)
             .text_color(ink)
             .child(row.filename.clone())
     };
     let (content, scrim) = match row.icon_png.clone().filter(|_| kind == DownloadKind::Image) {
         Some(png) => (
             // The tile's clip is rectangular: the photo carries its own corners.
-            img(png).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(12.0)).into_any_element(),
+            img(png).size_full().object_fit(gpui::ObjectFit::Cover).rounded(theme.radius.lg).into_any_element(),
             Some(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .rounded_b(px(12.0))
+                    .rounded_b(theme.radius.lg)
                     .px(px(8.0))
                     .pt(px(14.0))
                     .pb(px(6.0))
@@ -1104,7 +1097,7 @@ fn media_tile(
             .items_center()
             .justify_center()
             .size(px(tile))
-            .rounded(px(12.0))
+            .rounded(theme.radius.lg)
             .bg(theme.surface_hover)
             .overflow_hidden()
             .cursor_pointer()
@@ -1121,7 +1114,7 @@ fn media_tile(
     .children(scrim)
     // The armed ring sits over the photo, so arming never moves it.
     .when(armed, |t| {
-        t.child(div().absolute().inset_0().rounded(px(12.0)).border_2().border_color(theme.accent))
+        t.child(div().absolute().inset_0().rounded(theme.radius.lg).border_2().border_color(theme.accent))
     })
     .into_any_element()
 }
@@ -1150,16 +1143,17 @@ fn empty_state(
                     .absolute()
                     .left(px(36.0 + dx))
                     .top(px(14.0 + dy))
-                    .rounded(px(16.0))
-                    .p(px(3.0))
+                    // Concentric with the plate it frames.
+                    .rounded(px(FAN_PLATE * KIND_PLATE_ROUNDING + FAN_PAD))
+                    .p(px(FAN_PAD))
                     .bg(kind_colors(kind, theme).0)
                     .shadow(theme.panel_shadow())
-                    .child(kind_plate(kind, 50.0, theme))
+                    .child(kind_plate(kind, FAN_PLATE, theme))
             }),
         ))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(components::MENU_ROW_TEXT))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .child(title),
@@ -1168,7 +1162,7 @@ fn empty_state(
             div()
                 .max_w(px(190.0))
                 .text_center()
-                .text_size(px(11.5))
+                .text_size(theme.text.url_text)
                 .line_height(px(16.0))
                 .text_color(theme.text_secondary)
                 .child(body),
@@ -1189,7 +1183,7 @@ fn no_match_state(query: &str, theme: &Theme) -> gpui::AnyElement {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(12.5))
+        .text_size(theme.text.sidebar_row)
         .text_color(theme.text_muted)
         .child(format!("Nothing matches “{}”", query.trim()))
         .into_any_element()

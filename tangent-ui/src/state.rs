@@ -820,8 +820,6 @@ pub struct DownloadsPanel {
     pub selection: usize,
     /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
-    /// The filter menu is open.
-    pub filter_open: bool,
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind
@@ -2098,7 +2096,7 @@ impl WindowState {
             let corner_radius = if state.fullscreen_hides_chrome() {
                 0
             } else {
-                10
+                ISLAND_RADIUS as i32
             };
             let layout = crate::PageLayoutInfo {
                 island_x,
@@ -2245,7 +2243,7 @@ impl WindowState {
                 0,
                 width,
                 self.height as i32,
-                14,
+                ISLAND_RADIUS as i32,
             );
         }
         let (left, top, right, bottom) = island_edges(
@@ -2261,7 +2259,7 @@ impl WindowState {
             top.round() as i32,
             width as i32,
             (bottom - top).max(0.0).round() as i32,
-            14,
+            ISLAND_RADIUS as i32,
         )
     }
 
@@ -2830,6 +2828,11 @@ pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
 pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
 
 pub(crate) const EDGE_PADDING: f32 = 8.0;
+
+/// The island's corner, in logical px: the page's native corner the host
+/// rounds, the Peek card's, and every floating panel's
+/// (`RadiusScale::panel`), so nested rounded rectangles never disagree.
+pub(crate) const ISLAND_RADIUS: f32 = 10.0;
 
 /// How far each island edge moves in at full Peek recede, in logical px.
 ///
@@ -3885,7 +3888,7 @@ pub(crate) mod peek_geometry_tests {
         //      the bare 36px strip, no gutter): top 8 + 36 = 44, height 684 -
         //      36 = 648.
         REPORTS.with(|reports| {
-            assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 14)]);
+            assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 10)]);
         });
     }
 

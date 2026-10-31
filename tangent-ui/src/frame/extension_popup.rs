@@ -80,7 +80,7 @@ impl BrowserFrame {
         let right = self.extension_popup_right.unwrap_or(viewport.width - px(SITE_MENU_RIGHT));
         let origin = panel_origin(page, right, viewport);
         // Concentric with the panel: its radius less the border and the pad.
-        let radius = (theme.radius.lg - px(1.0 + PAD)).max(px(0.0));
+        let radius = (theme.radius.panel - px(1.0 + PAD)).max(px(0.0));
         let placed = self.extension_popup_placed.clone();
         let bridge = self.bridge.clone();
         components::dismiss_backdrop_on(
@@ -88,7 +88,7 @@ impl BrowserFrame {
             cx.listener(|this, _, _, cx| this.close_transient_ui(cx)),
         )
         .child(
-            components::menu_surface(theme, &self.overlay_glass, theme.radius.lg)
+            components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                 .absolute()
                 .left(origin.x)
                 .top(origin.y)

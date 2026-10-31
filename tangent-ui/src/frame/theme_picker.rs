@@ -225,14 +225,6 @@ fn knob_display_angle(g: f32) -> f32 {
     }
 }
 
-/// A picker section's label ("Colors", "Saturation", "Presets").
-fn picker_label(theme: &Theme, label: impl Into<gpui::SharedString>) -> gpui::Div {
-    div()
-        .text_size(theme.text.section_header)
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text_secondary)
-        .child(label.into())
-}
 
 impl BrowserFrame {
     /// Host-driven space-menu entry point. It names the menu's target space, so
@@ -373,8 +365,12 @@ pub(super) struct ThemePickerView {
     overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     /// Root-owned ephemeral draft controller. Draft edits stay entirely local.
     space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
-    /// Whether the popover is open. Closed renders as `gpui::Empty`.
-    open: bool,
+    /// Whether the popover is open, and its entry and exit. Closed and
+    /// landed renders as `gpui::Empty`.
+    presence: super::anim::Presence,
+    /// What the popover showed when it closed: it leaves as it looked, while
+    /// `target` is already gone.
+    leaving: Option<(SpaceTheme, Working)>,
     /// Space named by the menu that opened the picker. Kept separate from the
     /// viewport's active space so editing an inactive rail item is coherent.
     target: Option<ThemePickerTarget>,
@@ -424,7 +420,8 @@ impl ThemePickerView {
             bridge,
             overlay_glass,
             space_draft,
-            open: false,
+            presence: super::anim::Presence::default(),
+            leaving: None,
             target: None,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
@@ -444,7 +441,7 @@ impl ThemePickerView {
     /// gating (frame/drag_regions.rs) reads it each render: the zones push
     /// empty while any overlay is up.
     pub(super) fn is_open(&self) -> bool {
-        self.open
+        self.presence.is_open()
     }
 
     pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid, cx: &mut Context<Self>) {
@@ -461,7 +458,8 @@ impl ThemePickerView {
 
     fn open_on(&mut self, target: ThemePickerTarget, cx: &mut Context<Self>) {
         self.drop_preview();
-        self.open = true;
+        self.presence.set(true, cx, |picker: &Self| &picker.presence);
+        self.leaving = None;
         self.target = Some(target);
         self.reset_transients();
         self.sync_working();
@@ -480,10 +478,11 @@ impl ThemePickerView {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.open {
+        if !self.is_open() {
             return;
         }
-        self.open = false;
+        self.leaving = self.target_space_theme().zip(self.working.clone());
+        self.presence.set(false, cx, |picker: &Self| &picker.presence);
         self.target = None;
         self.drop_preview();
         self.reset_transients();
@@ -1138,13 +1137,8 @@ impl ThemePickerView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        components::dismiss_backdrop("theme-picker-layer")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            )
-            .child(
-                components::menu_surface(theme, &self.overlay_glass, theme.radius.lg * 1.5)
+        let open = self.is_open();
+        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                     .id("theme-picker")
                     .absolute()
                     .left(theme.space.md)
@@ -1161,13 +1155,12 @@ impl ThemePickerView {
                     .child(self.render_picker_dial(working.active_pos(), space_theme.appearance, theme, cx))
                     .child(self.render_picker_presets(space_theme, theme, cx))
                     .child(self.render_picker_finish(working, theme, cx))
-                    .with_animation(
-                        "theme-picker-enter",
-                        Animation::new(Duration::from_millis(170))
-                            .with_easing(gpui::ease_out_quint()),
-                        |panel, delta| panel.opacity(delta).bottom(px(42.0 + 6.0 * delta)),
-                    ),
-            )
+                    // Leaving: the panel is a picture of itself, not a control.
+                    .when(!open, |panel| panel.child(div().absolute().inset_0().occlude()));
+        let layer = components::dismiss_backdrop("theme-picker-layer").when(open, |layer| {
+            layer.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
+        });
+        layer.child(components::presented(panel, &self.presence, components::PanelAnchor::Below))
     }
 
     /// The paint chip: the resolved frame exactly as the space will wear it
@@ -1620,15 +1613,15 @@ impl ThemePickerView {
                 .flex()
                 .flex_col()
                 .gap(theme.space.sm)
-                .child(picker_label(theme, label))
+                .child(components::section_header(theme, label))
                 .child(div().h(px(KNOB_SIZE)).flex().items_center().child(control))
         };
         div()
+            .relative()
             .flex()
             .justify_between()
             .pt(theme.space.lg)
-            .border_t_1()
-            .border_color(theme.border)
+            .child(components::divider(theme).absolute().top_0().left_0().right_0())
             .child(column(
                 "Texture",
                 self.render_picker_texture(working.g, theme, cx).into_any_element(),
@@ -1806,8 +1799,16 @@ impl ThemePickerView {
 
 impl Render for ThemePickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.open {
-            return gpui::Empty.into_any_element();
+        if !self.is_open() {
+            if !self.presence.is_mounted() {
+                self.leaving = None;
+                return gpui::Empty.into_any_element();
+            }
+            let Some((space_theme, working)) = self.leaving.clone() else {
+                return gpui::Empty.into_any_element();
+            };
+            let theme = self.theme.borrow().clone();
+            return self.render_picker(&space_theme, &working, &theme, cx).into_any_element();
         }
         // The wheel-silence swipe gateway has no Context with which to update
         // this child entity synchronously. Its shared draft reducer still
@@ -1815,7 +1816,7 @@ impl Render for ThemePickerView {
         // drops every picker-local transient before it can target a later
         // draft generation.
         if self.target == Some(ThemePickerTarget::Draft) && !self.space_draft.borrow().is_open() {
-            self.open = false;
+            self.presence.set(false, cx, |picker: &Self| &picker.presence);
             self.target = None;
             self.reset_transients();
             cx.emit(ThemePickerEvent::VisibilityChanged);

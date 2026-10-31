@@ -602,7 +602,7 @@ impl PaletteView {
                 // say which is which.
                 .when(has_results, |palette| {
                     palette
-                        .child(div().h(px(1.0)).bg(theme.border))
+                        .child(components::divider(theme))
                         .child(
                             // Every row, in arming order, as this list's
                             // direct children (`handle_key` scrolls by that
@@ -614,7 +614,7 @@ impl PaletteView {
                                 .flex()
                                 .flex_col()
                                 .py(theme.space.md)
-                                .max_h(px(components::LIST_ROW_HEIGHT * RESULTS_MAX_ROWS) + theme.space.md * 2.0)
+                                .max_h(px(components::MENU_ROW_HEIGHT * RESULTS_MAX_ROWS) + theme.space.md * 2.0)
                                 .overflow_y_scroll()
                                 .track_scroll(&self.results_scroll)
                                 .children(self.render_palette_tabs(&suggestions, input, theme, cx))

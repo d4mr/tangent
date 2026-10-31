@@ -350,7 +350,7 @@ impl Render for SpacesOverview {
                 .h(px(32.0))
                 .max_w(px(240.0))
                 .px(px(10.0))
-                .text_size(px(12.5))
+                .text_size(stage.text.sidebar_row)
                 .text_color(stage.text_primary)
                 .child(favicon(d.favicon.clone(), 15.0, &stage))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.title.clone()))
@@ -665,7 +665,7 @@ fn opaque(space: &crate::theme::SpaceTheme) -> Theme {
 
 fn favicon(png: Option<crate::state::Png>, size: f32, t: &Theme) -> gpui::AnyElement {
     match png {
-        Some(png) => img(png).size(px(size)).rounded(px(3.0)).into_any_element(),
+        Some(png) => img(png).size(px(size)).rounded(t.radius.xs).into_any_element(),
         None => crate::icons::icon(crate::icons::GLOBE, px(size - 1.0), t.text_muted).into_any_element(),
     }
 }

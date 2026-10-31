@@ -34,12 +34,8 @@ impl SidebarView {
             .px(theme.space.md)
             .cursor_pointer()
             .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .group_hover("rl-header", |s| s.text_color(theme.text_secondary))
-                    .child("READING LIST"),
+                components::section_header(&theme, "Reading list")
+                    .group_hover("rl-header", |s| s.text_color(theme.text_secondary)),
             );
         if unread > 0 {
             header = header.child(
@@ -53,7 +49,7 @@ impl SidebarView {
                     .justify_center()
                     .rounded(theme.radius.full)
                     .bg(theme.surface_hover)
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .text_color(theme.text_secondary)
                     .child(format!("{unread}")),
             );
@@ -113,7 +109,7 @@ impl SidebarView {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .text_size(theme.text.section_header)
+                        .text_size(theme.text.caption)
                         .text_color(theme.text_muted)
                         .hover(|s| s.text_color(theme.text_secondary))
                         .child(format!("＋ {overflow} more"))
@@ -175,7 +171,7 @@ impl SidebarView {
                     .items_center()
                     .justify_center()
                     .opacity(fav_op)
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text_secondary)
                     .child(mono),
@@ -234,7 +230,7 @@ impl SidebarView {
                     .max_w(px(88.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(theme.text.section_header)
+                    .text_size(theme.text.caption)
                     .text_color(host_ink)
                     .group_hover("rl-row", |s| s.invisible())
                     .child(host),

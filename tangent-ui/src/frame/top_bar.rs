@@ -851,7 +851,7 @@ fn zoom_indicator(
         .px(px(6.0))
         .rounded(theme.radius.sm)
         .cursor_pointer()
-        .text_size(theme.text.section_header)
+        .text_size(theme.text.caption)
         .text_color(ink.muted)
         .hover(move |s| s.text_color(ink.text))
         .child(strip_plate("zoom-indicator", theme.radius.sm, ink))
@@ -1624,21 +1624,7 @@ impl Render for TopBar {
                         };
                         if !action.badge.is_empty() {
                             button = button.child(
-                                div()
-                                    .absolute()
-                                    .right(px(0.0))
-                                    .bottom(px(1.0))
-                                    .min_w(px(12.0))
-                                    .h(px(12.0))
-                                    .px(px(2.0))
-                                    .rounded_full()
-                                    .bg(theme.badge_bg)
-                                    .text_size(px(7.0))
-                                    .text_color(theme.badge_text)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(action.badge),
+                                components::badge(&theme, action.badge).right(px(-2.0)).bottom(px(-1.0)),
                             );
                         }
                         button
@@ -1694,22 +1680,7 @@ impl Render for TopBar {
                 .top(edge + bar_height + px(10.0 - rise))
                 .right(px(12.0))
                 .opacity(opacity)
-                .child(
-                    components::menu_surface(&theme, &self.overlay_glass, theme.radius.full)
-                        .h(px(components::MENU_ROW_HEIGHT))
-                        .px(px(14.0))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .text_size(px(components::MENU_ROW_TEXT))
-                        .text_color(theme.text_primary)
-                        .child(crate::icons::icon(
-                            crate::icons::INFO,
-                            px(15.0),
-                            theme.text_secondary,
-                        ))
-                        .child(text),
-                )
+                .child(components::notice_pill(&theme, &self.overlay_glass, text))
         });
 
         // The Peek bar has NO gutter: the Peek card's top edge IS its nav

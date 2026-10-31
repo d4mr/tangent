@@ -55,11 +55,10 @@ const CARD_INSET: f32 = 12.0;
 /// page cannot spawn a prompt under a click already in flight (clickjacking).
 /// Expanding a quiet card restarts it: its buttons are new under the cursor.
 const ARM_DELAY: Duration = Duration::from_millis(500);
-const BUTTON_H: f32 = 30.0;
-const TEXT: f32 = 13.0;
+const TEXT: f32 = components::MENU_ROW_TEXT;
 const ICON: f32 = 14.0;
 const EXTENSION_ICON: f32 = 28.0;
-const OPTION_H: f32 = 30.0;
+const OPTION_H: f32 = components::MENU_ROW_HEIGHT;
 /// Tallest the device list grows before it scrolls.
 const OPTION_LIST_MAX_H: f32 = 5.5 * OPTION_H;
 
@@ -196,6 +195,11 @@ pub(super) struct SurfacesUi {
     /// buttons changed). Pruned to the live set every render, so a card
     /// that leaves and returns re-arms.
     shown_at: HashMap<CardId, Instant>,
+    /// When each displayed card first rendered, and only then: its arrival
+    /// clock. Re-arming (an expand, a form turning "saved") restamps
+    /// `shown_at`, never this, so a card on screen never fades in again.
+    /// Pruned with `shown_at`.
+    first_seen: HashMap<CardId, Instant>,
     /// This window's app cards, in render order; set every render.
     app_cards: Vec<FeedbackCard>,
     /// Each asking feedback card's fields, created on its first render.
@@ -240,10 +244,12 @@ impl SurfacesUi {
     /// or find card's fields went away (focus may have gone with them).
     fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
         let app_cards = &self.app_cards;
-        self.shown_at.retain(|id, _| match id {
+        let showing = |id: &CardId| match id {
             CardId::Surface(id) => live.iter().any(|s| s.id == *id),
             CardId::Feedback(alert) => app_cards.iter().any(|card| card.alert == *alert),
-        });
+        };
+        self.shown_at.retain(|id, _| showing(id));
+        self.first_seen.retain(|id, _| showing(id));
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
         let fields_before = self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len();
         self.feedback_fields.retain(|alert, _| app_cards.iter().any(|card| card.alert == *alert && card.asking()));
@@ -268,6 +274,10 @@ impl SurfacesUi {
         });
         for surface in live {
             self.shown_at.entry(surface.id.into()).or_insert(now);
+            self.first_seen.entry(surface.id.into()).or_insert(now);
+        }
+        for card in &self.app_cards {
+            self.first_seen.entry(card.key()).or_insert(now);
         }
         let cursor_lost = self.revalidate_cursor(live);
         self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len() != fields_before
@@ -355,6 +365,15 @@ impl SurfacesUi {
 
     fn selection(&self, id: SurfaceId) -> &[u64] {
         self.selected.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// How far through its arrival a card is, on the house panel motion,
+    /// from when it first showed: 1 once it has landed.
+    fn arrival(&self, id: impl Into<CardId>, reduce_motion: bool) -> f32 {
+        self.first_seen.get(&id.into()).map_or(1.0, |seen| {
+            let t = super::anim::motion_progress(*seen, super::anim::PANEL_ENTER_MS, reduce_motion);
+            super::anim::eased_out_cubic(t)
+        })
     }
 
     fn armed(&self, id: impl Into<CardId>, now: Instant) -> bool {
@@ -723,17 +742,27 @@ impl BrowserFrame {
         for pane in [Pane::Leading, Pane::Trailing] {
             let (left, top, card_w) = card_column(pane, &panes);
             let mut cards: Vec<gpui::AnyElement> = Vec::new();
+            // Each card arrives on the house panel motion from when it first
+            // showed; it leaves when the host removes it.
+            let reduce = cx.reduce_motion();
+            let mut arriving = false;
+            let mut arrive = |card: Stateful<Div>, id: CardId| {
+                let visibility = self.surfaces_ui.borrow().arrival(id, reduce);
+                arriving |= visibility < 1.0;
+                components::arriving(card, visibility, components::PanelAnchor::Above).into_any_element()
+            };
             if pane == Pane::Leading {
-                cards.extend(
-                    app_cards.iter().map(|card| self.render_feedback_card(card, cx).into_any_element()),
-                );
+                cards.extend(app_cards.iter().map(|card| arrive(self.render_feedback_card(card, cx), card.key())));
             }
             cards.extend(
                 surfaces
                     .iter()
                     .filter(|s| s.pane == pane)
-                    .map(|surface| self.render_surface_card(surface, cx).into_any_element()),
+                    .map(|surface| arrive(self.render_surface_card(surface, cx), surface.id.into())),
             );
+            if arriving {
+                window.request_animation_frame();
+            }
             if cards.is_empty() || card_w <= 0.0 {
                 continue;
             }
@@ -798,9 +827,11 @@ impl BrowserFrame {
     /// Every card's frame, a surface's or an app card's.
     fn card_shell(&self, id: ElementId) -> Stateful<Div> {
         let theme = &self.theme;
-        // Opaque: the card sits on the native page, where a tint would let
+        // Opaque: the card sits on the native page and stays while menus
+        // come and go. The window has one native glass rect, which the
+        // frontmost menu takes, so a glass card would lose its frost and let
         // page content bleed through the copy.
-        components::card_surface(theme, theme.radius.lg)
+        components::card_surface(theme, theme.radius.panel)
             .id(id)
             .relative()
             .w_full()
@@ -1012,10 +1043,11 @@ impl BrowserFrame {
             self.key_ring(
                 id,
                 &dismiss,
-                components::icon_button_small(
+                components::row_control(
+                    theme,
                     ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
                     crate::icons::X,
-                    theme,
+                    theme.text_muted,
                 ),
             )
             .on_mouse_down(
@@ -1193,19 +1225,22 @@ impl BrowserFrame {
         } else {
             None
         };
+        const GROUP: &str = "chooser-option";
+        let rest = selected.then_some(theme.surface_active);
+        let hover = if selected { rest } else { choosable.then_some(theme.surface_hover) };
         let mut row = div()
             .id(ElementId::Name(format!("surface-{}-option-{key}", id.0).into()))
+            .group(GROUP)
+            .relative()
             .h(px(OPTION_H))
             .flex_none()
             .px(theme.space.sm)
-            .rounded(theme.radius.sm)
+            // The keyboard ring's corner; the plate draws the fill.
+            .rounded(theme.radius.md)
             .flex()
             .items_center()
             .gap(theme.space.sm)
-            .when(selected, |row| row.bg(theme.surface_active))
-            .when(choosable && !selected, |row| {
-                row.hover(|style| style.bg(theme.surface_hover))
-            })
+            .child(crate::squircle::state_plate(GROUP, theme.radius.md, rest, hover))
             .when(!choosable, |row| row.text_color(theme.text_muted));
         row = self.key_ring(id, &KeyStop::Toggle(key), row);
         if let Some(level) = option.signal {
@@ -1362,10 +1397,11 @@ impl BrowserFrame {
             .filter(|_| has_text)
             .map(|result| format!("{}/{}", result.active, result.matches));
         let step = |action: SurfaceAction, icon: &'static str| {
-            let button = components::icon_button_small(
+            let button = components::row_control(
+                theme,
                 ElementId::Name(format!("surface-{}-{action:?}", id.0).into()),
                 icon,
-                theme,
+                theme.text_muted,
             );
             if can_step {
                 button.on_mouse_down(
@@ -1395,10 +1431,11 @@ impl BrowserFrame {
                 .child(step(SurfaceAction::FindPrevious, crate::icons::ARROW_UP))
                 .child(step(SurfaceAction::FindNext, crate::icons::ARROW_DOWN))
                 .child(
-                    components::icon_button_small(
+                    components::row_control(
+                        theme,
                         ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
                         crate::icons::X,
-                        theme,
+                        theme.text_muted,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1641,7 +1678,6 @@ impl BrowserFrame {
                         true,
                     ),
                 )
-                .h(px(BUTTON_H))
                 .child(format!("Sign in as {}", saved.username))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2121,19 +2157,7 @@ impl Look {
     fn element(self, id: ElementId, theme: &Theme) -> Stateful<Div> {
         match self {
             Look::Filled => components::primary_button(id, theme, true),
-            // The quiet fill, edged so it still reads as a button on the
-            // darkest themes.
-            Look::Ghost => div()
-                .id(id)
-                .rounded(theme.radius.sm)
-                .bg(theme.surface_hover)
-                .border_1()
-                .border_color(theme.border)
-                .hover(|style| style.bg(theme.surface_active))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center(),
+            Look::Ghost => components::secondary_button(id, theme, true),
             Look::Quiet => div()
                 .id(id)
                 .flex()
@@ -2171,7 +2195,7 @@ fn answer_stack(theme: &Theme, pair: Vec<Stateful<Div>>, quiet: Vec<Stateful<Div
         .flex()
         .gap(theme.space.sm)
         .map(|stack| if row { stack.flex_row_reverse() } else { stack.flex_col() })
-        .children(pair.into_iter().map(|button| button.h(px(BUTTON_H)).when(row, |b| b.flex_1())));
+        .children(pair.into_iter().map(|button| button.when(row, |b| b.flex_1())));
     div()
         .flex()
         .flex_col()
@@ -2184,9 +2208,9 @@ fn answer_stack(theme: &Theme, pair: Vec<Stateful<Div>>, quiet: Vec<Stateful<Div
 /// component's default is a step larger and padded twice).
 fn card_field(theme: &Theme, input: &Entity<InputState>) -> Div {
     div()
-        .h(px(BUTTON_H))
+        .h(px(components::BUTTON_HEIGHT))
         .px(theme.space.sm)
-        .rounded(theme.radius.sm)
+        .rounded(theme.radius.md)
         .bg(theme.surface_hover)
         .flex()
         .items_center()
@@ -2664,6 +2688,23 @@ mod tests {
         assert!(ui.reconcile(&[], t0), "the claim must be re-derived");
         assert_eq!(ui.key_cursor, None);
         assert!(ui.shown_at.is_empty());
+        assert!(ui.first_seen.is_empty());
+    }
+
+    #[test]
+    fn re_arming_a_card_on_screen_never_replays_its_arrival() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now() - ARM_DELAY * 4;
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Form)], t0);
+        let quiet = SurfaceId(9);
+        ui.reconcile(&[], t0);
+        ui.first_seen.insert(quiet.into(), t0);
+        ui.expand(quiet);
+        assert_eq!(ui.first_seen.get(&CardId::from(quiet)), Some(&t0), "expand re-arms only");
+        assert_eq!(ui.arrival(quiet, false), 1.0);
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Saved("/x.json".into()))], Instant::now());
+        ui.reconcile(&[], Instant::now());
+        assert_eq!(ui.arrival(app(4), false), 1.0, "a form turning saved stays landed");
     }
 
     #[test]

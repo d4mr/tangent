@@ -420,7 +420,7 @@ pub fn search_field(
     div()
         .flex()
         .items_center()
-        .h(px(50.0))
+        .h(px(FIELD_HEIGHT))
         .px(theme.space.md + theme.space.lg)
         .gap(theme.space.lg)
         .child(div().flex().flex_none().justify_center().w(px(LIST_ROW_SLOT))
@@ -433,6 +433,47 @@ pub fn search_field(
                 .text_color(theme.text_primary)
                 .child(caret_follows_text())
                 .child(field_input(theme, input)),
+        )
+}
+
+/// The hero field's height: the command bar's, History's and Landing's.
+pub const FIELD_HEIGHT: f32 = 50.0;
+
+/// The compact search inside a panel (the icon picker, the Library): a
+/// quiet well at row height, its glyph and text at row size. Callers add
+/// trailing controls.
+pub fn compact_search_field(
+    theme: &Theme,
+    id: &'static str,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.md)
+        .h(px(BUTTON_HEIGHT))
+        .px(theme.space.md + theme.space.xs)
+        .rounded(theme.radius.md)
+        .bg(theme.input_bg)
+        .overflow_hidden()
+        .child(crate::icons::icon(crate::icons::SEARCH, px(MENU_ROW_TEXT), theme.text_muted))
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .text_size(px(MENU_ROW_TEXT))
+                .text_color(theme.text_primary)
+                .child(caret_follows_text())
+                .child(
+                    gpui_component::input::Input::new(input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .px_0()
+                        .text_size(px(MENU_ROW_TEXT))
+                        .w_full(),
+                ),
         )
 }
 
@@ -463,17 +504,12 @@ pub(crate) fn list_panel(
     theme: &Theme,
     glass_slot: &crate::frame::overlay_glass::OverlayGlass,
 ) -> Div {
-    dense_menu_surface(theme, glass_slot, theme.radius.lg)
+    dense_menu_surface(theme, glass_slot, theme.radius.panel)
         .w(gpui::relative(0.45))
         .min_w(px(500.0))
         .max_w(px(660.0))
 }
 
-/// Height and type of a [`list_row`]: one step up from a sidebar row
-/// (28pt, 12pt), so a result list reads as Tangent's own density, not a
-/// banner of big targets.
-pub(crate) const LIST_ROW_HEIGHT: f32 = 34.0;
-const LIST_ROW_TEXT: f32 = 13.0;
 /// A row's leading slot: its favicon or glyph.
 pub(crate) const LIST_ROW_SLOT: f32 = 16.0;
 
@@ -490,12 +526,12 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .gap(theme.space.lg)
         // A capped list scrolls its rows; it never squeezes them.
         .flex_none()
-        .h(px(LIST_ROW_HEIGHT))
+        .h(px(MENU_ROW_HEIGHT))
         .mx(theme.space.md)
         .px(theme.space.lg)
-        .rounded(theme.radius.lg)
+        .rounded(theme.radius.md)
         .cursor_pointer()
-        .text_size(px(LIST_ROW_TEXT))
+        .text_size(px(MENU_ROW_TEXT))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
             gpui::white()
@@ -713,7 +749,7 @@ pub(crate) enum PanelAnchor {
 /// the panel while [`anim::Presence::is_mounted`], and keys input on
 /// [`anim::Presence::is_open`], so an exiting panel never takes a click.
 /// Native glass stays through the exit: the captured page under the fading
-/// panel is what keeps the fade seamless. The travel is the panel's top margin: apply this last.
+/// panel is what keeps the fade seamless. The travel is the panel's margins: apply this last.
 ///
 /// [`anim::PANEL_RISE`]: crate::frame::anim::PANEL_RISE
 /// [`anim::PANEL_ENTER_MS`]: crate::frame::anim::PANEL_ENTER_MS
@@ -726,15 +762,23 @@ pub(crate) fn presented<E: Styled>(
     presence: &crate::frame::anim::Presence,
     anchor: PanelAnchor,
 ) -> E {
-    let visibility = presence.visibility();
+    arriving(panel, presence.visibility(), anchor)
+}
+
+/// [`presented`] at `visibility` (0..=1): for a surface whose presence is
+/// another authority's fact, a page card the host shows and removes, that
+/// arrives on the house motion from when it first appeared.
+pub(crate) fn arriving<E: Styled>(panel: E, visibility: f32, anchor: PanelAnchor) -> E {
     let toward_anchor = match anchor {
         PanelAnchor::Above => -1.0,
         PanelAnchor::Below => 1.0,
     };
     let travel = crate::frame::anim::PANEL_RISE * (1.0 - visibility) * toward_anchor;
-    // A top margin, so it composes with an absolute panel's own `top`
-    // inset (and leaves no hole in a flow layout's siblings above it).
-    panel.mt(px(travel)).opacity(visibility)
+    // Margins, so it composes with an absolute panel's own inset: the top
+    // one moves a panel placed by its `top`, the bottom one a panel placed
+    // by its `bottom` (the theme picker), and neither leaves a hole in a
+    // flow layout's siblings above it.
+    panel.mt(px(travel)).mb(px(-travel)).opacity(visibility)
 }
 
 /// The transparent full-window click-catcher behind transient UI: callers
@@ -761,7 +805,15 @@ pub fn dismiss_backdrop_on(
         })
 }
 
+/// The ONE row height every menu and result list uses (the command bar,
+/// History, the profile and filter menus): one step up from a sidebar row
+/// (28pt, 12pt), comfortable but tight. Buttons and fields in a panel stand at
+/// the same height ([`BUTTON_HEIGHT`]).
 pub const MENU_ROW_HEIGHT: f32 = 34.0;
+
+/// Every button and compact field: a row's height, so a form's fields, its
+/// buttons and the menus around them share one measure.
+pub const BUTTON_HEIGHT: f32 = MENU_ROW_HEIGHT;
 
 /// Menu row label size, a step up from `text.sidebar_row` (12px): the menu is a
 /// focal surface, not chrome furniture, and 13px reads confident at this row
@@ -792,20 +844,85 @@ struct TooltipLabel {
 impl Render for TooltipLabel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Outer padding offsets the pill from the cursor anchor gpui uses.
-        div().pl(px(6.0)).pt(px(12.0)).child(
-            div()
-                .px(self.theme.space.md)
-                .py(px(3.0))
-                .rounded(self.theme.radius.sm)
-                .bg(self.theme.palette_bg)
-                .border_1()
-                .border_color(self.theme.border)
-                .shadow_sm()
-                .text_size(self.theme.text.url_text)
-                .text_color(self.theme.text_secondary)
-                .child(self.label.clone()),
-        )
+        div().pl(px(6.0)).pt(px(12.0)).child(tooltip_pill(&self.theme).child(self.label.clone()))
     }
+}
+
+/// The one tooltip look, a hover's name for what is under it: an opaque
+/// card at caption scale. [`with_tooltip`] shows it on a dwell; the space
+/// rail shows it over a dot.
+pub(crate) fn tooltip_pill(theme: &Theme) -> Div {
+    card_surface(theme, theme.radius.sm)
+        .px(theme.space.md)
+        .py(px(3.0))
+        .text_size(theme.text.url_text)
+        .text_color(theme.text_secondary)
+}
+
+/// A count or label on an extension's corner (the top bar's buttons, the
+/// site menu's keys): one size wherever the same extension shows it.
+pub(crate) fn badge(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    const SIZE: f32 = 14.0;
+    const TEXT: f32 = 9.0;
+    div()
+        .absolute()
+        .min_w(px(SIZE))
+        .h(px(SIZE))
+        .px(theme.space.xs)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.badge_bg)
+        .text_size(px(TEXT))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.badge_text)
+        .child(label.into())
+}
+
+/// Transient feedback ("Copied", a host notice): one glass pill at row
+/// height, an info glyph and the message. Only for a notice that passes on
+/// its own; the window has one native glass slot and the last probe
+/// recorded wins, so a glass notice that stands would strip the blur from
+/// every panel opened while it is up. A notice that stays is
+/// [`pinned_notice_pill`].
+pub(crate) fn notice_pill(
+    theme: &Theme,
+    glass_slot: &crate::frame::overlay_glass::OverlayGlass,
+    message: impl Into<SharedString>,
+) -> Div {
+    notice_body(menu_surface(theme, glass_slot, theme.radius.full), theme, message)
+}
+
+/// A [`notice_pill`] that stays until clicked (a profile rebind): opaque,
+/// so it never takes the glass slot, and plated under `group` so it answers
+/// hover and press. The caller attaches the click.
+pub(crate) fn pinned_notice_pill(theme: &Theme, group: &'static str, message: impl Into<SharedString>) -> Div {
+    let surface = card_surface(theme, theme.radius.full)
+        .relative()
+        .group(group)
+        .cursor_pointer()
+        .child(crate::squircle::state_plate(group, theme.radius.full, None, Some(theme.surface_hover)));
+    notice_body(surface, theme, message)
+}
+
+fn notice_body(surface: Div, theme: &Theme, message: impl Into<SharedString>) -> Div {
+    surface
+        .h(px(MENU_ROW_HEIGHT))
+        .px(theme.space.lg + theme.space.xs)
+        .flex()
+        .items_center()
+        .gap(theme.space.sm)
+        .text_size(px(MENU_ROW_TEXT))
+        .text_color(theme.text_primary)
+        .child(crate::icons::icon(crate::icons::INFO, px(MENU_ROW_TEXT), theme.text_secondary))
+        .child(message.into())
+}
+
+/// The one rule between a panel's parts: a hairline in the glass's own
+/// edge ink.
+pub(crate) fn divider(theme: &Theme) -> Div {
+    div().flex_none().h(px(1.0)).bg(menu_glass(theme, GlassWeight::Regular).hairline)
 }
 
 /// The one switch: its knob sits at `knob` (0 off ..= 1 on), so a caller
@@ -875,7 +992,10 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
     let (fill, edge, ink) = primary_button_colors(theme, enabled);
     let button = div()
         .id(id)
-        .rounded(theme.radius.sm)
+        .flex_none()
+        .h(px(BUTTON_HEIGHT))
+        .px(theme.space.lg)
+        .rounded(theme.radius.md)
         .bg(fill)
         .border_1()
         .border_color(edge)
@@ -891,6 +1011,36 @@ pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) ->
     } else {
         button
     }
+}
+
+/// The button beside a primary (Cancel, Not now): the quiet fill on a
+/// hairline, pressing like every plate. Same height and corner as
+/// [`primary_button`]; `enabled` false mutes it and drops the plate.
+pub fn secondary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) -> Stateful<Div> {
+    const GROUP: &str = "secondary-button";
+    div()
+        .id(id)
+        .group(GROUP)
+        .relative()
+        .flex_none()
+        .h(px(BUTTON_HEIGHT))
+        .px(theme.space.lg)
+        .rounded(theme.radius.md)
+        .border_1()
+        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(if enabled { theme.text_primary } else { theme.text_disabled })
+        .when(enabled, |button| {
+            button.cursor_pointer().child(crate::squircle::state_plate(
+                GROUP,
+                theme.radius.md,
+                Some(theme.surface_hover),
+                Some(theme.surface_active),
+            ))
+        })
 }
 
 /// The one group name every sidebar row carries. Rows used to set their own
@@ -921,7 +1071,7 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         // vertical axis with the space-header content.
         .mx(sidebar_gutter_inset(theme))
         .px(theme.space.md - sidebar_gutter_inset(theme))
-        .rounded(theme.radius.sm)
+        .rounded(theme.radius.md)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
     // No held pressed fill: mouse-up isn't guaranteed to reach GPUI through
@@ -936,7 +1086,7 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
     };
     row = row.text_color(theme.ink(ink)).child(crate::squircle::state_plate(
         SIDEBAR_ROW_GROUP,
-        theme.radius.sm,
+        theme.radius.md,
         rest,
         hover,
     ));
@@ -1057,59 +1207,34 @@ impl RenderOnce for FaviconSlot {
     }
 }
 
-/// A quieter 20px icon button (P1-6) for annotations that shouldn't out-weigh
-/// the text they sit beside (e.g. the space-header hover affordances).
-pub fn icon_button_small(
-    id: impl Into<ElementId>,
-    icon_name: &'static str,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let group = "icon-btn-sm";
-    let glyph = crate::icons::icon(icon_name, px(13.0), theme.text_muted)
-        .group_hover(group, |style| style.text_color(theme.text_secondary));
-    div()
-        .id(id)
-        .group(group)
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(20.0))
-        .rounded(theme.radius.sm)
-        .cursor_pointer()
-        .child(crate::squircle::hover_plate(
-            group,
-            theme.radius.sm,
-            Some(theme.surface_hover),
-            None,
-        ))
-        .child(glyph)
-}
-
-/// An 18px control on a list row (mark read, remove): one glyph over a hover
-/// plate that presses.
+/// The one small control on a row or a card (close, remove, mark read,
+/// find's steps): one glyph over a hover plate that presses, the glyph
+/// brightening under the pointer.
 pub fn row_control(
     theme: &Theme,
-    id: &'static str,
+    id: impl Into<ElementId>,
     icon_name: &'static str,
     ink: Hsla,
 ) -> Stateful<Div> {
+    const GROUP: &str = "row-control";
     div()
         .id(id)
-        .size(px(18.0))
+        .group(GROUP)
+        .size(px(ROW_CONTROL_SIZE))
         .flex()
         .items_center()
         .justify_center()
         .relative()
-        .rounded(theme.radius.sm)
-        .child(crate::squircle::hover_plate(
-            "row-control",
-            theme.radius.sm,
-            Some(theme.surface_hover),
-            None,
-        ))
-        .child(crate::icons::icon(icon_name, px(13.0), ink))
+        .cursor_pointer()
+        .child(crate::squircle::hover_plate(GROUP, theme.radius.sm, Some(theme.surface_hover), None))
+        .child(
+            crate::icons::icon(icon_name, px(MENU_ROW_TEXT), ink)
+                .group_hover(GROUP, |style| style.text_color(theme.text_primary)),
+        )
 }
+
+/// A [`row_control`]'s square: a sidebar row's trailing slot holds one.
+pub const ROW_CONTROL_SIZE: f32 = 18.0;
 
 /// A square 28px icon button inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
@@ -1167,14 +1292,18 @@ pub fn icon_button_ink(
         .child(glyph)
 }
 
-pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
+/// The one section header (the site menu's sections, History's and the
+/// Library's days, the sidebar's lists, the theme picker's controls): row
+/// size, semibold, muted, in sentence case, so it names its rows without
+/// out-shouting them. No inset: its left edge is its content's.
+pub fn section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .h(px(16.0))
-        .text_size(px(MENU_ROW_TEXT))
+        .text_size(theme.text.sidebar_row)
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text_secondary)
+        .text_color(theme.text_muted)
         .child(div().min_w_0().truncate().child(label.into()))
 }
 
@@ -2045,7 +2174,7 @@ mod list_row_tests {
     fn the_field_outranks_its_rows() {
         for preset in PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
-            assert!(super::field_text(&theme) > gpui::px(super::LIST_ROW_TEXT), "{}", preset.name);
+            assert!(super::field_text(&theme) > gpui::px(super::MENU_ROW_TEXT), "{}", preset.name);
         }
     }
 
@@ -2063,5 +2192,175 @@ mod list_row_tests {
     fn no_highlight_where_case_folding_moves_the_bytes() {
         assert_eq!(match_range("İstanbul guide", "guide"), None);
         assert_eq!(match_range("café menu", "menu"), Some(6..10));
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    /// Every chrome source whose type and corners must come from the
+    /// theme's scales or a named component constant.
+    const SOURCES: &[(&str, &str)] = &[
+        ("components.rs", include_str!("components.rs")),
+        ("frame.rs", include_str!("frame.rs")),
+        ("frame/agent_overlay.rs", include_str!("frame/agent_overlay.rs")),
+        ("frame/extension_popup.rs", include_str!("frame/extension_popup.rs")),
+        ("frame/history.rs", include_str!("frame/history.rs")),
+        ("frame/landing.rs", include_str!("frame/landing.rs")),
+        ("frame/library.rs", include_str!("frame/library.rs")),
+        ("frame/library_overview.rs", include_str!("frame/library_overview.rs")),
+        ("frame/menus.rs", include_str!("frame/menus.rs")),
+        ("frame/palette.rs", include_str!("frame/palette.rs")),
+        ("frame/sections.rs", include_str!("frame/sections.rs")),
+        ("frame/sidebar.rs", include_str!("frame/sidebar.rs")),
+        ("frame/sidebar/rows.rs", include_str!("frame/sidebar/rows.rs")),
+        ("frame/space_ftux.rs", include_str!("frame/space_ftux.rs")),
+        ("frame/spaces.rs", include_str!("frame/spaces.rs")),
+        ("frame/surfaces.rs", include_str!("frame/surfaces.rs")),
+        ("frame/theme_picker.rs", include_str!("frame/theme_picker.rs")),
+        ("frame/top_bar.rs", include_str!("frame/top_bar.rs")),
+    ];
+
+    /// The drift the UI board measured (12.5pt labels, 9, 10, 12 and 22pt
+    /// corners) came from numbers typed where a size is set. A type size or
+    /// a corner is a theme token or a named constant, never a bare literal:
+    /// not in a `.text_size`/`.rounded*` setter, and not as a radius handed
+    /// to a surface or plate helper.
+    ///
+    /// What it does not catch: arithmetic on a token
+    /// (`radius.md + px(2.0)`), a named constant whose value is itself the
+    /// drift, a radius reaching a helper not listed here, and sources not
+    /// listed in [`SOURCES`]. Code inside `#[cfg(test)] mod x { .. }` bodies
+    /// is skipped; everything else in the file is scanned.
+    #[test]
+    fn type_sizes_and_corners_come_from_the_scales() {
+        const SETTERS: &[&str] = &[
+            ".text_size(px(", ".rounded(px(", ".rounded_t(px(", ".rounded_b(px(", ".rounded_l(px(",
+            ".rounded_r(px(", ".rounded_tl(px(", ".rounded_tr(px(", ".rounded_bl(px(", ".rounded_br(px(",
+        ];
+        // Helpers whose only `Pixels` argument is a corner radius.
+        const RADIUS_HELPERS: &[&str] = &[
+            "menu_surface(", "dense_menu_surface(", "card_surface(", "panel_edge(", "state_plate(",
+            "hover_plate(", "raised_plate(", "rest_plate(", "strip_plate(",
+        ];
+        let literal_px = |argument: &str| {
+            argument.trim_start().strip_prefix("px(").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        };
+        for (file, source) in SOURCES {
+            let production = without_test_modules(source);
+            let line = |offset: usize| production[..offset].matches('\n').count() + 1;
+            for setter in SETTERS {
+                for (offset, _) in production.match_indices(setter) {
+                    let argument = &production[offset + setter.len() - "px(".len()..];
+                    assert!(!literal_px(argument), "{file}:{}: a literal in {setter}...)", line(offset));
+                }
+            }
+            for helper in RADIUS_HELPERS {
+                for (offset, _) in production.match_indices(helper) {
+                    let preceded = production[..offset].chars().next_back();
+                    if preceded.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue; // a longer name ending in this one
+                    }
+                    for argument in call_arguments(&production[offset + helper.len()..]) {
+                        assert!(!literal_px(argument), "{file}:{}: a literal radius in {helper}...)", line(offset));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The source with every inline `#[cfg(test)] mod x { .. }` cut out
+    /// (an out-of-line `mod x;` has no body), each replaced by its newlines
+    /// so line numbers still point into the file. Braces inside strings,
+    /// char literals and line comments do not count.
+    fn without_test_modules(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut rest = source;
+        while let Some(at) = rest.find("#[cfg(test)]") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + "#[cfg(test)]".len()..];
+            let head = after.trim_start();
+            let head = head.strip_prefix("pub(crate) ").or_else(|| head.strip_prefix("pub(super) ")).unwrap_or(head);
+            let tail = head.strip_prefix("mod ");
+            let open = tail
+                .filter(|tail| tail.split('\n').next().unwrap_or("").trim_end().ends_with('{'))
+                .and_then(|tail| tail.find('{'));
+            let (Some(tail), Some(open)) = (tail, open) else {
+                out.push_str("#[cfg(test)]");
+                rest = after;
+                continue;
+            };
+            let body = &tail[open..];
+            let end = body.len() - block_len(body);
+            let cut = &rest[at..rest.len() - end];
+            out.extend(std::iter::repeat_n('\n', cut.matches('\n').count()));
+            rest = &rest[rest.len() - end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The byte length of the `{ .. }` block `text` starts with.
+    fn block_len(text: &str) -> usize {
+        let bytes = text.as_bytes();
+        let (mut depth, mut i) = (0usize, 0usize);
+        while i < bytes.len() {
+            match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    i += text[i..].find('\n').unwrap_or(text.len() - i);
+                    continue;
+                }
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
+                b'\'' if bytes.get(i + 1) == Some(&b'\\') => {
+                    i += 3;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                }
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        panic!("an unbalanced test module");
+    }
+
+    /// The top-level arguments of the call whose `(` was just consumed.
+    fn call_arguments(text: &str) -> Vec<&str> {
+        let (mut depth, mut start, mut arguments) = (0i32, 0, Vec::new());
+        for (i, c) in text.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    arguments.push(&text[start..i]);
+                    return arguments;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    arguments.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        arguments
+    }
+
+    #[test]
+    fn the_scale_guard_reads_past_an_inline_test_module() {
+        let source = "a\n#[cfg(test)]\nmod t {\n fn f() { let _ = '}'; \"}\"; } // }\n}\nb\n#[cfg(test)]\nmod u;\nc";
+        assert_eq!(without_test_modules(source), "a\n\n\n\n\nb\n#[cfg(test)]\nmod u;\nc");
+        assert_eq!(call_arguments("t, g, px(4.0)) tail"), ["t", " g", " px(4.0)"]);
     }
 }

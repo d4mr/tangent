@@ -8,7 +8,6 @@
 
 use super::*;
 use crate::host_event::HostEvent;
-use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 
 const RAIL_ITEM_FULL: f32 = 28.0;
@@ -22,6 +21,9 @@ const RAIL_EMOJI_WASH_ALPHA: f32 = 0.07;
 const RAIL_EMOJI_REST_OPACITY: f32 = 0.55;
 /// The icon picker's padding: its fields sit this far inside its edge.
 const PICKER_PAD: f32 = 14.0;
+/// The icon picker's cells: one hover group, and the glyph size.
+const PICKER_CELL: &str = "space-picker-cell";
+const PICKER_GLYPH: f32 = 20.0;
 /// The active space's dot under its icon.
 const RAIL_ACTIVE_DOT: f32 = 3.0;
 /// Half-width of the lane the hover tip centres in, wider than any name.
@@ -329,8 +331,8 @@ impl BrowserFrame {
     }
 
     pub(super) fn close_icon_picker(&mut self, cx: &mut Context<Self>) {
+        // The query stays for the exit; opening clears it.
         let target = self.state.borrow_mut().take_icon_picker();
-        self.state.borrow_mut().icon_picker_query.clear();
         if target.is_some() {
             cx.notify();
         }
@@ -600,7 +602,7 @@ impl SidebarView {
                             .flex_1()
                             .min_w(px(0.0))
                             .truncate()
-                            .text_size(theme.text.section_header)
+                            .text_size(theme.text.caption)
                             .text_color(theme.text_secondary)
                             .child(if media.title.is_empty() {
                                 "Playing media".to_string()
@@ -863,13 +865,9 @@ impl SidebarView {
                                     .invisible()
                                     .group_hover(space_group.clone(), |s| s.visible())
                                     .child(
-                                        components::card_surface(theme, theme.radius.sm)
-                                            .px(theme.space.md)
-                                            .py(px(3.0))
+                                        components::tooltip_pill(theme)
                                             .max_w(px(RAIL_TIP_LANE))
                                             .truncate()
-                                            .text_size(theme.text.section_header)
-                                            .text_color(theme.text_secondary)
                                             .child(space.name.clone()),
                                     ),
                             );
@@ -1078,7 +1076,7 @@ impl BrowserFrame {
                 state.icon_picker_query.clone(),
                 state.icon_picker_tab,
                 state.icon_picker_emoji_group,
-                state.icon_picker_target().cloned(),
+                self.icon_picker_shown.clone(),
                 f32::from(state.effective_sidebar_width()),
             )
         };
@@ -1189,16 +1187,20 @@ impl BrowserFrame {
                     let is_selected = value == selected;
                     div()
                         .id(ElementId::Name(id.into()))
+                        .group(PICKER_CELL)
+                        .relative()
                         .size(px(34.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(theme.radius.md)
                         .cursor_pointer()
-                        .when(is_selected, |cell| cell.bg(theme.surface_active))
-                        .hover(|cell| cell.bg(theme.surface_hover))
-                        .active(|cell| cell.bg(theme.surface_active))
-                        .text_size(px(20.0))
+                        .child(crate::squircle::state_plate(
+                            PICKER_CELL,
+                            theme.radius.md,
+                            is_selected.then_some(theme.surface_active),
+                            Some(if is_selected { theme.surface_active } else { theme.surface_hover }),
+                        ))
+                        .text_size(px(PICKER_GLYPH))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -1223,21 +1225,27 @@ impl BrowserFrame {
             ("flag", 8),
         ];
 
+        let open = self.icon_picker_presence.is_open();
+        let visibility = self.icon_picker_presence.visibility();
         components::dismiss_backdrop("space-icon-picker-layer")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_icon_picker(cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| this.close_icon_picker(cx)),
-            )
+            .when(open, |layer| {
+                layer
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_icon_picker(cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| this.close_icon_picker(cx)),
+                    )
+            })
             // The picker is modal over the rail. In particular, consume
             // horizontal trackpad deltas here so they cannot bubble into the
-            // sidebar's space-swipe listener underneath.
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(
-                components::menu_surface(theme, &self.overlay_glass, px(20.0))
+            // sidebar's space-swipe listener underneath. Leaving, it lets
+            // them through.
+            .when(open, |layer| layer.on_scroll(|_, _, cx| cx.stop_propagation()))
+            .child(components::arriving(
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                     .absolute()
                     .left(px(panel_left))
                     .bottom(px(40.0))
@@ -1251,14 +1259,10 @@ impl BrowserFrame {
                     .flex()
                     .flex_col()
                     .gap(px(9.0))
-                    // Concentric with the fields inside it: their radius
-                    // plus the padding between.
-                    .rounded(theme.radius.lg + px(PICKER_PAD))
                     // Flex children with large wrap content must never paint
                     // past the rounded callout; the scroll viewport below is
                     // the only overflow owner.
                     .overflow_hidden()
-                    .bg(theme.palette_bg.alpha(0.96))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -1327,15 +1331,20 @@ impl BrowserFrame {
                             .child(
                                 div()
                                     .id("space-picker-clear")
+                                    .group("space-picker-clear")
                                     .absolute()
                                     .right_0()
                                     .size(px(30.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(theme.radius.md)
                                     .cursor_pointer()
-                                    .hover(|button| button.bg(theme.surface_hover))
+                                    .child(crate::squircle::hover_plate(
+                                        "space-picker-clear",
+                                        theme.radius.md,
+                                        Some(theme.surface_hover),
+                                        None,
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1350,37 +1359,11 @@ impl BrowserFrame {
                                     )),
                             ),
                     )
-                    .child(
-                        div()
-                            .h(px(38.0))
-                            .px(px(11.0))
-                            .flex()
-                            .items_center()
-                            .gap(theme.space.sm)
-                            .rounded(theme.radius.lg)
-                            .bg(theme.input_bg)
-                            .child(crate::icons::icon(
-                                crate::icons::SEARCH,
-                                px(15.0),
-                                theme.text_muted,
-                            ))
-                            .child(
-                                div()
-                                    .id("space-picker-production-input")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(theme.text.sidebar_row)
-                                    .text_color(theme.text_primary)
-                                    .child(crate::components::caret_follows_text())
-                                    .child(
-                                        Input::new(&self.icon_picker_input)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .focus_bordered(false)
-                                            .w_full(),
-                                    ),
-                            ),
-                    )
+                    .child(components::compact_search_field(
+                        theme,
+                        "space-picker-production-input",
+                        &self.icon_picker_input,
+                    ))
                     .child(
                         div()
                             .id("space-picker-grid-scroll")
@@ -1395,9 +1378,9 @@ impl BrowserFrame {
                     .when(tab == crate::state::IconPickerTab::Emoji, |surface| {
                         surface.child(
                             div()
+                                .relative()
                                 .pt(px(7.0))
-                                .border_t_1()
-                                .border_color(theme.border)
+                                .child(components::divider(theme).absolute().top_0().left_0().right_0())
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1407,14 +1390,19 @@ impl BrowserFrame {
                                         .id(ElementId::Name(
                                             format!("emoji-category-{group}").into(),
                                         ))
+                                        .group(PICKER_CELL)
+                                        .relative()
                                         .size(px(29.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded(theme.radius.md)
                                         .cursor_pointer()
-                                        .when(active, |button| button.bg(theme.surface_active))
-                                        .hover(|button| button.bg(theme.surface_hover))
+                                        .child(crate::squircle::state_plate(
+                                            PICKER_CELL,
+                                            theme.radius.md,
+                                            active.then_some(theme.surface_active),
+                                            Some(if active { theme.surface_active } else { theme.surface_hover }),
+                                        ))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, window, cx| {
@@ -1437,22 +1425,36 @@ impl BrowserFrame {
                                         ))
                                 })),
                         )
-                    }),
-            )
+                    })
+                    // Leaving: a picture of itself, not a control. Last, so
+                    // it sits above every hitbox in the panel.
+                    .when(!open, |panel| panel.child(div().absolute().inset_0().occlude())),
+                visibility,
+                components::PanelAnchor::Below,
+            ))
             // Paint the callout AFTER the panel so its one-pixel overlap can
             // never be covered by the surface. The tip reaches the edited
-            // rail icon instead of floating in the gap above the rail.
-            .child(
+            // rail icon instead of floating in the gap above the rail. It is
+            // the glass as it shows over the sidebar's own colour, so it
+            // reads as one surface with the panel.
+            .child(components::arriving(
                 div()
                     .absolute()
                     .left(px(panel_left + pointer_left))
                     .bottom(px(30.0))
                     .child(
-                        crate::icons::icon(crate::icons::POPOVER_CARET, px(20.0), theme.palette_bg)
-                            .w(px(20.0))
-                            .h(px(10.0)),
+                        crate::icons::icon(
+                            crate::icons::POPOVER_CARET,
+                            px(20.0),
+                            components::menu_glass(theme, components::GlassWeight::Regular)
+                                .over(theme.frame_base.alpha(1.0)),
+                        )
+                        .w(px(20.0))
+                        .h(px(10.0)),
                     ),
-            )
+                visibility,
+                components::PanelAnchor::Below,
+            ))
     }
 }
 

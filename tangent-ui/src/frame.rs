@@ -1554,6 +1554,8 @@ impl BrowserFrame {
             prev_as_tile: false,
             landing_patience: None,
             site_menu: menus::SiteMenu::new(),
+            icon_picker_presence: anim::Presence::default(),
+            icon_picker_shown: None,
             extension_pending_id: None,
             extension_popup: None,
             extension_popup_right: None,
@@ -2286,6 +2288,10 @@ pub struct BrowserFrame {
     landing_patience: Option<gpui::Task<()>>,
     /// The site menu behind the top bar's sliders button (menus.rs).
     site_menu: menus::SiteMenu,
+    /// The icon picker's entry and exit, and the target it shows (kept
+    /// through the exit, after WindowState's target is gone).
+    icon_picker_presence: anim::Presence,
+    icon_picker_shown: Option<crate::state::IconPickerTarget>,
     /// Extension whose popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -4265,8 +4271,17 @@ impl BrowserFrame {
         // so it is unconditionally mounted at the picker's z-position.
         root = root.child(self.theme_picker.clone());
 
-        if self.state.borrow().icon_picker_target().is_some() {
+        // The icon picker's target is WindowState's; its motion follows it,
+        // and it leaves showing the target it had.
+        let icon_target = self.state.borrow().icon_picker_target().cloned();
+        self.icon_picker_presence.set(icon_target.is_some(), cx, |frame: &Self| &frame.icon_picker_presence);
+        if icon_target.is_some() {
+            self.icon_picker_shown = icon_target;
+        }
+        if self.icon_picker_presence.is_mounted() {
             root = root.child(self.render_space_icon_picker(cx));
+        } else {
+            self.icon_picker_shown = None;
         }
 
         if self.site_menu.is_visible() {
@@ -4890,7 +4905,7 @@ mod peek_growth_tests {
     };
 
     const ORIGIN: (i32, i32, i32, i32, i32) = (900, 600, 40, 20, 0);
-    const SETTLED: (i32, i32, i32, i32, i32) = (272, 53, 548, 630, 14);
+    const SETTLED: (i32, i32, i32, i32, i32) = (272, 53, 548, 630, 10);
 
     /// The Peek starts AT the clicked link — a third-size copy of its settled
     /// card with its top-left on the link's top-left
