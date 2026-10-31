@@ -25,11 +25,14 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "ui/events/event.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -182,65 +185,45 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   EXPECT_EQ(presenter->BoundFrontendContents(0),
             DevToolsWindowTesting::Get(devtools)->main_web_contents());
   EXPECT_TRUE(presenter->VerifyPane(0).verified());
-  views::WebView* frontend = presenter->web_view_for_testing(0);
+  views::WebView* frontend = presenter->web_view(0);
   ASSERT_NE(frontend, nullptr);
 
-  // The partition is asserted as something the dock CONVERGES to, not as
-  // something true on the next layout pass.
-  //
-  // Docking is a two-step handshake we are only one half of: attaching the
-  // frontend invalidates layout, and DevTools publishes its
-  // DevToolsContentsResizingStrategy — the thing that says how the pane
-  // splits — only after its own first sizing. So there is a window, at least
-  // one layout pass wide, where both views legitimately still hold the full
-  // pane rect. The live browser is never caught in it because it keeps laying
-  // out; a test that sampled once, immediately, was.
-  //
-  // The original form did exactly that (a single LayoutRootViewIfNecessary
-  // then an EXPECT_NE) and had therefore NEVER passed — it was authored while
-  // the whole browser-test tier was timing out on the WebUI toolbar wait, so
-  // its first real execution was 2026-07-29, months later, and it read as a
-  // product regression. It was not: docked DevTools was verified working by
-  // hand, page resizing correctly. Polling asserts the same invariant the
-  // original meant to — a docked open must partition the pane — without
-  // asserting it about one arbitrary frame.
+  // Tangent draws the split: the frontend was loaded with tangent_split, so it
+  // lays out no divider or page placeholder of its own, and its toolbox (device
+  // toolbar) goes beneath the page.
+  EXPECT_TRUE(devtools->tangent_split());
+  EXPECT_NE(DevToolsWindowTesting::Get(devtools)
+                ->main_web_contents()
+                ->GetVisibleURL()
+                .spec()
+                .find("tangent_split=true"),
+            std::string::npos);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return presenter->BoundToolboxContents(0) &&
+           presenter->BoundToolboxContents(0) ==
+               DevToolsWindowTesting::Get(devtools)->toolbox_web_contents();
+  })) << "the frontend's toolbox never reached the page";
+  EXPECT_TRUE(presenter->VerifyPane(0).verified());
+
+  // The split is something the dock CONVERGES to: attaching invalidates
+  // layout, layout pushes the docked bit to GPUI, and GPUI's page layout
+  // comes back through the pane layout callback.
+  views::View* page_host = view_->transplant_controller()->pane_host_view(0);
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return !frontend->bounds().IsEmpty() &&
-           view_->transplant_controller()->pane_host_view(0)->bounds() !=
-               frontend->bounds();
-  })) << "docked DevTools never partitioned the pane: page host and frontend "
-         "both settled on "
+           !frontend->bounds().Intersects(page_host->bounds());
+  })) << "docked DevTools never split the pane: page "
+      << page_host->bounds().ToString() << " vs frontend "
       << frontend->bounds().ToString();
 
-  // Having converged, assert the relationship docked DevTools ACTUALLY has --
-  // which is not two side-by-side rectangles.
-  //
-  // Chromium's model is that the DevTools frontend view occupies the WHOLE
-  // container and `DevToolsContentsResizingStrategy` insets the inspected
-  // contents within it; z-order then lifts the page above the frontend
-  // (`ApplyRequiredZOrder`, verified separately by VerifyPane). So the page is
-  // strictly CONTAINED by the frontend rather than disjoint from it.
-  //
-  // Measured on a real docked open: page 1820x955 inside frontend 1820x1255 at
-  // the same origin. An earlier revision of this test asserted the two must
-  // NOT intersect, which encodes a side-by-side partition this product has
-  // never had; it failed on correct behaviour. Assert containment
-  // and a genuine inset instead — that is what "the dock took space from the
-  // page" means here, and it still fails if the frontend covers the page
-  // entirely or takes no space at all.
-  const gfx::Rect page_bounds =
-      view_->transplant_controller()->pane_host_view(0)->bounds();
+  // Page | divider | DevTools, side by side (a fresh profile docks right):
+  // the same height, a divider-wide gap, never overlapping.
+  const gfx::Rect page_bounds = page_host->bounds();
   const gfx::Rect frontend_bounds = frontend->bounds();
-  EXPECT_FALSE(page_bounds.IsEmpty());
-  EXPECT_FALSE(frontend_bounds.IsEmpty());
-  EXPECT_TRUE(frontend_bounds.Contains(page_bounds))
-      << "the inspected page must sit inside the frontend's container: page "
-      << page_bounds.ToString() << " vs frontend "
-      << frontend_bounds.ToString();
-  EXPECT_LT(page_bounds.height() * page_bounds.width(),
-            frontend_bounds.height() * frontend_bounds.width())
-      << "the dock took no space from the page: page "
-      << page_bounds.ToString() << " vs frontend "
+  EXPECT_EQ(page_bounds.y(), frontend_bounds.y());
+  EXPECT_EQ(page_bounds.height(), frontend_bounds.height());
+  EXPECT_EQ(page_bounds.right() + 8, frontend_bounds.x())
+      << "page " << page_bounds.ToString() << " vs frontend "
       << frontend_bounds.ToString();
   ExpectInvariants();
   DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
@@ -404,8 +387,13 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   DevToolsWindowTesting::CloseDevToolsWindowSync(first_devtools);
 }
 
+// The window's dock side is the frontend's dock state: undocking from
+// Tangent's menu moves the frontend into its own window and keeps its toolbox
+// beneath the page; the frontend shows the side without a reload; and a dock
+// change the frontend asks for (its kebab: store the side, then setIsDocked)
+// enters the same gateway.
 IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
-                       UndockThenRedockUsesTheSameGateway) {
+                       UndockAndRedockFollowTheWindowsSide) {
   const std::string space =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   Browser* host = AddBoundSpace(space);
@@ -415,23 +403,44 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   SelectTab(view_, inspected);
   DevToolsWindow* devtools = OpenDocked(inspected);
   ASSERT_NE(devtools, nullptr);
-  content::WebContents* frontend =
-      DevToolsWindowTesting::Get(devtools)->main_web_contents();
+  DevToolsWindowTesting* testing = DevToolsWindowTesting::Get(devtools);
+  content::WebContents* frontend = testing->main_web_contents();
+  TangentDevToolsDockPresenter* presenter = view_->devtools_dock_presenter();
+  const auto frontend_dock_state = [frontend]() {
+    return content::EvalJs(frontend,
+                           "import('./ui/legacy/legacy.js').then(legacy => "
+                           "legacy.DockController.DockController.instance()"
+                           ".dockSide())")
+        .ExtractString();
+  };
 
-  DevToolsWindowTesting::Get(devtools)->SetIsDocked(false);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(devtools->IsDocked());
-  EXPECT_EQ(view_->devtools_dock_presenter()->BoundFrontendContents(0),
-            DevToolsWindowTesting::Get(devtools)->toolbox_web_contents());
-  EXPECT_NE(DevToolsWindowTesting::Get(devtools)->browser(), nullptr);
+  view_->ChooseDevToolsDockSide("undocked");
+  ASSERT_TRUE(base::test::RunUntil([&]() { return !devtools->IsDocked(); }));
+  EXPECT_EQ(view_->devtools_dock_side(), "undocked");
+  EXPECT_NE(testing->browser(), nullptr) << "undocked into no window";
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !presenter->BoundFrontendContents(0) &&
+           presenter->BoundToolboxContents(0) ==
+               testing->toolbox_web_contents();
+  }));
+  EXPECT_TRUE(presenter->VerifyPane(0).verified());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return frontend_dock_state() == "undocked"; }));
   ExpectInvariants();
 
-  DevToolsWindowTesting::Get(devtools)->SetIsDocked(true);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(devtools->IsDocked());
-  EXPECT_EQ(view_->devtools_dock_presenter()->BoundFrontendContents(0),
-            frontend);
-  EXPECT_TRUE(view_->devtools_dock_presenter()->VerifyPane(0).verified());
+  ScopedDictPrefUpdate(browser()->GetProfile()->GetPrefs(),
+                       prefs::kDevToolsPreferences)
+      ->Set("currentDockState", "\"bottom\"");
+  testing->SetIsDocked(true);
+  ASSERT_TRUE(base::test::RunUntil([&]() { return devtools->IsDocked(); }));
+  EXPECT_EQ(view_->devtools_dock_side(), "bottom");
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return presenter->BoundFrontendContents(0) == frontend &&
+           !testing->browser();
+  }));
+  EXPECT_TRUE(presenter->VerifyPane(0).verified());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return frontend_dock_state() == "bottom"; }));
   ExpectInvariants();
   DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
 }

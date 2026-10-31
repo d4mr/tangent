@@ -33,7 +33,7 @@ use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
 use crate::host_event::HostEvent;
 use crate::state::{
-    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
+    BROWSER, PageLayoutCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
     WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
@@ -51,6 +51,7 @@ mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
 pub(crate) mod anim;
+mod devtools_divider;
 mod drag;
 mod drag_regions;
 mod extension_popup;
@@ -64,6 +65,8 @@ mod page_identity;
 mod palette;
 #[cfg(test)]
 mod anim_tests;
+#[cfg(test)]
+mod content_frame_tests;
 #[cfg(test)]
 mod render_cost_tests;
 #[cfg(feature = "render-harness")]
@@ -1842,7 +1845,7 @@ pub fn create_window(
     options: CreateWindowOptions,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
-    content_bounds_callback: Option<ContentBoundsCallback>,
+    page_layout_callback: Option<PageLayoutCallback>,
 ) -> Result<u64, String> {
     let CreateWindowOptions {
         width,
@@ -1855,7 +1858,7 @@ pub fn create_window(
         height,
         user_data,
         event_callback,
-        content_bounds_callback,
+        page_layout_callback,
     )));
     if sealed_ephemeral {
         state.borrow_mut().prepare_incognito_boundary();
@@ -3893,6 +3896,36 @@ impl BrowserFrame {
                     }
                 }),
             )
+            // The docked DevTools divider drag: the same window-level,
+            // always-registered law as the sidebar resize above. A move with
+            // the button up means the release was missed: it ends the drag
+            // rather than resizing on hover.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.state.borrow().divider_drag.is_none() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.update_divider_drag(event.position, cx);
+                } else {
+                    this.end_divider_drag(cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.state.borrow().divider_drag.is_some() {
+                        this.end_divider_drag(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.state.borrow().divider_drag.is_some() {
+                        this.end_divider_drag(cx);
+                    }
+                }),
+            )
             // Tab drags (drag-to-pin / drag-to-save) track the pointer at the
             // window level for the same reason: the gesture may cross the
             // web-content island (the host forwards the full stream while a
@@ -3938,11 +3971,12 @@ impl BrowserFrame {
         root: gpui::Stateful<gpui::Div>,
         layout: SidebarLayout,
         island: IslandFrame,
-        content_frame: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
+        content_frame: Option<crate::state::ContentFrame>,
         draft_open: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme;
+        let overview_cover = self.spaces_overview.read(cx).stage_opacity();
         root
             // Theme-picker puck / grain drags track the pointer through the
             // picker entity's own full-window capture layer (see
@@ -3955,29 +3989,41 @@ impl BrowserFrame {
             //
             // Captured web-content frame, streamed by the host while a glass
             // overlay is open: painted into GPUI's own framebuffer at the
-            // exact content rect so backdrop blur has real page pixels to
-            // sample (a native layer below this surface is invisible to the
-            // renderer). Painted below all chrome, and only while a glass
+            // rect the host captured it from, so backdrop blur has real page
+            // pixels to sample (a native layer below this surface is
+            // invisible to the renderer). That rect is the page view's, not
+            // the island's: with DevTools docked or a split, the page holds
+            // only part of the island, and the island rect stretched it
+            //. Painted below all chrome, and only while a glass
             // panel is on screen in THIS frame: the probes record during
             // prepaint, which finishes before any paint, so the frame that
             // closes the last panel also stops painting the page instead of
             // a stale page covering the island until the host's clear lands.
-            .when_some(content_frame, |root, buffer| {
+            .when_some(content_frame, |root, frame| {
                 let glass = self.overlay_glass.clone();
+                let page = frame.bounds;
                 root.child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
-                                window.paint_surface(bounds, buffer);
-                            }
-                        },
-                    )
-                    .absolute()
-                        .left(island.left)
-                        .top(island.edge + island.bar_height)
-                        .right(island.edge)
-                        .bottom(island.edge),
+                    div()
+                        .debug_selector(|| "captured-page".into())
+                        .absolute()
+                        .left(page.origin.x)
+                        .top(page.origin.y)
+                        .w(page.size.width)
+                        .h(page.size.height)
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
+                                        let mask = gpui::ContentMask { bounds };
+                                        window.with_content_mask(Some(mask), |window| {
+                                            window.paint_surface(frame.buffer_bounds(bounds), frame.buffer.clone());
+                                        });
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
                 )
             })
             .children(self.render_sidebar_column(layout, cx))
@@ -4081,10 +4127,14 @@ impl BrowserFrame {
             // report that covers the x==0 fullscreen case) and this button
             // disappear; the expand affordance moves inline into the top
             // bar's nav cluster (top_bar.rs "sidebar-expand").
-            .when(!layout.collapsed, |root| {
+            // The Spaces stage starts at the Library rail's edge, which this
+            // button straddles: it fades out as the stage fades in, so no
+            // sliver of it shows at the stage's edge.
+            .when(!layout.collapsed && overview_cover < 1.0, |root| {
                 root.child(
                     div()
                         .id("sidebar-toggle")
+                        .opacity(1.0 - overview_cover)
                         // Pressable by a screen reader. Not a Tab stop: ⌘S is
                         // its keyboard, and a stop here would sit at the END
                         // of the chrome's walk, after the last tab.
@@ -4485,7 +4535,7 @@ impl Render for BrowserFrame {
 
         // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
         // The reported content rect is the whole window
-        // (report_content_bounds returns full-window while fullscreen), so
+        // (report_page_layout returns full-window while fullscreen), so
         // the web content fills the screen; the underlay paints nothing
         // either. Keep focus + key routing so Escape/F exit fullscreen reach
         // the page.
@@ -4665,6 +4715,9 @@ impl Render for BrowserFrame {
             root = root.child(landing);
         }
 
+        // The docked DevTools dividers sit in the gaps between pages and
+        // their DevTools: over the island, under everything that covers it.
+        root = root.child(self.render_devtools_dividers(cx));
         // Library · Spaces covers the page; mounted before the surface layer
         // so its claim probe paints ahead of that layer's claim assembler.
         root = root.child(self.spaces_overview.clone());
@@ -5245,14 +5298,11 @@ mod deferred_queue_tests {
         }
     }
 
-    extern "C" fn record_bounds(
-        _user_data: *mut c_void,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        _radius: i32,
-    ) {
+    extern "C" fn record_bounds(_user_data: *mut c_void, layout: *const crate::PageLayoutInfo) {
+        // SAFETY: the reporter passes a pointer to a live local for the call.
+        let layout = unsafe { &*layout };
+        let (x, y, width, height) =
+            (layout.island_x, layout.island_y, layout.island_w, layout.island_h);
         DELIVERED.with(|delivered| {
             delivered
                 .borrow_mut()

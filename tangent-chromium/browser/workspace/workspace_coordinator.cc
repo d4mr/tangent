@@ -2579,10 +2579,15 @@ bool WorkspaceCoordinator::RunPresentationTransaction(
   std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
       ParkPeekOverlays({viewport_id});
   if (!parked) {
+    LOG(ERROR) << "tangent-diag: " << reason << " failed for viewport "
+               << viewport_id.value() << ": its Peeks could not be parked";
     return false;
   }
   const PresentationReplaceResult replaced = std::move(effect).Run();
   if (!replaced.success) {
+    LOG(ERROR) << "tangent-diag: " << reason << " failed for viewport "
+               << viewport_id.value() << ": the native replace failed"
+               << (replaced.previous_restored ? "" : " and did not restore");
     RestoreParkedPeeksOrDegrade(*parked);
     if (!replaced.previous_restored) {
       DegradeViewportToLanding(viewport_id, reason);
@@ -2602,6 +2607,14 @@ bool WorkspaceCoordinator::RunPresentationTransaction(
   if (staged != Status::kOk ||
       (replaced.displayed_split && replaced.displayed_tab) ||
       !AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
+    LOG(ERROR) << "tangent-diag: " << reason << " failed for viewport "
+               << viewport_id.value() << ": "
+               << (staged != Status::kOk
+                       ? "the authority refused the attached presentation"
+                   : replaced.displayed_split && replaced.displayed_tab
+                       ? "the backend reported both a split and a tab"
+                       : "its Peeks could not be re-attached")
+               << " (stage status " << static_cast<int>(staged) << ")";
     // The effect succeeded but its result cannot commit: replay the exact
     // pre-effect receipt, then the parked overlays. Whatever cannot be replayed
     // fails closed to Landing; nothing CHECKs.

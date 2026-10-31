@@ -179,6 +179,51 @@ void SetPeekInputClaimGpuiMac(uintptr_t handle,
 void SetInputClaimsGpuiMac(uintptr_t handle,
                            const std::vector<gfx::RectF>& claims_top_down);
 
+// One pane's placement as GPUI computed it (TangentPaneLayout,
+// tangent-ui/src/devtools_dock.rs): the page and its docked DevTools, widget
+// top-down DIP. Empty rects for an absent pane or panel. GPUI draws and
+// claims the divider in the gap. The host places views where told and
+// derives nothing.
+struct GpuiPaneLayout {
+  static constexpr uint32_t kCornerBottomLeft = 1;
+  static constexpr uint32_t kCornerBottomRight = 2;
+  gfx::Rect page;
+  gfx::Rect devtools;
+  uint32_t page_corners = 0;
+  uint32_t devtools_corners = 0;
+
+  bool operator==(const GpuiPaneLayout&) const = default;
+};
+
+// One viewport geometry's page placement (TangentPageLayout): the island,
+// its card corner radius, and each pane in it.
+struct GpuiPageLayout {
+  gfx::Rect island;
+  int corner_radius = 0;
+  std::array<GpuiPaneLayout, 2> panes;
+
+  bool operator==(const GpuiPageLayout&) const = default;
+};
+
+// The host's pane facts for GPUI's page layout: a split and pane 0's share,
+// and which panes have DevTools docked (verified attachments).
+void SetPagePanesGpuiMac(uintptr_t handle,
+                         bool split,
+                         float split_ratio,
+                         bool devtools0,
+                         bool devtools1);
+
+// The docked DevTools split gateway's host entries: the profile's saved split
+// at window creation, and a side chosen from the divider's native menu or by a
+// frontend. `side`: 0 right, 1 bottom, 2 left, 3 undocked.
+void RestoreDevToolsDockGpuiMac(uintptr_t handle,
+                                uint32_t side,
+                                float width,
+                                float height);
+void ChooseDevToolsDockSideGpuiMac(uintptr_t handle, uint32_t side);
+// The window's side, as above; UINT32_MAX without a window.
+uint32_t DevToolsDockSideGpuiMac(uintptr_t handle);
+
 // The island recede as ONE Core Animation transform on Chromium's views
 // compositor superview (the NSView whose CALayer tree carries every page the
 // views compositor draws — the window's panes, the dock, the native Peek scrim;
@@ -250,9 +295,13 @@ void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
 void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark);
 
 // Latest captured web-content frame for glass overlays to blur (borrowed for
-// the duration of the call; Rust retains it while displayed). Null clears the
-// frame when capture stops.
-void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface);
+// the duration of the call; Rust retains it while displayed), with where its
+// page belongs in the window (DIPs, top-down) and the part of the buffer that
+// holds the page (buffer pixels). Null clears the frame when capture stops.
+void WindowSetContentFrameGpuiMac(uintptr_t handle,
+                                  IOSurfaceRef io_surface,
+                                  const gfx::RectF& page_in_window,
+                                  const gfx::Rect& content_rect);
 
 // Trackpad haptics for GPUI interactions (tab drag row-crossings, slider
 // detents). `pattern` is "alignment" | "level_change" | "generic".

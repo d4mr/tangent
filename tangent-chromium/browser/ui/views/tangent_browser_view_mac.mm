@@ -494,6 +494,10 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_peek);
   TANGENT_GPUI_API_MEMBER(window_set_peek_bounds_callback);
   TANGENT_GPUI_API_MEMBER(window_set_peek_presentation_callback);
+  TANGENT_GPUI_API_MEMBER(window_set_page_panes);
+  TANGENT_GPUI_API_MEMBER(window_restore_devtools_dock);
+  TANGENT_GPUI_API_MEMBER(window_choose_devtools_dock_side);
+  TANGENT_GPUI_API_MEMBER(window_devtools_dock_side);
   TANGENT_GPUI_API_MEMBER(window_attach_underlay);
   TANGENT_GPUI_API_MEMBER(window_set_reading_list);
   TANGENT_GPUI_API_MEMBER(window_set_active_space);
@@ -795,6 +799,10 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_peek),
       TANGENT_GPUI_SYMBOL(window_set_peek_bounds_callback),
       TANGENT_GPUI_SYMBOL(window_set_peek_presentation_callback),
+      TANGENT_GPUI_SYMBOL(window_set_page_panes),
+      TANGENT_GPUI_SYMBOL(window_restore_devtools_dock),
+      TANGENT_GPUI_SYMBOL(window_choose_devtools_dock_side),
+      TANGENT_GPUI_SYMBOL(window_devtools_dock_side),
       TANGENT_GPUI_SYMBOL(window_attach_underlay),
       TANGENT_GPUI_SYMBOL(window_set_reading_list),
       TANGENT_GPUI_SYMBOL(window_set_active_space),
@@ -902,8 +910,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x7908389b9dde5ccdull, 0x61ea580753750383ull,
-        0x461643dff125b558ull, 0x436baf5d9b05db27ull,
+        0xcf5d449590ff886aull, 0xbbf4521f47d727a3ull,
+        0x44f4338a1199d3a9ull, 0x68e7d145140683acull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1075,16 +1083,27 @@ void OnGpuiEvent(void* user_data, const char* event_json) {
   }
 }
 
-void OnContentBoundsChanged(void* user_data,
-                            int32_t x,
-                            int32_t y,
-                            int32_t width,
-                            int32_t height,
-                            int32_t corner_radius) {
-  if (user_data) {
-    static_cast<TangentBrowserView*>(user_data)->SetGpuiContentBounds(
-        gfx::Rect(x, y, width, height), corner_radius);
+// The page placement GPUI computed (tangent-ui devtools_dock.rs): the
+// island and each pane's page and docked DevTools. A pure re-typing; the
+// view places what it is told.
+void OnPageLayoutChanged(void* user_data, const TangentPageLayout* layout) {
+  if (!user_data || !layout) {
+    return;
   }
+  GpuiPageLayout typed;
+  typed.island = gfx::Rect(layout->island_x, layout->island_y,
+                           layout->island_w, layout->island_h);
+  typed.corner_radius = layout->corner_radius;
+  for (size_t pane = 0; pane < typed.panes.size(); ++pane) {
+    const TangentPaneLayout& from = layout->panes[pane];
+    GpuiPaneLayout& to = typed.panes[pane];
+    to.page = gfx::Rect(from.page_x, from.page_y, from.page_w, from.page_h);
+    to.devtools = gfx::Rect(from.devtools_x, from.devtools_y,
+                            from.devtools_w, from.devtools_h);
+    to.page_corners = from.page_corners;
+    to.devtools_corners = from.devtools_corners;
+  }
+  static_cast<TangentBrowserView*>(user_data)->SetGpuiPageLayout(typed);
 }
 
 void OnPeekBoundsChanged(void* user_data,
@@ -1292,8 +1311,8 @@ NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
 // (frame.rs "sidebar-toggle") sits just right of the zoom button at x = 84
 // (cluster right edge ≤ 78 at this inset); keep the three constants in
 // sync. While the sidebar is collapsed the lights are hidden entirely
-// (SetTrafficLightsHiddenGpuiMac, driven by content bounds x <= 8 in
-// TangentBrowserView::SetGpuiContentBounds).
+// (SetTrafficLightsHiddenGpuiMac, driven by island x <= 8 in
+// TangentBrowserView::SetGpuiPageLayout).
 constexpr CGFloat kTrafficLightsLeftInset = 16.0;
 constexpr CGFloat kTrafficLightsCenterY = 18.0;
 
@@ -1505,7 +1524,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
       (__bridge void*)gpui_view, frame.size.width, frame.size.height,
       [ns_window backingScaleFactor],
       browser_view->browser()->GetProfile()->IsOffTheRecord(), browser_view,
-      OnGpuiEvent, OnContentBoundsChanged);
+      OnGpuiEvent, OnPageLayoutChanged);
   if (!handle) {
     LOG(ERROR) << "Failed to create GPUI window";
     [overlay_glass_panel removeFromSuperview];
@@ -1724,13 +1743,19 @@ void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {
   CallWindow(handle, &TangentGpuiApi::window_set_appearance, dark);
 }
 
-void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface) {
+void WindowSetContentFrameGpuiMac(uintptr_t handle,
+                                  IOSurfaceRef io_surface,
+                                  const gfx::RectF& page_in_window,
+                                  const gfx::Rect& content_rect) {
   if (handle) {
     // The IOSurfaceRef is borrowed for the duration of the call; the Rust
     // side retains it for as long as the frame is displayed.
     g_api.window_set_content_frame(
         reinterpret_cast<void*>(handle),
-        const_cast<void*>(static_cast<const void*>(io_surface)));
+        const_cast<void*>(static_cast<const void*>(io_surface)),
+        page_in_window.x(), page_in_window.y(), page_in_window.width(),
+        page_in_window.height(), content_rect.x(), content_rect.y(),
+        content_rect.width(), content_rect.height());
   }
 }
 
@@ -1761,6 +1786,33 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                  zone_top_down.height());
   // Re-evaluate cursor rects so the resize arrows track the new edge.
   [host_view.window invalidateCursorRectsForView:host_view];
+}
+
+void SetPagePanesGpuiMac(uintptr_t handle,
+                         bool split,
+                         float split_ratio,
+                         bool devtools0,
+                         bool devtools1) {
+  CallWindow(handle, &TangentGpuiApi::window_set_page_panes, split,
+             split_ratio, devtools0, devtools1);
+}
+
+void RestoreDevToolsDockGpuiMac(uintptr_t handle,
+                                uint32_t side,
+                                float width,
+                                float height) {
+  CallWindow(handle, &TangentGpuiApi::window_restore_devtools_dock, side,
+             width, height);
+}
+
+void ChooseDevToolsDockSideGpuiMac(uintptr_t handle, uint32_t side) {
+  CallWindow(handle, &TangentGpuiApi::window_choose_devtools_dock_side, side);
+}
+
+uint32_t DevToolsDockSideGpuiMac(uintptr_t handle) {
+  return handle ? g_api.window_devtools_dock_side(
+                      reinterpret_cast<void*>(handle))
+                : UINT32_MAX;
 }
 
 void SetInputClaimsGpuiMac(uintptr_t handle,

@@ -1,82 +1,11 @@
-//! Sidebar list sections: the shared section disclosure, the Favourites
-//! empty state, the reading list — [`SidebarView`] render helpers (E5a).
-//! Section collapse/overflow flags live on the view.
+//! Sidebar list sections: the reading list — [`SidebarView`] render
+//! helpers (E5a). Section collapse/overflow flags live on the view.
 
 use super::*;
 use crate::host_event::HostEvent;
 use crate::theme::InkRole;
 
 impl SidebarView {
-    /// A section's disclosure row: the house section header, a count chip
-    /// when `count` is nonzero, and a chevron the hover reveals. The caller
-    /// attaches the toggle.
-    pub(super) fn section_header(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        collapsed: bool,
-        count: usize,
-    ) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme_tokens();
-        div()
-            .id(id)
-            .group(id)
-            .flex()
-            .items_center()
-            .h(px(24.0))
-            .px(theme.space.md)
-            .cursor_pointer()
-            .child(
-                components::section_header(&theme, label)
-                    .group_hover(id, |s| s.text_color(theme.text_secondary)),
-            )
-            .when(count > 0, |header| {
-                header.child(
-                    div()
-                        .ml(theme.space.sm)
-                        .h(px(14.0))
-                        .min_w(px(14.0))
-                        .px(theme.space.sm)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme.radius.full)
-                        .bg(theme.surface_hover)
-                        .text_size(theme.text.caption)
-                        .text_color(theme.text_secondary)
-                        .child(format!("{count}")),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                crate::icons::icon(
-                    if collapsed {
-                        crate::icons::CHEVRON_RIGHT
-                    } else {
-                        crate::icons::CHEVRON_DOWN
-                    },
-                    px(12.0),
-                    theme.text_muted,
-                )
-                .invisible()
-                .group_hover(id, |s| s.visible()),
-            )
-    }
-
-    /// An expanded section with nothing in it says so, one quiet line on
-    /// the header's axis.
-    pub(super) fn section_empty(&self, label: &'static str) -> impl IntoElement + use<> {
-        let theme = self.theme_tokens();
-        div()
-            .flex()
-            .items_center()
-            .h(px(24.0))
-            .px(theme.space.md)
-            .text_size(theme.text.sidebar_row)
-            .text_color(theme.text_disabled)
-            .child(label)
-    }
-
     pub(super) fn render_reading_list_section(
         &self,
         cx: &mut Context<Self>,
@@ -95,8 +24,51 @@ impl SidebarView {
         let show_all = self.rl_show_all;
         let overflow = list.len().saturating_sub(cap);
 
-        let header = self
-            .section_header("rl-header", "Reading list", collapsed, unread)
+        // Header: label + unread chip + hover chevron; whole row toggles collapse.
+        let mut header = div()
+            .id("rl-header")
+            .group("rl-header")
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .px(theme.space.md)
+            .cursor_pointer()
+            .child(
+                components::section_header(&theme, "Reading list")
+                    .group_hover("rl-header", |s| s.text_color(theme.text_secondary)),
+            );
+        if unread > 0 {
+            header = header.child(
+                div()
+                    .ml(theme.space.sm)
+                    .h(px(14.0))
+                    .min_w(px(14.0))
+                    .px(theme.space.sm)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius.full)
+                    .bg(theme.surface_hover)
+                    .text_size(theme.text.caption)
+                    .text_color(theme.text_secondary)
+                    .child(format!("{unread}")),
+            );
+        }
+        header = header
+            .child(div().flex_1())
+            .child(
+                crate::icons::icon(
+                    if collapsed {
+                        crate::icons::CHEVRON_RIGHT
+                    } else {
+                        crate::icons::CHEVRON_DOWN
+                    },
+                    px(12.0),
+                    theme.text_muted,
+                )
+                .invisible()
+                .group_hover("rl-header", |s| s.visible()),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

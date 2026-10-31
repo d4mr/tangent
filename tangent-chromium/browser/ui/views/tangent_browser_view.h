@@ -70,6 +70,7 @@ enum class TabSelectionOutcome;
 
 enum class ProfileDeletionRefusal : uint8_t;
 struct ExtensionRefusalFact;
+struct GpuiPageLayout;
 struct GpuiSiteControls;
 class TangentBrowserViewLayout;
 class TangentChromePane;
@@ -133,6 +134,13 @@ class TangentBrowserView : public BrowserView,
   const TangentDevToolsDockPresenter* devtools_dock_presenter() const {
     return devtools_dock_presenter_.get();
   }
+  // This window's DevTools dock side ("right", "bottom", "left" or
+  // "undocked"), read from GPUI's fact; nullopt without a GPUI window. Every
+  // DevTools frontend the window presents shows this side.
+  std::optional<std::string_view> devtools_dock_side() const;
+  // A side chosen by a frontend this window presents: the split gateway's
+  // Side entry, as the divider's menu enters it. An unknown name is refused.
+  void ChooseDevToolsDockSide(std::string_view side);
   // The native Peek scrim (sandwich compositing): a solid-colour layer the
   // layout lays at the island content rect, ordered between the island
   // content views and the Peek page host. Null until AddedToWidget.
@@ -204,8 +212,9 @@ class TangentBrowserView : public BrowserView,
   // The saved-folder menu's "Delete folder and N items…".
   void DeleteSavedFolderWithContentsForTesting(workspace::SavedTarget target);
 
-  // Called from the FFI callback when GPUI reports where web content goes.
-  void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
+  // Called from the FFI callback with GPUI's page placement: the island
+  // and each pane's page and docked DevTools (tangent-ui devtools_dock.rs).
+  void SetGpuiPageLayout(const GpuiPageLayout& layout);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
   struct PeekGeometryReceipt {
     gfx::Rect bounds;
@@ -575,6 +584,9 @@ class TangentBrowserView : public BrowserView,
   TangentBrowserView* TangentCommandTarget();
   void InitializeWorkspaceViewport(bool allow_missing_gpui_for_testing = false);
   bool InitGpuiBridge();
+  // Hands GPUI the profile's saved docked-DevTools split, once per window: the
+  // split gateway's Restore entry.
+  void RestoreDevToolsDockToGpui();
   CommittedSurface ProjectCommittedSurface() const;
   // Runs after Chromium has finished constructing the Browser window and its
   // synchronous session-restore pass. AddedToWidget is too early for Browser
@@ -792,6 +804,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventSpaceIconChanged(const base::DictValue& event);
   void OnEventSidebarResizeStarted(const base::DictValue& event);
   void OnEventSidebarResizeEnded(const base::DictValue& event);
+  void OnEventDevtoolsDockCommitted(const base::DictValue& event);
+  void OnEventDevtoolsDockMenu(const base::DictValue& event);
   void OnEventTransientUiOpened(const base::DictValue& event);
   void OnEventTransientUiClosed(const base::DictValue& event);
   void OnEventSiteMenuGlass(const base::DictValue& event);
@@ -874,6 +888,8 @@ class TangentBrowserView : public BrowserView,
   void ShowSavedTabContextMenu(workspace::SavedTarget target);
   void ShowExtensionContextMenu(const std::string& extension_id);
   void ShowTabContextMenu(workspace::TabTarget target);
+  // The docked DevTools divider's menu: dock side, and Close DevTools.
+  void ShowDevToolsDockMenu(int pane, std::string side);
 
   // ui::SimpleMenuModel::Delegate:
   bool IsCommandIdChecked(int command_id) const override;
@@ -953,7 +969,9 @@ class TangentBrowserView : public BrowserView,
   // Points the capture at what the island shows (see the .cc).
   void SyncContentFrameCapture();
   void StopContentFrameCapture();
-  void OnContentFrameCaptured(IOSurfaceRef io_surface);
+  void OnContentFrameCaptured(IOSurfaceRef io_surface,
+                              const gfx::RectF& page_in_screen,
+                              const gfx::Rect& content_rect);
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's
@@ -1135,6 +1153,10 @@ class TangentBrowserView : public BrowserView,
   // live pointer and reject it unless this complete runtime identity still
   // matches; storing the halves separately would permit an impossible pair.
   std::optional<workspace::TabTarget> menu_target_tab_;
+  // The docked DevTools divider menu's pane and the side GPUI reported as
+  // current (for the check mark).
+  int menu_target_devtools_pane_ = 0;
+  std::string menu_devtools_side_;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
   // BrowserFrame owns the draft itself. The host stores only its opaque

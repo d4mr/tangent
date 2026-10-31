@@ -11,6 +11,15 @@ import pathlib
 import sys
 
 
+def require_marker(relative, marker, text):
+    """The marker is the step's own already-applied test, so it must be in
+    what the step writes, or the next run would apply the step again."""
+    if marker not in text:
+        raise RuntimeError(
+            f"{relative}: marker {marker[:80]!r} is absent after the edit, "
+            "so the next run would repeat it")
+
+
 def replace_exact(root, relative, old, new, marker):
     path = root / relative
     text = path.read_text()
@@ -20,7 +29,9 @@ def replace_exact(root, relative, old, new, marker):
     if old not in text:
         raise RuntimeError(
             f"anchor not found in {relative}: {old[:160]!r}")
-    path.write_text(text.replace(old, new, 1))
+    text = text.replace(old, new, 1)
+    require_marker(relative, marker, text)
+    path.write_text(text)
     print(f"removed: {relative} ({marker})")
 
 

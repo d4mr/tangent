@@ -348,6 +348,8 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
   // A named window still committing its first space (a link that launched
   // Tangent) shows the open instead of a second window.
   std::string viewport_id = ViewportIdOf(named);
+  VLOG(1) << "tangent-diag: windowless open waits for space " << space_id
+          << " in " << (viewport_id.empty() ? "a new window" : viewport_id);
   if (viewport_id.empty() && !space_id.empty()) {
     viewport_id = ViewportIdOf(chrome::OpenEmptyWindow(
         profile, /*should_trigger_session_restore=*/false));

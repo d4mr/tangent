@@ -181,19 +181,43 @@ def linked_files(checkout: Path) -> dict[str, Path]:
     return files
 
 
-def modified_stock_files(chromium_src: Path, candidates: set[str]) -> set[str]:
-    """Which `candidates` differ from HEAD.
+def stock_diff(checker, chromium_src: Path, paths: list[str]) -> bytes:
+    """`git diff HEAD` of `paths`, each against its own repository, with
+    paths relative to chromium/src so the patch applies from there."""
+    by_repo: dict[str, list[str]] = {}
+    for path in sorted(paths):
+        repo, inner = checker.owning_repo(chromium_src, path)
+        by_repo.setdefault(repo, []).append(inner)
+    return b"".join(
+        subprocess.run(
+            ["git", "-C", str(chromium_src / repo), "diff", "HEAD",
+             *([f"--src-prefix=a/{repo}/", f"--dst-prefix=b/{repo}/"] if repo else []),
+             "--", *inner],
+            capture_output=True, check=True).stdout
+        for repo, inner in by_repo.items())
+
+
+def modified_stock_files(checker, chromium_src: Path,
+                         candidates: set[str]) -> set[str]:
+    """Which `candidates` differ from their own repository's HEAD
+    (checker.owning_repo: chromium/src, or a nested one).
 
     Scoped by pathspec: an unscoped diff lstat()s all ~400k files of the tree
     (12 s per build).
     """
-    if not candidates:
-        return set()
-    out = subprocess.run(
-        ["git", "-C", str(chromium_src), "diff", "HEAD", "--name-only", "-z",
-         "--", *sorted(candidates)],
-        capture_output=True, check=True).stdout.decode()
-    return {path for path in out.split("\0") if path}
+    by_repo: dict[str, list[str]] = {}
+    for path in sorted(candidates):
+        repo, inner = checker.owning_repo(chromium_src, path)
+        by_repo.setdefault(repo, []).append(inner)
+    modified = set()
+    for repo, inner in by_repo.items():
+        out = subprocess.run(
+            ["git", "-C", str(chromium_src / repo), "diff", "HEAD",
+             "--name-only", "-z", "--", *inner],
+            capture_output=True, check=True).stdout.decode()
+        prefix = f"{repo}/" if repo else ""
+        modified |= {prefix + path for path in out.split("\0") if path}
+    return modified
 
 
 Record = dict[str, dict[str, int]]   # key -> {sha256: mtime_ns}
@@ -331,7 +355,7 @@ def point(checkout: Path, chromium_src: Path) -> None:
     written_before = {key.removeprefix("stock/") for key in record
                       if key.startswith("stock/")}
     modified = modified_stock_files(
-        chromium_src, wired_new | wired_old | written_before)
+        checker, chromium_src, wired_new | wired_old | written_before)
 
     targets = stock_targets(checker, checkout, chromium_src, wired_new)
     restore = modified - set(targets)
@@ -422,9 +446,7 @@ def point(checkout: Path, chromium_src: Path) -> None:
         (chromium_dir / BACKUP_DIR).mkdir(exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = chromium_dir / BACKUP_DIR / f"{stamp}.diff"
-        backup.write_bytes(subprocess.run(
-            ["git", "-C", str(chromium_src), "diff", "HEAD", "--", *unknown],
-            capture_output=True, check=True).stdout)
+        backup.write_bytes(stock_diff(checker, chromium_src, unknown))
     for path, contents in rewrites.items():
         key = f"stock/{path}"
         live = chromium_src / path

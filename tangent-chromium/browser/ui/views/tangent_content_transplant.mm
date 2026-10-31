@@ -693,8 +693,13 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   // path replaces through here) so a failed attach can restore it whole
   // (strong guarantee — the coordinator commits only after this succeeds).
   const SavedPresentation previous = CapturePresentation();
-  if (!Detach() || !new_contents->GetNativeView() ||
-      !AttachPane(0, new_contents, new_home)) {
+  const bool detached = Detach();
+  const bool has_native_view = detached && new_contents->GetNativeView();
+  if (!has_native_view || !AttachPane(0, new_contents, new_home)) {
+    LOG(ERROR) << "tangent-diag: replace contents=" << new_contents << " "
+               << (!detached         ? "could not detach the previous one"
+                   : !has_native_view ? "has no native view"
+                                      : "could not attach");
     restored_out = RestorePresentation(previous);
     return false;
   }

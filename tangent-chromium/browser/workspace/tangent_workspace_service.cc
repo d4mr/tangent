@@ -1613,6 +1613,9 @@ public:
     TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
     if (!transplant) {
+      LOG(ERROR) << "tangent-diag: presentation replace viewport="
+                 << viewport_id.value() << " has "
+                 << (view ? "no transplant controller" : "no live window");
       return {};
     }
     Browser *target =
@@ -1770,6 +1773,9 @@ public:
                 split_data->visual_data()->split_ratio(), &previous_restored)) {
           // Both-or-nothing: the transplant restored the previous
           // presentation whole; fail the replace.
+          LOG(ERROR) << "tangent-diag: presentation replace viewport="
+                     << viewport_id.value() << " could not attach split "
+                     << split_id->ToString();
           PresentationReplaceResult failed;
           failed.previous_restored = previous_restored;
           return failed;
@@ -1800,6 +1806,9 @@ public:
     bool previous_restored = true;
     if (!transplant->ReplaceAttached(contents, attach_home,
                                      &previous_restored)) {
+      LOG(ERROR) << "tangent-diag: presentation replace viewport="
+                 << viewport_id.value() << " could not attach contents="
+                 << contents;
       PresentationReplaceResult failed;
       failed.previous_restored = previous_restored;
       return failed;

@@ -248,6 +248,10 @@ impl PaintedZones {
         self.favorites
     }
 
+    pub(super) fn saved_header_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.saved_header
+    }
+
     fn today_room_top(&self) -> Option<gpui::Pixels> {
         self.today_room.map(|room| room.top())
     }
