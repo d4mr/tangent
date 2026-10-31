@@ -880,14 +880,34 @@ pub(crate) fn badge(theme: &Theme, label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// Transient feedback ("Copied", a host notice, a profile rebind): one glass
-/// pill at row height, an info glyph and the message.
+/// Transient feedback ("Copied", a host notice): one glass pill at row
+/// height, an info glyph and the message. Only for a notice that passes on
+/// its own; the window has one native glass slot and the last probe
+/// recorded wins, so a glass notice that stands would strip the blur from
+/// every panel opened while it is up. A notice that stays is
+/// [`pinned_notice_pill`].
 pub(crate) fn notice_pill(
     theme: &Theme,
     glass_slot: &crate::frame::overlay_glass::OverlayGlass,
     message: impl Into<SharedString>,
 ) -> Div {
-    menu_surface(theme, glass_slot, theme.radius.full)
+    notice_body(menu_surface(theme, glass_slot, theme.radius.full), theme, message)
+}
+
+/// A [`notice_pill`] that stays until clicked (a profile rebind): opaque,
+/// so it never takes the glass slot, and plated under `group` so it answers
+/// hover and press. The caller attaches the click.
+pub(crate) fn pinned_notice_pill(theme: &Theme, group: &'static str, message: impl Into<SharedString>) -> Div {
+    let surface = card_surface(theme, theme.radius.full)
+        .relative()
+        .group(group)
+        .cursor_pointer()
+        .child(crate::squircle::state_plate(group, theme.radius.full, None, Some(theme.surface_hover)));
+    notice_body(surface, theme, message)
+}
+
+fn notice_body(surface: Div, theme: &Theme, message: impl Into<SharedString>) -> Div {
+    surface
         .h(px(MENU_ROW_HEIGHT))
         .px(theme.space.lg + theme.space.xs)
         .flex()
@@ -2202,19 +2222,145 @@ mod scale_tests {
 
     /// The drift the UI board measured (12.5pt labels, 9, 10, 12 and 22pt
     /// corners) came from numbers typed where a size is set. A type size or
-    /// a corner is a theme token or a named constant, never a bare literal.
+    /// a corner is a theme token or a named constant, never a bare literal:
+    /// not in a `.text_size`/`.rounded*` setter, and not as a radius handed
+    /// to a surface or plate helper.
+    ///
+    /// What it does not catch: arithmetic on a token
+    /// (`radius.md + px(2.0)`), a named constant whose value is itself the
+    /// drift, a radius reaching a helper not listed here, and sources not
+    /// listed in [`SOURCES`]. Code inside `#[cfg(test)] mod x { .. }` bodies
+    /// is skipped; everything else in the file is scanned.
     #[test]
     fn type_sizes_and_corners_come_from_the_scales() {
+        const SETTERS: &[&str] = &[
+            ".text_size(px(", ".rounded(px(", ".rounded_t(px(", ".rounded_b(px(", ".rounded_l(px(",
+            ".rounded_r(px(", ".rounded_tl(px(", ".rounded_tr(px(", ".rounded_bl(px(", ".rounded_br(px(",
+        ];
+        // Helpers whose only `Pixels` argument is a corner radius.
+        const RADIUS_HELPERS: &[&str] = &[
+            "menu_surface(", "dense_menu_surface(", "card_surface(", "panel_edge(", "state_plate(",
+            "hover_plate(", "raised_plate(", "rest_plate(", "strip_plate(",
+        ];
+        let literal_px = |argument: &str| {
+            argument.trim_start().strip_prefix("px(").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        };
         for (file, source) in SOURCES {
-            let production = source.split("\n#[cfg(test)]").next().unwrap_or(source);
-            for setter in [".text_size(px(", ".rounded(px(", ".rounded_b(px(", ".rounded_t(px(", ".rounded_tl(px(", ".rounded_tr(px("] {
+            let production = without_test_modules(source);
+            let line = |offset: usize| production[..offset].matches('\n').count() + 1;
+            for setter in SETTERS {
                 for (offset, _) in production.match_indices(setter) {
-                    let argument = &production[offset + setter.len()..];
-                    let literal = argument.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.');
-                    let line = production[..offset].lines().count() + 1;
-                    assert!(!literal, "{file}:{line}: a literal in {setter}...)");
+                    let argument = &production[offset + setter.len() - "px(".len()..];
+                    assert!(!literal_px(argument), "{file}:{}: a literal in {setter}...)", line(offset));
+                }
+            }
+            for helper in RADIUS_HELPERS {
+                for (offset, _) in production.match_indices(helper) {
+                    let preceded = production[..offset].chars().next_back();
+                    if preceded.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue; // a longer name ending in this one
+                    }
+                    for argument in call_arguments(&production[offset + helper.len()..]) {
+                        assert!(!literal_px(argument), "{file}:{}: a literal radius in {helper}...)", line(offset));
+                    }
                 }
             }
         }
+    }
+
+    /// The source with every inline `#[cfg(test)] mod x { .. }` cut out
+    /// (an out-of-line `mod x;` has no body), each replaced by its newlines
+    /// so line numbers still point into the file. Braces inside strings,
+    /// char literals and line comments do not count.
+    fn without_test_modules(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut rest = source;
+        while let Some(at) = rest.find("#[cfg(test)]") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + "#[cfg(test)]".len()..];
+            let head = after.trim_start();
+            let head = head.strip_prefix("pub(crate) ").or_else(|| head.strip_prefix("pub(super) ")).unwrap_or(head);
+            let tail = head.strip_prefix("mod ");
+            let open = tail
+                .filter(|tail| tail.split('\n').next().unwrap_or("").trim_end().ends_with('{'))
+                .and_then(|tail| tail.find('{'));
+            let (Some(tail), Some(open)) = (tail, open) else {
+                out.push_str("#[cfg(test)]");
+                rest = after;
+                continue;
+            };
+            let body = &tail[open..];
+            let end = body.len() - block_len(body);
+            let cut = &rest[at..rest.len() - end];
+            out.extend(std::iter::repeat_n('\n', cut.matches('\n').count()));
+            rest = &rest[rest.len() - end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The byte length of the `{ .. }` block `text` starts with.
+    fn block_len(text: &str) -> usize {
+        let bytes = text.as_bytes();
+        let (mut depth, mut i) = (0usize, 0usize);
+        while i < bytes.len() {
+            match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    i += text[i..].find('\n').unwrap_or(text.len() - i);
+                    continue;
+                }
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
+                b'\'' if bytes.get(i + 1) == Some(&b'\\') => {
+                    i += 3;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                }
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        panic!("an unbalanced test module");
+    }
+
+    /// The top-level arguments of the call whose `(` was just consumed.
+    fn call_arguments(text: &str) -> Vec<&str> {
+        let (mut depth, mut start, mut arguments) = (0i32, 0, Vec::new());
+        for (i, c) in text.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    arguments.push(&text[start..i]);
+                    return arguments;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    arguments.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        arguments
+    }
+
+    #[test]
+    fn the_scale_guard_reads_past_an_inline_test_module() {
+        let source = "a\n#[cfg(test)]\nmod t {\n fn f() { let _ = '}'; \"}\"; } // }\n}\nb\n#[cfg(test)]\nmod u;\nc";
+        assert_eq!(without_test_modules(source), "a\n\n\n\n\nb\n#[cfg(test)]\nmod u;\nc");
+        assert_eq!(call_arguments("t, g, px(4.0)) tail"), ["t", " g", " px(4.0)"]);
     }
 }

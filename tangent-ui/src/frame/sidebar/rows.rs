@@ -130,19 +130,14 @@ impl SidebarView {
         ));
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
         // the row stays); "✕" removes an UNLOADED one from saved.
-        let control = div()
-            .id(ElementId::Name(
-                format!("saved-ctl-{}", control_id.uuid()).into(),
-            ))
-            .group("saved-ctl")
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(TRAILING_CONTROL))
-            .rounded(theme.radius.sm)
+        let control = components::row_control(
+            &theme,
+            ElementId::Name(format!("saved-ctl-{}", control_id.uuid()).into()),
+            if is_loaded { crate::icons::MINUS } else { crate::icons::X },
+            theme.text_muted,
+        )
             .invisible()
             .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
-            .hover(|s| s.bg(theme.surface_hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -158,18 +153,6 @@ impl SidebarView {
                     };
                     this.bridge.emit(event);
                 }),
-            )
-            .child(
-                crate::icons::icon(
-                    if is_loaded {
-                        crate::icons::MINUS
-                    } else {
-                        crate::icons::X
-                    },
-                    px(13.0),
-                    theme.text_muted,
-                )
-                .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
             );
         with_trailing_control(row, control, &theme)
     }
@@ -495,10 +478,12 @@ impl SidebarView {
                 crate::icons::VOLUME_2
             };
             tab_element = tab_element.child(
-                div()
-                    .id(ElementId::Name(
-                        format!("tab-audio-{}", tab.key.uuid()).into(),
-                    ))
+                components::row_control(
+                    &theme,
+                    ElementId::Name(format!("tab-audio-{}", tab.key.uuid()).into()),
+                    audio_icon,
+                    theme.text_muted,
+                )
                     .role(gpui::Role::Button)
                     .aria_label(if tab.is_muted {
                         format!("Unmute {}", tab.title)
@@ -513,14 +498,7 @@ impl SidebarView {
                             });
                         }),
                     )
-                    .group("tab-audio-ctl")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
                     .ml(theme.space.sm)
-                    .rounded(theme.radius.sm)
-                    .hover(|s| s.bg(theme.surface_hover))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -529,17 +507,15 @@ impl SidebarView {
                                 target: mute_id.clone(),
                             });
                         }),
-                    )
-                    .child(
-                        crate::icons::icon(audio_icon, px(13.0), theme.text_muted)
-                            .group_hover("tab-audio-ctl", |s| s.text_color(theme.text_primary)),
                     ),
             );
         }
-        let close = div()
-            .id(ElementId::Name(
-                format!("tab-close-{}", tab.key.uuid()).into(),
-            ))
+        let close = components::row_control(
+            &theme,
+            ElementId::Name(format!("tab-close-{}", tab.key.uuid()).into()),
+            crate::icons::X,
+            theme.text_muted,
+        )
             // Not a keyboard stop of its own: the row is. A screen reader
             // still reaches and presses it.
             .role(gpui::Role::Button)
@@ -552,14 +528,6 @@ impl SidebarView {
                     });
                 })
             })
-            .group("tab-close-ctl")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(TRAILING_CONTROL))
-            // The row control's plate (`components::row_control`).
-            .child(crate::squircle::hover_plate("tab-close-ctl", theme.radius.sm, Some(theme.surface_hover), None))
             .opacity(0.0)
             .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.opacity(1.0))
             .on_mouse_down(
@@ -570,10 +538,6 @@ impl SidebarView {
                         target: close_id.clone(),
                     });
                 }),
-            )
-            .child(
-                crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)
-                    .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
             );
         with_trailing_control(tab_element, close, &theme)
     }

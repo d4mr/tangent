@@ -805,10 +805,6 @@ impl SidebarView {
                                         .left_0()
                                         .right_0()
                                         .p(resolved.space.sm)
-                                        // Leaving: a picture of itself, not a control.
-                                        .when(!profile_menu_open, |menu| {
-                                            menu.child(div().absolute().inset_0().occlude())
-                                        })
                                         .children(profiles.into_iter().map(|profile| {
                                             let chosen = profile.clone();
                                             let selected = profile.key == draft.profile_key;
@@ -860,7 +856,12 @@ impl SidebarView {
                                                         cx.emit(SidebarEvent::OpenNewProfile);
                                                     }),
                                                 ),
-                                        ),
+                                        )
+                                        // Leaving: a picture of itself, not a
+                                        // control. Last, above every row.
+                                        .when(!profile_menu_open, |menu| {
+                                            menu.child(div().absolute().inset_0().occlude())
+                                        }),
                                     &self.draft_profile_menu,
                                     components::PanelAnchor::Above,
                                 ))
@@ -1055,14 +1056,13 @@ impl BrowserFrame {
         };
         let theme = self.theme.clone();
         // Where the top bar's notices stand: the same pill, just below the
-        // strip at the window's right.
-        components::notice_pill(&theme, &self.overlay_glass, notice)
+        // strip at the window's right. It stays until clicked, so opaque.
+        components::pinned_notice_pill(&theme, "profile-rebind-notice", notice)
             .id("profile-rebind-notice")
             .absolute()
             .top(theme.metrics.edge_padding + theme.metrics.top_bar_height + theme.space.md + theme.space.xs)
             .right(theme.space.lg)
             .max_w(theme.space.xl * 22.0)
-            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1095,13 +1095,11 @@ impl BrowserFrame {
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                div()
+                // A floating panel's corner and edge, opaque like a card.
+                components::card_surface(&theme, theme.radius.panel)
                     .id("profile-creation-sheet")
                     .w(theme.space.xl * 24.0)
                     .p(theme.space.xl + theme.space.md)
-                    .rounded(theme.radius.lg)
-                    .bg(theme.palette_bg)
-                    .shadow(theme.panel_shadow())
                     .flex()
                     .flex_col()
                     .child(
@@ -1728,13 +1726,18 @@ mod tests {
                 1,
             ),
             (
+                "rebind notice",
+                section("Where the top bar's notices stand", ".into_any_element()"),
+                1,
+            ),
+            (
                 "profile text field",
                 section(".id(\"profile-creation-name\")", ".children(error.map"),
                 1,
             ),
         ] {
             // A hover is a `.hover(` style or one of the house's plates.
-            let hovers = [".hover(", "hover_plate(", "menu_row(", "secondary_button("]
+            let hovers = [".hover(", "hover_plate(", "menu_row(", "secondary_button(", "pinned_notice_pill("]
                 .iter()
                 .map(|treatment| region.matches(treatment).count())
                 .sum::<usize>();

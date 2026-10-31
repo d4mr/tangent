@@ -820,8 +820,6 @@ pub struct DownloadsPanel {
     pub selection: usize,
     /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
-    /// The filter menu is open.
-    pub filter_open: bool,
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind

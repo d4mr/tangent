@@ -229,9 +229,11 @@ impl HistoryPanelView {
                 rows.push(
                     components::section_header(theme, label)
                         // On the rows' leading edge: row inset plus row padding.
+                        // The gaps are margins: padding would eat the
+                        // header's own fixed height and clip its type.
                         .px(theme.space.md + theme.space.lg)
-                        .pt(theme.space.sm)
-                        .pb(theme.space.xs)
+                        .mt(theme.space.sm)
+                        .mb(theme.space.xs)
                         .into_any_element(),
                 );
             }

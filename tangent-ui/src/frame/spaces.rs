@@ -1241,8 +1241,9 @@ impl BrowserFrame {
             })
             // The picker is modal over the rail. In particular, consume
             // horizontal trackpad deltas here so they cannot bubble into the
-            // sidebar's space-swipe listener underneath.
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            // sidebar's space-swipe listener underneath. Leaving, it lets
+            // them through.
+            .when(open, |layer| layer.on_scroll(|_, _, cx| cx.stop_propagation()))
             .child(components::arriving(
                 components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                     .absolute()
@@ -1263,8 +1264,6 @@ impl BrowserFrame {
                     // the only overflow owner.
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // Leaving: a picture of itself, not a control.
-                    .when(!open, |panel| panel.child(div().absolute().inset_0().occlude()))
                     .child(
                         div()
                             .h(px(34.0))
@@ -1332,15 +1331,20 @@ impl BrowserFrame {
                             .child(
                                 div()
                                     .id("space-picker-clear")
+                                    .group("space-picker-clear")
                                     .absolute()
                                     .right_0()
                                     .size(px(30.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(theme.radius.md)
                                     .cursor_pointer()
-                                    .hover(|button| button.bg(theme.surface_hover))
+                                    .child(crate::squircle::hover_plate(
+                                        "space-picker-clear",
+                                        theme.radius.md,
+                                        Some(theme.surface_hover),
+                                        None,
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -1421,7 +1425,10 @@ impl BrowserFrame {
                                         ))
                                 })),
                         )
-                    }),
+                    })
+                    // Leaving: a picture of itself, not a control. Last, so
+                    // it sits above every hitbox in the panel.
+                    .when(!open, |panel| panel.child(div().absolute().inset_0().occlude())),
                 visibility,
                 components::PanelAnchor::Below,
             ))

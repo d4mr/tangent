@@ -58,7 +58,7 @@ const ARM_DELAY: Duration = Duration::from_millis(500);
 const TEXT: f32 = components::MENU_ROW_TEXT;
 const ICON: f32 = 14.0;
 const EXTENSION_ICON: f32 = 28.0;
-const OPTION_H: f32 = 30.0;
+const OPTION_H: f32 = components::MENU_ROW_HEIGHT;
 /// Tallest the device list grows before it scrolls.
 const OPTION_LIST_MAX_H: f32 = 5.5 * OPTION_H;
 
@@ -195,6 +195,11 @@ pub(super) struct SurfacesUi {
     /// buttons changed). Pruned to the live set every render, so a card
     /// that leaves and returns re-arms.
     shown_at: HashMap<CardId, Instant>,
+    /// When each displayed card first rendered, and only then: its arrival
+    /// clock. Re-arming (an expand, a form turning "saved") restamps
+    /// `shown_at`, never this, so a card on screen never fades in again.
+    /// Pruned with `shown_at`.
+    first_seen: HashMap<CardId, Instant>,
     /// This window's app cards, in render order; set every render.
     app_cards: Vec<FeedbackCard>,
     /// Each asking feedback card's fields, created on its first render.
@@ -239,10 +244,12 @@ impl SurfacesUi {
     /// or find card's fields went away (focus may have gone with them).
     fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
         let app_cards = &self.app_cards;
-        self.shown_at.retain(|id, _| match id {
+        let showing = |id: &CardId| match id {
             CardId::Surface(id) => live.iter().any(|s| s.id == *id),
             CardId::Feedback(alert) => app_cards.iter().any(|card| card.alert == *alert),
-        });
+        };
+        self.shown_at.retain(|id, _| showing(id));
+        self.first_seen.retain(|id, _| showing(id));
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
         let fields_before = self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len();
         self.feedback_fields.retain(|alert, _| app_cards.iter().any(|card| card.alert == *alert && card.asking()));
@@ -267,6 +274,10 @@ impl SurfacesUi {
         });
         for surface in live {
             self.shown_at.entry(surface.id.into()).or_insert(now);
+            self.first_seen.entry(surface.id.into()).or_insert(now);
+        }
+        for card in &self.app_cards {
+            self.first_seen.entry(card.key()).or_insert(now);
         }
         let cursor_lost = self.revalidate_cursor(live);
         self.auth_fields.len() + self.find_fields.len() + self.feedback_fields.len() != fields_before
@@ -359,8 +370,8 @@ impl SurfacesUi {
     /// How far through its arrival a card is, on the house panel motion,
     /// from when it first showed: 1 once it has landed.
     fn arrival(&self, id: impl Into<CardId>, reduce_motion: bool) -> f32 {
-        self.shown_at.get(&id.into()).map_or(1.0, |shown| {
-            let t = super::anim::motion_progress(*shown, super::anim::PANEL_ENTER_MS, reduce_motion);
+        self.first_seen.get(&id.into()).map_or(1.0, |seen| {
+            let t = super::anim::motion_progress(*seen, super::anim::PANEL_ENTER_MS, reduce_motion);
             super::anim::eased_out_cubic(t)
         })
     }
@@ -1214,19 +1225,22 @@ impl BrowserFrame {
         } else {
             None
         };
+        const GROUP: &str = "chooser-option";
+        let rest = selected.then_some(theme.surface_active);
+        let hover = if selected { rest } else { choosable.then_some(theme.surface_hover) };
         let mut row = div()
             .id(ElementId::Name(format!("surface-{}-option-{key}", id.0).into()))
+            .group(GROUP)
+            .relative()
             .h(px(OPTION_H))
             .flex_none()
             .px(theme.space.sm)
-            .rounded(theme.radius.sm)
+            // The keyboard ring's corner; the plate draws the fill.
+            .rounded(theme.radius.md)
             .flex()
             .items_center()
             .gap(theme.space.sm)
-            .when(selected, |row| row.bg(theme.surface_active))
-            .when(choosable && !selected, |row| {
-                row.hover(|style| style.bg(theme.surface_hover))
-            })
+            .child(crate::squircle::state_plate(GROUP, theme.radius.md, rest, hover))
             .when(!choosable, |row| row.text_color(theme.text_muted));
         row = self.key_ring(id, &KeyStop::Toggle(key), row);
         if let Some(level) = option.signal {
@@ -2674,6 +2688,23 @@ mod tests {
         assert!(ui.reconcile(&[], t0), "the claim must be re-derived");
         assert_eq!(ui.key_cursor, None);
         assert!(ui.shown_at.is_empty());
+        assert!(ui.first_seen.is_empty());
+    }
+
+    #[test]
+    fn re_arming_a_card_on_screen_never_replays_its_arrival() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now() - ARM_DELAY * 4;
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Form)], t0);
+        let quiet = SurfaceId(9);
+        ui.reconcile(&[], t0);
+        ui.first_seen.insert(quiet.into(), t0);
+        ui.expand(quiet);
+        assert_eq!(ui.first_seen.get(&CardId::from(quiet)), Some(&t0), "expand re-arms only");
+        assert_eq!(ui.arrival(quiet, false), 1.0);
+        ui.set_app_cards(vec![feedback_card(4, AlertPhase::Saved("/x.json".into()))], Instant::now());
+        ui.reconcile(&[], Instant::now());
+        assert_eq!(ui.arrival(app(4), false), 1.0, "a form turning saved stays landed");
     }
 
     #[test]

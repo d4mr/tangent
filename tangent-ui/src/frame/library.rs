@@ -145,6 +145,7 @@ impl SidebarView {
         if let Some(p) = self.downloads_panel.as_mut() {
             *p = DownloadsPanel::default();
         }
+        self.lib_motion.filter = super::anim::Presence::default();
         self.lib_motion.list_scroll = gpui::ScrollHandle::new();
         if keyed {
             self.lib_motion.rail.jump(section_index(section));
@@ -258,7 +259,6 @@ impl SidebarView {
                 self.lib_motion.list_scroll = gpui::ScrollHandle::new();
             }
             p.kind = kind;
-            p.filter_open = open;
             self.lib_motion.filter.set(open, cx, |sidebar: &Self| &sidebar.lib_motion.filter);
         }
         cx.notify();
@@ -277,7 +277,7 @@ impl SidebarView {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         if key == "escape" {
-            match self.downloads_panel.as_ref().filter(|p| p.filter_open) {
+            match self.downloads_panel.as_ref().filter(|_| self.lib_motion.filter.is_open()) {
                 Some(p) => self.set_filter(p.kind, false, cx),
                 None => self.close_downloads_panel(cx),
             }
@@ -521,7 +521,7 @@ impl SidebarView {
     /// The Filter pill beside search: names the kind in force and toggles
     /// the kind menu.
     fn render_filter_pill(&self, panel: &DownloadsPanel, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (kind, open) = (panel.kind, panel.filter_open);
+        let (kind, open) = (panel.kind, self.lib_motion.filter.is_open());
         let rest = if kind.is_some() || open { theme.surface_active } else { theme.input_bg };
         div()
             .id("lib-filter")
@@ -859,8 +859,7 @@ pub(super) struct LibraryMotion {
     clock: AnimClock,
     /// The Downloads list's scroll, so the keyboard can bring a row into view.
     list_scroll: gpui::ScrollHandle,
-    /// The kind menu's entry and exit; `DownloadsPanel::filter_open` is
-    /// whether it is open.
+    /// Whether the kind menu is open, with its entry and exit.
     pub(super) filter: super::anim::Presence,
 }
 
