@@ -5080,6 +5080,7 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 name = "secant"
 version = "0.0.1"
 dependencies = [
+ "accesskit",
  "bytemuck",
  "parley",
  "png 0.18.1",

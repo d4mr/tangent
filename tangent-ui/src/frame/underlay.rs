@@ -120,10 +120,6 @@ impl UnderlayFacts {
 pub(crate) struct UnderlayPaint {
     pub(crate) width: f32,
     pub(crate) height: f32,
-    /// Device pixels per point of the surface it is drawn for. GPUI rounds
-    /// authored lengths to device pixels before layout (`to_taffy`); the
-    /// Secant tree mirrors that, so it needs the scale.
-    pub(crate) scale: f32,
     /// The full-window frame fill, top to bottom, `(slice, flex weight)`;
     /// empty when nothing is painted (fullscreen).
     pub(crate) frame: Vec<(crate::theme::FrameSlice, f32)>,
@@ -153,7 +149,7 @@ pub(crate) struct UnderlayShadow {
 
 #[cfg(feature = "secant-underlay")]
 impl UnderlayPaint {
-    pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme, scale: f32) -> Self {
+    pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme) -> Self {
         let frame = if facts.paints_frame() {
             theme.frame_fill_slices(0.0, facts.height, facts.height)
         } else {
@@ -181,7 +177,7 @@ impl UnderlayPaint {
                     .collect(),
             }
         });
-        Self { width: facts.width, height: facts.height, scale, frame, plate }
+        Self { width: facts.width, height: facts.height, frame, plate }
     }
 }
 

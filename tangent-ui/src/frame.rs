@@ -821,7 +821,7 @@ fn tick_underlay(entry: &WindowEntry) {
                     let state = entry.state.borrow();
                     let theme = entry.theme_shared.borrow();
                     let facts = UnderlayFacts::capture(&state, &theme);
-                    let paint = underlay::UnderlayPaint::new(&facts, &theme, underlay.scale());
+                    let paint = underlay::UnderlayPaint::new(&facts, &theme);
                     (facts, paint)
                 };
                 underlay.tick(facts, paint);

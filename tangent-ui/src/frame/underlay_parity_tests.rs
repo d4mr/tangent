@@ -303,7 +303,7 @@ impl SecantTarget {
         use secant::gpu::wgpu;
         let context = secant::gpu::GpuContext::new().map_err(anyhow::Error::msg)?;
         let renderer = secant::gpu::Renderer::new(&context.device, wgpu::TextureFormat::Bgra8Unorm);
-        Ok(Self { context, renderer, ui: secant_underlay::new_ui() })
+        Ok(Self { context, renderer, ui: secant_underlay::new_ui(2.0) })
     }
 
     fn draw(&mut self, paint: UnderlayPaint, width: f32, height: f32, scale: f32) -> RgbaImage {
@@ -338,6 +338,9 @@ impl SecantTarget {
             }
             None => &mut self.ui,
         };
+        // Every tree here, the underlay's own or a self-test variant, lays
+        // out as the product's does: on GPUI's device pixels at this scale.
+        ui.set_rounding(secant::Rounding::DevicePixels { scale });
         ui.provide(paint);
         let scene = ui.frame(width, height, 0.0);
         let (px_width, px_height) = ((width * scale).round() as u32, (height * scale).round() as u32);
@@ -510,16 +513,16 @@ impl Gate {
         *self.gpui.theme.borrow_mut() = theme;
     }
 
-    fn paint(&self, scale: f32) -> UnderlayPaint {
+    fn paint(&self) -> UnderlayPaint {
         let state = self.gpui.state.borrow();
         let theme = self.gpui.theme.borrow();
-        UnderlayPaint::new(&UnderlayFacts::capture(&state, &theme), &theme, scale)
+        UnderlayPaint::new(&UnderlayFacts::capture(&state, &theme), &theme)
     }
 
     /// Draw the current state both ways and record the comparison.
     fn check(&mut self, name: &str, scale: f32) -> Difference {
         let gpui = self.gpui.draw(scale).expect("GPUI draws");
-        let secant = self.secant.draw(self.paint(scale), WIDTH, HEIGHT, scale);
+        let secant = self.secant.draw(self.paint(), WIDTH, HEIGHT, scale);
         let difference = compare(&gpui, &secant);
         write(name, &gpui, &secant);
         let painted = gpui.pixels().filter(|p| p.0[3] > 0).count();
@@ -645,7 +648,7 @@ fn underlay_parity_gate_fails_on_purpose() {
     let theme = Theme::resolve(&gradient_light(0.6));
     gate.set(state(), theme.clone());
     let gpui = gate.gpui.draw(2.0).expect("GPUI draws");
-    let paint = gate.paint(2.0);
+    let paint = gate.paint();
     assert!(gpui.get_pixel(4, 4).0[3] < 250, "the reference reads the frame's real alpha: {:?}", gpui.get_pixel(4, 4));
     assert_eq!(compare(&gpui, &gate.secant.draw(paint.clone(), WIDTH, HEIGHT, 2.0)).pixels, 0, "the baseline matches");
 

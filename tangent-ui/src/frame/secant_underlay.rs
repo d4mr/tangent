@@ -30,6 +30,7 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSRect, NSSize};
 use secant::gpu::{GpuContext, Surface};
+use secant::Rounding;
 use secant::prelude::*;
 
 use super::underlay::{UnderlayFacts, UnderlayPaint};
@@ -68,16 +69,11 @@ pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
         })));
     }
     if let Some(plate) = &paint_spec.plate {
-        // GPUI rounds every authored length to device pixels before layout
-        // (`to_taffy`), each on its own: the plate's left, top, width and
-        // height, not its far edges. Secant lays out unrounded, so the
-        // rounding is done here.
-        let length = |value: f32| secant::pixel::round_half_toward_zero(value * paint_spec.scale) / paint_spec.scale;
         let (x, y, width, height) = plate.rect;
         root = root.child(
-            el().left(length(x))
-                .top(length(y))
-                .size(length(width), length(height))
+            el().left(x)
+                .top(y)
+                .size(width, height)
                 .radius(plate.radius)
                 .fill(paint(plate.color))
                 .shadows(plate.shadows.iter().map(|shadow| {
@@ -99,11 +95,13 @@ fn root(cx: &mut Cx) -> El {
     element(&cx.read::<UnderlayPaint>())
 }
 
-/// A Secant `Ui` holding the underlay tree, for the host bridge and the
-/// parity harness alike.
-pub(crate) fn new_ui() -> Ui {
+/// A Secant `Ui` holding the underlay tree, laid out on device pixels at
+/// `scale` ([`Rounding::DevicePixels`]).
+pub(crate) fn new_ui(scale: f32) -> Ui {
     // The theme only resolves roles; every paint here is a raw colour.
-    Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, root)
+    let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, root);
+    ui.set_rounding(Rounding::DevicePixels { scale });
+    ui
 }
 
 thread_local! {
@@ -222,12 +220,7 @@ impl SecantUnderlay {
                 pixels(height, scale),
             )
         }?;
-        Ok(Self { ui: new_ui(), schedule: Schedule::default(), size: (width, height, scale), surface, layer })
-    }
-
-    /// Device pixels per point of this surface.
-    pub(crate) fn scale(&self) -> f32 {
-        self.size.2
+        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), size: (width, height, scale), surface, layer })
     }
 
     /// The host resized the window or moved it to another display.
@@ -236,6 +229,7 @@ impl SecantUnderlay {
             return;
         }
         self.size = (width, height, scale);
+        self.ui.set_rounding(Rounding::DevicePixels { scale });
         // Safety: a retained CALayer; plain property writes.
         unsafe {
             let _: () = msg_send![&*self.layer, setContentsScale: scale as f64];
