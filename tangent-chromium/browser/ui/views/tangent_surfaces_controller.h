@@ -36,7 +36,8 @@ class TangentSurfacesController
 
   // Re-derives and pushes this window's surfaces. Called on every coherent
   // presentation sync (SyncTabsToGpui), on every Peek attachment change
-  // (OnPeekAttachmentChanged) and on surface changes of a projected tab.
+  // (TangentPeekPresentation::OnAttachmentChanged) and on surface changes of a
+  // projected tab.
   void Refresh();
 
   // A `surface_action` event from GPUI. The action is accepted only for a

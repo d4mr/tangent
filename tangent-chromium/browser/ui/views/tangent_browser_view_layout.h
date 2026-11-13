@@ -30,13 +30,13 @@ class TangentBrowserView;
 // 4. Infobar container — pinned to the top of the content rect so infobars
 //    keep functioning until replaced with GPUI UI.
 //
-// Island recede: the reported island rect is ALWAYS the flush island.
-// While a Peek recedes the anchor page, GPUI reports the live recede value
-// per tick (TangentBrowserView::SetGpuiPeekPresentation) and this layout
-// applies it as ONE Core Animation transform on the views compositor
-// superview (SetIslandRecedeGpuiMac) — never a relayout, never a WebContents
-// resize, never a cc commit. GPUI paints its island chrome at the same
-// receded edges, so the transformed page edges coincide with the chrome.
+// Island recede: the reported island rect is ALWAYS the flush island. While a
+// Peek recedes the anchor page, GPUI reports the live recede value per tick
+// (TangentPeekPresentation::SetPresentation) and this layout applies it as ONE
+// Core Animation transform on the views compositor superview
+// (SetIslandRecedeGpuiMac) — never a relayout, never a WebContents resize,
+// never a cc commit. GPUI paints its island chrome at the same receded edges,
+// so the transformed page edges coincide with the chrome.
 class TangentBrowserViewLayout : public views::LayoutManager {
  public:
   // The recede inset at recede == 1, logical px per edge (tangent-ui

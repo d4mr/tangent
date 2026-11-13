@@ -12,7 +12,7 @@
 namespace tangent {
 
 TangentPeekScrimView::TangentPeekScrimView() {
-  // Input policy is GPUI's claim (TangentBrowserView::UpdatePeekInputClaim);
+  // Input policy is GPUI's claim (TangentPeekPresentation::UpdateInputClaim);
   // this view must never take a hit-test from the page beneath it.
   SetCanProcessEventsWithinSubtree(false);
   // A solid-colour layer: no paint callback, the compositor fills the

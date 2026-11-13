@@ -76,6 +76,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/profile_restore_gate.h"
 #include "ui/base/models/list_selection_model.h"
@@ -2824,8 +2825,8 @@ private:
       return false;
     }
     view->GetWidget()->LayoutRootViewIfNecessary();
-    const std::optional<TangentBrowserView::PeekGeometryReceipt> geometry =
-        forced_bounds ? std::nullopt : view->GetGpuiPeekBounds();
+    const std::optional<TangentPeekPresentation::GeometryReceipt> geometry =
+        forced_bounds ? std::nullopt : view->peek_presentation().bounds();
     PeekOverlayPresenter *presenter = transplant->peek_presenter();
     if ((!forced_bounds && !geometry) || !presenter) {
       return false;

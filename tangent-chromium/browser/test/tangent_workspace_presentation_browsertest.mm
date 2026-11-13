@@ -160,6 +160,7 @@
 #include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -7289,7 +7290,8 @@ protected:
     SelectTab(anchor_tab);
 
     // Where GPUI would lay the Peek card; the native attach needs it.
-    view_->SetGpuiPeekBounds(gfx::Rect(40, 40, 640, 480), /*corner_radius=*/12);
+    view_->peek_presentation().SetBounds(gfx::Rect(40, 40, 640, 480),
+                                         /*corner_radius=*/12);
     workspace::PeekOpenIntent intent;
     intent.source_viewport_id = workspace::ViewportId(view_->viewport_id());
     intent.profile_key = workspace::ProfileKey(profile_key_);

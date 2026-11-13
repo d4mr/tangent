@@ -38,6 +38,7 @@
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
 #import "ui/base/accelerators/platform_accelerator_cocoa.h"
@@ -608,7 +609,7 @@ void OnPeekBoundsChanged(void* user_data,
   if (!user_data) {
     return;
   }
-  static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekBounds(
+  static_cast<TangentBrowserView*>(user_data)->peek_presentation().SetBounds(
       gfx::Rect(x, y, width, height), corner_radius);
 }
 
@@ -627,10 +628,12 @@ void OnPeekPresentationChanged(void* user_data,
   if (!user_data) {
     return;
   }
-  static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekPresentation(
-      recede, static_cast<SkColor>(scrim_argb),
-      gfx::Rect(present_x, present_y, present_width, present_height),
-      snapshot_alpha, static_cast<SkColor>(plate_argb));
+  static_cast<TangentBrowserView*>(user_data)
+      ->peek_presentation()
+      .SetPresentation(
+          recede, static_cast<SkColor>(scrim_argb),
+          gfx::Rect(present_x, present_y, present_width, present_height),
+          snapshot_alpha, static_cast<SkColor>(plate_argb));
 }
 
 uint32_t ModifiersFromEventFlags(int flags) {

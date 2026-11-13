@@ -8,6 +8,7 @@
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
 
@@ -45,6 +46,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   context_menus_ = std::make_unique<TangentContextMenus>(*this);
   saved_tabs_ = std::make_unique<TangentSavedTabsController>(*this);
   extensions_ = std::make_unique<TangentExtensionsController>(*this);
+  peek_presentation_ = std::make_unique<TangentPeekPresentation>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
@@ -544,7 +546,7 @@ void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
        // Peek chrome (scrim, bar, margin controls) is GPUI paint INSIDE the
        // island; without this term those events stop at the content-bounds
        // guard below and every Peek control is dead.
-       PeekChromeClaimsPoint(event->location()) ||
+       peek_presentation_->ChromeClaimsPoint(event->location()) ||
        !gpui_content_bounds_.Contains(event->location()))) {
     const bool consumed = ForwardMouseEventGpuiMac(gpui_handle_, *event);
     if (type == ui::EventType::kMousePressed) {

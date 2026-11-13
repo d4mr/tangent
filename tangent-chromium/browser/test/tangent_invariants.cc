@@ -38,6 +38,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/views/controls/webview/webview.h"
@@ -440,8 +441,8 @@ TangentInvariantResult TangentInvariants::Check() {
                   TangentTabId::ToBytes(
                       base::Uuid::ParseLowercase(peek.peek_tab_id.value()))) {
             ++attachments;
-            const std::optional<TangentBrowserView::PeekGeometryReceipt>
-                geometry = view->GetGpuiPeekBounds();
+            const std::optional<TangentPeekPresentation::GeometryReceipt>
+                geometry = view->peek_presentation().bounds();
             exact_placement &=
                 placement && placement->viewport_id == viewport.id &&
                 attached.home == host && attached.contents == contents &&
@@ -587,8 +588,8 @@ TangentInvariantResult TangentInvariants::Check() {
     PeekOverlayPresenter *presenter =
         transplant ? transplant->peek_presenter() : nullptr;
     const bool attached = presenter && presenter->is_attached();
-    const std::optional<TangentBrowserView::PeekPresentationReceipt>
-        &presentation = view->GetGpuiPeekPresentation();
+    const std::optional<TangentPeekPresentation::PresentationReceipt>&
+        presentation = view->peek_presentation().presentation();
     const float recede = presentation ? presentation->recede : 0.0f;
     std::optional<float> expected_recede;
     if (attached && recede == 1.0f) {

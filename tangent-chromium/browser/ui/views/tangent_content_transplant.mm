@@ -37,6 +37,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_native_view_host.h"
 #include "tangent/browser/ui/views/tangent_peek_layer_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/layer.h"
@@ -303,7 +304,7 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
   }
   ApplyLayout();
   target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  tangent_view_->OnPeekAttachmentChanged();
+  tangent_view_->peek_presentation().OnAttachmentChanged();
   tangent_view_->InvalidateLayout();
   return VerifyAttached();
 }
@@ -342,7 +343,7 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->OnPeekAttachmentChanged();
+    tangent_view_->peek_presentation().OnAttachmentChanged();
   }
 }
 
@@ -414,7 +415,7 @@ void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->OnPeekAttachmentChanged();
+    tangent_view_->peek_presentation().OnAttachmentChanged();
     tangent_view_->InvalidateLayout();
   }
 }

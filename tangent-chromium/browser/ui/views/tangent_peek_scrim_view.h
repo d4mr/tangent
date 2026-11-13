@@ -17,11 +17,11 @@ namespace tangent {
 // that GPUI paints.
 //
 // It owns no fact. The colour is the one GPUI reports per tick through
-// TangentBrowserView::SetGpuiPeekPresentation (alpha already recede-scaled;
+// TangentPeekPresentation::SetPresentation (alpha already recede-scaled;
 // 0 = no scrim); GPUI owns the clock. Input-inert: the Peek input claim
-// (UpdatePeekInputClaim) is unchanged by this view — it paints, it never
-// hit-tests. The layout gives it the same recede transform as the island
-// content so it covers the page exactly while the island shrinks.
+// (TangentPeekPresentation::UpdateInputClaim) is unchanged by this view — it
+// paints, it never hit-tests. The layout gives it the same recede transform as
+// the island content so it covers the page exactly while the island shrinks.
 class TangentPeekScrimView : public views::View {
   METADATA_HEADER(TangentPeekScrimView, views::View)
 

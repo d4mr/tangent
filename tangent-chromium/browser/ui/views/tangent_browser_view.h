@@ -78,6 +78,7 @@ class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
 class TangentContextMenus;
+class TangentPeekPresentation;
 class TangentExtensionsController;
 class TangentSavedTabsController;
 class TangentFrameClock;
@@ -154,8 +155,9 @@ class TangentBrowserView : public BrowserView,
   // Re-assert the island's child z-order: [island content views] < Peek
   // scrim < Peek page host, preserving the relative order of everything
   // else (the dock presenter's inspected/devtools stacking in particular).
-  // Single recompute point, same rationale as UpdatePeekInputClaim: called
-  // from the layout and by PeekOverlayPresenter on attach/detach.
+  // Single recompute point, same rationale as
+  // TangentPeekPresentation::UpdateInputClaim: called from the layout and by
+  // PeekOverlayPresenter on attach/detach.
   void EnsureIslandLayerOrder();
 
   // Stable process-lifetime identity of this physical viewport (empty for
@@ -214,47 +216,11 @@ class TangentBrowserView : public BrowserView,
   // and each pane's page and docked DevTools (tangent-ui devtools_dock.rs).
   void SetGpuiPageLayout(const GpuiPageLayout& layout);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
-  struct PeekGeometryReceipt {
-    gfx::Rect bounds;
-    int corner_radius = 0;
-  };
-  void SetGpuiPeekBounds(const gfx::Rect& bounds, int corner_radius);
-  const std::optional<PeekGeometryReceipt>& GetGpuiPeekBounds() const {
-    return gpui_peek_geometry_;
+  // The Peek facts GPUI reports and the native effects they land on.
+  TangentPeekPresentation& peek_presentation() { return *peek_presentation_; }
+  const TangentPeekPresentation& peek_presentation() const {
+    return *peek_presentation_;
   }
-  // The Peek's LIVE presentation facts as last reported by GPUI
-  //: where the island recede is this frame (0..1), the
-  // scrim colour laid between the anchor page and the Peek page (alpha
-  // already recede-scaled; 0 = none), and the Peek page's PRESENTED rect in
-  // window-logical px (the settled page scaled-to-fill into it, anchored
-  // top-left; empty = identity) and the link snapshot's opacity. GPUI owns
-  // the clocks; this side applies them as native layer effects.
-  struct PeekPresentationReceipt {
-    float recede = 0.0f;
-    SkColor scrim = SK_ColorTRANSPARENT;
-    gfx::Rect presented;
-    float snapshot_alpha = 0.0f;
-    SkColor plate = SK_ColorBLACK;
-  };
-  void SetGpuiPeekPresentation(float recede,
-                               SkColor scrim,
-                               const gfx::Rect& presented,
-                               float snapshot_alpha,
-                               SkColor plate);
-  const std::optional<PeekPresentationReceipt>& GetGpuiPeekPresentation()
-      const {
-    return gpui_peek_presentation_;
-  }
-  // Recompute the AppKit-level Peek input claim (the island, while a Peek
-  // page is attached; the page itself sits above the overlay and takes its
-  // own events) from the current presenter attachment and geometry. Single
-  // recompute point, same rationale as UpdateGpuiMouseIntercept; called on
-  // every geometry report and by PeekOverlayPresenter on attach/park.
-  void UpdatePeekInputClaim();
-  // PeekOverlayPresenter attached, re-laid or parked/detached the Peek
-  // page: the input claim and every projection that follows the attached
-  // Peek (its surfaces, its zoom) re-derive.
-  void OnPeekAttachmentChanged();
 
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
@@ -579,6 +545,7 @@ class TangentBrowserView : public BrowserView,
   friend class TangentContextMenus;
   friend class TangentExtensionsController;
   friend class TangentMediaController;
+  friend class TangentPeekPresentation;
   friend class TangentSavedTabsController;
   friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
@@ -606,11 +573,6 @@ class TangentBrowserView : public BrowserView,
   // "off" path can never clobber another's intercept state.
   void UpdateGpuiMouseIntercept();
 
-  // True while a Peek overlay is attached and `point` (view-local) lies over
-  // GPUI-owned Peek chrome: inside the island but outside the Peek's page
-  // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
-  // controls); page-rect presses stay with the Peek's native web view.
-  bool PeekChromeClaimsPoint(const gfx::Point& point) const;
   // The transplant's Peek presenter while it holds an attached page, or null.
   PeekOverlayPresenter* AttachedPeekPresenter() const;
 
@@ -869,8 +831,7 @@ class TangentBrowserView : public BrowserView,
   raw_ptr<TangentPeekScrimView> peek_scrim_ = nullptr;
 
   gfx::Rect gpui_content_bounds_;
-  std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
-  std::optional<PeekPresentationReceipt> gpui_peek_presentation_;
+  std::unique_ptr<TangentPeekPresentation> peek_presentation_;
   std::optional<PeekProjectionReceipt> gpui_peek_projection_;
 
   // GPUI-computed window-drag dead zones in BrowserView coordinates

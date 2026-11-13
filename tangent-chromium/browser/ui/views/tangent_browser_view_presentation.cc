@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 
 namespace tangent {
 
@@ -57,62 +58,8 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
     resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
   }
   SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
-  UpdatePeekInputClaim();
+  peek_presentation_->UpdateInputClaim();
   InvalidateLayout();
-}
-
-void TangentBrowserView::SetGpuiPeekPresentation(float recede,
-                                                 SkColor scrim,
-                                                 const gfx::Rect& presented,
-                                                 float snapshot_alpha,
-                                                 SkColor plate) {
-  gpui_peek_presentation_ =
-      PeekPresentationReceipt{recede, scrim, presented, snapshot_alpha, plate};
-  // Apply, never interpret: GPUI owns
-  // the clocks and reports per tick; each fact lands on exactly one native
-  // layer effect. No relayout and no WebContents resize on this path — the
-  // recede is a layer transform, the scrim a solid-colour layer, the
-  // presented rect a scale-to-fill transform on the Peek page layer, the
-  // snapshot alpha its snapshot layer's opacity, and the plate its
-  // background colour. The layout re-applies all
-  // of it whenever bounds settle (TangentBrowserViewLayout::Layout).
-  if (tangent_layout_) {
-    tangent_layout_->SetContentRecede(recede);
-  }
-  if (peek_scrim_) {
-    peek_scrim_->SetScrimColor(scrim);
-  }
-  if (transplant_controller_) {
-    if (PeekOverlayPresenter* presenter =
-            transplant_controller_->peek_presenter()) {
-      presenter->SetPresentation(presented, snapshot_alpha, plate);
-    }
-  }
-}
-
-void TangentBrowserView::SetGpuiPeekBounds(const gfx::Rect& bounds,
-                                           int corner_radius) {
-  if (bounds.IsEmpty()) {
-    return;
-  }
-  gpui_peek_geometry_ = PeekGeometryReceipt{bounds, corner_radius};
-  // The receipt is the live authority for where the Peek's page shows; a
-  // store-only receipt froze the native view at attach-time geometry, so a
-  // window resize or sidebar change moved GPUI's card and scrim hole while
-  // the page stayed put.
-  PeekOverlayPresenter* presenter = AttachedPeekPresenter();
-  if (presenter && (presenter->bounds() != bounds ||
-                    presenter->corner_radius() != corner_radius)) {
-    presenter->SetBounds(presenter->target(), bounds, corner_radius);
-    InvalidateLayout();
-  }
-  UpdatePeekInputClaim();
-}
-
-bool TangentBrowserView::PeekChromeClaimsPoint(const gfx::Point& point) const {
-  const PeekOverlayPresenter* presenter = AttachedPeekPresenter();
-  return presenter && gpui_content_bounds_.Contains(point) &&
-         !presenter->bounds().Contains(point);
 }
 
 PeekOverlayPresenter* TangentBrowserView::AttachedPeekPresenter() const {
@@ -120,27 +67,6 @@ PeekOverlayPresenter* TangentBrowserView::AttachedPeekPresenter() const {
       transplant_controller_ ? transplant_controller_->peek_presenter()
                              : nullptr;
   return presenter && presenter->is_attached() ? presenter : nullptr;
-}
-
-void TangentBrowserView::UpdatePeekInputClaim() {
-  if (!gpui_handle_) {
-    return;
-  }
-  // The claim is the whole island: the scrim, the Peek bar and the margin
-  // controls are GPUI paint over it. The Peek PAGE needs no hole — its
-  // native layer sits above the overlay and AppKit hit-tests it first
-
-  SetPeekInputClaimGpuiMac(gpui_handle_, AttachedPeekPresenter()
-                                             ? gpui_content_bounds_
-                                             : gfx::Rect());
-}
-
-void TangentBrowserView::OnPeekAttachmentChanged() {
-  UpdatePeekInputClaim();
-  SyncZoomToGpui();
-  if (surfaces_controller_) {
-    surfaces_controller_->Refresh();
-  }
 }
 
 void TangentBrowserView::EnsureIslandLayerOrder() {

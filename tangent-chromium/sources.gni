@@ -154,6 +154,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.h",
   "//tangent/browser/ui/views/tangent_peek_layer_view.h",
   "//tangent/browser/ui/views/tangent_peek_layer_view.mm",
+  "//tangent/browser/ui/views/tangent_peek_presentation.cc",
+  "//tangent/browser/ui/views/tangent_peek_presentation.h",
   "//tangent/browser/ui/views/tangent_peek_scrim_view.cc",
   "//tangent/browser/ui/views/tangent_peek_scrim_view.h",
   "//tangent/browser/ui/views/tangent_saved_tabs_controller.cc",
