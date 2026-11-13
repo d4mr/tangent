@@ -35,7 +35,6 @@
 #include "ui/gfx/geometry/rect.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect_f.h"
-#include "ui/menus/simple_menu_model.h"
 
 #include <IOSurface/IOSurfaceRef.h>
 
@@ -78,6 +77,7 @@ class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
+class TangentContextMenus;
 class TangentFrameClock;
 class TangentFaviconController;
 class TangentHistoryController;
@@ -105,7 +105,6 @@ class TangentContentFrameCapturer;
 //   GPUI which one it is viewing. Durable viewports span loaded durable
 //   profiles; sealed viewports receive only their ephemeral host.
 class TangentBrowserView : public BrowserView,
-                           public ui::SimpleMenuModel::Delegate,
                            public GpuiEventSink,
                            public zoom::ZoomObserver,
                            public ToolbarActionsModel::Observer,
@@ -587,6 +586,7 @@ class TangentBrowserView : public BrowserView,
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
 
  private:
+  friend class TangentContextMenus;
   friend class TangentMediaController;
   friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
@@ -888,23 +888,6 @@ class TangentBrowserView : public BrowserView,
   void ExtensionPopupSized(const gfx::Size& size) override;
   void ExtensionPopupClosed(bool page_had_focus) override;
 
-  // Space context menu (Task 3).
-  // Runs `model` as a context menu at the cursor; this view's
-  // ExecuteCommand answers it.
-  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
-  void ShowSpaceContextMenu(const std::string& space_id);
-  void ShowSavedFolderContextMenu(workspace::SavedTarget target);
-  void ShowSavedTabContextMenu(workspace::SavedTarget target);
-  void ShowExtensionContextMenu(const std::string& extension_id);
-  void ShowTabContextMenu(workspace::TabTarget target);
-  // The docked DevTools divider's menu: dock side, and Close DevTools.
-  void ShowDevToolsDockMenu(int pane, std::string side);
-
-  // ui::SimpleMenuModel::Delegate:
-  bool IsCommandIdChecked(int command_id) const override;
-  bool IsCommandIdEnabled(int command_id) const override;
-  void ExecuteCommand(int command_id, int event_flags) override;
-
   // ToolbarActionsModel::Observer: extension toolbar actions changed (added,
   // removed, badge/icon updated, or the pinned set changed) — re-push the GPUI
   // action strip. OnToolbarActionsModelShutdown drops the observed pointer.
@@ -1132,25 +1115,8 @@ class TangentBrowserView : public BrowserView,
   // doubling every scroll delta the frame's listeners see.
   base::TimeTicks gpui_forwarded_scroll_time_;
 
-  // Space context menu state (must outlive the async menu run).
-  std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
-  std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
-  std::unique_ptr<views::MenuRunner> space_menu_runner_;
-  std::string menu_target_space_id_;
-  workspace::ProfileKey menu_target_space_profile_key_;
-  std::optional<workspace::SavedTarget> menu_target_saved_;
-  std::string menu_target_extension_id_;
-  base::WeakPtr<Profile> menu_target_extension_profile_;
-  // Captured before the native menu's nested run loop. Commands re-resolve the
-  // live pointer and reject it unless this complete runtime identity still
-  // matches; storing the halves separately would permit an impossible pair.
-  std::optional<workspace::TabTarget> menu_target_tab_;
-  // The docked DevTools divider menu's pane and the side GPUI reported as
-  // current (for the check mark).
-  int menu_target_devtools_pane_ = 0;
-  std::string menu_devtools_side_;
-  // Maps a profile-submenu command id -> profile_key (directory basename).
-  std::map<int, std::string> menu_profile_targets_;
+  // The native context menus GPUI asks for; see TangentContextMenus.
+  std::unique_ptr<TangentContextMenus> context_menus_;
   // BrowserFrame owns the draft itself. The host stores only its opaque
   // generation so asynchronous profile creation cannot target a replacement
   // draft in the same window.

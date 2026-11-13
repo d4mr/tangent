@@ -1,0 +1,466 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+
+namespace tangent {
+
+using browser_view_internal::DevToolsDockSideIndex;
+using browser_view_internal::TangentDisplayUrl;
+using browser_view_internal::TangentExtensionUninstallHelper;
+using browser_view_internal::VisibleProfiles;
+using browser_view_internal::kDevToolsMenuClose;
+using browser_view_internal::kDevToolsMenuDockBottom;
+using browser_view_internal::kDevToolsMenuDockLeft;
+using browser_view_internal::kDevToolsMenuDockRight;
+using browser_view_internal::kDevToolsMenuUndock;
+using browser_view_internal::kExtensionMenuManage;
+using browser_view_internal::kExtensionMenuOptions;
+using browser_view_internal::kExtensionMenuRemove;
+using browser_view_internal::kExtensionMenuTogglePin;
+using browser_view_internal::kSavedFolderMenuDelete;
+using browser_view_internal::kSavedFolderMenuDeleteWithContents;
+using browser_view_internal::kSavedFolderMenuSetIcon;
+using browser_view_internal::kSavedMenuRename;
+using browser_view_internal::kSpaceMenuAppearance;
+using browser_view_internal::kSpaceMenuChangeIcon;
+using browser_view_internal::kSpaceMenuChangeProfile;
+using browser_view_internal::kSpaceMenuDelete;
+using browser_view_internal::kSpaceMenuNewFolder;
+using browser_view_internal::kSpaceMenuNewProfile;
+using browser_view_internal::kSpaceMenuProfileBase;
+using browser_view_internal::kSpaceMenuRename;
+using browser_view_internal::kTabMenuClose;
+using browser_view_internal::kTabMenuCopyLink;
+using browser_view_internal::kTabMenuRemoveFavorite;
+using browser_view_internal::kTabMenuRename;
+
+TangentContextMenus::TangentContextMenus(TangentBrowserView& view)
+    : view_(view) {}
+
+TangentContextMenus::~TangentContextMenus() = default;
+
+void TangentContextMenus::ExecuteTabCommand(workspace::TabTarget target,
+                                            int command_id) {
+  menu_target_tab_ = std::move(target);
+  ExecuteCommand(command_id, /*event_flags=*/0);
+}
+
+void TangentContextMenus::ExecuteSavedCommand(workspace::SavedTarget target,
+                                              int command_id) {
+  menu_target_saved_ = std::move(target);
+  ExecuteCommand(command_id, /*event_flags=*/0);
+}
+
+void TangentContextMenus::RunContextMenu(
+    std::unique_ptr<ui::SimpleMenuModel> model) {
+  space_menu_model_ = std::move(model);
+  space_menu_runner_ = std::make_unique<views::MenuRunner>(
+      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+  space_menu_runner_->RunMenuAt(view_->GetWidget(), /*button_controller=*/nullptr,
+                                gfx::Rect(cursor, gfx::Size()),
+                                views::MenuAnchorPosition::kTopLeft,
+                                ui::mojom::MenuSourceType::kMouse);
+}
+
+void TangentContextMenus::ShowSpaceContextMenu(const std::string& space_id) {
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
+  if (!space) {
+    return;
+  }
+  menu_target_space_id_ = space_id;
+  menu_target_space_profile_key_ = space->profile_key;
+  menu_profile_targets_.clear();
+
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kSpaceMenuRename, u"Rename");
+  model->AddItem(kSpaceMenuChangeIcon, u"Change Icon…");
+  model->AddItem(kSpaceMenuAppearance, u"Appearance…");
+
+  auto profile_submenu = std::make_unique<ui::SimpleMenuModel>(this);
+  if (ProfileManager* pm = g_browser_process->profile_manager()) {
+    int cmd = kSpaceMenuProfileBase;
+    for (ProfileAttributesEntry* entry : VisibleProfiles(pm)) {
+      menu_profile_targets_[cmd] = entry->GetPath().BaseName().AsUTF8Unsafe();
+      profile_submenu->AddItem(cmd, entry->GetName());
+      ++cmd;
+    }
+    if (!menu_profile_targets_.empty()) {
+      profile_submenu->AddSeparator(ui::NORMAL_SEPARATOR);
+    }
+    profile_submenu->AddItem(kSpaceMenuNewProfile, u"New Profile…");
+  }
+  space_profile_menu_model_ = std::move(profile_submenu);
+  model->AddSubMenu(kSpaceMenuChangeProfile, u"Change Profile",
+                    space_profile_menu_model_.get());
+
+  // Saved-tab folders: this menu is the saved section's context menu (the
+  // space header's three-dots AND its right-click), so folder creation lives
+  // here.
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSpaceMenuNewFolder, u"New Folder");
+
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSpaceMenuDelete, u"Delete Space");
+  RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ShowExtensionContextMenu(
+    const std::string& extension_id) {
+  Profile* profile = view_->DisplayedProfile();
+  extensions::ExtensionRegistry* registry =
+      profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+  const extensions::Extension* extension =
+      registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
+  ToolbarActionsModel* toolbar_model =
+      profile ? ToolbarActionsModel::Get(profile) : nullptr;
+  if (!extension || !toolbar_model || !toolbar_model->HasAction(extension_id)) {
+    return;
+  }
+
+  menu_target_extension_id_ = extension_id;
+  menu_target_extension_profile_ = profile->GetWeakPtr();
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(
+      kExtensionMenuTogglePin,
+      toolbar_model->IsActionPinned(extension_id) ? u"Unpin" : u"Pin");
+  if (extensions::OptionsPageInfo::HasOptionsPage(extension)) {
+    model->AddItem(kExtensionMenuOptions, u"Options");
+  }
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kExtensionMenuManage, u"Manage extension");
+  model->AddItem(kExtensionMenuRemove, u"Remove…");
+  RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ShowSavedFolderContextMenu(
+    workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  const base::Uuid folder_uuid =
+      base::Uuid::ParseLowercase(target.saved_id.value());
+  const std::optional<TangentSavedTabBridge::FolderInfo> info =
+      resolved && space_id.is_valid() && folder_uuid.is_valid()
+          ? resolved.bridge->GetFolderInfo(space_id, folder_uuid)
+          : std::nullopt;
+  if (!info) {
+    return;
+  }
+
+  menu_target_saved_ = std::move(target);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kSavedMenuRename, u"Rename");
+  model->AddItem(kSavedFolderMenuSetIcon, u"Set icon");
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSavedFolderMenuDelete, u"Delete folder");
+  std::u16string destructive = u"Delete folder and ";
+  destructive.append(base::NumberToString16(info->descendant_count));
+  destructive.append(u" items…");
+  model->AddItem(kSavedFolderMenuDeleteWithContents, destructive);
+  RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ShowSavedTabContextMenu(
+    workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved || !resolved.node->is_url()) {
+    return;
+  }
+
+  menu_target_saved_ = std::move(target);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kSavedMenuRename, u"Rename");
+  RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
+  if (!target) {
+    return;
+  }
+  menu_target_tab_ = std::move(command);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kTabMenuRename, u"Rename…");
+  model->AddItem(kTabMenuCopyLink, u"Copy Link");
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kTabMenuClose, u"Close Tab");
+  if (target.is_favorite) {
+    model->AddSeparator(ui::NORMAL_SEPARATOR);
+    model->AddItem(kTabMenuRemoveFavorite, u"Remove Favorite");
+  }
+  RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ShowDevToolsDockMenu(int pane, std::string side) {
+  if (!view_->devtools_dock_presenter() ||
+      !view_->devtools_dock_presenter()->BoundFrontendContents(pane)) {
+    return;
+  }
+  menu_target_devtools_pane_ = pane;
+  menu_devtools_side_ = std::move(side);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddCheckItem(kDevToolsMenuDockRight, u"Dock to Right");
+  model->AddCheckItem(kDevToolsMenuDockBottom, u"Dock to Bottom");
+  model->AddCheckItem(kDevToolsMenuDockLeft, u"Dock to Left");
+  model->AddCheckItem(kDevToolsMenuUndock, u"Undock into Separate Window");
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kDevToolsMenuClose, u"Close DevTools");
+  RunContextMenu(std::move(model));
+}
+
+bool TangentContextMenus::IsCommandIdChecked(int command_id) const {
+  switch (command_id) {
+    case kDevToolsMenuDockRight:
+    case kDevToolsMenuDockBottom:
+    case kDevToolsMenuDockLeft:
+    case kDevToolsMenuUndock:
+      return DevToolsDockSideIndex(menu_devtools_side_) ==
+             static_cast<uint32_t>(command_id - kDevToolsMenuDockRight);
+  }
+  return false;
+}
+
+bool TangentContextMenus::IsCommandIdEnabled(int command_id) const {
+  if (command_id == kExtensionMenuTogglePin) {
+    Profile* profile = menu_target_extension_profile_.get();
+    ToolbarActionsModel* model =
+        profile ? ToolbarActionsModel::Get(profile) : nullptr;
+    return model && model->HasAction(menu_target_extension_id_) &&
+           !model->IsActionForcePinned(menu_target_extension_id_);
+  }
+  return true;
+}
+
+void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
+  const auto resolve_menu_tab = [this]() {
+    if (!menu_target_tab_) {
+      return TangentWorkspaceService::ResolvedTabTarget();
+    }
+    return TangentWorkspaceService::GetInstance()->Resolve(*menu_target_tab_);
+  };
+  // The menu's extension, enabled in the profile the menu opened for.
+  const auto menu_extension = [this]() -> const extensions::Extension* {
+    Profile* profile = menu_target_extension_profile_.get();
+    extensions::ExtensionRegistry* registry =
+        profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+    return registry ? registry->enabled_extensions().GetByID(
+                          menu_target_extension_id_)
+                    : nullptr;
+  };
+  switch (command_id) {
+    case kDevToolsMenuDockRight:
+    case kDevToolsMenuDockBottom:
+    case kDevToolsMenuDockLeft:
+    case kDevToolsMenuUndock:
+      // The side is GPUI's fact: the choice enters its split gateway.
+      ChooseDevToolsDockSideGpuiMac(
+          view_->gpui_handle_,
+          static_cast<uint32_t>(command_id - kDevToolsMenuDockRight));
+      return;
+    case kDevToolsMenuClose: {
+      content::WebContents* frontend =
+          view_->devtools_dock_presenter()
+              ? view_->devtools_dock_presenter()->BoundFrontendContents(
+                    menu_target_devtools_pane_)
+              : nullptr;
+      if (DevToolsWindow* window =
+              frontend ? DevToolsWindow::AsDevToolsWindow(frontend)
+                       : nullptr) {
+        window->TangentCloseDocked();
+      }
+      return;
+    }
+    case kExtensionMenuTogglePin:
+      if (IsCommandIdEnabled(command_id)) {
+        ToolbarActionsModel* model =
+            ToolbarActionsModel::Get(menu_target_extension_profile_.get());
+        model->SetActionVisibility(
+            menu_target_extension_id_,
+            !model->IsActionPinned(menu_target_extension_id_));
+      }
+      return;
+    case kExtensionMenuOptions: {
+      Profile* profile = menu_target_extension_profile_.get();
+      const extensions::Extension* extension = menu_extension();
+      content::WebContents* contents = view_->EffectiveActiveWebContents();
+      if (extension && contents && contents->GetBrowserContext() == profile &&
+          extensions::OptionsPageInfo::HasOptionsPage(extension)) {
+        extensions::ExtensionTabUtil::OpenOptionsPageFromWebContents(extension,
+                                                                     contents);
+      }
+      return;
+    }
+    case kExtensionMenuManage: {
+      Profile* profile = menu_target_extension_profile_.get();
+      Browser* owner = view_->EffectiveCommandBrowser();
+      if (profile && owner && owner->GetProfile() == profile) {
+        chrome::ShowExtensions(owner, menu_target_extension_id_);
+      }
+      return;
+    }
+    case kExtensionMenuRemove: {
+      const extensions::Extension* extension = menu_extension();
+      if (extension && view_->GetWidget()) {
+        TangentExtensionUninstallHelper::Begin(
+            menu_target_extension_profile_.get(),
+            view_->GetWidget()->GetNativeWindow(), extension);
+      }
+      return;
+    }
+    case kSavedMenuRename: {
+      if (!menu_target_saved_ ||
+          menu_target_saved_->space_id.value() != view_->ActiveSpaceIdString()) {
+        return;
+      }
+      const auto resolved =
+          TangentWorkspaceService::GetInstance()->Resolve(*menu_target_saved_);
+      if (!resolved) {
+        return;
+      }
+      if (resolved.node->is_folder()) {
+        BeginSavedFolderRenameGpuiMac(
+            view_->gpui_handle_, menu_target_saved_->saved_id.value(),
+            menu_target_saved_->profile_key.value(),
+            menu_target_saved_->space_id.value());
+      } else if (resolved.node->is_url()) {
+        BeginSavedTabRenameGpuiMac(
+            view_->gpui_handle_, menu_target_saved_->saved_id.value(),
+            menu_target_saved_->profile_key.value(),
+            menu_target_saved_->space_id.value());
+      }
+      return;
+    }
+    case kSavedFolderMenuSetIcon:
+      if (!menu_target_saved_ ||
+          !TangentWorkspaceService::GetInstance()->Resolve(
+              *menu_target_saved_)) {
+        return;
+      }
+      BeginSavedFolderIconPickerGpuiMac(
+          view_->gpui_handle_, menu_target_saved_->saved_id.value(),
+          menu_target_saved_->profile_key.value(),
+          menu_target_saved_->space_id.value());
+      return;
+    case kSavedFolderMenuDelete: {
+      if (!menu_target_saved_) {
+        return;
+      }
+      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
+          *menu_target_saved_);
+      const base::Uuid space_id =
+          base::Uuid::ParseLowercase(menu_target_saved_->space_id.value());
+      const base::Uuid folder_id =
+          base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
+      if (resolved && space_id.is_valid() && folder_id.is_valid()) {
+        resolved.bridge->DeleteFolderPromotingChildren(space_id, folder_id);
+      }
+      return;
+    }
+    case kSavedFolderMenuDeleteWithContents:
+      // Tangent asks first, in its own alert; only its Delete comes back, as
+      // saved_folder_delete_confirmed.
+      if (!menu_target_saved_ ||
+          !TangentWorkspaceService::GetInstance()->Resolve(
+              *menu_target_saved_)) {
+        return;
+      }
+      ConfirmSavedFolderDeleteGpuiMac(
+          view_->gpui_handle_, menu_target_saved_->saved_id.value(),
+          menu_target_saved_->profile_key.value(),
+          menu_target_saved_->space_id.value());
+      return;
+    case kTabMenuRename: {
+      const auto target = resolve_menu_tab();
+      if (target) {
+        BeginTabRenameGpuiMac(
+            view_->gpui_handle_, menu_target_tab_->tab_id.value(),
+            menu_target_tab_->profile_key.value());
+      }
+      return;
+    }
+    case kTabMenuCopyLink: {
+      const auto target = resolve_menu_tab();
+      if (target) {
+        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+        writer.WriteText(base::UTF8ToUTF16(
+            TangentDisplayUrl(target.contents->GetVisibleURL())));
+      }
+      return;
+    }
+    case kTabMenuClose:
+      if (resolve_menu_tab()) {
+        view_->HandleTabClosed(*menu_target_tab_);
+      }
+      return;
+    case kTabMenuRemoveFavorite: {
+      const auto target = resolve_menu_tab();
+      if (target && target.is_favorite) {
+        view_->HandleTabFavoriteSet(*menu_target_tab_, /*favorite=*/false);
+      }
+      return;
+    }
+    case kSpaceMenuRename:
+      // Start the GPUI inline rename editor for this space. GPUI replies with
+      // {"type":"space_renamed", space_id, name} on commit; key routing
+      // follows keyboard_claim_changed.
+      BeginSpaceRenameGpuiMac(view_->gpui_handle_, menu_target_space_id_);
+      return;
+    case kSpaceMenuChangeIcon:
+      BeginSpaceIconPickerGpuiMac(view_->gpui_handle_, menu_target_space_id_);
+      return;
+    case kSpaceMenuAppearance:
+      OpenThemePickerGpuiMac(view_->gpui_handle_, menu_target_space_id_);
+      return;
+    case kSpaceMenuNewProfile:
+      view_->profile_sheet_rebind_space_id_ = menu_target_space_id_;
+      WindowOpenProfileCreationGpuiMac(view_->gpui_handle_, menu_target_space_id_);
+      return;
+    case kSpaceMenuNewFolder:
+      view_->HandleSavedFolderCreate(menu_target_space_profile_key_,
+                              menu_target_space_id_);
+      return;
+    case kSpaceMenuDelete: {
+      // One serialized runtime transaction retires the host, clears affected
+      // presentations, publishes/persists the catalog, then selects the first
+      // remaining rail row as the fallback.
+      TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+      service->RemoveSpace(
+          menu_target_space_id_,
+          base::BindOnce(
+              [](base::WeakPtr<TangentBrowserView> view,
+                 workspace::Status status) {
+                if (!view || status != workspace::Status::kOk) {
+                  return;
+                }
+                const workspace::WorkspaceSnapshot snapshot =
+                    TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+                if (!snapshot.spaces.empty()) {
+                  view->HandleSpaceSelected(snapshot.spaces.front().id.value());
+                }
+              },
+              view_->weak_factory_.GetWeakPtr()));
+      return;
+    }
+    case kSpaceMenuChangeProfile:
+      return;  // Parent of the submenu; no direct action.
+    default: {
+      auto it = menu_profile_targets_.find(command_id);
+      if (it != menu_profile_targets_.end()) {
+        // The transaction re-presents every viewport showing or targeting the
+        // Space before it reports success; callers never choreograph a
+        // one-window follow-up selection.
+        TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
+            menu_target_space_id_, it->second);
+      }
+      return;
+    }
+  }
+}
+
+}  // namespace tangent

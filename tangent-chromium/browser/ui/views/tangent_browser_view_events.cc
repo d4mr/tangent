@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 
 namespace tangent {
@@ -362,8 +363,8 @@ void TangentBrowserView::OnEventSpaceMenuRequested(
     // Post so the dispatch unwinds before the menu's loop starts (same for
     // the other menu events).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowSpaceContextMenu,
-                                  weak_factory_.GetWeakPtr(), *space_id));
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowSpaceContextMenu,
+                                  context_menus_->GetWeakPtr(), *space_id));
   }
 }
 
@@ -486,8 +487,8 @@ void TangentBrowserView::OnEventSavedFolderContextRequested(
     // barrier as every other GPUI-originated native menu.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(&TangentBrowserView::ShowSavedFolderContextMenu,
-                       weak_factory_.GetWeakPtr(), std::move(*target)));
+        base::BindOnce(&TangentContextMenus::ShowSavedFolderContextMenu,
+                       context_menus_->GetWeakPtr(), std::move(*target)));
   }
 }
 
@@ -498,8 +499,8 @@ void TangentBrowserView::OnEventSavedTabContextRequested(
     // barrier as every other GPUI-originated native menu.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(&TangentBrowserView::ShowSavedTabContextMenu,
-                       weak_factory_.GetWeakPtr(), std::move(*target)));
+        base::BindOnce(&TangentContextMenus::ShowSavedTabContextMenu,
+                       context_menus_->GetWeakPtr(), std::move(*target)));
   }
 }
 
@@ -782,8 +783,8 @@ void TangentBrowserView::OnEventDevtoolsDockMenu(
   // A native menu pumps a nested run loop: post past the GPUI dispatch
   // (OnEventSpaceMenuRequested).
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&TangentBrowserView::ShowDevToolsDockMenu,
-                                weak_factory_.GetWeakPtr(), *pane, *side));
+      FROM_HERE, base::BindOnce(&TangentContextMenus::ShowDevToolsDockMenu,
+                                context_menus_->GetWeakPtr(), *pane, *side));
 }
 
 void TangentBrowserView::OnEventTransientUiOpened(const base::DictValue&) {
@@ -1034,8 +1035,8 @@ void TangentBrowserView::OnEventTabContextRequested(
     // Deferred: native menus pump a nested run loop (see
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowTabContextMenu,
-                                  weak_factory_.GetWeakPtr(),
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowTabContextMenu,
+                                  context_menus_->GetWeakPtr(),
                                   std::move(*target)));
   }
 }
@@ -1091,8 +1092,8 @@ void TangentBrowserView::OnEventExtensionContextRequested(
     // Deferred: native menus pump a nested run loop (see
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowExtensionContextMenu,
-                                  weak_factory_.GetWeakPtr(), *id));
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowExtensionContextMenu,
+                                  context_menus_->GetWeakPtr(), *id));
   }
 }
 

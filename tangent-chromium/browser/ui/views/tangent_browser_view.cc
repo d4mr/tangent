@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
@@ -39,6 +40,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   // cross-host observation out of visible viewports; one host event enters the
   // coalesced process fan-out through its owning view exactly once.
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
+  context_menus_ = std::make_unique<TangentContextMenus>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
@@ -156,14 +158,12 @@ void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
 
 void TangentBrowserView::CopyTabContextLinkForTesting(
     workspace::TabTarget target) {
-  menu_target_tab_ = std::move(target);
-  ExecuteCommand(kTabMenuCopyLink, /*event_flags=*/0);
+  context_menus_->ExecuteTabCommand(std::move(target), kTabMenuCopyLink);
 }
 
 void TangentBrowserView::CloseTabContextTargetForTesting(
     workspace::TabTarget target) {
-  menu_target_tab_ = std::move(target);
-  ExecuteCommand(kTabMenuClose, /*event_flags=*/0);
+  context_menus_->ExecuteTabCommand(std::move(target), kTabMenuClose);
 }
 
 std::u16string TangentBrowserView::CustomTabTitleForTesting(
@@ -175,20 +175,17 @@ std::u16string TangentBrowserView::CustomTabTitleForTesting(
 
 void TangentBrowserView::BeginSavedRenameForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedMenuRename);
 }
 
 void TangentBrowserView::DeleteSavedFolderWithContentsForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedFolderMenuDeleteWithContents, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedFolderMenuDeleteWithContents);
 }
 
 void TangentBrowserView::BeginSavedFolderIconPickerForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedFolderMenuSetIcon, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedFolderMenuSetIcon);
 }
 
 void TangentBrowserView::InitializeWorkspaceViewport(

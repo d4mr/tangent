@@ -125,6 +125,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_content_frame_capturer.h",
   "//tangent/browser/ui/views/tangent_content_transplant.h",
   "//tangent/browser/ui/views/tangent_content_transplant.mm",
+  "//tangent/browser/ui/views/tangent_context_menus.cc",
+  "//tangent/browser/ui/views/tangent_context_menus.h",
   "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.cc",
   "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.h",
   "//tangent/browser/ui/views/tangent_devtools_dock_presenter.h",
