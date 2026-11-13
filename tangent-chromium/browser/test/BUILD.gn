@@ -17,6 +17,7 @@ source_set("browser_tests") {
   sources = [
     "agent_endpoint_browsertest.cc",
     "agent_foundation_browsertest.cc",
+    "agent_test_util.cc",
     "agent_test_util.h",
     "sheet_test_util.h",
     "sheet_test_util.mm",

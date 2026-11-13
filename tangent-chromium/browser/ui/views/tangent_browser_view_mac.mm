@@ -13,10 +13,12 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "base/apple/bundle_locations.h"
 #include "base/check_is_test.h"
+#include "base/containers/span.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -581,8 +583,12 @@ void OnPageLayoutChanged(void* user_data, const TangentPageLayout* layout) {
   typed.island = gfx::Rect(layout->island_x, layout->island_y,
                            layout->island_w, layout->island_h);
   typed.corner_radius = layout->corner_radius;
+  // The header's pane array as a fixed-extent span: indexing is checked, and
+  // the two layouts' pane counts cannot drift apart.
+  const base::span<const TangentPaneLayout, 2> from_panes(layout->panes);
+  static_assert(from_panes.size() == std::tuple_size_v<decltype(typed.panes)>);
   for (size_t pane = 0; pane < typed.panes.size(); ++pane) {
-    const TangentPaneLayout& from = layout->panes[pane];
+    const TangentPaneLayout& from = from_panes[pane];
     GpuiPaneLayout& to = typed.panes[pane];
     to.page = gfx::Rect(from.page_x, from.page_y, from.page_w, from.page_h);
     to.devtools = gfx::Rect(from.devtools_x, from.devtools_y,

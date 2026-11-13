@@ -1397,7 +1397,6 @@ public:
     if (!profile) {
       return {};
     }
-    TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
     Browser *live_host = LiveHostOf(profile, tab_id);
     return {true, live_host != nullptr,
             live_host &&
