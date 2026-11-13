@@ -2635,6 +2635,14 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
             let Some(handle) = window_from(handle) else {
                 return false;
             };
+            // Under the Secant overlay switch the window's one hit-test tree
+            // is Secant's: GPUI's root is not seen and takes no input.
+            #[cfg(feature = "secant-overlay")]
+            if let Some(overlay) = handle.secant_overlay() {
+                return frame::secant_overlay::dispatch(&overlay, |overlay| {
+                    overlay.root().handle_mouse(kind, x, y, button, modifiers, click_count, delta_x, delta_y)
+                });
+            }
 
             let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
             let modifiers = modifiers_from_bits(modifiers);
@@ -2741,6 +2749,14 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
                 };
                 if key.is_null() {
                     return false;
+                }
+                #[cfg(feature = "secant-overlay")]
+                if let Some(overlay) = handle.secant_overlay() {
+                    let name = c_str_to_string(key);
+                    let text = (!key_char.is_null()).then(|| c_str_to_string(key_char));
+                    return frame::secant_overlay::dispatch(&overlay, |overlay| {
+                        overlay.root().handle_key(is_down, &name, text.as_deref(), modifiers)
+                    });
                 }
 
                 let keystroke = gpui::Keystroke {

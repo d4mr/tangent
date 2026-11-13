@@ -1,0 +1,514 @@
+//! The window's overlay drawn by Secant: ONE Secant root per window, built surface by
+//! surface in inventory order. Compiled only with the `secant-overlay`
+//! feature and used only for a window created while
+//! `TANGENT_SECANT_OVERLAY=1` is set; every other window keeps the GPUI
+//! overlay exactly as before. Not shippable until every surface is ported
+//! (the switch then flips and P3 deletes GPUI).
+//!
+//! Under the switch the GPUI root still runs as the owner of the window's
+//! state machinery (its render writes the shared theme and runs the clocks,
+//! as for the P1 underlay), but it is not seen and takes no input: its layer
+//! is hidden, and the host's mouse and key events go to this root alone, so
+//! there is one hit-test tree and one keyboard answer per window. The root
+//! shows only the surfaces ported so far; the rest of the chrome is absent
+//! under the switch until it is ported.
+//!
+//! [`super::BrowserFrame`] owns the window's state machinery (it writes the
+//! shared theme and runs the clocks); this root draws what that state says. The
+//! behavioural gate (`behaviour_gate.rs`) holds each surface to its state
+//! transitions, commands, host events, page-versus-chrome hit regions, focus,
+//! keys and accessibility names for scripted input.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use objc2::msg_send;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_foundation::NSArray;
+use secant::prelude::*;
+use secant::Rounding;
+
+use super::agent_overlay::{AgentOverlayPaint, Mark};
+use super::secant_host::{HostLayer, Schedule, Tick, paint};
+use super::{DispatchGuard, StripScrim};
+use crate::state::WindowState;
+use crate::theme::Theme;
+
+/// Whether this launch asked for the Secant overlay.
+pub(crate) fn requested() -> bool {
+    std::env::var("TANGENT_SECANT_OVERLAY").is_ok_and(|value| value == "1")
+}
+
+/// Everything the overlay paints, derived from the window's state and the
+/// shared theme.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OverlayPaint {
+    pub scrim: Option<StripScrim>,
+    pub agent: AgentOverlayPaint,
+}
+
+impl OverlayPaint {
+    /// The capture for one tick. HTML5 fullscreen paints no chrome.
+    pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Self {
+        let scrim = if state.fullscreen {
+            None
+        } else {
+            super::peek_strip_scrim(theme, state.effective_sidebar_width(), state.width as f32, state.peek_recede)
+        };
+        Self { scrim, agent: AgentOverlayPaint::capture(state, theme) }
+    }
+}
+
+/// The Peek URL-strip scrim: the island's top bar dimmed, top corners
+/// rounded like the island.
+pub(crate) fn scrim_element(scrim: &StripScrim) -> El {
+    let r = scrim.radius;
+    el().left(scrim.left)
+        .top(scrim.top)
+        .size(scrim.width, scrim.height)
+        .radii([r, r, 0.0, 0.0])
+        .fill(paint(scrim.color))
+        // Paint only: a click on the dimmed strip is the root's dismiss.
+        .pass_through()
+}
+
+/// One agent mark: a tinted box with its outline.
+fn mark_element(mark: &Mark) -> El {
+    let (x, y, w, h) = mark.rect;
+    // `rounded_full` is any radius past half the short side; both sides
+    // clamp it there.
+    let radius = if mark.pill { f32::MAX / 4.0 } else { super::agent_overlay::OUTLINE_RADIUS };
+    el().left(x)
+        .top(y)
+        .size(w, h)
+        .radius(radius)
+        .fill(paint(mark.fill))
+        .border(mark.width, paint(mark.border))
+}
+
+/// The agent overlay: the marks, clipped to the page.
+pub(crate) fn agent_element(agent: &AgentOverlayPaint) -> El {
+    let layer = stack().fill_width().fill_height();
+    let Some((x, y, w, h)) = agent.page else {
+        return layer;
+    };
+    // Paint only: every click still reaches the page.
+    layer.child(stack().left(x).top(y).size(w, h).clip().pass_through().children(agent.marks.iter().map(mark_element)))
+}
+
+/// The root: every surface, in z-order.
+pub(crate) fn element(overlay: &OverlayPaint) -> El {
+    let mut root = stack().fill_width().fill_height();
+    if let Some(scrim) = &overlay.scrim {
+        root = root.child(scrim_element(scrim));
+    }
+    root.child(agent_element(&overlay.agent))
+}
+
+pub(crate) fn new_ui(scale: f32) -> Ui {
+    let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
+        element(&cx.read::<OverlayPaint>())
+    });
+    ui.set_rounding(Rounding::DevicePixels { scale });
+    ui
+}
+
+// ---- input -------------------------------------------------------------------
+
+/// The host's modifier bits (`tangent_gpui.h`: 1 control, 2 alt, 4 shift,
+/// 8 command).
+pub(crate) fn modifiers(bits: u32) -> Modifiers {
+    Modifiers { ctrl: bits & 1 != 0, alt: bits & 2 != 0, shift: bits & 4 != 0, cmd: bits & 8 != 0 }
+}
+
+/// One host mouse event (`tangent_gpui_window_handle_mouse`'s arguments)
+/// as Secant input; `None` for a kind the host does not send.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mouse_input(kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> Option<Input> {
+    let (x, y) = (x as f32, y as f32);
+    let button = match button {
+        1 => secant::Button::Secondary,
+        2 => secant::Button::Middle,
+        _ => secant::Button::Primary,
+    };
+    let clicks = clicks.clamp(1, u8::MAX as u32) as u8;
+    let scroll = |phase| Input::Scroll { x, y, dx: dx as f32, dy: dy as f32, precise: true, phase };
+    Some(match kind {
+        0 => Input::PointerButton { x, y, button, down: true, clicks, modifiers: modifiers(bits) },
+        1 => Input::PointerButton { x, y, button, down: false, clicks, modifiers: modifiers(bits) },
+        2 => Input::PointerMove { x, y },
+        3 => scroll(ScrollPhase::Changed),
+        5 => scroll(ScrollPhase::Began),
+        6 => scroll(ScrollPhase::Ended),
+        7 => scroll(ScrollPhase::Momentum),
+        4 => Input::PointerLeave,
+        _ => return None,
+    })
+}
+
+/// A GPUI key name (`tangent_gpui_window_handle_key`) as a Secant key.
+pub(crate) fn key(name: &str) -> Option<Key> {
+    Some(match name {
+        "enter" => Key::Enter,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "backspace" => Key::Backspace,
+        "delete" => Key::Delete,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "space" => Key::Char(' '),
+        _ => {
+            let mut chars = name.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            Key::Char(c)
+        }
+    })
+}
+
+/// The root's tree and input routing, without a surface (what the tests drive).
+/// One per window.
+pub(crate) struct OverlayRoot {
+    ui: Ui,
+    /// The last laid-out size, points: handlers run on a frame at it.
+    size: (f32, f32),
+    /// Input arrived since the last present (hover and press looks).
+    touched: bool,
+}
+
+impl OverlayRoot {
+    pub(crate) fn new(scale: f32) -> Self {
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false }
+    }
+
+    /// A root drawing `tree` instead of the product surfaces (input tests).
+    #[cfg(test)]
+    pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
+        let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
+        Self { ui, size: (0.0, 0.0), touched: false }
+    }
+
+    pub(crate) fn ui(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    /// Lay the current paint out at `size` (points): input hit-tests against
+    /// the last frame.
+    #[cfg(test)]
+    pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32) {
+        self.size = (width, height);
+        self.ui.provide(paint_spec);
+        self.ui.frame(width, height, 0.0);
+    }
+
+    /// Secant runs the handlers an input queued on the next frame: run it
+    /// now, still inside the input's dispatch, so their state changes and
+    /// host events belong to this input.
+    fn settle(&mut self, handled: bool) -> bool {
+        self.touched = true;
+        let (width, height) = self.size;
+        self.ui.frame(width, height, 0.0);
+        handled
+    }
+
+    /// The window's size in points, which input frames lay out at.
+    pub(crate) fn set_size(&mut self, width: f32, height: f32) {
+        self.size = (width, height);
+    }
+
+    /// Whether input arrived since the last call.
+    pub(crate) fn take_touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
+    }
+
+    /// One host mouse event; whether a surface took it. A pointer over no
+    /// surface is the page's.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
+        let handled = mouse_input(kind, x, y, button, bits, clicks, dx, dy).is_some_and(|input| self.ui.input(input).yes());
+        self.settle(handled)
+    }
+
+    /// One host key event; whether a surface took it. An unclaimed printable
+    /// key-down is offered as typed text.
+    pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
+        let Some(key) = key(name) else {
+            return false;
+        };
+        let modifiers = modifiers(bits);
+        let handled = if !is_down {
+            self.ui.input(Input::KeyUp { key, modifiers }).yes()
+        } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
+            true
+        } else {
+            match key_char {
+                Some(text) if !text.is_empty() && !modifiers.cmd && !modifiers.ctrl && !text.chars().any(char::is_control) => {
+                    self.ui.input(Input::Commit { text: text.to_string() }).yes()
+                }
+                _ => false,
+            }
+        };
+        self.settle(handled)
+    }
+}
+
+/// Route one input to the root in `cell`: the dispatch runs inside a
+/// [`DispatchGuard`] that outlives the borrow, so host events its handlers
+/// emit are sent after the borrow is released. A re-entrant event (the root
+/// already borrowed further up the stack) is not the root's to take.
+pub(crate) fn dispatch<T>(cell: &RefCell<T>, input: impl FnOnce(&mut T) -> bool) -> bool {
+    let _guard = DispatchGuard::enter();
+    let Ok(mut root) = cell.try_borrow_mut() else {
+        return false;
+    };
+    input(&mut root)
+}
+
+/// One window's overlay: the root, its `CAMetalLayer` on the chrome view, and
+/// the dirty edge.
+pub(crate) struct SecantOverlay {
+    root: OverlayRoot,
+    schedule: Schedule<OverlayPaint>,
+    layer: HostLayer,
+    /// The view's other sublayers (GPUI's), hidden while this root shows.
+    hidden: Vec<Retained<AnyObject>>,
+}
+
+impl SecantOverlay {
+    /// Put this root's layer on `view` (the chrome view) above GPUI's, and
+    /// hide GPUI's. The host prunes all but the last sublayer of the view
+    /// once, right after the window is created, so this is called on a
+    /// later tick (see `attach_after_ticks`).
+    ///
+    /// # Safety
+    /// `view` must be the live chrome NSView; it outlives this overlay (the
+    /// window's destroy detaches it first).
+    pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
+        // Safety: forwarded from the caller.
+        let layer = unsafe { HostLayer::attach(view, width, height, scale) }?;
+        let mut hidden = Vec::new();
+        // Safety: the view is live; its layer and sublayers are CALayers,
+        // and hiding one is a plain property write.
+        unsafe {
+            let view = view.as_ptr().cast::<AnyObject>();
+            let host_layer: *mut AnyObject = msg_send![view, layer];
+            if !host_layer.is_null() {
+                let sublayers: Option<Retained<NSArray<AnyObject>>> = msg_send![host_layer, sublayers];
+                for sublayer in sublayers.iter().flat_map(|layers| layers.to_vec()) {
+                    if !std::ptr::eq(&*sublayer, layer.layer()) {
+                        let _: () = msg_send![&*sublayer, setHidden: true];
+                        hidden.push(sublayer);
+                    }
+                }
+            }
+        }
+        let mut root = OverlayRoot::new(scale);
+        root.set_size(width as f32, height as f32);
+        Ok(Self { root, schedule: Schedule::default(), layer, hidden })
+    }
+
+    pub(crate) fn root(&mut self) -> &mut OverlayRoot {
+        &mut self.root
+    }
+
+    pub(crate) fn set_size_and_scale(&mut self, width: f64, height: f64, scale: f32) {
+        if self.layer.set_size_and_scale(width, height, scale) {
+            self.root.set_size(width as f32, height as f32);
+            self.root.ui().set_rounding(Rounding::DevicePixels { scale });
+            self.schedule.invalidate();
+        }
+    }
+
+    /// One host tick, after the frame's facts advanced: draw (and so lay out,
+    /// which input hit-tests) when the paint changed or a present is owed.
+    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint) -> Tick {
+        if self.root.take_touched() {
+            self.schedule.invalidate();
+        }
+        if !self.schedule.wants(&paint_spec) {
+            return Tick::Clean;
+        }
+        self.root.ui().provide(paint_spec.clone());
+        let presented = self.layer.present(self.root.ui());
+        self.schedule.done(paint_spec, presented)
+    }
+
+    /// Show GPUI's layers again and take this one off (window teardown).
+    pub(crate) fn detach(self) {
+        for layer in &self.hidden {
+            // Safety: retained CALayers; a property write.
+            unsafe {
+                let _: () = msg_send![&**layer, setHidden: false];
+            }
+        }
+        self.layer.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::agent::indicators::{Point, Rect, TabIndicators};
+
+    fn state() -> WindowState {
+        WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)
+    }
+
+    fn driven() -> TabIndicators {
+        TabIndicators {
+            target_id: "T".into(),
+            cursor: Some(Point { x: 300.0, y: 200.0 }),
+            element: Some(Rect { x: 100.0, y: 80.0, width: 240.0, height: 60.0 }),
+            selection: Some(Rect { x: 120.0, y: 300.0, width: 90.0, height: 18.0 }),
+        }
+    }
+
+    /// A paint with these surfaces on screen: the scrim at half recede and an
+    /// agent's cursor, target and selection.
+    fn everything() -> OverlayPaint {
+        let mut s = state();
+        s.peek_recede = 0.5;
+        let theme = Theme::default_dark();
+        OverlayPaint {
+            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
+            agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
+        }
+    }
+
+    /// These surfaces are paint only (no ids, listeners or input claims): every
+    /// click, move, scroll and key over them is the page's.
+    #[test]
+    fn the_paint_only_surfaces_take_no_input() {
+        let paint_spec = everything();
+        assert!(paint_spec.scrim.is_some() && paint_spec.agent.marks.len() == 3, "{paint_spec:?}");
+        let mut root = OverlayRoot::new(2.0);
+        root.layout(paint_spec.clone(), 1280.0, 800.0);
+        let page = paint_spec.agent.page.expect("a page");
+        let points = [
+            // The cursor mark, the target outline, the selection, the scrim,
+            // and bare page.
+            (page.0 + 300.0, page.1 + 200.0),
+            (page.0 + 101.0, page.1 + 81.0),
+            (page.0 + 150.0, page.1 + 305.0),
+            (paint_spec.scrim.map(|s| s.left + 40.0).unwrap(), paint_spec.scrim.map(|s| s.top + 10.0).unwrap()),
+            (900.0, 600.0),
+        ];
+        for (x, y) in points {
+            let (x, y) = (x as f64, y as f64);
+            for kind in [2, 0, 1, 3, 5, 6, 7, 4] {
+                assert!(!root.handle_mouse(kind, x, y, 0, 0, 1, 0.0, -4.0), "kind {kind} at ({x}, {y}) is the page's");
+            }
+            assert!(!root.ui().interactive_at(x as f32, y as f32), "nothing interactive at ({x}, {y})");
+        }
+        for (name, text) in [("a", Some("a")), ("enter", None), ("escape", None), ("tab", None), ("space", Some(" "))] {
+            assert!(!root.handle_key(true, name, text, 0), "{name} is the page's");
+            assert!(!root.handle_key(false, name, None, 0), "{name} up is the page's");
+        }
+    }
+
+    /// The gate on the test above: a surface that does claim input is seen
+    /// as claiming it, through the same routing.
+    #[test]
+    fn a_surface_that_claims_input_is_routed_to() {
+        let pressed = Rc::new(Cell::new(0));
+        let count = pressed.clone();
+        let mut root = OverlayRoot::with_tree(move || {
+            let count = count.clone();
+            stack().fill_width().fill_height().child(
+                el().left(100.0).top(100.0).size(50.0, 30.0).fill(Paint::white(1.0)).on_press(move |_| count.set(count.get() + 1)),
+            )
+        });
+        root.layout(OverlayPaint::default(), 400.0, 300.0);
+        assert!(root.handle_mouse(0, 120.0, 110.0, 0, 0, 1, 0.0, 0.0), "the press lands");
+        assert!(root.handle_mouse(1, 120.0, 110.0, 0, 0, 1, 0.0, 0.0), "the release lands");
+        assert_eq!(pressed.get(), 1);
+        assert!(!root.handle_mouse(0, 300.0, 250.0, 0, 0, 1, 0.0, 0.0), "outside it is the page's");
+    }
+
+    #[test]
+    fn host_input_maps_to_secant_input() {
+        assert_eq!(
+            mouse_input(0, 10.5, 20.0, 1, 4 | 8, 2, 0.0, 0.0),
+            Some(Input::PointerButton {
+                x: 10.5,
+                y: 20.0,
+                button: secant::Button::Secondary,
+                down: true,
+                clicks: 2,
+                modifiers: Modifiers { shift: true, cmd: true, ..Modifiers::NONE },
+            })
+        );
+        assert_eq!(
+            mouse_input(7, 1.0, 2.0, 0, 0, 0, 3.0, -5.0),
+            Some(Input::Scroll { x: 1.0, y: 2.0, dx: 3.0, dy: -5.0, precise: true, phase: ScrollPhase::Momentum })
+        );
+        assert_eq!(mouse_input(4, 0.0, 0.0, 0, 0, 0, 0.0, 0.0), Some(Input::PointerLeave));
+        assert_eq!(mouse_input(9, 0.0, 0.0, 0, 0, 0, 0.0, 0.0), None);
+        assert_eq!(key("pagedown"), Some(Key::PageDown));
+        assert_eq!(key("space"), Some(Key::Char(' ')));
+        assert_eq!(key("k"), Some(Key::Char('k')));
+        assert_eq!(key("f13"), None);
+        assert_eq!(modifiers(1 | 2), Modifiers { ctrl: true, alt: true, ..Modifiers::NONE });
+    }
+
+    thread_local! {
+        static ROOT: RefCell<Option<Rc<RefCell<OverlayRoot>>>> = const { RefCell::new(None) };
+        static SEEN: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The host callback rule: a handler's host event is sent after the
+    /// root's borrow is released, so a host that re-enters the root from
+    /// its callback finds it free. The callback records the event and
+    /// whether the root could be borrowed from inside it.
+    #[test]
+    fn host_events_are_sent_after_the_roots_borrow_is_released() {
+        extern "C" fn host(_: *mut c_void, json: *const std::ffi::c_char) {
+            let json = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+            let free = ROOT.with(|root| root.borrow().as_ref().is_some_and(|root| root.try_borrow_mut().is_ok()));
+            SEEN.with(|seen| seen.borrow_mut().push((json, free)));
+        }
+        let state = Rc::new(RefCell::new(WindowState::new(400.0, 300.0, std::ptr::null_mut(), Some(host), None)));
+        let bridge = super::super::HostBridge::for_window(state);
+        let root = OverlayRoot::with_tree(move || {
+            let bridge = bridge.clone();
+            stack().fill_width().fill_height().child(el().left(10.0).top(10.0).size(40.0, 20.0).fill(Paint::white(1.0)).on_press(
+                move |_| bridge.emit(crate::host_event::HostEvent::TransientUiOpened),
+            ))
+        });
+        let overlay = Rc::new(RefCell::new(root));
+        ROOT.with(|slot| *slot.borrow_mut() = Some(overlay.clone()));
+        overlay.borrow_mut().layout(OverlayPaint::default(), 400.0, 300.0);
+        assert!(dispatch(&overlay, |root| root.handle_mouse(0, 20.0, 20.0, 0, 0, 1, 0.0, 0.0)));
+        assert!(dispatch(&overlay, |root| root.handle_mouse(1, 20.0, 20.0, 0, 0, 1, 0.0, 0.0)));
+        let seen = SEEN.with(|seen| seen.borrow().clone());
+        assert_eq!(seen.len(), 1, "one event: {seen:?}");
+        assert!(seen[0].0.contains("transient"), "{seen:?}");
+        assert!(seen[0].1, "the root was free when the host was called");
+        ROOT.with(|slot| slot.borrow_mut().take());
+    }
+
+    #[test]
+    fn the_overlay_paint_follows_the_window() {
+        let theme = Theme::default_dark();
+        let mut s = state();
+        assert_eq!(OverlayPaint::capture(&s, &theme), OverlayPaint::default(), "nothing receded, no tab driven");
+        s.peek_recede = 0.25;
+        let receded = OverlayPaint::capture(&s, &theme);
+        assert!(receded.scrim.is_some_and(|scrim| scrim.color.a > 0.0));
+        s.fullscreen = true;
+        assert_eq!(OverlayPaint::capture(&s, &theme).scrim, None, "fullscreen paints no chrome");
+    }
+}

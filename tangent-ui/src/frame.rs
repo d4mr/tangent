@@ -84,8 +84,14 @@ mod test_window;
 mod theme_picker;
 mod top_bar;
 mod underlay;
+#[cfg(any(feature = "secant-underlay", feature = "secant-overlay"))]
+mod secant_host;
 #[cfg(feature = "secant-underlay")]
 mod secant_underlay;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_overlay;
+#[cfg(all(test, feature = "underlay-parity"))]
+mod parity_harness;
 #[cfg(all(test, feature = "underlay-parity"))]
 mod underlay_parity_tests;
 
@@ -365,6 +371,37 @@ pub struct WindowEntry {
     /// across the entry's clones (the registry hands out clones).
     underlay: Rc<RefCell<Option<Underlay>>>,
     pending_repaint: PendingRepaint,
+    /// The Secant overlay root (P2), for a window created under the
+    /// `secant-overlay` switch; `None` for every other window.
+    #[cfg(feature = "secant-overlay")]
+    secant_overlay: Rc<RefCell<Option<SecantOverlaySlot>>>,
+}
+
+/// A window's Secant overlay: waiting out the host's one-time layer pruning
+/// after creation, live, or failed to attach (logged once, not retried).
+#[cfg(feature = "secant-overlay")]
+enum SecantOverlaySlot {
+    Waiting { view: NonNull<c_void>, ticks: u32, size: (f64, f64, f32) },
+    Live(Rc<RefCell<secant_overlay::SecantOverlay>>),
+    Failed,
+}
+
+/// Host ticks before the Secant overlay attaches: the host prunes all but
+/// the last sublayer of the chrome view once, right after creation, and a
+/// layer added before that would displace GPUI's (`secant_probe.rs`).
+#[cfg(feature = "secant-overlay")]
+const SECANT_OVERLAY_ATTACH_AFTER_TICKS: u32 = 30;
+
+impl WindowEntry {
+    /// The live Secant overlay root, when this window has one: the host's
+    /// input goes to it alone.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn secant_overlay(&self) -> Option<Rc<RefCell<secant_overlay::SecantOverlay>>> {
+        match self.secant_overlay.borrow().as_ref() {
+            Some(SecantOverlaySlot::Live(overlay)) => Some(overlay.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// One window's underlay surface: GPUI's (the product default) or, with the
@@ -803,7 +840,51 @@ pub fn fire_window_frame(entry: &WindowEntry) -> bool {
     crate::embedded_window::frame_stats::observe_host_tick();
     let alive = entry.window.fire_frame();
     tick_underlay(entry);
+    #[cfg(feature = "secant-overlay")]
+    tick_secant_overlay(entry);
     alive
+}
+
+/// The Secant overlay's tick, after the GPUI root's frame (which wrote the
+/// shared theme and ran the clocks): attach once the wait is over, then
+/// draw what the window's state and theme say the ported surfaces paint.
+#[cfg(feature = "secant-overlay")]
+fn tick_secant_overlay(entry: &WindowEntry) {
+    let attach = {
+        let mut slot = entry.secant_overlay.borrow_mut();
+        match slot.as_mut() {
+            Some(SecantOverlaySlot::Waiting { view, ticks, size }) => {
+                *ticks += 1;
+                (*ticks >= SECANT_OVERLAY_ATTACH_AFTER_TICKS).then_some((*view, *size))
+            }
+            _ => None,
+        }
+    };
+    if let Some((view, (width, height, scale))) = attach {
+        // Safety: the chrome view outlives its window entry; destroy
+        // detaches the overlay before the host releases the view.
+        let next = match unsafe { secant_overlay::SecantOverlay::attach(view, width, height, scale) } {
+            Ok(overlay) => SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay))),
+            Err(error) => {
+                log::error!("the Secant overlay did not attach: {error}");
+                SecantOverlaySlot::Failed
+            }
+        };
+        *entry.secant_overlay.borrow_mut() = Some(next);
+    }
+    let Some(overlay) = entry.secant_overlay() else {
+        return;
+    };
+    let paint_spec = {
+        let state = entry.state.borrow();
+        let theme = entry.theme_shared.borrow();
+        secant_overlay::OverlayPaint::capture(&state, &theme)
+    };
+    // A re-entrant tick (nested run loop) skips rather than double-borrows;
+    // the paint is still dirty on the next one.
+    if let Ok(mut overlay) = overlay.try_borrow_mut() {
+        overlay.tick(paint_spec);
+    }
 }
 
 fn tick_underlay(entry: &WindowEntry) {
@@ -894,6 +975,18 @@ pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, s
     let underlay = entry.underlay.borrow().as_ref().and_then(Underlay::gpui_window);
     if let Some(underlay) = underlay {
         underlay.set_size_and_scale(width, height, scale_factor);
+    }
+    #[cfg(feature = "secant-overlay")]
+    {
+        if let Some(SecantOverlaySlot::Waiting { size, .. }) = entry.secant_overlay.borrow_mut().as_mut() {
+            *size = (width, height, scale_factor);
+        }
+        if let Some(overlay) = entry.secant_overlay() {
+            match overlay.try_borrow_mut() {
+                Ok(mut overlay) => overlay.set_size_and_scale(width, height, scale_factor),
+                Err(_) => log::error!("set_window_size_and_scale: the Secant overlay is busy; resize dropped"),
+            }
+        }
     }
 }
 
@@ -2011,6 +2104,12 @@ pub fn create_window(
             theme_shared: theme_shared_for_entry,
             underlay: Rc::new(RefCell::new(None)),
             pending_repaint: PendingRepaint::for_new_window(),
+            #[cfg(feature = "secant-overlay")]
+            secant_overlay: Rc::new(RefCell::new(secant_overlay::requested().then_some(SecantOverlaySlot::Waiting {
+                view: parent_view,
+                ticks: 0,
+                size: (width, height, scale_factor),
+            }))),
         })
     })?;
 
@@ -2040,6 +2139,15 @@ pub fn destroy_window(handle: u64) {
     notify_all_windows();
     // A pairing sheet on this window is asked again in another.
     agent_pairing::window_destroyed(handle);
+    // The Secant overlay goes first, while the chrome view is alive: its
+    // layer comes off and GPUI's layers show again.
+    #[cfg(feature = "secant-overlay")]
+    if let Some(SecantOverlaySlot::Live(overlay)) = entry.secant_overlay.borrow_mut().take() {
+        match Rc::try_unwrap(overlay) {
+            Ok(overlay) => overlay.into_inner().detach(),
+            Err(_) => log::error!("destroy_window: the Secant overlay is still borrowed; its layer stays"),
+        }
+    }
     // The underlay dies with its window: take it out of the shared slot
     // (clones of the entry see `None` from here on), silence its callbacks,
     // and remove both gpui windows under one app update.
@@ -3402,6 +3510,60 @@ pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> gpui::Hsla {
     theme.scrim_base().alpha(0.72 * recede.clamp(0.0, 1.0))
 }
 
+/// The Peek URL-strip scrim (see the overlay root's render): ONE piece
+/// across the receded island's top bar, from the island's left edge to its
+/// right, rounded at the top like the island. One derivation for the GPUI
+/// root and the Secant overlay root (`secant_overlay.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripScrim {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub color: gpui::Hsla,
+}
+
+/// The strip scrim at `peek_recede`, `None` when nothing recedes or the
+/// strip has no width.
+pub(crate) fn peek_strip_scrim(
+    theme: &Theme,
+    sidebar_width: gpui::Pixels,
+    viewport_width: f32,
+    peek_recede: f32,
+) -> Option<StripScrim> {
+    if peek_recede <= 0.0 {
+        return None;
+    }
+    let edge = theme.metrics.edge_padding;
+    let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
+    let strip_left = f32::from(sidebar_width + recede);
+    let strip_right = viewport_width - f32::from(edge + recede);
+    (strip_right > strip_left).then(|| StripScrim {
+        left: strip_left,
+        top: f32::from(recede + edge),
+        width: strip_right - strip_left,
+        height: f32::from(theme.metrics.top_bar_height),
+        radius: f32::from(theme.metrics.island_radius),
+        color: peek_scrim_color(theme, peek_recede),
+    })
+}
+
+impl StripScrim {
+    /// The GPUI element.
+    pub(crate) fn gpui(&self) -> gpui::Div {
+        div()
+            .absolute()
+            .left(px(self.left))
+            .w(px(self.width))
+            .top(px(self.top))
+            .h(px(self.height))
+            .bg(self.color)
+            .rounded_tl(px(self.radius))
+            .rounded_tr(px(self.radius))
+    }
+}
+
 /// Pack an Hsla as `0xAARRGGBB` (the `scrim_argb` field of
 /// `TangentPeekPresentationCallback`): straight (non-premultiplied) 8-bit
 /// channels, rounded, through gpui's own HSL→RGB so the host's scrim matches
@@ -4653,7 +4815,6 @@ impl Render for BrowserFrame {
         }
 
         let edge = theme.metrics.edge_padding;
-        let radius = theme.metrics.island_radius;
         let bar_height = theme.metrics.top_bar_height;
         // Peek recede: the island CHROME (this root's URL strip, the
         // underlay's plate) draws inset while a Peek sits above it, and the
@@ -4777,22 +4938,8 @@ impl Render for BrowserFrame {
         // opaque, so nothing painted under the card is visible — while the
         // cut-out left the original URL bar bare ABOVE a card whose top was
         // inside the row.
-        if peek_recede > 0.0 {
-            let strip_left = f32::from(island_left);
-            let strip_right = f32::from(viewport_size.width) - f32::from(island_edge);
-            if strip_right > strip_left {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(strip_left))
-                        .w(px(strip_right - strip_left))
-                        .top(recede + edge)
-                        .h(bar_height)
-                        .bg(peek_scrim_color(&theme, peek_recede))
-                        .rounded_tl(radius)
-                        .rounded_tr(radius),
-                );
-            }
+        if let Some(scrim) = peek_strip_scrim(&theme, sidebar_width, f32::from(viewport_size.width), peek_recede) {
+            root = root.child(scrim.gpui());
         }
         if let Some(peek) = peeks
             && peek_motion.card_visible

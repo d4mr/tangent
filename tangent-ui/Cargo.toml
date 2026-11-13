@@ -54,6 +54,10 @@ secant-underlay = ["dep:secant"]
 # drawn with gpui_wgpu's shaders (the product renderer) beside Secant's,
 # compared pixel for pixel.
 underlay-parity = ["render-harness", "secant-underlay", "gpui_wgpu/test-support"]
+# P2: the window's overlay drawn by ONE Secant root instead of GPUI
+# (src/frame/secant_overlay.rs). Compiled in only with this feature, and used
+# only for windows created while `TANGENT_SECANT_OVERLAY=1` is set.
+secant-overlay = ["dep:secant"]
 render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
 
 [[example]]

@@ -67,60 +67,107 @@ pub(crate) fn shapes((w, h): (f64, f64), shown: &TabIndicators) -> Vec<Shape> {
 }
 
 /// The outline's corner: a hairline box, barely softened.
-const OUTLINE_RADIUS: f32 = 3.0;
+pub(crate) const OUTLINE_RADIUS: f32 = 3.0;
 
-fn outline(r: Rect, ink: Hsla, fill: Hsla, width: f32) -> Div {
-    div()
+/// One mark as it is drawn: a box at `rect` (x, y, width, height from the
+/// page's origin), its fill, and a border of `width` inside it. `pill` rounds
+/// it fully, else [`OUTLINE_RADIUS`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Mark {
+    pub rect: (f32, f32, f32, f32),
+    pub pill: bool,
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub width: f32,
+}
+
+/// What the layer paints for one window: the page rect it clips to, and the
+/// marks in paint order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct AgentOverlayPaint {
+    /// The page's rect in window points; `None` when no driven tab shows.
+    pub page: Option<(f32, f32, f32, f32)>,
+    pub marks: Vec<Mark>,
+}
+
+impl AgentOverlayPaint {
+    /// The paint for `state`'s displayed tab, from the endpoint's facts.
+    pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Self {
+        let Some(key) = state.active_tab_id.as_ref() else {
+            return Self::default();
+        };
+        let indicators = crate::agent::bridge::indicators();
+        Self::new(state, theme, indicators.get(&key.uuid().to_string()))
+    }
+
+    /// The paint when the displayed tab shows `shown` (`None`: not driven).
+    pub(crate) fn new(state: &WindowState, theme: &Theme, shown: Option<&TabIndicators>) -> Self {
+        let Some(shown) = shown else {
+            return Self::default();
+        };
+        let page = state.page_rect();
+        let marks = shapes((page.2 as f64, page.3 as f64), shown)
+            .into_iter()
+            .map(|shape| match shape {
+                Shape::Element(r) => Mark {
+                    rect: (r.x as f32, r.y as f32, r.width as f32, r.height as f32),
+                    pill: false,
+                    fill: theme.accent.opacity(0.08),
+                    border: theme.accent,
+                    width: 2.0,
+                },
+                Shape::Selection(r) => Mark {
+                    rect: (r.x as f32, r.y as f32, r.width as f32, r.height as f32),
+                    pill: false,
+                    fill: theme.accent_soft.opacity(0.18),
+                    border: theme.accent_soft,
+                    width: 1.5,
+                },
+                Shape::Cursor(p) => {
+                    let half = CURSOR_DIAMETER as f64 / 2.0;
+                    Mark {
+                        rect: ((p.x - half) as f32, (p.y - half) as f32, CURSOR_DIAMETER, CURSOR_DIAMETER),
+                        pill: true,
+                        fill: theme.accent,
+                        border: theme.on_accent,
+                        width: 2.0,
+                    }
+                }
+            })
+            .collect();
+        Self { page: Some((page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32)), marks }
+    }
+}
+
+fn mark(m: &Mark) -> Div {
+    let (x, y, w, h) = m.rect;
+    let div = div()
         .absolute()
-        .left(px(r.x as f32))
-        .top(px(r.y as f32))
-        .w(px(r.width as f32))
-        .h(px(r.height as f32))
-        .border(px(width))
-        .border_color(ink)
-        .bg(fill)
-        .rounded(px(OUTLINE_RADIUS))
+        .left(px(x))
+        .top(px(y))
+        .w(px(w))
+        .h(px(h))
+        .bg(m.fill)
+        .border(px(m.width))
+        .border_color(m.border);
+    if m.pill { div.rounded_full() } else { div.rounded(px(OUTLINE_RADIUS)) }
 }
 
 /// The layer for one window: empty unless the tab it displays is driven.
 pub(crate) fn layer(state: &WindowState, theme: &Theme) -> Div {
+    gpui_layer(&AgentOverlayPaint::capture(state, theme))
+}
+
+/// The GPUI layer for `paint`.
+pub(crate) fn gpui_layer(paint: &AgentOverlayPaint) -> Div {
     let layer = div().absolute().inset_0();
-    let Some(key) = state.active_tab_id.as_ref() else {
+    let Some((x, y, w, h)) = paint.page else {
         return layer;
     };
-    let indicators = crate::agent::bridge::indicators();
-    let Some(shown) = indicators.get(&key.uuid().to_string()) else {
-        return layer;
-    };
-    let page = state.page_rect();
     // Clip to the page: a box the agent scrolled half out of view must not
     // paint over the chrome.
-    let mut clip = div()
-        .absolute()
-        .left(px(page.0 as f32))
-        .top(px(page.1 as f32))
-        .w(px(page.2 as f32))
-        .h(px(page.3 as f32))
-        .overflow_hidden();
-    for shape in shapes((page.2 as f64, page.3 as f64), shown) {
-        clip = clip.child(match shape {
-            Shape::Element(r) => outline(r, theme.accent, theme.accent.opacity(0.08), 2.0),
-            Shape::Selection(r) => outline(r, theme.accent_soft, theme.accent_soft.opacity(0.18), 1.5),
-            Shape::Cursor(p) => {
-                let half = CURSOR_DIAMETER as f64 / 2.0;
-                div()
-                    .absolute()
-                    .left(px((p.x - half) as f32))
-                    .top(px((p.y - half) as f32))
-                    .size(px(CURSOR_DIAMETER))
-                    .rounded_full()
-                    .bg(theme.accent)
-                    .border(px(2.0))
-                    .border_color(theme.on_accent)
-            }
-        });
-    }
-    layer.child(clip)
+    let clip = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).overflow_hidden();
+    layer.child(clip.children(paint.marks.iter().map(mark)))
 }
 
 #[cfg(test)]

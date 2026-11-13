@@ -24,26 +24,17 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use gpui::Hsla;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
-use objc2_foundation::{NSRect, NSSize};
-use secant::gpu::{GpuContext, Surface};
 use secant::Rounding;
 use secant::prelude::*;
 
+pub(crate) use super::secant_host::Tick;
+use super::secant_host::{HostLayer, Schedule, paint};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
 use crate::theme::FrameSlice;
 
 /// Whether this launch asked for the Secant underlay.
 pub(crate) fn requested() -> bool {
     std::env::var("TANGENT_SECANT_UNDERLAY").is_ok_and(|value| value == "1")
-}
-
-/// A GPUI colour as a Secant paint, converted with GPUI's own arithmetic.
-fn paint(color: Hsla) -> Paint {
-    Paint::hsla(color.h, color.s, color.l, color.a)
 }
 
 fn slice_fill(slice: &FrameSlice) -> Fill {
@@ -104,79 +95,12 @@ pub(crate) fn new_ui(scale: f32) -> Ui {
     ui
 }
 
-thread_local! {
-    /// One device for every Secant surface in the process (the GPUI side
-    /// keeps its own; wgpu 29 and 30 cannot share one).
-    static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
-}
-
-fn context() -> Result<GpuContext, String> {
-    CONTEXT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some(context) = slot.as_ref() {
-            return Ok(context.clone());
-        }
-        let context = GpuContext::new()?;
-        *slot = Some(context.clone());
-        Ok(context)
-    })
-}
-
-/// What the tick decided, for the frame-sequence tests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tick {
-    /// Nothing it paints changed and nothing is owed.
-    Clean,
-    /// Drawn and presented.
-    Presented,
-    /// Drawn, but the surface skipped the present: owed on the next tick.
-    Skipped,
-}
-
-/// The dirty edge, independent of any surface: which facts were last put
-/// on screen, and whether a present is owed. The same rule as the GPUI
-/// underlay's: draw when the capture differs from the last one presented or
-/// the last present was skipped; commit the capture only once presented.
-#[derive(Default)]
-pub(crate) struct Schedule {
-    shown: Option<UnderlayFacts>,
-    owed: bool,
-}
-
-impl Schedule {
-    pub(crate) fn wants(&self, facts: &UnderlayFacts) -> bool {
-        self.owed || self.shown.as_ref() != Some(facts)
-    }
-
-    pub(crate) fn done(&mut self, facts: UnderlayFacts, presented: bool) -> Tick {
-        self.owed = !presented;
-        if presented {
-            self.shown = Some(facts);
-            Tick::Presented
-        } else {
-            Tick::Skipped
-        }
-    }
-
-    /// The surface's size changed: what is on screen is stale.
-    pub(crate) fn invalidate(&mut self) {
-        self.owed = true;
-    }
-}
-
 /// One window's Secant underlay: its own `CAMetalLayer` on the host's
 /// underlay view, a surface on the process's Secant device, and the tree.
 pub(crate) struct SecantUnderlay {
     ui: Ui,
-    schedule: Schedule,
-    size: (f64, f64, f32),
-    // Fields drop in order: the surface before the layer it draws into.
-    surface: Surface,
-    layer: Retained<AnyObject>,
-}
-
-fn pixels(points: f64, scale: f32) -> u32 {
-    (points * scale as f64).round().max(1.0) as u32
+    schedule: Schedule<UnderlayFacts>,
+    layer: HostLayer,
 }
 
 impl SecantUnderlay {
@@ -190,56 +114,17 @@ impl SecantUnderlay {
     /// `view` must be the live host NSView; it outlives this underlay (the
     /// window's destroy drops it first).
     pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
-        let view = view.as_ptr().cast::<AnyObject>();
-        // Safety: `view` is a live NSView per the caller; these are plain
-        // NSView/CALayer property calls on the main thread.
-        let layer = unsafe {
-            let _: () = msg_send![view, setWantsLayer: true];
-            let host_layer: *mut AnyObject = msg_send![view, layer];
-            if host_layer.is_null() {
-                return Err("the underlay view has no layer".to_string());
-            }
-            let layer: Retained<AnyObject> = msg_send![class!(CAMetalLayer), new];
-            let bounds: NSRect = msg_send![host_layer, bounds];
-            let _: () = msg_send![&*layer, setOpaque: false];
-            let _: () = msg_send![&*layer, setFrame: bounds];
-            // kCALayerWidthSizable | kCALayerHeightSizable: follow the view.
-            let _: () = msg_send![&*layer, setAutoresizingMask: (1u32 << 1) | (1u32 << 4)];
-            let _: () = msg_send![&*layer, setContentsScale: scale as f64];
-            let _: () = msg_send![host_layer, addSublayer: &*layer];
-            layer
-        };
-        let context = context()?;
-        // Safety: a valid CAMetalLayer, retained by `self` for as long as
-        // the surface lives (declared after it, so dropped after it).
-        let surface = unsafe {
-            Surface::from_core_animation_layer_in(
-                &context,
-                Retained::as_ptr(&layer).cast_mut().cast(),
-                pixels(width, scale),
-                pixels(height, scale),
-            )
-        }?;
-        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), size: (width, height, scale), surface, layer })
+        // Safety: forwarded from the caller.
+        let layer = unsafe { HostLayer::attach(view, width, height, scale) }?;
+        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), layer })
     }
 
     /// The host resized the window or moved it to another display.
     pub(crate) fn set_size_and_scale(&mut self, width: f64, height: f64, scale: f32) {
-        if self.size == (width, height, scale) {
-            return;
+        if self.layer.set_size_and_scale(width, height, scale) {
+            self.ui.set_rounding(Rounding::DevicePixels { scale });
+            self.schedule.invalidate();
         }
-        self.size = (width, height, scale);
-        self.ui.set_rounding(Rounding::DevicePixels { scale });
-        // Safety: a retained CALayer; plain property writes.
-        unsafe {
-            let _: () = msg_send![&*self.layer, setContentsScale: scale as f64];
-            let _: () = msg_send![
-                &*self.layer,
-                setDrawableSize: NSSize::new(pixels(width, scale) as f64, pixels(height, scale) as f64)
-            ];
-        }
-        self.surface.resize(pixels(width, scale), pixels(height, scale));
-        self.schedule.invalidate();
     }
 
     /// One host tick, after the overlay's frame: draw if the facts changed
@@ -248,23 +133,14 @@ impl SecantUnderlay {
         if !self.schedule.wants(&facts) {
             return Tick::Clean;
         }
-        let (width, height, scale) = self.size;
         self.ui.provide(paint_spec);
-        // Nothing here moves on Secant's clock: every motion arrives as facts.
-        let scene = self.ui.frame(width as f32, height as f32, 0.0);
-        let presented = self.surface.present(scene, scale);
+        let presented = self.layer.present(&mut self.ui);
         self.schedule.done(facts, presented)
     }
 
     /// Take the layer off the host view (the window is going away).
     pub(crate) fn detach(self) {
-        let Self { surface, layer, .. } = self;
-        drop(surface);
-        // Safety: a retained CALayer; removing it from its superlayer is
-        // always valid.
-        unsafe {
-            let _: () = msg_send![&*layer, removeFromSuperlayer];
-        }
+        self.layer.detach();
     }
 }
 
@@ -288,7 +164,7 @@ mod tests {
     fn the_schedule_draws_exactly_the_frames_that_need_it() {
         let mut schedule = Schedule::default();
         let mut log = Vec::new();
-        let mut tick = |schedule: &mut Schedule, facts: UnderlayFacts, presents: bool| {
+        let mut tick = |schedule: &mut Schedule<UnderlayFacts>, facts: UnderlayFacts, presents: bool| {
             let tick = if schedule.wants(&facts) { schedule.done(facts, presents) } else { Tick::Clean };
             log.push(tick);
         };
