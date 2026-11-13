@@ -1,0 +1,111 @@
+script command_bar_command
+mount
+  event {"type":"input_claims","zones":[]}
+  event {"type":"window_drag_zones","zones":[{"x":112.0,"y":0.0,"w":82.0,"h":34.0},{"x":8.0,"y":366.0,"w":184.0,"h":498.0},{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":298.0,"y":8.0,"w":465.0,"h":36.0},{"x":889.0,"y":8.0,"w":465.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command NewTab
+  event {"type":"keyboard_claim_changed","claimed":true}
+  event {"type":"window_drag_zones","zones":[]}
+  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":356.0,"corner_radius":10.0}
+  names + Dialog "Command bar"
+  names + TextInput "Search or enter address"
+  names + List "Results"
+  names + ListItem "New Space" selected
+  names + ListItem "Toggle Sidebar"
+  names + ListItem "Copy Current URL"
+  names + ListItem "Show History"
+  names + ListItem "Downloads"
+  names + ListItem "Next Tab"
+  names + ListItem "Previous Tab"
+  names + ListItem "Reopen Closed Tab"
+  names + ListItem "Save Tab to Space"
+  names + ListItem "Close Tab"
+  names + ListItem "Find in Page"
+  names + ListItem "Reload Page"
+  names + ListItem "Print"
+  names + ListItem "New Window"
+  names + ListItem "Zoom In"
+  names + ListItem "Zoom Out"
+  names + ListItem "Actual Size"
+  names + ListItem "Developer Tools"
+  names + ListItem "Picture in Picture"
+  names + ListItem "Settings"
+  names + ListItem "Extensions"
+  focus TextInput "Search or enter address"
+step 1: key t
+  took key true
+  event {"type":"palette_query","input":"t","generation":1}
+  names - ListItem "New Space" selected
+  names - ListItem "Downloads"
+  names - ListItem "Reload Page"
+  names - ListItem "New Window"
+  names - ListItem "Zoom In"
+  names + ListItem "Beta" selected
+  names + ListItem "New Space"
+step 2: key o
+  took key true
+  event {"type":"palette_query","input":"to","generation":2}
+  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":271.0,"corner_radius":10.0}
+  names - ListItem "Beta" selected
+  names - ListItem "New Space"
+  names - ListItem "Toggle Sidebar"
+  names - ListItem "Copy Current URL"
+  names - ListItem "Next Tab"
+  names - ListItem "Previous Tab"
+  names - ListItem "Close Tab"
+  names - ListItem "Find in Page"
+  names - ListItem "Print"
+  names - ListItem "Zoom Out"
+  names - ListItem "Actual Size"
+  names - ListItem "Picture in Picture"
+  names - ListItem "Extensions"
+  names + ListItem "Toggle Sidebar" selected
+step 3: key g
+  took key true
+  event {"type":"palette_query","input":"tog","generation":3}
+  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":101.0,"corner_radius":10.0}
+  names - ListItem "Show History"
+  names - ListItem "Reopen Closed Tab"
+  names - ListItem "Save Tab to Space"
+  names - ListItem "Developer Tools"
+  names - ListItem "Settings"
+step 4: key g
+  took key true
+  event {"type":"palette_query","input":"togg","generation":4}
+step 5: key l
+  took key true
+  event {"type":"palette_query","input":"toggl","generation":5}
+step 6: key e
+  took key true
+  event {"type":"palette_query","input":"toggle","generation":6}
+step 7: key down
+  took key false
+step 8: key up
+  took key false
+step 9: key enter
+  took key true
+  event {"type":"palette_closed"}
+  event {"type":"palette_query","input":"toggle","generation":7}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  event {"type":"window_drag_zones","zones":[{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":328.0,"y":8.0,"w":450.0,"h":36.0},{"x":904.0,"y":8.0,"w":450.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
+  model - sidebar width 200
+  model + sidebar width 200 collapsed
+  names - Dialog "Command bar"
+  names - TextInput "Search or enter address"
+  names - List "Results"
+  names - ListItem "Toggle Sidebar" selected
+  focus Window

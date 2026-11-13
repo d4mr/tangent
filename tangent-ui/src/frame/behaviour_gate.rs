@@ -98,6 +98,8 @@ impl Step {
 pub(super) struct Script {
     pub name: &'static str,
     pub seed: fn(&mut WindowState),
+    /// The label of the surface whose a11y names are logged.
+    pub scope: &'static str,
     pub steps: Vec<Step>,
 }
 
@@ -107,7 +109,6 @@ pub(super) struct Script {
 pub(super) struct A11y {
     nodes: HashMap<NodeId, Node>,
     order: Vec<NodeId>,
-    root: NodeId,
     focus: NodeId,
     /// Node bounds over this give logical window points.
     scale: f64,
@@ -115,9 +116,8 @@ pub(super) struct A11y {
 
 impl A11y {
     pub(super) fn new(update: TreeUpdate, scale: f64) -> Self {
-        let root = update.tree.as_ref().map_or_else(|| update.nodes[0].0, |tree| tree.root);
         let order = update.nodes.iter().map(|(id, _)| *id).collect();
-        Self { nodes: update.nodes.into_iter().collect(), order, root, focus: update.focus, scale }
+        Self { nodes: update.nodes.into_iter().collect(), order, focus: update.focus, scale }
     }
 
     fn walk(&self, from: NodeId) -> Vec<NodeId> {
@@ -143,16 +143,12 @@ impl A11y {
         Some((((rect.x0 + rect.x1) / 2.0 / self.scale) as f32, ((rect.y0 + rect.y1) / 2.0 / self.scale) as f32))
     }
 
-    /// Every labelled node of the sidebar (the subtree named "Sidebar", or
-    /// the whole tree when there is none), in the order assistive
-    /// technology walks it.
-    pub(super) fn names(&self) -> Vec<String> {
-        let scope = self
-            .order
-            .iter()
-            .copied()
-            .find(|id| self.nodes[id].label() == Some("Sidebar"))
-            .unwrap_or(self.root);
+    /// Every labelled node of the surface labelled `scope` (none while it is
+    /// not shown), in the order assistive technology walks it.
+    pub(super) fn names(&self, scope: &str) -> Vec<String> {
+        let Some(scope) = self.order.iter().copied().find(|id| self.nodes[id].label() == Some(scope)) else {
+            return Vec::new();
+        };
         self.walk(scope)
             .into_iter()
             .filter_map(|id| {
@@ -304,6 +300,20 @@ impl Driver for GpuiDriver<'_> {
     }
 }
 
+/// Each script gets a window of its own and leaves none behind: a window
+/// left open would still take part in what the next script does.
+fn close_window(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    take_events();
+}
+
+impl Drop for GpuiDriver<'_> {
+    fn drop(&mut self) {
+        close_window(self.cx);
+    }
+}
+
 /// The product under the switch: the frame mounted and rendering unseen,
 /// input to a Secant root.
 pub(super) struct SecantDriver<'a> {
@@ -404,6 +414,12 @@ impl Driver for SecantDriver<'_> {
     }
 }
 
+impl Drop for SecantDriver<'_> {
+    fn drop(&mut self) {
+        close_window(self.cx);
+    }
+}
+
 // ---- running and comparing ---------------------------------------------------------
 
 /// Run `script` into `driver`; the log, one fact per line.
@@ -411,7 +427,7 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
     let mut log = vec![format!("script {}", script.name)];
     let mut a11y = driver.a11y();
     let mut model = driver.model().lines();
-    let mut names = a11y.names();
+    let mut names = a11y.names(script.scope);
     let mut focus = a11y.focused();
     log.push("mount".into());
     log.extend(take_events().into_iter().map(|event| format!("  event {event}")));
@@ -484,7 +500,7 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
         log.extend(model.iter().filter(|line| !next.contains(line)).map(|line| format!("  model - {line}")));
         log.extend(next.iter().filter(|line| !model.contains(line)).map(|line| format!("  model + {line}")));
         model = next;
-        let next = a11y.names();
+        let next = a11y.names(script.scope);
         log.extend(names.iter().filter(|line| !next.contains(line)).map(|line| format!("  names - {line}")));
         log.extend(next.iter().filter(|line| !names.contains(line)).map(|line| format!("  names + {line}")));
         names = next;
@@ -636,7 +652,7 @@ fn tabbed(role: Role, label: &'static str) -> At {
 pub(super) fn sidebar_scripts() -> Vec<Script> {
     use Role::{Button, Tab as T};
     use Step::*;
-    let s = |name, steps| Script { name, seed: sidebar_seed, steps };
+    let s = |name, steps| Script { name, seed: sidebar_seed, scope: "Sidebar", steps };
     vec![
         s("today_select_close", vec![
             Click(tabbed(T, "Gamma")),
@@ -693,6 +709,57 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
     ]
 }
 
+/// The sidebar's seed, on a page that can go back and has a URL.
+pub(super) fn page_seed(state: &mut WindowState) {
+    sidebar_seed(state);
+    state.url_text = "https://beta.example/docs/page".into();
+    state.can_go_back = true;
+    state.can_go_forward = false;
+}
+
+pub(super) fn top_bar_scripts() -> Vec<Script> {
+    use Role::{Button, TextInput};
+    use Step::*;
+    let s = |name, steps| Script { name, seed: page_seed, scope: "Navigation", steps };
+    vec![
+        s("top_bar_navigation", vec![
+            Click(At::Named(Button, "Back")),
+            Click(At::Named(Button, "Reload")),
+            Host("the page loads", |state| state.displayed_is_loading = true),
+            Host("history goes both ways", |state| state.can_go_forward = true),
+            Click(At::Named(Button, "Forward")),
+        ]),
+        s("top_bar_address", vec![Click(At::Named(TextInput, "Address")), Key("escape"), Click(At::Named(Button, "Copy link"))]),
+        s("top_bar_site_settings", vec![Click(At::Named(Button, "Site settings")), Key("escape")]),
+        s("top_bar_sidebar_toggle", vec![Click(At::Named(Button, "Hide sidebar")), Exit]),
+        s("top_bar_regions", vec![
+            Click(At::Point("strip gap left of the address", 560.0, 26.0)),
+            Click(At::Point("gutter above the strip", 800.0, 3.0)),
+        ]),
+    ]
+}
+
+pub(super) fn command_bar_scripts() -> Vec<Script> {
+    use Step::*;
+    let s = |name, steps| Script { name, seed: page_seed, scope: "Command bar", steps };
+    let typed = |text: &'static str| -> Vec<Step> {
+        // One key per character, as the host forwards them.
+        text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect()
+    };
+    vec![
+        s("command_bar_navigate", [vec![Command(crate::commands::Command::OpenLocation)], typed("example.org"), vec![Key("enter")]].concat()),
+        s("command_bar_switch_tab", [vec![Command(crate::commands::Command::OpenLocation)], typed("gam"), vec![Key("down"), Key("enter")]].concat()),
+        s("command_bar_click_row", [vec![Command(crate::commands::Command::NewTab)], typed("gam"), vec![Click(At::Named(Role::ListItem, "Gamma"))]].concat()),
+        s("command_bar_command", [vec![Command(crate::commands::Command::NewTab)], typed("toggle"), vec![Key("down"), Key("up"), Key("enter")]].concat()),
+        s("command_bar_dismiss", vec![
+            Command(crate::commands::Command::OpenLocation),
+            Key("escape"),
+            Command(crate::commands::Command::NewTab),
+            Click(At::Point("the scrim below the panel", 700.0, 800.0)),
+        ]),
+    ]
+}
+
 // ---- tests -------------------------------------------------------------------------
 
 /// GPUI's sidebar matches its checked-in logs: the expected behaviour the
@@ -701,7 +768,7 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
 fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
     let bless = std::env::var_os("TANGENT_BEHAVIOUR_BLESS").is_some();
     let mut failures = String::new();
-    for script in sidebar_scripts() {
+    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()) {
         let log = {
             let mut driver = GpuiDriver::mount(cx, script.seed);
             run(&mut driver, &script)
@@ -728,7 +795,7 @@ fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
 /// fresh window.
 #[gpui::test]
 fn the_gate_passes_gpui_against_gpui(cx: &mut TestAppContext) {
-    for script in sidebar_scripts() {
+    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()) {
         let first = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         let second = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         assert_eq!(diff(&first, &second), None, "{}", script.name);
@@ -766,7 +833,7 @@ fn wrong_today(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> secant::E
 /// tab is caught on the host event it sends.
 #[gpui::test]
 fn the_gate_fails_a_wrong_secant_surface(cx: &mut TestAppContext) {
-    let script = Script { name: "select", seed: sidebar_seed, steps: vec![Step::Click(At::Named(Role::Tab, "Gamma"))] };
+    let script = Script { name: "select", seed: sidebar_seed, scope: "Sidebar", steps: vec![Step::Click(At::Named(Role::Tab, "Gamma"))] };
     let gpui = run(&mut GpuiDriver::mount(cx, script.seed), &script);
     let secant = run(&mut SecantDriver::mount(cx, script.seed, wrong_today), &script);
     let again = run(&mut SecantDriver::mount(cx, script.seed, wrong_today), &script);

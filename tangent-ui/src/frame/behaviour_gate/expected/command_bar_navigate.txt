@@ -1,0 +1,159 @@
+script command_bar_navigate
+mount
+  event {"type":"input_claims","zones":[]}
+  event {"type":"window_drag_zones","zones":[{"x":112.0,"y":0.0,"w":82.0,"h":34.0},{"x":8.0,"y":366.0,"w":184.0,"h":498.0},{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":298.0,"y":8.0,"w":465.0,"h":36.0},{"x":889.0,"y":8.0,"w":465.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command OpenLocation
+  event {"type":"keyboard_claim_changed","claimed":true}
+  event {"type":"window_drag_zones","zones":[]}
+  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":50.0,"corner_radius":10.0}
+  names + Dialog "Command bar"
+  names + TextInput "Search or enter address"
+  focus TextInput "Search or enter address"
+step 1: key e
+  took key true
+  event {"type":"palette_query","input":"e","generation":1}
+  names + List "Results"
+  names + ListItem "Alpha"
+  names + ListItem "Beta"
+  names + ListItem "Gamma"
+  names + ListItem "New Space"
+  names + ListItem "Toggle Sidebar"
+  names + ListItem "Switch URL Bar Placement"
+  names + ListItem "Copy Current URL"
+  names + ListItem "Show History"
+  names + ListItem "Downloads"
+  names + ListItem "Next Tab"
+  names + ListItem "Previous Tab"
+  names + ListItem "Reopen Closed Tab"
+  names + ListItem "Save Tab to Space"
+  names + ListItem "Close Tab"
+  names + ListItem "Find in Page"
+  names + ListItem "Translate Page"
+  names + ListItem "Reload Page"
+  names + ListItem "Print"
+  names + ListItem "New Window"
+  names + ListItem "Zoom In"
+  names + ListItem "Zoom Out"
+  names + ListItem "Actual Size"
+  names + ListItem "Developer Tools"
+  names + ListItem "Picture in Picture"
+  names + ListItem "Settings"
+  names + ListItem "General Settings"
+  names + ListItem "Search Engine Settings"
+  names + ListItem "Manage Spaces"
+  names + ListItem "Manage Profiles"
+  names + ListItem "Keyboard Shortcuts"
+  names + ListItem "WebKit & Engines Settings"
+  names + ListItem "Ad Blocker Settings"
+  names + ListItem "Autofill Settings"
+  names + ListItem "Privacy Settings"
+  names + ListItem "Saved Passwords"
+  names + ListItem "Saved Addresses"
+  names + ListItem "Payment Methods"
+  names + ListItem "Send Feedback"
+  names + ListItem "Report a Bug"
+  names + ListItem "Request a Feature"
+  names + ListItem "About Tangent"
+  names + ListItem "Extensions"
+  names + ListItem "Play with WebKit"
+  names + ListItem "Add Split View"
+step 2: key x
+  took key true
+  event {"type":"palette_query","input":"ex","generation":2}
+  names - ListItem "New Space"
+  names - ListItem "Toggle Sidebar"
+  names - ListItem "Switch URL Bar Placement"
+  names - ListItem "Copy Current URL"
+  names - ListItem "Show History"
+  names - ListItem "Downloads"
+  names - ListItem "Previous Tab"
+  names - ListItem "Reopen Closed Tab"
+  names - ListItem "Save Tab to Space"
+  names - ListItem "Close Tab"
+  names - ListItem "Translate Page"
+  names - ListItem "Reload Page"
+  names - ListItem "Print"
+  names - ListItem "New Window"
+  names - ListItem "Zoom In"
+  names - ListItem "Zoom Out"
+  names - ListItem "Actual Size"
+  names - ListItem "Developer Tools"
+  names - ListItem "Picture in Picture"
+  names - ListItem "Settings"
+  names - ListItem "General Settings"
+  names - ListItem "Search Engine Settings"
+  names - ListItem "Manage Spaces"
+  names - ListItem "Manage Profiles"
+  names - ListItem "Keyboard Shortcuts"
+  names - ListItem "WebKit & Engines Settings"
+  names - ListItem "Ad Blocker Settings"
+  names - ListItem "Autofill Settings"
+  names - ListItem "Privacy Settings"
+  names - ListItem "Saved Passwords"
+  names - ListItem "Saved Addresses"
+  names - ListItem "Payment Methods"
+  names - ListItem "Send Feedback"
+  names - ListItem "Report a Bug"
+  names - ListItem "Request a Feature"
+  names - ListItem "About Tangent"
+  names - ListItem "Play with WebKit"
+  names - ListItem "Add Split View"
+step 3: key a
+  took key true
+  event {"type":"palette_query","input":"exa","generation":3}
+  names - ListItem "Next Tab"
+  names - ListItem "Find in Page"
+  names - ListItem "Extensions"
+step 4: key m
+  took key true
+  event {"type":"palette_query","input":"exam","generation":4}
+step 5: key p
+  took key true
+  event {"type":"palette_query","input":"examp","generation":5}
+step 6: key l
+  took key true
+  event {"type":"palette_query","input":"exampl","generation":6}
+step 7: key e
+  took key true
+  event {"type":"palette_query","input":"example","generation":7}
+step 8: key .
+  took key true
+  event {"type":"palette_query","input":"example.","generation":8}
+  names - List "Results"
+  names - ListItem "Alpha"
+  names - ListItem "Beta"
+  names - ListItem "Gamma"
+step 9: key o
+  took key true
+  event {"type":"palette_query","input":"example.o","generation":9}
+step 10: key r
+  took key true
+  event {"type":"palette_query","input":"example.or","generation":10}
+step 11: key g
+  took key true
+  event {"type":"palette_query","input":"example.org","generation":11}
+step 12: key enter
+  took key true
+  event {"type":"navigate","target":"active","input":"example.org"}
+  event {"type":"palette_closed"}
+  event {"type":"palette_query","input":"https://beta.example/docs/pageexample.org","generation":12}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  event {"type":"window_drag_zones","zones":[{"x":112.0,"y":0.0,"w":82.0,"h":34.0},{"x":8.0,"y":366.0,"w":184.0,"h":498.0},{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":298.0,"y":8.0,"w":465.0,"h":36.0},{"x":889.0,"y":8.0,"w":465.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
+  names - Dialog "Command bar"
+  names - TextInput "Search or enter address"
+  focus Window

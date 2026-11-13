@@ -41,6 +41,10 @@ pub(super) fn tab(n: usize) -> Tab {
     }
 }
 
+/// Marks the test app as already through [`init_chrome_app`].
+struct ChromeAppInitialized;
+impl gpui::Global for ChromeAppInitialized {}
+
 /// Mount a window on [`SPACE`] after `seed` fills its state, and draw it
 /// once.
 pub(super) fn mount(
@@ -72,7 +76,15 @@ pub(super) fn mount(
     }
     let theme = Theme::default_dark();
     let theme_shared = Rc::new(RefCell::new(theme.clone()));
-    cx.update(init_chrome_app);
+    // Once per app: the product inits once in `run_embedded`, and every
+    // further init appends the key bindings again, so one Enter would fire
+    // each duplicate binding (a script per window in one app saw N submits).
+    cx.update(|cx| {
+        if !cx.has_global::<ChromeAppInitialized>() {
+            cx.set_global(ChromeAppInitialized);
+            init_chrome_app(cx);
+        }
+    });
     let frame_state = state.clone();
     let window = cx
         .update(|cx| {

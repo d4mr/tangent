@@ -92,11 +92,15 @@ const RESULTS_MAX_ROWS: f32 = 8.5;
 fn palette_row(
     theme: &Theme,
     id: String,
+    title: &str,
     arm: usize,
     armed: bool,
     cx: &mut Context<PaletteView>,
 ) -> gpui::Stateful<gpui::Div> {
     components::list_row(theme, id, armed)
+        .role(gpui::Role::ListItem)
+        .aria_label(title.to_string())
+        .aria_selected(armed)
         .on_mouse_move(cx.listener(move |this, _, _, cx| {
             if this.selection != arm {
                 this.selection = arm;
@@ -406,7 +410,7 @@ impl PaletteView {
                     };
                     let arm = tab_count + ix + 1;
                     let armed = selection == arm;
-                    palette_row(theme, format!("palette-sug-{ix}"), arm, armed, cx)
+                    palette_row(theme, format!("palette-sug-{ix}"), &sug.title, arm, armed, cx)
                         .child(components::list_row_glyph(theme, glyph, armed))
                         .child(components::list_row_title(theme, &sug.title, &query, armed))
                         .children(detail.map(|detail| components::list_row_detail(theme, detail, armed).flex_1()))
@@ -489,7 +493,7 @@ impl PaletteView {
                     let key = row.key.map(crate::commands::Key::glyphs);
                     let arm = arm_base + ix + 1;
                     let armed = selection == arm;
-                    palette_row(theme, format!("palette-cmd-{ix}"), arm, armed, cx)
+                    palette_row(theme, format!("palette-cmd-{ix}"), label, arm, armed, cx)
                         .child(components::list_row_glyph(theme, glyph, armed))
                         .child(
                             div()
@@ -531,7 +535,7 @@ impl PaletteView {
             let elsewhere = spaces
                 .iter()
                 .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
-            palette_row(theme, format!("palette-suggestion-{ix}"), arm, armed, cx)
+            palette_row(theme, format!("palette-suggestion-{ix}"), &tab.title, arm, armed, cx)
                 // The row's gap spaces it; no slot gutter on top.
                 .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
                 .child(components::list_row_title(theme, &tab.title, input, armed))
@@ -576,6 +580,8 @@ impl PaletteView {
         overlay = overlay.child(components::presented(
             components::list_panel(theme, &self.overlay_glass)
                 .id("palette")
+                .role(gpui::Role::Dialog)
+                .aria_label("Command bar")
                 // The panel is the SHARED menu glass exactly as menu_surface
                 // built it: dual-kawase backdrop blur + saturation +
                 // the luminance clamp (the contrast-tested recipe). The old
@@ -611,6 +617,8 @@ impl PaletteView {
                             // stays a bar, not a wall.
                             div()
                                 .id("palette-results")
+                                .role(gpui::Role::List)
+                                .aria_label("Results")
                                 .flex()
                                 .flex_col()
                                 .py(theme.space.md)

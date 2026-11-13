@@ -1,0 +1,36 @@
+script top_bar_site_settings
+mount
+  event {"type":"input_claims","zones":[]}
+  event {"type":"window_drag_zones","zones":[{"x":112.0,"y":0.0,"w":82.0,"h":34.0},{"x":8.0,"y":366.0,"w":184.0,"h":498.0},{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":298.0,"y":8.0,"w":465.0,"h":36.0},{"x":889.0,"y":8.0,"w":465.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Toolbar "Navigation"
+  names Button "Back"
+  names Button "Forward" disabled
+  names Button "Reload"
+  names Button "Copy link"
+  names TextInput "Address"
+  names Button "Site settings" collapsed
+  focus Window
+step 0: click Button "Site settings"
+  took down false, up false
+  event {"type":"transient_ui_opened"}
+  event {"type":"site_controls_opened","generation":1}
+  event {"type":"window_drag_zones","zones":[]}
+  event {"type":"site_menu_glass","visible":true,"x":1103.0,"y":52.0,"w":288.0,"h":261.0,"corner_radius":10.0}
+  names - Button "Site settings" collapsed
+  names + Button "Site settings" expanded
+  focus Button "Site settings"
+step 1: key escape
+  took key false
