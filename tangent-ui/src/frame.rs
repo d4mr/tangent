@@ -882,10 +882,17 @@ fn tick_secant_overlay(entry: &WindowEntry) {
         // Safety: the chrome view outlives its window entry; destroy
         // detaches the overlay before the host releases the view.
         let next = match unsafe { secant_overlay::SecantOverlay::attach(view, width, height, scale) } {
-            Ok(overlay) => {
+            Ok(mut overlay) => {
                 // GPUI's layers are hidden: it keeps drawing frames for what
                 // they report, but renders none.
                 entry.window.set_unseen(true);
+                // The drag zones are cut from what is shown: this root's
+                // layout, no longer GPUI's.
+                let gpui_window = entry.gpui_window;
+                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.drag_regions.clone()).ok()).flatten() {
+                    Some(cell) => overlay.root().take_over_drag_zones(cell, HostBridge::for_window(entry.state.clone())),
+                    None => log::error!("the Secant overlay could not take the drag zones over; GPUI keeps them"),
+                }
                 SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
             }
             Err(error) => {
@@ -905,8 +912,14 @@ fn tick_secant_overlay(entry: &WindowEntry) {
     };
     // A re-entrant tick (nested run loop) skips rather than double-borrows;
     // the paint is still dirty on the next one.
+    let fullscreen = entry.state.borrow().fullscreen;
+    // Zones the push sends leave after the overlay's borrow is released.
+    let _guard = DispatchGuard::enter();
     if let Ok(mut overlay) = overlay.try_borrow_mut() {
         overlay.tick(paint_spec);
+        // Every tick: the frame's gating flags change without this root
+        // laying out (a palette opening). Deduped, so only changes leave.
+        overlay.root().push_drag_zones(fullscreen);
     }
 }
 
@@ -4824,7 +4837,7 @@ impl Render for BrowserFrame {
             // Fullscreen paints no chrome and skips the drag-zone assembler
             // below — push the zones empty (deduped) so no host-claimed rect
             // can steal clicks over the fullscreen content.
-            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
+            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new(), drag_regions::GeometrySource::Gpui);
             return self.chrome_focus_actions(
                 div()
                     .id("browser-frame")

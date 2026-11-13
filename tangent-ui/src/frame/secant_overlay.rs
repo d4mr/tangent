@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::ptr::NonNull;
 
 use objc2::msg_send;
@@ -32,7 +33,8 @@ use secant::Rounding;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::secant_host::{HostLayer, Schedule, Tick, paint};
-use super::{DispatchGuard, StripScrim};
+use super::drag_regions::{self, ChromeGeometry, DragRegionUi, GeometrySource};
+use super::{DispatchGuard, HostBridge, StripScrim};
 use crate::state::WindowState;
 use crate::theme::Theme;
 
@@ -184,18 +186,82 @@ pub(crate) struct OverlayRoot {
     size: (f32, f32),
     /// Input arrived since the last present (hover and press looks).
     touched: bool,
+    /// Where this root's chrome geometry goes, once it is the shown overlay.
+    zones: Option<ChromeZones>,
+}
+
+/// The window's drag-zone cell: this root's layout is what the zones are cut
+/// from.
+struct ChromeZones {
+    cell: Rc<RefCell<DragRegionUi>>,
+    bridge: HostBridge,
+    /// From the last frame laid out.
+    geometry: ChromeGeometry,
+}
+
+/// The rect of every element keyed with a [`drag_regions::probe_keys`] key,
+/// by key. (Interim: read from the tree's JSON until core has a by-key
+/// lookup.)
+fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
+    let tree = ui.tree_json();
+    let rects: std::collections::HashMap<&str, [f32; 4]> = tree["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let key = node["path"].as_str()?.rsplit('/').next()?;
+            if !key.starts_with("drag-") {
+                return None;
+            }
+            let rect = node["rect"].as_array()?;
+            let at = |i: usize| rect.get(i).and_then(|v| v.as_f64()).map(|v| v as f32);
+            Some((key, [at(0)?, at(1)?, at(2)?, at(3)?]))
+        })
+        .collect();
+    ChromeGeometry::read(|key| rects.get(key).copied())
 }
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None }
+    }
+
+    /// Take the window's drag zones: from now on they are cut from this root's
+    /// layout and pushed from here.
+    pub(crate) fn take_over_drag_zones(&mut self, cell: Rc<RefCell<DragRegionUi>>, bridge: HostBridge) {
+        // Nothing has been pushed from this layout yet.
+        cell.borrow_mut().last_sent = None;
+        let geometry = keyed_geometry(&self.ui);
+        self.zones = Some(ChromeZones { cell, bridge, geometry });
+    }
+
+    /// Push the zones this root's last layout and the frame's gating flags
+    /// make (deduped: only a change reaches the host).
+    pub(crate) fn push_drag_zones(&mut self, fullscreen: bool) {
+        let Some(zones) = &self.zones else {
+            return;
+        };
+        let computed = {
+            let Ok(cell) = zones.cell.try_borrow() else {
+                return;
+            };
+            drag_regions::compute_drag_zones(&drag_regions::layout_from(&cell, &zones.geometry, fullscreen))
+        };
+        drag_regions::push_drag_zones(&zones.cell, &zones.bridge, computed);
+    }
+
+    /// A frame ran: what it laid out is the geometry from now on.
+    fn laid_out(&mut self) {
+        if let Some(zones) = &mut self.zones {
+            zones.geometry = keyed_geometry(&self.ui);
+        }
     }
 
     /// A root drawing `tree` instead of the product surfaces (input tests).
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -209,6 +275,7 @@ impl OverlayRoot {
         self.size = (width, height);
         self.ui.provide(paint_spec);
         self.ui.frame(width, height, 0.0);
+        self.laid_out();
     }
 
     /// Secant runs the handlers an input queued on the next frame: run it
@@ -218,6 +285,7 @@ impl OverlayRoot {
         self.touched = true;
         let (width, height) = self.size;
         self.ui.frame(width, height, 0.0);
+        self.laid_out();
         handled
     }
 
@@ -340,6 +408,7 @@ impl SecantOverlay {
         }
         self.root.ui().provide(paint_spec.clone());
         let presented = self.layer.present(self.root.ui());
+        self.root.laid_out();
         self.schedule.done(paint_spec, presented)
     }
 
@@ -510,5 +579,74 @@ mod tests {
         assert!(receded.scrim.is_some_and(|scrim| scrim.color.a > 0.0));
         s.fullscreen = true;
         assert_eq!(OverlayPaint::capture(&s, &theme).scrim, None, "fullscreen paints no chrome");
+    }
+
+    thread_local! {
+        static ZONES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn zones_host(_: *mut c_void, json: *const std::ffi::c_char) {
+        let json = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        ZONES.with(|zones| zones.borrow_mut().push(json));
+    }
+
+    /// The drag zones are cut from the root's own layout.
+    #[test]
+    fn the_drag_zones_come_from_the_shown_roots_layout() {
+        use super::super::drag_regions::{DragZoneLayout, compute_drag_zones, probe_keys};
+        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), Some(zones_host), None)));
+        let bridge = HostBridge::for_window(state);
+        let cell = Rc::new(RefCell::new(DragRegionUi {
+            enabled: true,
+            window: (1280.0, 800.0),
+            sidebar_width: 240.0,
+            sidebar_expanded: true,
+            ..DragRegionUi::default()
+        }));
+        let content_top = Rc::new(Cell::new(60.0));
+        let top = content_top.clone();
+        let mut root = OverlayRoot::with_tree(move || {
+            stack().fill_width().fill_height().children([
+                el().key(probe_keys::TOGGLE_BUTTON).left(80.0).top(6.0).size(24.0, 24.0),
+                el().key(probe_keys::SIDEBAR_CONTENT).left(8.0).top(top.get()).size(224.0, 300.0),
+            ])
+        });
+        root.layout(OverlayPaint::default(), 1280.0, 800.0);
+        root.take_over_drag_zones(cell.clone(), bridge.clone());
+        ZONES.with(|zones| zones.borrow_mut().clear());
+
+        let expect = |top: f32| {
+            let zones = compute_drag_zones(&DragZoneLayout {
+                enabled: true,
+                window: (1280.0, 800.0),
+                sidebar_width: 240.0,
+                sidebar_expanded: true,
+                edge_strip: false,
+                toggle_button: Some([80.0, 6.0, 24.0, 24.0]),
+                sidebar_content_top: Some(top),
+                scroll_viewport: None,
+                today_bottom: None,
+                gutter: None,
+                strip: None,
+                nav_cluster: None,
+                url_pill: None,
+                copy_button: None,
+                right_cluster: None,
+            });
+            crate::host_event::HostEvent::WindowDragZones { zones }.to_json().expect("zones serialise")
+        };
+        root.push_drag_zones(false);
+        root.push_drag_zones(false);
+        assert_eq!(ZONES.with(|zones| zones.borrow().clone()), vec![expect(60.0)], "pushed once, from Secant's rects");
+
+        // The layout moves: the zones follow it.
+        content_top.set(90.0);
+        root.layout(OverlayPaint::default(), 1280.0, 800.0);
+        root.push_drag_zones(false);
+        assert_eq!(ZONES.with(|zones| zones.borrow().last().cloned()), Some(expect(90.0)));
+
+        // Fullscreen paints no chrome: no zones.
+        root.push_drag_zones(true);
+        assert!(ZONES.with(|zones| zones.borrow().last().is_some_and(|zone| zone.contains("\"zones\":[]"))));
     }
 }

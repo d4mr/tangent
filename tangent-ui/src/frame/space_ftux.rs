@@ -975,10 +975,6 @@ impl BrowserFrame {
             return;
         }
         self.close_transient_ui(cx);
-        // Native hit-testing outranks GPUI. Empty the host zones in the same
-        // deferred FIFO transition that opens the modal, before the sheet-open
-        // event can become externally observable.
-        drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
         self.profile_creation.borrow_mut().open(target);
         self.profile_name_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -1226,7 +1222,6 @@ impl BrowserFrame {
             let mut state = self.state.borrow_mut();
             state.begin_space_draft_layout();
         }
-        drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
         self.space_draft.borrow_mut().open(profile, icon);
         self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
             1.0,

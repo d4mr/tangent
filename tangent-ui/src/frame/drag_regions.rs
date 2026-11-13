@@ -54,7 +54,7 @@ const MIN_ZONE: f32 = 4.0;
 /// and window geometry during render; the assembler reads the whole cell in
 /// the frame's LAST paint probe and pushes on change.
 #[derive(Default)]
-pub(super) struct DragRegionUi {
+pub(crate) struct DragRegionUi {
     // --- Top-bar probes (window space, written each top-bar paint) ---
     /// The nav cluster (expand-when-collapsed / back / forward / reload).
     pub nav_cluster: Option<Bounds<Pixels>>,
@@ -109,6 +109,80 @@ pub(super) struct DragRegionUi {
     pub last_sent: Option<Vec<DragZone>>,
 }
 
+
+/// The keys the root gives the elements the zones are cut around.
+pub(crate) mod probe_keys {
+    pub(crate) const NAV_CLUSTER: &str = "drag-nav-cluster";
+    pub(crate) const URL_PILL: &str = "drag-url-pill";
+    pub(crate) const COPY_BUTTON: &str = "drag-copy-button";
+    pub(crate) const RIGHT_CLUSTER: &str = "drag-right-cluster";
+    pub(crate) const STRIP: &str = "drag-strip";
+    pub(crate) const GUTTER: &str = "drag-gutter";
+    pub(crate) const TOGGLE_BUTTON: &str = "drag-toggle-button";
+    /// Its top edge is where the sidebar's content begins.
+    pub(crate) const SIDEBAR_CONTENT: &str = "drag-sidebar-content";
+    pub(crate) const SCROLL_VIEWPORT: &str = "drag-scroll-viewport";
+    /// Its bottom edge is the Today list's.
+    pub(crate) const TODAY: &str = "drag-today";
+}
+
+/// The chrome geometry a Secant root reports: the rects of the elements
+/// keyed with [`probe_keys`], window-space logical px.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChromeGeometry {
+    pub nav_cluster: Option<[f32; 4]>,
+    pub url_pill: Option<[f32; 4]>,
+    pub copy_button: Option<[f32; 4]>,
+    pub right_cluster: Option<[f32; 4]>,
+    pub strip: Option<[f32; 4]>,
+    pub gutter: Option<[f32; 4]>,
+    pub toggle_button: Option<[f32; 4]>,
+    pub sidebar_content: Option<[f32; 4]>,
+    pub scroll_viewport: Option<[f32; 4]>,
+    pub today: Option<[f32; 4]>,
+}
+
+impl ChromeGeometry {
+    /// Read each keyed element's rect through `rect_of_key`.
+    pub(crate) fn read(rect_of_key: impl Fn(&str) -> Option<[f32; 4]>) -> Self {
+        use probe_keys::*;
+        Self {
+            nav_cluster: rect_of_key(NAV_CLUSTER),
+            url_pill: rect_of_key(URL_PILL),
+            copy_button: rect_of_key(COPY_BUTTON),
+            right_cluster: rect_of_key(RIGHT_CLUSTER),
+            strip: rect_of_key(STRIP),
+            gutter: rect_of_key(GUTTER),
+            toggle_button: rect_of_key(TOGGLE_BUTTON),
+            sidebar_content: rect_of_key(SIDEBAR_CONTENT),
+            scroll_viewport: rect_of_key(SCROLL_VIEWPORT),
+            today: rect_of_key(TODAY),
+        }
+    }
+}
+
+/// The zone layout from `geometry` (the shown overlay's) and the gating
+/// flags the frame writes. `fullscreen` paints no chrome: no zones.
+pub(crate) fn layout_from(cell: &DragRegionUi, geometry: &ChromeGeometry, fullscreen: bool) -> DragZoneLayout {
+    DragZoneLayout {
+        enabled: cell.enabled && !fullscreen,
+        window: cell.window,
+        sidebar_width: cell.sidebar_width,
+        sidebar_expanded: cell.sidebar_expanded,
+        edge_strip: cell.edge_strip,
+        toggle_button: if cell.sidebar_expanded { geometry.toggle_button } else { None },
+        sidebar_content_top: geometry.sidebar_content.map(|[_, y, _, _]| y),
+        scroll_viewport: geometry.scroll_viewport,
+        today_bottom: geometry.today.map(|[_, y, _, h]| y + h),
+        gutter: geometry.gutter,
+        strip: geometry.strip,
+        nav_cluster: geometry.nav_cluster,
+        url_pill: geometry.url_pill,
+        copy_button: geometry.copy_button,
+        right_cluster: geometry.right_cluster,
+    }
+}
+
 /// Which probe a canvas writes. One builder serves every site so the
 /// `try_borrow_mut` + write discipline lives in exactly one place.
 #[derive(Clone, Copy)]
@@ -151,7 +225,9 @@ pub(super) fn drag_region_flow_probe(
 fn probe_canvas(cell: Rc<RefCell<DragRegionUi>>, probe: DragProbe) -> gpui::Canvas<()> {
     gpui::canvas(
         move |bounds, _window, _cx| {
-            if let Ok(mut ui) = cell.try_borrow_mut() {
+            if let Ok(mut ui) = cell.try_borrow_mut()
+                && ui.source == GeometrySource::Gpui
+            {
                 match probe {
                     DragProbe::NavCluster => ui.nav_cluster = Some(bounds),
                     DragProbe::UrlPill => ui.url_pill = Some(bounds),
@@ -174,7 +250,7 @@ fn probe_canvas(cell: Rc<RefCell<DragRegionUi>>, probe: DragProbe) -> gpui::Canv
 /// Everything zone assembly needs, snapshotted as plain numbers so the
 /// computation is pure and unit-testable. Rects are `[x, y, w, h]` in
 /// window-space logical px, top-left origin.
-pub(super) struct DragZoneLayout {
+pub(crate) struct DragZoneLayout {
     pub enabled: bool,
     pub window: (f32, f32),
     pub sidebar_width: f32,
@@ -218,7 +294,7 @@ fn push_zone(zones: &mut Vec<DragZone>, x0: f32, y0: f32, x1: f32, y1: f32) {
 /// The pure zone computation. Coordinates in and out are window-space
 /// logical px, top-left origin (the chrome's event space, identical to the
 /// host's top-down resize-zone convention).
-pub(super) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
+pub(crate) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
     let mut zones = Vec::new();
     if !layout.enabled {
         return zones;
@@ -335,11 +411,7 @@ fn snapshot(cell: &RefCell<DragRegionUi>, drag_ui: &RefCell<DragUi>) -> DragZone
 /// Push `zones` to the host if they differ from the last push. Safe at any
 /// depth (the bridge defers delivery to dispatch exit); the cell borrow ends
 /// before the emit's own state borrow begins.
-pub(super) fn push_drag_zones(
-    cell: &RefCell<DragRegionUi>,
-    bridge: &HostBridge,
-    zones: Vec<DragZone>,
-) {
+pub(super) fn push_drag_zones(cell: &RefCell<DragRegionUi>, bridge: &HostBridge, zones: Vec<DragZone>) {
     let changed = {
         let mut ui = cell.borrow_mut();
         if ui.last_sent.as_ref() == Some(&zones) {
@@ -380,7 +452,7 @@ pub(super) fn drag_zone_assembler(
         |_bounds, _window, _cx| {},
         move |_bounds, _prepaint, _window, _cx| {
             let zones = compute_drag_zones(&snapshot(&cell, &drag_ui));
-            push_drag_zones(&cell, &bridge, zones);
+            push_drag_zones(&cell, &bridge, zones, GeometrySource::Gpui);
         },
     )
     .absolute()

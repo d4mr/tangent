@@ -328,6 +328,11 @@ impl<'a> SecantDriver<'a> {
         };
         let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
         let root = Rc::new(RefCell::new(OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()))));
+        // As the overlay does when it attaches: the drag zones are cut from
+        // this root's layout from now on.
+        let frame = frame_of(cx);
+        let cell = cx.update(|_, cx| frame.read(cx).drag_regions.clone());
+        root.borrow_mut().take_over_drag_zones(cell, HostBridge::for_window(state.clone()));
         let mut driver = Self { cx, state, root, size };
         driver.settle();
         take_events();
@@ -342,7 +347,11 @@ impl<'a> SecantDriver<'a> {
             test_window::tick(self.cx);
         }
         let (width, height) = self.size;
-        self.root.borrow_mut().layout(OverlayPaint::default(), width, height);
+        let fullscreen = self.state.borrow().fullscreen;
+        let _guard = DispatchGuard::enter();
+        let mut root = self.root.borrow_mut();
+        root.layout(OverlayPaint::default(), width, height);
+        root.push_drag_zones(fullscreen);
     }
 }
 
