@@ -87,7 +87,7 @@ TANGENT_GPUI_EVENT_HANDLER(kSiteSettingsRequested, HandleSiteSettingsRequested)
 TANGENT_GPUI_EVENT_HANDLER(kSiteControlsOpened, OnEventSiteControlsOpened)
 TANGENT_GPUI_EVENT_HANDLER(kSiteControl, OnEventSiteControl)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
-                           HandleExtensionActionClicked)
+                           OnEventExtensionActionClicked)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupPlaced, OnEventExtensionPopupPlaced)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupDismissed,
                            OnEventExtensionPopupDismissed)

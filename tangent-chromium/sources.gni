@@ -133,6 +133,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_devtools_dock_presenter.mm",
   "//tangent/browser/ui/views/tangent_downloads_controller.cc",
   "//tangent/browser/ui/views/tangent_downloads_controller.h",
+  "//tangent/browser/ui/views/tangent_extensions_controller.cc",
+  "//tangent/browser/ui/views/tangent_extensions_controller.h",
   "//tangent/browser/ui/views/tangent_favicon_controller.cc",
   "//tangent/browser/ui/views/tangent_favicon_controller.h",
   "//tangent/browser/ui/views/tangent_frame_clock.cc",

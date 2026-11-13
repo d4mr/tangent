@@ -5,6 +5,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 
@@ -1100,15 +1101,22 @@ void TangentBrowserView::OnEventExtensionContextRequested(
 
 void TangentBrowserView::OnEventExtensionPinToggled(
     const base::DictValue& event) {
-  const std::string* id = event.FindString("id");
-  Profile* profile = DisplayedProfile();
-  ToolbarActionsModel* model =
-      profile ? ToolbarActionsModel::Get(profile) : nullptr;
-  if (!id || !model || !model->HasAction(*id) ||
-      model->IsActionForcePinned(*id)) {
-    return;
-  }
-  model->SetActionVisibility(*id, !model->IsActionPinned(*id));
+  extensions_->TogglePin(event);
+}
+
+void TangentBrowserView::OnEventExtensionActionClicked(
+    const base::DictValue& event) {
+  extensions_->RunAction(event);
+}
+
+void TangentBrowserView::OnEventExtensionPopupPlaced(
+    const base::DictValue& event) {
+  extensions_->PlacePopup(event);
+}
+
+void TangentBrowserView::OnEventExtensionPopupDismissed(
+    const base::DictValue& event) {
+  extensions_->DismissPopup(event);
 }
 
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {

@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 
 namespace tangent {
@@ -422,96 +423,6 @@ void TangentBrowserView::OnZoomControllerDestroyed(
   }
 }
 
-void TangentBrowserView::SyncExtensionActionsToGpui() {
-  if (!gpui_handle_) {
-    return;
-  }
-  // Stage 0: the action strip shows the
-  // DISPLAYED SPACE profile's extensions — on a transplanted cross-profile
-  // space that is the foreign profile (its uBlock icon/badge/popup), NOT the
-  // window's home profile. DisplayedProfile is null while the foreign
-  // profile is unloaded, and the window's own profile for same-profile spaces.
-  Profile* profile = DisplayedProfile();
-  ToolbarActionsModel* model =
-      profile ? ToolbarActionsModel::Get(profile) : nullptr;
-  if (!model) {
-    SetExtensionActionsGpuiMac(gpui_handle_, {});
-    return;
-  }
-  extensions::ExtensionActionManager* action_manager =
-      extensions::ExtensionActionManager::Get(profile);
-  extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(profile);
-  if (!action_manager || !registry) {
-    SetExtensionActionsGpuiMac(gpui_handle_, {});
-    return;
-  }
-  // Per-tab action state (title/badge/popup/icon) keys off the one
-  // extension-visible identity gateway. Tangent tabs use their logical tab
-  // id; non-Tangent tabs retain Chromium's SessionID fallback.
-  int tab_id = extensions::ExtensionAction::kDefaultTabId;
-  if (content::WebContents* active = EffectiveActiveWebContents()) {
-    if (Profile::FromBrowserContext(active->GetBrowserContext()) == profile) {
-      tab_id = extensions::ExtensionTabUtil::GetTabId(active);
-    }
-  }
-
-  std::vector<GpuiExtensionActionInfo> actions;
-  // Preserve Chromium's explicit pinned order, then append every unpinned
-  // action in the model's stable id order for the complete extensions menu.
-  std::vector<ToolbarActionsModel::ActionId> ordered_ids(
-      model->pinned_action_ids().begin(), model->pinned_action_ids().end());
-  for (const ToolbarActionsModel::ActionId& action_id : model->action_ids()) {
-    if (!model->IsActionPinned(action_id)) {
-      ordered_ids.push_back(action_id);
-    }
-  }
-  for (const ToolbarActionsModel::ActionId& action_id : ordered_ids) {
-    const extensions::Extension* extension =
-        registry->enabled_extensions().GetByID(action_id);
-    if (!extension) {
-      continue;
-    }
-    extensions::ExtensionAction* action =
-        action_manager->GetExtensionAction(*extension);
-    if (!action) {
-      continue;
-    }
-    GpuiExtensionActionInfo info;
-    info.id = action_id;
-    info.title = action->GetTitle(tab_id);
-    if (info.title.empty()) {
-      info.title = base::UTF16ToUTF8(model->GetExtensionName(action_id));
-    }
-    info.badge = action->GetDisplayBadgeText(tab_id);
-    info.pinned = model->IsActionPinned(action_id);
-    // Icon precedence mirrors ExtensionActionIconFactory::GetIcon: an
-    // explicitly set per-tab icon, then a declarative icon, then the manifest
-    // default (which falls back to the puzzle placeholder). GetDefaultIconImage
-    // is safe to call — GetExtensionAction sets the default IconImage whenever
-    // the action has a default_icon (extension_action_manager.cc:112-117), and
-    // it returns the placeholder otherwise. During async IconImage decode the
-    // first push may carry the fallback; the OnToolbarActionUpdated re-push
-    // then delivers the real bitmap. Encoded as 1x PNG like the favicon path.
-    gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
-    if (icon.IsEmpty()) {
-      icon = action->GetDeclarativeIcon(tab_id);
-    }
-    if (icon.IsEmpty()) {
-      icon = action->GetDefaultIconImage();
-    }
-    if (!icon.IsEmpty()) {
-      scoped_refptr<base::RefCountedMemory> png = icon.As1xPNGBytes();
-      if (png && png->size() > 0) {
-        info.icon_png = std::vector<uint8_t>(png->begin(), png->end());
-      }
-    }
-    actions.push_back(std::move(info));
-  }
-
-  SetExtensionActionsGpuiMac(gpui_handle_, actions);
-}
-
 void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   if (!gpui_handle_) {
     return;
@@ -560,48 +471,7 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   }
   SyncReadingListToGpui();
 
-  // Follow the displayed space's profile so badge/install/unload updates keep
-  // flowing from the profile whose actions are shown (Stage 0). Same-profile
-  // spaces resolve to the window's own profile — the observation simply stays
-  // put. ScopedObservation: Reset before observing a different source.
-  ToolbarActionsModel* model =
-      profile ? ToolbarActionsModel::Get(profile) : nullptr;
-  if (!model || !toolbar_actions_model_observation_.IsObservingSource(model)) {
-    toolbar_actions_model_observation_.Reset();
-    if (model) {
-      toolbar_actions_model_observation_.Observe(model);
-    }
-  }
-  SyncExtensionActionsToGpui();
-}
-
-// ToolbarActionsModel::Observer — every change re-pushes the whole action strip
-// (the set is tiny; a full re-push is simpler than diffing).
-void TangentBrowserView::OnToolbarActionAdded(
-    const ToolbarActionsModel::ActionId& id) {
-  SyncExtensionActionsToGpui();
-}
-
-void TangentBrowserView::OnToolbarActionRemoved(
-    const ToolbarActionsModel::ActionId& id) {
-  SyncExtensionActionsToGpui();
-}
-
-void TangentBrowserView::OnToolbarActionUpdated(
-    const ToolbarActionsModel::ActionId& id) {
-  SyncExtensionActionsToGpui();
-}
-
-void TangentBrowserView::OnToolbarModelInitialized() {
-  SyncExtensionActionsToGpui();
-}
-
-void TangentBrowserView::OnToolbarPinnedActionsChanged() {
-  SyncExtensionActionsToGpui();
-}
-
-void TangentBrowserView::OnToolbarActionsModelShutdown() {
-  toolbar_actions_model_observation_.Reset();
+  extensions_->FollowProfile(profile);
 }
 
 void TangentBrowserView::SyncSavedTabsToGpui() {

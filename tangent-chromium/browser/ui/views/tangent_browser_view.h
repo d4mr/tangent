@@ -78,6 +78,7 @@ class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
 class TangentContextMenus;
+class TangentExtensionsController;
 class TangentSavedTabsController;
 class TangentFrameClock;
 class TangentFaviconController;
@@ -107,9 +108,7 @@ class TangentContentFrameCapturer;
 //   profiles; sealed viewports receive only their ephemeral host.
 class TangentBrowserView : public BrowserView,
                            public GpuiEventSink,
-                           public zoom::ZoomObserver,
-                           public ToolbarActionsModel::Observer,
-                           public surfaces::ExtensionPopupPanel::Owner {
+                           public zoom::ZoomObserver {
   METADATA_HEADER(TangentBrowserView, BrowserView)
 
  public:
@@ -350,22 +349,14 @@ class TangentBrowserView : public BrowserView,
   // ReadingListBridge on model load and on every entry change.
   void SyncReadingListToGpui();
 
-  // Push the DISPLAYED SPACE profile's extension toolbar actions
-  // (id/title/icon/badge/pinned) to GPUI, keyed to the effective active
-  // tab (the transplanted foreign tab when a cross-profile space is shown).
-  // Called at InitGpuiBridge, on active-tab change (OnTabStripModelChanged),
-  // on ToolbarActionsModel observer changes, and on space switch (via
-  // RebindExtensionActionsToDisplayedProfile). Extension-model Stage 0: the
-  // action layer follows what the user SEES, not the window's home profile.
-  void SyncExtensionActionsToGpui();
-
-  // Re-points toolbar_actions_model_observation_ at the displayed space
-  // profile's ToolbarActionsModel (no-op when already observing it) and
-  // re-pushes the action strip. Runs in the workspace projection sink's
-  // committed fan-out — including a cross-profile commit, where the foreign
-  // profile may only just have loaded — so badge/install updates keep
-  // flowing from the profile whose actions are shown. Same-profile spaces
-  // resolve to the window's own profile: identical behavior to before.
+  // Rebinds every per-profile observation to the displayed space profile:
+  // downloads, history, palette, extension keybindings, the reading list, and
+  // the extension action strip's ToolbarActionsModel (no-op when already
+  // observing it), then re-pushes the action strip. Runs in the workspace
+  // projection sink's committed fan-out — including a cross-profile commit,
+  // where the foreign profile may only just have loaded — so badge/install
+  // updates keep flowing from the profile whose actions are shown. Same-profile
+  // spaces resolve to the window's own profile: identical behavior to before.
   void RebindExtensionActionsToDisplayedProfile();
 
   // Push the EFFECTIVE active tab's current zoom percent to GPUI so the URL
@@ -586,6 +577,7 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentContextMenus;
+  friend class TangentExtensionsController;
   friend class TangentMediaController;
   friend class TangentSavedTabsController;
   friend class TangentTestInput;
@@ -843,26 +835,10 @@ class TangentBrowserView : public BrowserView,
   void OnEventSurfaceAction(const base::DictValue& event);
   void OnEventInputClaims(const base::DictValue& event);
 
-  // Runs an extension action clicked in the GPUI chrome: ExtensionActionRunner::
-  // RunAction on the displayed tab, then (if it returns kShowPopup or the
-  // action HasPopup) opens its popup as Tangent's panel (extension_popup_).
-  void HandleExtensionActionClicked(const base::DictValue& event);
-  // GPUI placed the popup's page, or dismissed the popup.
+  // Extension action strip events; TangentExtensionsController acts on them.
+  void OnEventExtensionActionClicked(const base::DictValue& event);
   void OnEventExtensionPopupPlaced(const base::DictValue& event);
   void OnEventExtensionPopupDismissed(const base::DictValue& event);
-  // surfaces::ExtensionPopupPanel::Owner:
-  void ExtensionPopupSized(const gfx::Size& size) override;
-  void ExtensionPopupClosed(bool page_had_focus) override;
-
-  // ToolbarActionsModel::Observer: extension toolbar actions changed (added,
-  // removed, badge/icon updated, or the pinned set changed) — re-push the GPUI
-  // action strip. OnToolbarActionsModelShutdown drops the observed pointer.
-  void OnToolbarActionAdded(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarActionRemoved(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarActionUpdated(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarModelInitialized() override;
-  void OnToolbarPinnedActionsChanged() override;
-  void OnToolbarActionsModelShutdown() override;
 
   // zoom::ZoomObserver: the active tab's zoom changed (Cmd+= / Cmd+- / Cmd+0,
   // or a per-host change from another tab of the same site) — re-push the
@@ -892,8 +868,6 @@ class TangentBrowserView : public BrowserView,
   // Created in AddedToWidget after the transplant and dock endpoints.
   raw_ptr<TangentPeekScrimView> peek_scrim_ = nullptr;
 
-  // The open extension action popup.
-  std::unique_ptr<surfaces::ExtensionPopupPanel> extension_popup_;
   gfx::Rect gpui_content_bounds_;
   std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
   std::optional<PeekPresentationReceipt> gpui_peek_presentation_;
@@ -1015,11 +989,9 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<PageSecurityObserver> peek_page_security_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
-  // The per-profile extension toolbar model this window observes for action
-  // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the
-  // reverse (model-first) order.
-  base::ScopedObservation<ToolbarActionsModel, ToolbarActionsModel::Observer>
-      toolbar_actions_model_observation_{this};
+  // The extension action strip and its popup. Its ToolbarActionsModel
+  // observation is released here; the popup closes in the destructor.
+  std::unique_ptr<TangentExtensionsController> extensions_;
 
   // The active tab's ZoomController, observed so OnZoomChanged re-pushes the
   // per-site zoom percent to GPUI on Cmd+= / Cmd+- / Cmd+0 (no tab change fires

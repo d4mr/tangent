@@ -5,6 +5,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -43,6 +44,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
   context_menus_ = std::make_unique<TangentContextMenus>(*this);
   saved_tabs_ = std::make_unique<TangentSavedTabsController>(*this);
+  extensions_ = std::make_unique<TangentExtensionsController>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
@@ -54,7 +56,7 @@ TangentBrowserView::~TangentBrowserView() {
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
-  extension_popup_.reset();
+  extensions_->ClosePopup();
   displayed_loading_observer_.reset();
   window_page_security_observer_.reset();
   peek_page_security_observer_.reset();
@@ -956,7 +958,7 @@ void TangentBrowserView::RunTabStripProjectionSync() {
   UpdateSpaceEmptyState();
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
-  SyncExtensionActionsToGpui();
+  extensions_->SyncActions();
 }
 
 TangentBrowserView* TangentBrowserView::TangentCommandTarget() {
