@@ -10,6 +10,7 @@
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
 
 namespace tangent {
@@ -47,6 +48,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   saved_tabs_ = std::make_unique<TangentSavedTabsController>(*this);
   extensions_ = std::make_unique<TangentExtensionsController>(*this);
   peek_presentation_ = std::make_unique<TangentPeekPresentation>(*this);
+  tabs_projection_ = std::make_unique<TangentTabsProjection>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
@@ -367,8 +369,8 @@ void TangentBrowserView::FinishStartupInitialization() {
               }
               view->RebindExtensionActionsToDisplayedProfile();
               view->SyncSpaceWindowStateToGpui();
-              view->SyncTabsToGpui();
-              view->SyncPeeksToGpui();
+              view->tabs_projection().SyncTabs();
+              view->tabs_projection().SyncPeeks();
               view->UpdateSpaceEmptyState();
               view->InvalidateLayout();
             },
@@ -473,9 +475,9 @@ void TangentBrowserView::FinishStartupInitialization() {
   SyncGlobalSpacesToGpui();
   SyncSpaceWindowStateToGpui();
   SyncProfilesToGpui();
-  SyncTabsToGpui();
-  SyncPeeksToGpui();
-  SyncSavedTabsToGpui();
+  tabs_projection_->SyncTabs();
+  tabs_projection_->SyncPeeks();
+  tabs_projection_->SyncSavedTabs();
   UpdateSpaceEmptyState();
   SurfaceCatalogAuthorityFailureIfNeeded();
 
@@ -758,8 +760,8 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
   if (gpui_handle_) {
     WindowSetActiveGpuiMac(gpui_handle_, active);
     if (startup_initialization_finished_) {
-      SyncTabsToGpui();
-      SyncPeeksToGpui();
+      tabs_projection_->SyncTabs();
+      tabs_projection_->SyncPeeks();
     }
   }
 }

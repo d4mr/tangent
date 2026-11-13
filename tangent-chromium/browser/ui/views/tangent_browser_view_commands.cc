@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -1013,7 +1014,7 @@ void TangentBrowserView::OnSpaceSelectionFinished(
                  << " outcome=" << static_cast<int>(outcome);
       UpdateSpaceEmptyState();
       SyncSpaceWindowStateToGpui();
-      SyncTabsToGpui();
+      tabs_projection_->SyncTabs();
       RebindExtensionActionsToDisplayedProfile();
       return;
   }

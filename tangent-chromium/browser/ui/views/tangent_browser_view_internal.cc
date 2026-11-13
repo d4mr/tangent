@@ -3,6 +3,8 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
+
 namespace tangent::browser_view_internal {
 
 base::Uuid ParseTabUuid(std::string value) {
@@ -331,15 +333,15 @@ void RunAllWindowProjectionFanout(bool sync_tabs,
       continue;
     }
     if (sync_tabs) {
-      tangent_view->SyncTabsToGpui();
+      tangent_view->tabs_projection().SyncTabs();
     }
     // Peek placement is derived from the ordinary display map, so a tab pass
     // always implies a Peek pass; a Peek page fact implies only this one.
     if (sync_tabs || sync_peeks) {
-      tangent_view->SyncPeeksToGpui();
+      tangent_view->tabs_projection().SyncPeeks();
     }
     if (sync_saved) {
-      tangent_view->SyncSavedTabsToGpui();
+      tangent_view->tabs_projection().SyncSavedTabs();
     }
   }
 }

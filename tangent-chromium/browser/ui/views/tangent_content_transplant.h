@@ -127,7 +127,7 @@ public:
   void SetPresentation(const gfx::Rect &presented, float snapshot_alpha,
                        SkColor plate);
   // The clicked link's PNG for the open's first frames (empty = none),
-  // pushed by TangentBrowserView::SyncPeeksToGpui with each projection.
+  // pushed by TangentTabsProjection::SyncPeeks with each projection.
   // Reset on detach.
   void SetSnapshot(const std::vector<uint8_t> &png);
   // Re-pin the layer's frame and every layer fact after bounds settle

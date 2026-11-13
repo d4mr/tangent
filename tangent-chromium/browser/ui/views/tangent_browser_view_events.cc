@@ -8,6 +8,7 @@
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -907,7 +908,7 @@ void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoBack()) {
     contents->GetController().GoBack();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 
@@ -915,7 +916,7 @@ void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoForward()) {
     contents->GetController().GoForward();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 
@@ -929,13 +930,13 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   }
   active->GetController().Reload(content::ReloadType::NORMAL,
                                  /*check_for_repost=*/true);
-  SyncTabsToGpui();
+  tabs_projection_->SyncTabs();
 }
 
 void TangentBrowserView::OnEventNavStop(const base::DictValue&) {
   if (content::WebContents* active = EffectivePageWebContents()) {
     active->Stop();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 

@@ -78,6 +78,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/workspace/profile_restore_gate.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/page_transition_types.h"
@@ -287,7 +288,7 @@ void SyncSavedTabsToViewportViews() {
     BrowserView *browser_view =
         browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
     if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
-      view->SyncSavedTabsToGpui();
+      view->tabs_projection().SyncSavedTabs();
     }
   }
 }
@@ -3036,8 +3037,8 @@ public:
                 ResolveViewportView(viewport.id.value())) {
           view->SyncRemoteActiveOverlay();
           view->UpdateSpaceEmptyState();
-          view->SyncTabsToGpui();
-          view->SyncSavedTabsToGpui();
+          view->tabs_projection().SyncTabs();
+          view->tabs_projection().SyncSavedTabs();
         }
       } else if (old_native_verification !=
                  viewport.native_presentation_verification) {
@@ -3067,8 +3068,8 @@ public:
             tangent::BrowserForInterface(window));
         if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
           view->SyncSpaceWindowStateToGpui();
-          view->SyncTabsToGpui();
-          view->SyncSavedTabsToGpui();
+          view->tabs_projection().SyncTabs();
+          view->tabs_projection().SyncSavedTabs();
         }
       }
     }
@@ -3107,8 +3108,8 @@ private:
     view->SyncRemoteActiveOverlay();
     view->UpdateSpaceEmptyState();
     view->SyncSpaceWindowStateToGpui();
-    view->SyncTabsToGpui();
-    view->SyncSavedTabsToGpui();
+    view->tabs_projection().SyncTabs();
+    view->tabs_projection().SyncSavedTabs();
     view->RebindExtensionActionsToDisplayedProfile();
 
     // The window's session SpaceId follows its committed space: the

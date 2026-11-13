@@ -166,6 +166,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_stock_surfaces.h",
   "//tangent/browser/ui/views/tangent_surfaces_controller.cc",
   "//tangent/browser/ui/views/tangent_surfaces_controller.h",
+  "//tangent/browser/ui/views/tangent_tabs_projection.cc",
+  "//tangent/browser/ui/views/tangent_tabs_projection.h",
   "//tangent/browser/ui/views/tangent_test_input.cc",
   "//tangent/browser/ui/views/tangent_test_input.h",
   "//tangent/browser/workspace/tangent_workspace_service.cc",

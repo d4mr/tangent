@@ -7,6 +7,7 @@
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -260,9 +261,9 @@ void TangentBrowserView::OnPresentationRefreshed(
   // every query (plan 3.1).
   UpdateSpaceEmptyState();
   RebindExtensionActionsToDisplayedProfile();
-  SyncTabsToGpui();
-  SyncPeeksToGpui();
-  SyncSavedTabsToGpui();
+  tabs_projection_->SyncTabs();
+  tabs_projection_->SyncPeeks();
+  tabs_projection_->SyncSavedTabs();
 }
 
 void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
@@ -666,137 +667,6 @@ TangentBrowserView::ProjectCommittedSurface() const {
                  transplant_controller_->pane_is_attached(1)
              ? CommittedSurface::kContent
              : CommittedSurface::kAttachmentUnverified;
-}
-
-void TangentBrowserView::SyncPeeksToGpui() {
-  if (!gpui_handle_ || viewport_id_.empty()) {
-    return;
-  }
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  std::optional<GpuiPeekInfo> projected;
-  content::WebContents* projected_contents = nullptr;
-  for (const workspace::PeekRecord& record :
-       service->CatalogSnapshot().peeks) {
-    const std::optional<workspace::PeekPlacement> placement =
-        service->state().PlacementForPeek(record.anchor);
-    if (!placement || placement->viewport_id.value() != viewport_id_) {
-      continue;
-    }
-    Browser* host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
-        record.peek_host_incarnation);
-    content::WebContents* contents =
-        ResolveTabInHost(host, record.peek_tab_id);
-    if (!contents) {
-      continue;
-    }
-    const std::array<uint8_t, 16> anchor_bytes = TangentTabId::ToBytes(
-        base::Uuid::ParseLowercase(record.anchor.anchor_tab_id.value()));
-    const std::array<uint8_t, 16> peek_bytes = TangentTabId::ToBytes(
-        base::Uuid::ParseLowercase(record.peek_tab_id.value()));
-    if (record.phase == workspace::PeekPhase::kLive) {
-      // A Live Peek is projected only against a verified attachment: the
-      // presenter must hold exactly this record's contents.
-      PeekOverlayPresenter* presenter = AttachedPeekPresenter();
-      const PeekAttachmentTarget* attached =
-          presenter ? &presenter->target() : nullptr;
-      if (!attached || attached->home != host ||
-          attached->contents != contents ||
-          attached->generation != record.generation ||
-          attached->anchor_tab_id != anchor_bytes ||
-          attached->peek_tab_id != peek_bytes) {
-        continue;
-      }
-    }
-    // An OPENING Peek projects with no attachment to verify — that is the
-    // point: the card, its recede, and its growth
-    // animation all start on the click, and GPUI paints a placeholder over
-    // the page area until the attachment lands and flips the phase.
-    GpuiPeekInfo info;
-    info.is_opening = record.phase == workspace::PeekPhase::kOpening;
-    info.generation = record.generation;
-    info.anchor_tab_id = anchor_bytes;
-    info.peek_tab_id = peek_bytes;
-    info.profile_key = record.anchor.profile_key.value();
-    info.title = base::UTF16ToUTF8(contents->GetTitle());
-    info.url = TangentDisplayUrl(contents->GetVisibleURL());
-    info.security_level = VisibleSecurityLevel(contents);
-    if (info.title.empty()) {
-      info.title = info.url;
-    }
-    info.is_loading = contents->IsLoading();
-    info.is_audible = contents->IsCurrentlyAudible();
-    info.is_muted = contents->IsAudioMuted();
-    // The Peek's OWN history, so its bar is the frame's real URL bar rather
-    // than a lookalike that only knows how to show a URL.
-    info.can_go_back = contents->GetController().CanGoBack();
-    info.can_go_forward = contents->GetController().CanGoForward();
-    // The Peek bar is the Peek page's cap, exactly as the window bar is the
-    // displayed page's: same derivation, its own hold.
-    info.strip_color_rgba = ResolveStripColor(contents, peek_strip_color_hold_);
-    // Screen -> this window's coordinates. The record stores screen space
-    // because that is the only frame the input event and every viewport agree
-    // on; a Peek that parks and reattaches in a different window must grow
-    // from the same physical place, not the same offset.
-    const std::optional<gfx::Rect> origin_in_screen =
-        PeekGrowthOriginFor(contents);
-    if (origin_in_screen && GetWidget()) {
-      const gfx::Point window_origin =
-          GetWidget()->GetWindowBoundsInScreen().origin();
-      info.origin = gfx::Rect(origin_in_screen->x() - window_origin.x(),
-                              origin_in_screen->y() - window_origin.y(),
-                              origin_in_screen->width(),
-                              origin_in_screen->height());
-      // The link's own pixels for the card's first frame,
-      // held on the ANCHOR contents by the click that opened this Peek. A
-      // Peek anchors on a FAVORITE, and favorites live in the profile's
-      // favorites host (favorites-host spec), never in this window's own
-      // strip -- the open intent resolved the anchor the same way.
-      content::WebContents* anchor_contents = ResolveTabInHost(
-          service->FavoritesHostBrowser(viewport_id_),
-          record.anchor.anchor_tab_id);
-      const std::vector<uint8_t>* png =
-          anchor_contents ? PeekClickSnapshotFor(anchor_contents,
-                                                 *origin_in_screen)
-                          : nullptr;
-      if (png) {
-        info.origin_snapshot_png = *png;
-      } else if (record.phase == workspace::PeekPhase::kOpening) {
-        VLOG(1) << "tangent-diag: peek link snapshot absent for generation "
-                << record.generation << " (anchor "
-                << (anchor_contents ? "resolved" : "unresolved")
-                << ", origin " << origin_in_screen->ToString() << ")";
-      }
-    }
-    // The snapshot reaches the Peek page LAYER too: GPUI
-    // paints it only while the Peek is still Opening (nothing native exists
-    // yet); from the attach on, the layer's own copy fades at GPUI's
-    // reported alpha over GPUI's reported plate.
-    // Pushed unconditionally: the presenter stores per-Peek facts whether or
-    // not it is attached yet, and resets them on detach.
-    if (PeekOverlayPresenter* layer_presenter =
-            transplant_controller_ ? transplant_controller_->peek_presenter()
-                                   : nullptr) {
-      layer_presenter->SetSnapshot(info.origin_snapshot_png);
-    }
-    const std::optional<workspace::SpaceRecord> space =
-        service->FindSpace(ActiveSpaceIdString());
-    const bool dark_background = !space || space->theme_appearance == 0;
-    info.favicon_png =
-        LiveFaviconPng(favicon_controller_.get(), contents, dark_background);
-    CHECK(!projected.has_value());
-    projected = std::move(info);
-    projected_contents = contents;
-  }
-  if (peek_page_security_observer_) {
-    peek_page_security_observer_->Watch(projected_contents);
-  }
-  gpui_peek_projection_.reset();
-  if (projected) {
-    gpui_peek_projection_ = PeekProjectionReceipt{
-        projected->generation, projected->anchor_tab_id,
-        projected->peek_tab_id, projected->profile_key};
-  }
-  SetPeekGpuiMac(gpui_handle_, projected);
 }
 
 void TangentBrowserView::StartFrameClock() {

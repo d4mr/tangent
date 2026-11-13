@@ -78,6 +78,7 @@ class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
 class TangentContextMenus;
+class TangentTabsProjection;
 class TangentPeekPresentation;
 class TangentExtensionsController;
 class TangentSavedTabsController;
@@ -225,11 +226,11 @@ class TangentBrowserView : public BrowserView,
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
 
-  // Push this viewport's profile-scoped tab projection and active tab to GPUI.
-  void SyncTabsToGpui();
-  // Push only Live Peeks whose authoritative favourite claim resolves to this
-  // viewport. Opening and Parked records deliberately produce null.
-  void SyncPeeksToGpui();
+  // The per-window tab, saved-row and Peek projections to GPUI.
+  TangentTabsProjection& tabs_projection() { return *tabs_projection_; }
+  const TangentTabsProjection& tabs_projection() const {
+    return *tabs_projection_;
+  }
   // A Peek WebContents changed a page fact (loading, title, favicon, audio).
   // That fact reaches GPUI by two independent routes -- the attached viewport's
   // Peek snapshot and every copy of the anchor's favourite row badge -- so both
@@ -241,19 +242,6 @@ class TangentBrowserView : public BrowserView,
   // where the revision barrier requires both Peek surfaces to describe the
   // committed revision before the reducer returns.
   static void SyncPeekProjectionsToAllWindowsNow();
-  struct PeekProjectionReceipt {
-    uint64_t generation = 0;
-    std::array<uint8_t, 16> anchor_tab_id{};
-    std::array<uint8_t, 16> peek_tab_id{};
-    std::string profile_key;
-
-    friend bool operator==(const PeekProjectionReceipt&,
-                           const PeekProjectionReceipt&) = default;
-  };
-  const std::optional<PeekProjectionReceipt>& peek_projection_for_testing()
-      const {
-    return gpui_peek_projection_;
-  }
 
   // BROWSER.spaces and BROWSER.profiles are process-global projections. Each
   // has one process gateway; window methods project only per-window state.
@@ -287,11 +275,6 @@ class TangentBrowserView : public BrowserView,
   bool ProfileCreationCallbackActiveForTesting() const {
     return active_profile_creation_generation_.has_value();
   }
-
-  // Push this profile's saved rows (each space's BookmarkModel folder plus
-  // the profile-wide Favorites folder) to GPUI. The sidebar filters to the
-  // active space.
-  void SyncSavedTabsToGpui();
 
   enum class CommittedSurface {
     kLanding,
@@ -547,6 +530,7 @@ class TangentBrowserView : public BrowserView,
   friend class TangentMediaController;
   friend class TangentPeekPresentation;
   friend class TangentSavedTabsController;
+  friend class TangentTabsProjection;
   friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
@@ -832,7 +816,7 @@ class TangentBrowserView : public BrowserView,
 
   gfx::Rect gpui_content_bounds_;
   std::unique_ptr<TangentPeekPresentation> peek_presentation_;
-  std::optional<PeekProjectionReceipt> gpui_peek_projection_;
+  std::unique_ptr<TangentTabsProjection> tabs_projection_;
 
   // GPUI-computed window-drag dead zones in BrowserView coordinates
   // (top-down DIP). Consulted by NonClientHitTest; pushed (deduped) by
@@ -916,25 +900,6 @@ class TangentBrowserView : public BrowserView,
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();
-  // Last CONFIDENT URL-strip color pushed (packed RGBA) and the tab it was
-  // sampled from. Mid-load — between navigation start and the new document's
-  // first paint — neither the document background nor a theme-color is
-  // available; re-pushing this instead of 0 keeps the strip from flashing
-  // neutral on every same-tab navigation/reload. Keyed by the TANGENT TAB
-  // ID. Only ever
-  // read for the matching tab, so no pruning is needed.
-  struct StripColorHold {
-    base::Uuid tab_id;
-    uint32_t packed = 0;
-  };
-  // ONE derivation for every strip the frame paints as a page card's cap:
-  // the window bar (SyncTabsToGpui) and the Peek bar (SyncPeeksToGpui).
-  // Returns 0xRRGGBBAA (alpha forced 0xFF) or 0 = unknown; `hold` is the
-  // per-surface "last confident colour" memory described above.
-  static uint32_t ResolveStripColor(content::WebContents* contents,
-                                    StripColorHold& hold);
-  StripColorHold url_strip_color_hold_;
-  StripColorHold peek_strip_color_hold_;
 
   // Loading observation is re-pointed to DisplayedContents on every coherent
   // presentation/tab sync. The frame tick remains a cheap fallback sampler,

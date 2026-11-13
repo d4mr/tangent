@@ -165,6 +165,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/windowless_open.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -3816,7 +3817,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
          const std::string &url,
          uint8_t /*security_level*/) { out->emplace_back(handle, url); },
       &pushes));
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   ASSERT_EQ(pushes.size(), 1u);
   const uintptr_t handle = pushes.front().first;
   ASSERT_FALSE(pushes.front().second.empty());
@@ -3835,7 +3836,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
             TangentBrowserView::CommittedSurface::kRemoteActive);
 
   pushes.clear();
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   const auto own = std::ranges::find_if(
       pushes, [&](const auto &push) { return push.first == handle; });
   ASSERT_NE(own, pushes.end());
@@ -3976,7 +3977,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SetTabsPushCallbackForTesting(
       base::BindRepeating([](size_t *count, size_t pushed) { *count = pushed; },
                           &regular_tabs_before));
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   SetTabsPushCallbackForTesting({});
   ASSERT_NE(regular_tabs_before, std::numeric_limits<size_t>::max());
 
@@ -4023,7 +4024,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   size_t incognito_tabs = std::numeric_limits<size_t>::max();
   SetTabsPushCallbackForTesting(base::BindRepeating(
       [](size_t *count, size_t pushed) { *count = pushed; }, &incognito_tabs));
-  tangent_incognito_view->SyncTabsToGpui();
+  tangent_incognito_view->tabs_projection().SyncTabs();
   SetTabsPushCallbackForTesting({});
   EXPECT_EQ(incognito_tabs,
             static_cast<size_t>(incognito->tab_strip_model()->count()));
@@ -4031,7 +4032,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SetTabsPushCallbackForTesting(
       base::BindRepeating([](size_t *count, size_t pushed) { *count = pushed; },
                           &regular_tabs_while_incognito));
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   SetTabsPushCallbackForTesting({});
   EXPECT_EQ(regular_tabs_while_incognito, regular_tabs_before);
 
@@ -4705,7 +4706,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Browser *space_host = AddBoundSpace(space_id);
   ASSERT_NE(space_host, nullptr);
   SelectSpace(space_id);
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   base::RunLoop().RunUntilIdle();
 
   const auto pushes_for_one_added_tab = [&]() {
@@ -4735,7 +4736,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     views.push_back(extra);
   }
   for (TangentBrowserView *view : views) {
-    view->SyncTabsToGpui();
+    view->tabs_projection().SyncTabs();
   }
   base::RunLoop().RunUntilIdle();
 
@@ -4898,7 +4899,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     size_t count = std::numeric_limits<size_t>::max();
     SetTabsPushCallbackForTesting(base::BindRepeating(
         [](size_t *out, size_t pushed) { *out = pushed; }, &count));
-    target->SyncTabsToGpui();
+    target->tabs_projection().SyncTabs();
     SetTabsPushCallbackForTesting({});
     return count;
   };
@@ -4929,8 +4930,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // Incognito syncs last, then durable and favorites-host OnTabChangedAt
   // notifications must still enter the fan-out through their own headless
   // views. No process-global watched set exists for a viewport to replace.
-  view_->SyncTabsToGpui();
-  incognito_view->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
+  incognito_view->tabs_projection().SyncTabs();
   base::RunLoop().RunUntilIdle();
   notify_and_expect_projection(
       hidden_regular_host->tab_strip_model(), regular_tabs_before,
@@ -5009,8 +5010,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // Reverse the order. The ephemeral Browser's visible Incognito view owns
   // its strip observation just as each internal host's headless view owns its
   // own; a regular viewport's last projection cannot affect either route.
-  incognito_view->SyncTabsToGpui();
-  view_->SyncTabsToGpui();
+  incognito_view->tabs_projection().SyncTabs();
+  view_->tabs_projection().SyncTabs();
   base::RunLoop().RunUntilIdle();
   notify_and_expect_projection(
       ephemeral_host->tab_strip_model(), ephemeral_tabs_before,
@@ -5614,7 +5615,7 @@ IN_PROC_BROWSER_TEST_F(
   size_t tabs_before = std::numeric_limits<size_t>::max();
   SetTabsPushCallbackForTesting(base::BindRepeating(
       [](size_t *count, size_t pushed) { *count = pushed; }, &tabs_before));
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   SetTabsPushCallbackForTesting({});
   ASSERT_NE(tabs_before, std::numeric_limits<size_t>::max());
 
@@ -5656,7 +5657,7 @@ IN_PROC_BROWSER_TEST_F(
   SetTabsPushCallbackForTesting(
       base::BindRepeating([](size_t *count, size_t pushed) { *count = pushed; },
                           &tabs_during_opening));
-  view_->SyncTabsToGpui();
+  view_->tabs_projection().SyncTabs();
   SetTabsPushCallbackForTesting({});
   EXPECT_EQ(tabs_during_opening, tabs_before)
       << "the kPeek tab must not enter generic TabInfo";
@@ -5676,7 +5677,7 @@ IN_PROC_BROWSER_TEST_F(
         }
       },
       &saw_badged_anchor, &saw_null_badge_png));
-  view_->SyncSavedTabsToGpui();
+  view_->tabs_projection().SyncSavedTabs();
   SetSavedTabsPushCallbackForTesting({});
   EXPECT_TRUE(saw_badged_anchor);
   EXPECT_TRUE(saw_null_badge_png)

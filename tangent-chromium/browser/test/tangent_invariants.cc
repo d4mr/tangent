@@ -39,6 +39,7 @@
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/views/controls/webview/webview.h"
@@ -464,8 +465,8 @@ TangentInvariantResult TangentInvariants::Check() {
       if (!view) {
         continue;
       }
-      if (const std::optional<TangentBrowserView::PeekProjectionReceipt>
-              &projected = view->peek_projection_for_testing();
+      if (const std::optional<TangentTabsProjection::PeekProjectionReceipt>&
+              projected = view->tabs_projection().peek_projection();
           projected) {
         if (projected->generation == peek.generation &&
             projected->anchor_tab_id ==
