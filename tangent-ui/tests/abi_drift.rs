@@ -43,6 +43,7 @@ fn cpp_host() -> String {
         "tangent_browser_view_mac.mm",
         "tangent_gpui_bridge_mac_internal.h",
         "tangent_browser_view_mac_push.mm",
+        "tangent_browser_view_mac_window.mm",
         "tangent_gpui_host_views_mac.mm",
     ]
     .iter()

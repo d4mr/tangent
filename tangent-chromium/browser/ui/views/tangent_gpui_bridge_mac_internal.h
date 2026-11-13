@@ -16,10 +16,16 @@
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent_gpui.h"
 
+// Only Objective-C++ translation units include this header.
+@class NSView;
+@class NSWindow;
+@class TangentGpuiHostView;
+
 // The loaded GPUI bridge, shared by the bridge's translation units
 // (tangent_browser_view_mac.mm loads it; tangent_browser_view_mac_push.mm
-// marshals facts into it). Nothing else includes this header. Every object
-// here is defined once, in tangent_browser_view_mac.mm.
+// marshals facts into it; tangent_browser_view_mac_window.mm applies window
+// effects). Nothing else includes this header. Every object here is defined
+// once, in tangent_browser_view_mac.mm.
 namespace tangent::gpui_bridge_internal {
 
 // The dylib's resolved function-pointer surface: one member per exported
@@ -64,6 +70,16 @@ void InstallTestHook(TestHook<Sig>& hook,
   CHECK_IS_TEST();
   *hook = std::move(callback);
 }
+
+// The host NSView mounted for a GPUI window handle; nil for an unknown or
+// zero handle. g_host_views is defined in tangent_browser_view_mac.mm.
+TangentGpuiHostView* HostViewFor(uintptr_t handle);
+
+// Pins the traffic-light cluster to Tangent's frame inset. Idempotent.
+void PositionTrafficLights(NSWindow* window);
+
+// VLOG(1) receipt of the content view's subview order, back to front.
+void LogContentViewOrder(NSView* content_view, const char* tag);
 
 extern TestHook<void(double)> g_backing_scale_callback_for_testing;
 extern TestHook<void(size_t)> g_tabs_push_callback_for_testing;

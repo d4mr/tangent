@@ -117,6 +117,7 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_browser_view_mac.h",
   "//tangent/browser/ui/views/tangent_browser_view_mac.mm",
   "//tangent/browser/ui/views/tangent_browser_view_mac_push.mm",
+  "//tangent/browser/ui/views/tangent_browser_view_mac_window.mm",
   "//tangent/browser/ui/views/tangent_browser_view_menus.cc",
   "//tangent/browser/ui/views/tangent_browser_view_presentation.cc",
   "//tangent/browser/ui/views/tangent_browser_view_projection.cc",
