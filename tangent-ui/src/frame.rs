@@ -90,6 +90,8 @@ mod secant_host;
 mod secant_underlay;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_overlay;
+#[cfg(any(test, feature = "secant-overlay"))]
+pub(crate) mod sidebar_model;
 #[cfg(all(test, feature = "underlay-parity"))]
 mod parity_harness;
 #[cfg(all(test, feature = "underlay-parity"))]
