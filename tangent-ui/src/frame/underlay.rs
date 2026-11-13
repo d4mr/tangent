@@ -110,6 +110,81 @@ impl UnderlayFacts {
     }
 }
 
+/// What the underlay paints, as plain numbers: the frame fill's slices and
+/// the island plate with its elevation, derived from one [`UnderlayFacts`]
+/// capture and the theme by the same calls [`UnderlayFrame::render`] makes.
+/// The Secant underlay (`secant_underlay.rs`) draws from this; it carries no
+/// framework type but the colors' `Hsla`.
+#[cfg(feature = "secant-underlay")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UnderlayPaint {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    /// Device pixels per point of the surface it is drawn for. GPUI rounds
+    /// authored lengths to device pixels before layout (`to_taffy`); the
+    /// Secant tree mirrors that, so it needs the scale.
+    pub(crate) scale: f32,
+    /// The full-window frame fill, top to bottom, `(slice, flex weight)`;
+    /// empty when nothing is painted (fullscreen).
+    pub(crate) frame: Vec<(crate::theme::FrameSlice, f32)>,
+    pub(crate) plate: Option<UnderlayPlate>,
+}
+
+/// The island plate: an opaque rounded rect with the island's elevation.
+#[cfg(feature = "secant-underlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UnderlayPlate {
+    /// `(x, y, width, height)`, logical px.
+    pub(crate) rect: (f32, f32, f32, f32),
+    pub(crate) radius: f32,
+    pub(crate) color: Hsla,
+    pub(crate) shadows: Vec<UnderlayShadow>,
+}
+
+/// One drop shadow; `blur` is the Gaussian's deviation.
+#[cfg(feature = "secant-underlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UnderlayShadow {
+    pub(crate) color: Hsla,
+    pub(crate) offset: (f32, f32),
+    pub(crate) blur: f32,
+    pub(crate) spread: f32,
+}
+
+#[cfg(feature = "secant-underlay")]
+impl UnderlayPaint {
+    pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme, scale: f32) -> Self {
+        let frame = if facts.paints_frame() {
+            theme.frame_fill_slices(0.0, facts.height, facts.height)
+        } else {
+            Vec::new()
+        };
+        let plate = facts.plate_rect().map(|(x, y, width, height)| {
+            // As the GPUI render: opaque, sampled at the plate's midpoint.
+            let mid = (y + height * 0.5) / facts.height.max(1.0);
+            let mut color = theme.frame_color_at(mid);
+            color.a = 1.0;
+            UnderlayPlate {
+                rect: (x, y, width, height),
+                radius: facts.island_radius,
+                color,
+                shadows: theme
+                    .island_shadow()
+                    .into_iter()
+                    .filter(|shadow| !shadow.inset)
+                    .map(|shadow| UnderlayShadow {
+                        color: shadow.color,
+                        offset: (shadow.offset.x.into(), shadow.offset.y.into()),
+                        blur: shadow.blur_radius.into(),
+                        spread: shadow.spread_radius.into(),
+                    })
+                    .collect(),
+            }
+        });
+        Self { width: facts.width, height: facts.height, scale, frame, plate }
+    }
+}
+
 /// The underlay's root entity. Holds only the window's shared state and the
 /// shared resolved theme (written by the overlay root at the top of every
 /// one of its renders); no listeners, no focus, no ids.

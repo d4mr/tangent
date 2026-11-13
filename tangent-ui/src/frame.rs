@@ -84,6 +84,10 @@ mod test_window;
 mod theme_picker;
 mod top_bar;
 mod underlay;
+#[cfg(feature = "secant-underlay")]
+mod secant_underlay;
+#[cfg(all(test, feature = "underlay-parity"))]
+mod underlay_parity_tests;
 
 pub(crate) use anim::{
     AnimClock, LAYOUT_SPRING, SPRING_OUT_MS, Spring, eased_out_cubic,
@@ -363,12 +367,32 @@ pub struct WindowEntry {
     pending_repaint: PendingRepaint,
 }
 
-/// One window's underlay surface: its embedded window, its gpui window, and
-/// the facts it last painted (the dirty edge for [`fire_window_frame`]).
-struct Underlay {
+/// One window's underlay surface: GPUI's (the product default) or, with the
+/// `secant-underlay` feature and `TANGENT_SECANT_UNDERLAY=1`, Secant's.
+/// Exactly one per window; both paint from the same [`UnderlayFacts`].
+enum Underlay {
+    Gpui(GpuiUnderlay),
+    #[cfg(feature = "secant-underlay")]
+    Secant(Rc<RefCell<secant_underlay::SecantUnderlay>>),
+}
+
+/// The GPUI underlay: its embedded window, its gpui window, and the facts it
+/// last painted (the dirty edge for [`fire_window_frame`]).
+struct GpuiUnderlay {
     window: Rc<EmbeddedWindowInner>,
     gpui_window: WindowHandle<underlay::UnderlayFrame>,
     last_facts: Rc<RefCell<Option<UnderlayFacts>>>,
+}
+
+impl Underlay {
+    /// The GPUI underlay's embedded window, for the size/appearance fan-out.
+    fn gpui_window(&self) -> Option<Rc<EmbeddedWindowInner>> {
+        match self {
+            Underlay::Gpui(underlay) => Some(underlay.window.clone()),
+            #[cfg(feature = "secant-underlay")]
+            Underlay::Secant(_) => None,
+        }
+    }
 }
 
 /// A coalescing, lossless repaint request shared by every clone of a window
@@ -698,6 +722,27 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
         log::warn!("attach_underlay: this window already has an underlay; ignoring");
         return;
     }
+    #[cfg(feature = "secant-underlay")]
+    if secant_underlay::requested() {
+        let (width, height) = {
+            let state = entry.state.borrow();
+            (state.width, state.height)
+        };
+        // Safety: the host passes its live underlay NSView, which outlives
+        // the window entry (destroy takes the underlay out first).
+        match unsafe {
+            secant_underlay::SecantUnderlay::attach(parent_view, width, height, entry.window.scale_factor())
+        } {
+            Ok(underlay) => {
+                *entry.underlay.borrow_mut() = Some(Underlay::Secant(Rc::new(RefCell::new(underlay))));
+                log::info!("attach_underlay: Secant underlay attached ({width}x{height})");
+            }
+            // Not a silent fallback to a second renderer: the window simply
+            // has no underlay, which the log and the missing frame show.
+            Err(problem) => log::error!("attach_underlay: the Secant underlay could not attach: {problem}"),
+        }
+        return;
+    }
     let platform =
         GPUI_APP.with(|slot| slot.borrow().as_ref().map(|(_, platform)| platform.clone()));
     let Some(platform) = platform else {
@@ -738,11 +783,11 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
         log::error!("attach_underlay: platform did not record the opened underlay window");
         return;
     };
-    *entry.underlay.borrow_mut() = Some(Underlay {
+    *entry.underlay.borrow_mut() = Some(Underlay::Gpui(GpuiUnderlay {
         window,
         gpui_window,
         last_facts: Rc::new(RefCell::new(None)),
-    });
+    }));
     log::info!("attach_underlay: underlay root attached ({width}x{height})");
 }
 
@@ -762,13 +807,35 @@ pub fn fire_window_frame(entry: &WindowEntry) -> bool {
 }
 
 fn tick_underlay(entry: &WindowEntry) {
+    #[cfg(feature = "secant-underlay")]
+    {
+        let secant = match entry.underlay.borrow().as_ref() {
+            Some(Underlay::Secant(underlay)) => Some(underlay.clone()),
+            _ => None,
+        };
+        if let Some(underlay) = secant {
+            // A re-entrant tick (nested run loop) skips rather than
+            // double-borrows; the facts are still dirty on the next one.
+            if let Ok(mut underlay) = underlay.try_borrow_mut() {
+                let (facts, paint) = {
+                    let state = entry.state.borrow();
+                    let theme = entry.theme_shared.borrow();
+                    let facts = UnderlayFacts::capture(&state, &theme);
+                    let paint = underlay::UnderlayPaint::new(&facts, &theme, underlay.scale());
+                    (facts, paint)
+                };
+                underlay.tick(facts, paint);
+            }
+            return;
+        }
+    }
     // Clone the pieces out and release the cell: the underlay's draw must
     // not run under a borrow of the slot an attach/destroy would write.
-    let parts = entry
-        .underlay
-        .borrow()
-        .as_ref()
-        .map(|u| (u.window.clone(), u.gpui_window, u.last_facts.clone()));
+    let parts = entry.underlay.borrow().as_ref().and_then(|u| match u {
+        Underlay::Gpui(u) => Some((u.window.clone(), u.gpui_window, u.last_facts.clone())),
+        #[cfg(feature = "secant-underlay")]
+        Underlay::Secant(_) => None,
+    });
     let Some((window, gpui_window, last_facts)) = parts else {
         return;
     };
@@ -808,7 +875,23 @@ fn tick_underlay(entry: &WindowEntry) {
 /// layer must track the window exactly or its frame fill tears at the edge.
 pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, scale_factor: f32) {
     entry.window.set_size_and_scale(width, height, scale_factor);
-    let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+    #[cfg(feature = "secant-underlay")]
+    {
+        let secant = match entry.underlay.borrow().as_ref() {
+            Some(Underlay::Secant(underlay)) => Some(underlay.clone()),
+            _ => None,
+        };
+        if let Some(underlay) = secant {
+            // Nothing the underlay runs calls back into the host, so the
+            // borrow is free; if that ever broke, say so rather than show a
+            // stale size.
+            match underlay.try_borrow_mut() {
+                Ok(mut underlay) => underlay.set_size_and_scale(width, height, scale_factor),
+                Err(_) => log::error!("set_window_size_and_scale: the Secant underlay is busy; resize dropped"),
+            }
+        }
+    }
+    let underlay = entry.underlay.borrow().as_ref().and_then(Underlay::gpui_window);
     if let Some(underlay) = underlay {
         underlay.set_size_and_scale(width, height, scale_factor);
     }
@@ -817,7 +900,9 @@ pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, s
 /// Host light/dark appearance push, fanned out to both surfaces.
 pub fn set_window_appearance(entry: &WindowEntry, dark: bool) {
     entry.window.set_appearance(dark);
-    let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+    // The Secant underlay paints no appearance-dependent colour of its own:
+    // its colours are the resolved theme's.
+    let underlay = entry.underlay.borrow().as_ref().and_then(Underlay::gpui_window);
     if let Some(underlay) = underlay {
         underlay.set_appearance(dark);
     }
@@ -1958,7 +2043,20 @@ pub fn destroy_window(handle: u64) {
     // The underlay dies with its window: take it out of the shared slot
     // (clones of the entry see `None` from here on), silence its callbacks,
     // and remove both gpui windows under one app update.
-    let underlay = entry.underlay.borrow_mut().take();
+    let underlay = match entry.underlay.borrow_mut().take() {
+        Some(Underlay::Gpui(underlay)) => Some(underlay),
+        #[cfg(feature = "secant-underlay")]
+        Some(Underlay::Secant(underlay)) => {
+            // No GPUI window to remove: drop the surface and take its layer
+            // off the host view while the view is still alive.
+            match Rc::try_unwrap(underlay) {
+                Ok(underlay) => underlay.into_inner().detach(),
+                Err(_) => log::error!("destroy_window: the Secant underlay is still borrowed; its layer stays"),
+            }
+            None
+        }
+        None => None,
+    };
     if let Some(underlay) = &underlay {
         underlay.window.clear_callbacks();
     }

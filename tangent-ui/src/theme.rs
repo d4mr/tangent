@@ -1197,32 +1197,53 @@ impl Theme {
         y1: Pixels,
         window_height: Pixels,
     ) -> Vec<(Background, f32)> {
+        self.frame_fill_slices(f32::from(y0), f32::from(y1), f32::from(window_height))
+            .into_iter()
+            .map(|(slice, weight)| {
+                let fill = match slice {
+                    FrameSlice::Solid(color) => color.into(),
+                    FrameSlice::Gradient([(color0, p0), (color1, p1)]) => {
+                        vertical_gradient((color0, p0), (color1, p1))
+                    }
+                };
+                (fill, weight)
+            })
+            .collect()
+    }
+
+    /// [`Theme::frame_fill_stack`] as a framework-free description: the
+    /// same slices and weights, each a solid color or the two
+    /// `(color, percentage)` stops of a top-to-bottom gradient in GPUI's
+    /// Oklab ([`GRADIENT_SPACE`]). The one source of the band math: the
+    /// GPUI stack maps these to `Background`s, the Secant underlay to its
+    /// own paints.
+    pub fn frame_fill_slices(&self, y0: f32, y1: f32, window_height: f32) -> Vec<(FrameSlice, f32)> {
         if !self.has_gradient() {
-            return vec![(self.frame_base.into(), 1.0)];
+            return vec![(FrameSlice::Solid(self.frame_base), 1.0)];
         }
-        let height = f32::from(window_height).max(1.0);
-        let t0 = (f32::from(y0) / height).clamp(0.0, 1.0);
-        let t1 = (f32::from(y1) / height).clamp(0.0, 1.0);
+        let height = window_height.max(1.0);
+        let t0 = (y0 / height).clamp(0.0, 1.0);
+        let t1 = (y1 / height).clamp(0.0, 1.0);
         let band = t1 - t0;
         if band <= f32::EPSILON {
-            return vec![(self.frame_color_at(t0).into(), 1.0)];
+            return vec![(FrameSlice::Solid(self.frame_color_at(t0)), 1.0)];
         }
         let offsets = self.window_offsets();
         let mut cuts = vec![t0];
         cuts.extend(offsets.iter().copied().filter(|&o| o > t0 && o < t1));
         cuts.push(t1);
-        let slices: Vec<(Background, f32)> = cuts
+        let slices: Vec<(FrameSlice, f32)> = cuts
             .windows(2)
             .filter(|pair| pair[1] - pair[0] > f32::EPSILON)
             .map(|pair| {
                 (
-                    self.slice_background(pair[0], pair[1], &offsets),
+                    FrameSlice::Gradient(self.slice_stops(pair[0], pair[1], &offsets)),
                     (pair[1] - pair[0]) / band,
                 )
             })
             .collect();
         if slices.is_empty() {
-            return vec![(self.frame_color_at(t0).into(), 1.0)];
+            return vec![(FrameSlice::Solid(self.frame_color_at(t0)), 1.0)];
         }
         slices
     }
@@ -1234,7 +1255,7 @@ impl Theme {
     /// full window gradient would use at the same y. Percentages may fall
     /// outside 0..=1; the shader clamps the RESOLVED fraction, which is the
     /// CSS behavior past the end stops. Split from
-    /// [`Theme::slice_background`] so tests can evaluate the math without
+    /// [`Theme::frame_fill_slices`] so tests can evaluate the math without
     /// reaching into `gpui::Background`'s private fields.
     fn slice_stops(&self, a: f32, b: f32, offsets: &[f32]) -> [(Hsla, f32); 2] {
         let i = segment_index(offsets, (a + b) * 0.5);
@@ -1251,11 +1272,6 @@ impl Theme {
             (self.frame_stops[i], (offsets[i] - a) / piece),
             (self.frame_stops[i + 1], (offsets[i + 1] - a) / piece),
         ]
-    }
-
-    fn slice_background(&self, a: f32, b: f32, offsets: &[f32]) -> Background {
-        let [(color0, p0), (color1, p1)] = self.slice_stops(a, b, offsets);
-        vertical_gradient((color0, p0), (color1, p1))
     }
 
     /// Elevation for the complete page card: black at 0.25, 3pt radius, (0,
@@ -1457,6 +1473,16 @@ fn perceptual_knots(seeds: &[Hsla]) -> Vec<Hsla> {
         }
     }
     knots
+}
+
+/// One slice of the window's frame fill ([`Theme::frame_fill_slices`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameSlice {
+    Solid(Hsla),
+    /// A top-to-bottom gradient between two `(color, percentage)` stops;
+    /// percentages may fall outside 0..=1 (the renderer clamps the resolved
+    /// fraction, CSS behavior past the end stops).
+    Gradient([(Hsla, f32); 2]),
 }
 
 /// A top-to-bottom gradient in [`GRADIENT_SPACE`] between two placed stops.
@@ -2873,9 +2899,15 @@ mod tests {
         let offsets = theme.window_offsets();
         let [(c0, p0), (c1, p1)] = theme.slice_stops(0.0, 0.3, &offsets);
         assert_eq!(
-            theme.slice_background(0.0, 0.3, &offsets),
+            vertical_gradient((c0, p0), (c1, p1)),
             expected(c0, p0, c1, p1)
         );
+        // Every slice the frame stack paints goes through that constructor.
+        for (fill, _) in theme.frame_fill_stack(px(0.0), px(900.0), px(900.0)) {
+            if fill.as_solid().is_none() {
+                assert_eq!(fill.color_space(GRADIENT_SPACE), fill, "a frame slice drops the contract");
+            }
+        }
     }
 
     /// Two vivid, well-separated stops meet in a DESATURATED SAG when walked in

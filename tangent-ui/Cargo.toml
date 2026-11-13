@@ -46,6 +46,14 @@ secant = { path = "../../secant", optional = true }
 
 [features]
 secant-probe = ["dep:secant"]
+# P1: the window's underlay drawn by Secant instead of GPUI
+# (src/frame/secant_underlay.rs). Compiled in only with this feature, and
+# used only when `TANGENT_SECANT_UNDERLAY=1` is set at launch.
+secant-underlay = ["dep:secant"]
+# The underlay parity gate (src/frame/underlay_parity_tests.rs): GPUI's underlay
+# drawn with gpui_wgpu's shaders (the product renderer) beside Secant's,
+# compared pixel for pixel.
+underlay-parity = ["render-harness", "secant-underlay", "gpui_wgpu/test-support"]
 render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
 
 [[example]]
@@ -76,3 +84,12 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 # Stripping stays off until the pinned toolchain carries that fix.
 [profile.release]
 strip = "none"
+
+# Lean debug builds (disk and link time): line tables for backtraces in
+# tangent-ui, no debug info for dependencies, no incremental cache.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
