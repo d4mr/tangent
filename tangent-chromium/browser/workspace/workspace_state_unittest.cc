@@ -805,6 +805,43 @@ TEST(WorkspaceStateTest, RemoteActiveNeedsAClaimantThisViewportCanTakeFrom) {
   }
 }
 
+// The transfer reducer itself refuses a claim it could not honour: a space
+// tab displayed by a viewport committed to ANOTHER space lives in that
+// space's host, which the winner cannot present from. Before the reducer
+// checked ClaimTransferSource only the coordinator did, and the state fuzzer
+// reached a committed transfer whose loser had no remote-active overlay.
+TEST(WorkspaceStateTest, TransferRefusesAClaimantInAnotherSpace) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(
+                BeginAndReady(state, Viewport(1), Space(1)), SpaceTab("tab-1")),
+            Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(
+                BeginAndReady(state, Viewport(2), Space(2)), std::nullopt),
+            Status::kOk);
+  const uint64_t revision = state.revision();
+  EXPECT_EQ(state.TransferDisplayedPresentation(Viewport(2), Viewport(1),
+                                                SpaceTab("tab-1"),
+                                                SpaceTab("tab-1")),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.revision(), revision);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(1));
+
+  // A favorite lives in the profile's favorites host, which both spaces
+  // present from, so the same transfer of a favorite is allowed.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")),
+            Status::kOk);
+  EXPECT_EQ(state.TransferDisplayedPresentation(Viewport(2), Viewport(1),
+                                                Favorite("fav-1"),
+                                                Favorite("fav-1")),
+            Status::kOk);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest,
      RemoteActiveIsDerivedAndTransferPreservesLoserMemory) {
   WorkspaceState state;

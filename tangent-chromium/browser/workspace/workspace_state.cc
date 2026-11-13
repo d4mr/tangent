@@ -1255,6 +1255,15 @@ Status WorkspaceState::TransferDisplayedPresentation(
   if (!claimant || claimant->id != loser_viewport_id) {
     return Status::kStaleRequest;
   }
+  // The loser must be a viewport the winner can take the tab from: one that
+  // displays it from a host the winner also presents from. A space tab
+  // displayed in another space's viewport lives in a host the winner's space
+  // cannot present, so the transfer is refused here, by the reducer, and not
+  // only by its caller.
+  if (ClaimTransferSource(winner_viewport_id, winner_space->profile_key,
+                          selected_tab.tab_id) != claimant) {
+    return Status::kInvalidArgument;
+  }
 
   const DisplayedTab* resolved_active = nullptr;
   std::vector<const DisplayedTab*> resolved_claims;
