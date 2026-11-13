@@ -78,6 +78,7 @@ class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
 class TangentContextMenus;
+class TangentSavedTabsController;
 class TangentFrameClock;
 class TangentFaviconController;
 class TangentHistoryController;
@@ -197,9 +198,7 @@ class TangentBrowserView : public BrowserView,
     return displayed_reload_starts_;
   }
 
-  void HandleSavedTabActivatedForTesting(workspace::SavedTarget target) {
-    HandleSavedTabActivated(std::move(target));
-  }
+  void HandleSavedTabActivatedForTesting(workspace::SavedTarget target);
   // Production tab-context command entries for the favorite-context browser
   // test. These set the same durable menu target and dispatch the same private
   // paths as SimpleMenuModel; opening a real native context menu would block
@@ -588,6 +587,7 @@ class TangentBrowserView : public BrowserView,
  private:
   friend class TangentContextMenus;
   friend class TangentMediaController;
+  friend class TangentSavedTabsController;
   friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
@@ -723,45 +723,11 @@ class TangentBrowserView : public BrowserView,
                                  const std::string& space_id,
                                  const GURL& url,
                                  const base::Uuid& saved_guid = base::Uuid());
-  // `before` (optional) names the space-folder row the new saved row lands
-  // in front of; nullopt appends.
-  void HandleTabSaveRequested(
-      workspace::TabTarget target,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleSavedTabActivated(workspace::SavedTarget target);
-  void HandleSavedTabUnloaded(workspace::SavedTarget target);
-  void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
-                                     bool favorite);
-  // Saved-tab folders. Create mints a "New Folder" at the end of the space's
-  // folder and immediately opens the GPUI inline rename for it (when the
-  // space is this window's active space). Renamed commits the inline rename.
-  // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
-  // in front of the optional `before` sibling — folder drops and
-  // folder-aware sibling reorders both land here.
-  void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
-                               const std::string& space_id);
-  void HandleSavedRenamed(workspace::SavedTarget target,
-                          const std::string& name,
-                          bool expect_folder);
-  void HandleSavedTabMovedToFolder(
-      workspace::SavedTarget target,
-      const std::string& folder_id,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // The displayed profile's loaded ReadingListModel (regular profiles only),
   // else null. Reading-list mutations go through it; the ReadingListBridge
   // observer re-pushes on the resulting change (writes may be async, so no
   // manual re-push).
   ReadingListModel* DisplayedReadingListModel();
-  // Favorite activation resolves/materializes only in the profile's
-  // FAVORITES host, then presents via the workspace SelectTab op.
-  void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
-                                     Profile* profile);
-  // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
-  // UNLOAD instead of closing. A saved or favorite materialization unbinds
-  // back to its durable row (HandleSavedTabUnloaded); the row persists in
-  // its BookmarkModel folder. Plain tabs return false so Chrome's default
-  // close runs.
-  bool MaybeUnloadPersistentTabOnClose();
   // Opens Chrome's PageInfo bubble for the page the request names, anchored
   // at the sender's rect (the bar's security marker) or the site controls.
   void HandleSiteSettingsRequested(const base::DictValue& event);
@@ -1117,6 +1083,7 @@ class TangentBrowserView : public BrowserView,
 
   // The native context menus GPUI asks for; see TangentContextMenus.
   std::unique_ptr<TangentContextMenus> context_menus_;
+  std::unique_ptr<TangentSavedTabsController> saved_tabs_;
   // BrowserFrame owns the draft itself. The host stores only its opaque
   // generation so asynchronous profile creation cannot target a replacement
   // draft in the same window.

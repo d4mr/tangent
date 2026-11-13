@@ -10,45 +10,6 @@ namespace tangent {
 
 using browser_view_internal::CommittedDisplayContext;
 
-void TangentBrowserView::HandleTabSaveRequested(
-    workspace::TabTarget target,
-    std::optional<TangentSavedTabBridge::InsertBefore> before) {
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const auto resolved = service->Resolve(target);
-  if (!resolved || !resolved.space_id || resolved.is_favorite) {
-    return;
-  }
-  const std::string space_id = resolved.space_id->value();
-  Profile* profile = resolved.host->GetProfile();
-  std::optional<workspace::SpaceRecord> space =
-      service->FindSpace(space_id);
-  content::WebContents* contents = resolved.contents;
-  if (!space || space->profile_key != target.profile_key || !profile ||
-      !contents) {
-    return;
-  }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
-  if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
-    return;
-  }
-  std::u16string title = contents->GetTitle();
-  if (title.empty() || title == u"about:blank" || title == u"New Tab") {
-    const std::string url_host(contents->GetVisibleURL().host());
-    title = base::UTF8ToUTF16(url_host.empty() ? "Untitled" : url_host);
-  }
-  const GURL url = contents->GetVisibleURL();
-  // `before` names a row of the space folder itself; the bridge resolves it
-  // against the model now and refuses an anchor that is gone.
-  if (!bridge->AddRow(space_uuid, space->name, url, title, before,
-                      TangentTabId::GetOrCreate(contents))) {
-    LOG(ERROR) << "Saved row add rejected by authoritative bridge";
-    return;
-  }
-  SyncTabsToAllWindows();
-  SyncSavedTabsToAllWindows();
-}
-
 void TangentBrowserView::HandleSiteSettingsRequested(
     const base::DictValue& event) {
   // Two senders, one surface:

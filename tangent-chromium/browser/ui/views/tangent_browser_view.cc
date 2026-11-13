@@ -7,6 +7,7 @@
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
 
 namespace tangent {
@@ -41,6 +42,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   // coalesced process fan-out through its owning view exactly once.
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
   context_menus_ = std::make_unique<TangentContextMenus>(*this);
+  saved_tabs_ = std::make_unique<TangentSavedTabsController>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
@@ -171,6 +173,11 @@ std::u16string TangentBrowserView::CustomTabTitleForTesting(
   const auto it = TabCustomTitles().find(ProfileScopedProjectionKey(
       target.profile_key.value(), target.tab_id.value()));
   return it == TabCustomTitles().end() ? std::u16string() : it->second;
+}
+
+void TangentBrowserView::HandleSavedTabActivatedForTesting(
+    workspace::SavedTarget target) {
+  saved_tabs_->Activate(std::move(target));
 }
 
 void TangentBrowserView::BeginSavedRenameForTesting(
@@ -1026,7 +1033,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
             PeekCommandTargetIn(viewport_id_, peek->target));
         return true;
       }
-      if (MaybeUnloadPersistentTabOnClose()) {
+      if (saved_tabs_->MaybeUnloadOnClose()) {
         return true;
       }
       if (content::WebContents* active = EffectiveActiveWebContents()) {
@@ -1035,8 +1042,8 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       return true;
     case IDC_BOOKMARK_THIS_TAB:
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        HandleTabSaveRequested(TabTargetForContents(active),
-                               /*before=*/std::nullopt);
+        saved_tabs_->SaveTab(TabTargetForContents(active),
+                             /*before=*/std::nullopt);
       }
       return true;
     default:

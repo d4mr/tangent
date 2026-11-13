@@ -5,6 +5,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 
 namespace tangent {
 
@@ -422,8 +423,8 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       WindowOpenProfileCreationGpuiMac(view_->gpui_handle_, menu_target_space_id_);
       return;
     case kSpaceMenuNewFolder:
-      view_->HandleSavedFolderCreate(menu_target_space_profile_key_,
-                              menu_target_space_id_);
+      view_->saved_tabs_->CreateFolder(menu_target_space_profile_key_,
+                                       menu_target_space_id_);
       return;
     case kSpaceMenuDelete: {
       // One serialized runtime transaction retires the host, clears affected

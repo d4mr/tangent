@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 
 namespace tangent {
 
@@ -373,20 +374,20 @@ void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
   if (target && anchor) {
-    HandleTabSaveRequested(std::move(*target), SavedInsertBefore(*anchor));
+    saved_tabs_->SaveTab(std::move(*target), SavedInsertBefore(*anchor));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabActivated(
     const base::DictValue& event) {
   if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
-    HandleSavedTabActivated(std::move(*target));
+    saved_tabs_->Activate(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabUnloaded(const base::DictValue& event) {
   if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
-    HandleSavedTabUnloaded(std::move(*target));
+    saved_tabs_->Unload(std::move(*target));
   }
 }
 
@@ -421,7 +422,7 @@ void TangentBrowserView::OnEventSavedTabFavoriteChanged(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<bool> favorite = event.FindBool("favorite");
   if (target && favorite.has_value()) {
-    HandleSavedTabFavoriteChanged(std::move(*target), *favorite);
+    saved_tabs_->SetFavorite(std::move(*target), *favorite);
   }
 }
 
@@ -560,7 +561,7 @@ void TangentBrowserView::OnEventSavedFolderRenamed(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
   if (target && name) {
-    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/true);
+    saved_tabs_->Rename(std::move(*target), *name, /*expect_folder=*/true);
   }
 }
 
@@ -569,7 +570,7 @@ void TangentBrowserView::OnEventSavedTabRenamed(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
   if (target && name) {
-    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/false);
+    saved_tabs_->Rename(std::move(*target), *name, /*expect_folder=*/false);
   }
 }
 
@@ -580,8 +581,8 @@ void TangentBrowserView::OnEventSavedTabMovedToFolder(
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
   if (target && folder_id && anchor) {
-    HandleSavedTabMovedToFolder(std::move(*target), *folder_id,
-                                SavedInsertBefore(*anchor));
+    saved_tabs_->MoveToFolder(std::move(*target), *folder_id,
+                              SavedInsertBefore(*anchor));
   }
 }
 
