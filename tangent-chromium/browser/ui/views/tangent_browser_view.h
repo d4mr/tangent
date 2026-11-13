@@ -22,7 +22,6 @@
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
-#include "ui/display/mac/display_link_mac.h"
 #include "ui/display/display.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -79,6 +78,7 @@ class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
+class TangentFrameClock;
 class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
@@ -627,8 +627,7 @@ class TangentBrowserView : public BrowserView,
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
 
-  // Drives one GPUI frame; called at display cadence (the display link, or
-  // frame_timer_ as the fallback).
+  // Drives one GPUI frame; called by frame_clock_ at display cadence.
   void OnFrameTick();
 
   // Rebinds loading observation to the workspace service's DISPLAYED
@@ -1027,21 +1026,9 @@ class TangentBrowserView : public BrowserView,
   // and its release — drops never fired and pressed states stuck.
   bool gpui_mouse_captured_ = false;
 
-  // GPUI redraws only when ticked; Chromium owns the cadence. The cadence is
-  // the DISPLAY's: a CVDisplayLink callback on this thread at vsync phase
-  // — a free-running 120Hz timer beat
-  // against the panel's refresh and delivered two ticks to one refresh and
-  // none to the next. The timer remains only as the fallback when no display
-  // link can be had for the window's display.
-  base::RepeatingTimer frame_timer_;
-  scoped_refptr<ui::DisplayLinkMac> display_link_;
-  std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
-  int64_t display_link_display_id_ = display::kInvalidDisplayId;
-  // Ticks since the display link's display was last re-checked against the
-  // window's (a window dragged to another monitor must follow ITS vsync).
-  uint32_t ticks_since_display_check_ = 0;
-  base::TimeTicks last_vsync_frame_;
-  void OnVSync(ui::VSyncParamsMac params);
+  // GPUI's frame clock, at the window's display cadence; see
+  // TangentFrameClock. Created by the first StartFrameClock.
+  std::unique_ptr<TangentFrameClock> frame_clock_;
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();

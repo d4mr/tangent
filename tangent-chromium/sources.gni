@@ -133,6 +133,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_downloads_controller.h",
   "//tangent/browser/ui/views/tangent_favicon_controller.cc",
   "//tangent/browser/ui/views/tangent_favicon_controller.h",
+  "//tangent/browser/ui/views/tangent_frame_clock.cc",
+  "//tangent/browser/ui/views/tangent_frame_clock.h",
   "//tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h",
   "//tangent/browser/ui/views/tangent_gpui_host_views_mac.h",
   "//tangent/browser/ui/views/tangent_gpui_host_views_mac.mm",

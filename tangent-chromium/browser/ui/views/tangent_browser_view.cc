@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
 
@@ -43,9 +44,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
 }
 
 TangentBrowserView::~TangentBrowserView() {
-  frame_timer_.Stop();
-  vsync_callback_.reset();
-  display_link_.reset();
+  frame_clock_.reset();
   // Cancel every pending weak callback (selection/refresh completions,
   // deferred syncs) before the workspace service retires this viewport:
   // UnregisterViewport fails a pending selection synchronously, and its

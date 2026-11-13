@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 
 namespace tangent {
@@ -873,74 +874,25 @@ void TangentBrowserView::SyncPeeksToGpui() {
 }
 
 void TangentBrowserView::StartFrameClock() {
-  const int64_t display_id =
-      GetWidget() ? display::Screen::Get()
-                        ->GetDisplayNearestWindow(GetWidget()->GetNativeWindow())
-                        .id()
-                  : display::kInvalidDisplayId;
-  if (display_id != display::kInvalidDisplayId &&
-      display_id == display_link_display_id_ && vsync_callback_) {
-    return;
+  if (!frame_clock_) {
+    frame_clock_ = std::make_unique<TangentFrameClock>(
+        base::BindRepeating(
+            [](base::WeakPtr<TangentBrowserView> self) -> int64_t {
+              return self && self->GetWidget()
+                         ? display::Screen::Get()
+                               ->GetDisplayNearestWindow(
+                                   self->GetWidget()->GetNativeWindow())
+                               .id()
+                         : display::kInvalidDisplayId;
+            },
+            weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&TangentBrowserView::OnFrameTick,
+                            weak_factory_.GetWeakPtr()));
   }
-  vsync_callback_.reset();
-  display_link_.reset();
-  display_link_display_id_ = display_id;
-  const char* clock_override = getenv("TANGENT_FRAME_CLOCK");
-  const bool force_timer =
-      clock_override && std::string_view(clock_override) == "timer";
-  if (display_id != display::kInvalidDisplayId && !force_timer) {
-    display_link_ = ui::DisplayLinkMac::GetForDisplay(display_id);
-  }
-  if (display_link_) {
-    // The callback is delivered on THIS thread (VSyncCallbackMac posts from
-    // the display-link thread to the registering sequence), once per vsync
-    // of the window's own display, for as long as the callback object lives.
-    vsync_callback_ = display_link_->RegisterCallback(base::BindRepeating(
-        [](base::WeakPtr<TangentBrowserView> self, ui::VSyncParamsMac params) {
-          if (self) {
-            self->OnVSync(params);
-          }
-        },
-        weak_factory_.GetWeakPtr()));
-  }
-  if (vsync_callback_) {
-    frame_timer_.Stop();
-    VLOG(1) << "TangentBrowserView: frame clock = display link, display "
-            << display_id << " interval "
-            << display_link_->GetRefreshInterval().InMicroseconds() << "us";
-  } else if (!frame_timer_.IsRunning()) {
-    LOG(WARNING) << "TangentBrowserView: no display link for display "
-                 << display_id << "; frame clock = 120Hz timer";
-    frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
-                       &TangentBrowserView::OnFrameTick);
-  }
-}
-
-void TangentBrowserView::OnVSync(ui::VSyncParamsMac params) {
-  const base::TimeTicks now = base::TimeTicks::Now();
-  base::TimeDelta interval = params.callback_times_valid
-                                 ? params.callback_interval
-                                 : (display_link_ ? display_link_->GetRefreshInterval()
-                                                  : base::Hertz(120));
-  if (interval <= base::TimeDelta()) {
-    interval = base::Hertz(120);
-  }
-  // One frame per backlog (see last_vsync_frame_).
-  if (!last_vsync_frame_.is_null() && now - last_vsync_frame_ < interval / 2) {
-    return;
-  }
-  last_vsync_frame_ = now;
-  OnFrameTick();
+  frame_clock_->Start();
 }
 
 void TangentBrowserView::OnFrameTick() {
-  // Follow the window's display: re-resolve it about once a second (cheap;
-  // a display change mid-animation costs at most that long of the old
-  // cadence) and re-arm the clock when it moved.
-  if (++ticks_since_display_check_ >= 120) {
-    ticks_since_display_check_ = 0;
-    StartFrameClock();
-  }
   if (gpui_handle_) {
     // HTML5 fullscreen: drive GPUI's chrome-hide off the EFFECTIVE active
     // tab's fullscreen state (own tab, or the transplanted foreign tab).
@@ -968,9 +920,7 @@ void TangentBrowserView::OnFrameTick() {
       // Stop burning ticks on it; the log carries the Rust backtrace.
       LOG(ERROR) << "TangentBrowserView: GPUI window reported dead; "
                     "stopping frame clock";
-      frame_timer_.Stop();
-      vsync_callback_.reset();
-      display_link_.reset();
+      frame_clock_->Stop();
     }
     // ONE commit per tick: everything this tick wrote into
     // Core Animation's implicit transaction — the Peek page layer's geometry
