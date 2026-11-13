@@ -1123,9 +1123,15 @@ bool TangentBrowserView::InitGpuiBridge() {
     // window with a loaded bridge installs them, once per process.
     InstallCommandBindingsMac();
 #if !defined(OFFICIAL_BUILD)
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kTangentTestInput)) {
-      test_input_ = std::make_unique<TangentTestInput>(*this);
+    const base::CommandLine& command_line =
+        *base::CommandLine::ForCurrentProcess();
+    if (command_line.HasSwitch(switches::kTangentTestInput)) {
+      base::FilePath test_input_dir =
+          command_line.GetSwitchValuePath(switches::kTangentTestInput);
+      if (test_input_dir.empty()) {
+        test_input_dir = base::FilePath("/tmp");
+      }
+      test_input_ = std::make_unique<TangentTestInput>(*this, test_input_dir);
       test_input_->Start();
       VLOG(1) << "TangentBrowserView: test-input harness active";
     }

@@ -113,9 +113,9 @@ def handler_bodies():
 
 
 def harness_verbs():
-    """The first words PollTestInput acts on."""
+    """The first words RunCommands acts on."""
     body = method_body((HOST / "views" / "tangent_test_input.cc").read_text(),
-                       "PollTestInput", owner="TangentTestInput")
+                       "RunCommands", owner="TangentTestInput")
     return set(re.findall(r'parts\[0\] == "(\w+)"', body))
 
 

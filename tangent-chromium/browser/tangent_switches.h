@@ -7,10 +7,10 @@
 namespace tangent {
 namespace switches {
 
-// Dev-only synthetic-input harness: the ACTIVE window replays mouse events
-// from /tmp/tangent-test-input.txt through the real input path
-// (TangentBrowserView::PollTestInput). Boolean switch; passed by
-// scripts/run-tangent.sh.
+// Dev-only synthetic-input harness: the ACTIVE window replays commands from
+// <dir>/tangent-test-input.txt through the real input path (TangentTestInput).
+// The optional value is <dir>; bare, it is /tmp, as scripts/run-tangent.sh
+// passes it. The browser test gives each run its own directory.
 extern const char kTangentTestInput[];
 
 // Development override for fast iteration: value is the path to a freshly

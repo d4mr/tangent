@@ -10,7 +10,11 @@
 
 namespace tangent {
 
-TangentTestInput::TangentTestInput(TangentBrowserView& view) : view_(view) {}
+TangentTestInput::TangentTestInput(TangentBrowserView& view,
+                                   const base::FilePath& dir)
+    : view_(view),
+      input_path_(dir.Append("tangent-test-input.txt")),
+      state_path_(dir.Append("tangent-test-state.json")) {}
 
 TangentTestInput::~TangentTestInput() = default;
 
@@ -29,11 +33,14 @@ void TangentTestInput::PollTestInput() {
     return;
   }
   std::string commands;
-  base::FilePath path("/tmp/tangent-test-input.txt");
-  if (!base::ReadFileToString(path, &commands) || commands.empty()) {
+  if (!base::ReadFileToString(input_path_, &commands) || commands.empty()) {
     return;
   }
-  base::WriteFile(path, "");
+  base::WriteFile(input_path_, "");
+  RunCommands(commands);
+}
+
+void TangentTestInput::RunCommands(std::string_view commands) {
   for (const std::string& line : base::SplitString(
            commands, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
     std::vector<std::string> parts = base::SplitString(
@@ -65,199 +72,9 @@ void TangentTestInput::PollTestInput() {
     }
     // State snapshot: "dump" — writes the world the fuzzer needs for aimed
     // events (real space/tab uuids, profile keys, window counts, empty
-    // state) to /tmp/tangent-test-state.json. Read-only; no UI driving.
+    // state) to <dir>/tangent-test-state.json. Read-only; no UI driving.
     if (parts[0] == "dump") {
-      base::DictValue root;
-      root.Set("active_space", view_->ActiveSpaceIdString());
-      root.Set("empty_state", view_->empty_state_);
-      base::ListValue spaces_list;
-      ProfileManager* profile_manager = g_browser_process->profile_manager();
-      base::FilePath user_data_dir;
-      base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-      TangentWorkspaceService* workspace_service =
-          TangentWorkspaceService::GetInstance();
-      const workspace::WorkspaceSnapshot workspace_snapshot =
-          workspace_service->CatalogSnapshot();
-      for (const workspace::SpaceRecord& space : workspace_snapshot.spaces) {
-        base::DictValue space_dict;
-        const std::string space_id = space.id.value();
-        space_dict.Set("id", space_id);
-        space_dict.Set("profile_key", space.profile_key.value());
-        const std::optional<workspace::DurableProfileKey> durable_profile =
-            workspace::DurableProfileKey::CreateExact(
-                space.profile_key.value());
-        Profile* space_profile =
-            profile_manager && durable_profile
-                ? profile_manager->GetProfileByPath(user_data_dir.Append(
-                      durable_profile->basename().path()))
-                : nullptr;
-        Browser* space_host =
-            space_profile
-                ? TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-                      space_id)
-                : nullptr;
-        TabStripModel* space_model =
-            space_host ? space_host->tab_strip_model() : nullptr;
-        Browser* favorites_host =
-            space_profile
-                ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-                      space_profile)
-                : nullptr;
-        TabStripModel* favorites_model =
-            favorites_host ? favorites_host->tab_strip_model() : nullptr;
-        base::ListValue tab_list;
-        base::ListValue tab_details;
-        for (int index = 0; space_model && index < space_model->count();
-             ++index) {
-          content::WebContents* contents = space_model->GetWebContentsAt(index);
-          if (contents && !contents->IsBeingDestroyed()) {
-            const std::string tab_id =
-                TangentTabId::GetOrCreate(contents).AsLowercaseString();
-            tab_list.Append(tab_id);
-            base::DictValue detail;
-            detail.Set("id", tab_id);
-            const std::optional<split_tabs::SplitTabId> split_id =
-                space_model->GetSplitForTab(index);
-            detail.Set("split_id",
-                       split_id ? split_id->ToString() : std::string());
-            detail.Set("claimed_viewport",
-                       workspace_service->DisplayingViewportId(
-                           space.profile_key.value(), tab_id));
-            tab_details.Append(std::move(detail));
-          }
-        }
-        content::WebContents* active_contents =
-            space_model ? space_model->GetActiveWebContents() : nullptr;
-        space_dict.Set(
-            "active_tab",
-            active_contents
-                ? TangentTabId::GetOrCreate(active_contents).AsLowercaseString()
-                : std::string());
-        space_dict.Set("profile_loaded", space_profile != nullptr);
-        space_dict.Set("tabs", std::move(tab_list));
-        space_dict.Set("tab_details", std::move(tab_details));
-        base::ListValue saved_list;
-        TangentSavedTabBridge* saved_bridge =
-            TangentSavedTabBridge::GetForProfile(space_profile);
-        if (saved_bridge) {
-          // Space rows plus the profile's shared favorites, mirroring the
-          // GPUI projection's two walks.
-          std::vector<TangentSavedTabBridge::Row> saved_rows =
-              saved_bridge->FavoriteRows();
-          std::vector<TangentSavedTabBridge::Row> space_rows =
-              saved_bridge->RowsForSpace(base::Uuid::ParseLowercase(space_id));
-          saved_rows.insert(saved_rows.end(),
-                            std::make_move_iterator(space_rows.begin()),
-                            std::make_move_iterator(space_rows.end()));
-          for (const TangentSavedTabBridge::Row& saved_row : saved_rows) {
-            base::DictValue saved_dict;
-            saved_dict.Set("saved_id", saved_row.saved_id.AsLowercaseString());
-            saved_dict.Set("title", base::UTF16ToUTF8(saved_row.title));
-            saved_dict.Set("url", saved_row.url.spec());
-            saved_dict.Set("favorite", saved_row.is_favorite);
-            saved_dict.Set("folder_membership",
-                           saved_row.is_favorite ? "favorites" : "space");
-            saved_dict.Set("is_folder", saved_row.is_folder);
-            saved_dict.Set("tab_id", saved_row.tab_id.is_valid()
-                                         ? saved_row.tab_id.AsLowercaseString()
-                                         : std::string());
-            content::WebContents* space_instance =
-                saved_row.tab_id.is_valid()
-                    ? TangentTabId::FindInModel(space_model, saved_row.tab_id)
-                    : nullptr;
-            content::WebContents* favorite_instance =
-                saved_row.tab_id.is_valid()
-                    ? TangentTabId::FindInModel(favorites_model, saved_row.tab_id)
-                    : nullptr;
-            const char* instance_host =
-                space_instance && favorite_instance
-                    ? "conflict"
-                    : (space_instance
-                           ? "space"
-                           : (favorite_instance ? "favorites" : "none"));
-            content::WebContents* materialization =
-                space_instance ? space_instance : favorite_instance;
-            TabStripModel* instance_model =
-                space_instance
-                    ? space_model
-                    : (favorite_instance ? favorites_model : nullptr);
-            saved_dict.Set("instance_host", instance_host);
-            saved_dict.Set("loaded", materialization != nullptr);
-            saved_dict.Set(
-                "active",
-                materialization && instance_model &&
-                    materialization == instance_model->GetActiveWebContents());
-            saved_list.Append(std::move(saved_dict));
-          }
-        }
-        space_dict.Set("saved_tabs", std::move(saved_list));
-        spaces_list.Append(std::move(space_dict));
-      }
-      root.Set("spaces", std::move(spaces_list));
-      base::ListValue viewports_list;
-      for (const workspace::ViewportRecord& viewport :
-           workspace_snapshot.viewports) {
-        const workspace::SpaceRecord* committed_space =
-            viewport.committed_space_id ? workspace_service->state().FindSpace(
-                                              *viewport.committed_space_id)
-                                        : nullptr;
-        base::DictValue viewport_dict;
-        viewport_dict.Set("id", viewport.id.value());
-        viewport_dict.Set("focused", viewport.focused);
-        viewport_dict.Set("committed_space",
-                          viewport.committed_space_id
-                              ? viewport.committed_space_id->value()
-                              : std::string());
-        base::ListValue displayed_tabs;
-        for (const workspace::DisplayedTab* displayed :
-             viewport.all_displayed_tabs()) {
-          base::DictValue tab_dict;
-          tab_dict.Set("id", displayed->tab_id.value());
-          tab_dict.Set("favorite", displayed->is_favorite);
-          tab_dict.Set("claimed_viewport",
-                       committed_space
-                           ? workspace_service->DisplayingViewportId(
-                                 committed_space->profile_key.value(),
-                                 displayed->tab_id.value())
-                           : std::string());
-          displayed_tabs.Append(std::move(tab_dict));
-        }
-        std::string presentation = "landing";
-        if (viewport.displayed) {
-          if (std::holds_alternative<workspace::DisplayedSplit>(
-                  *viewport.displayed)) {
-            presentation = "split";
-            const workspace::DisplayedSplit& split =
-                std::get<workspace::DisplayedSplit>(*viewport.displayed);
-            viewport_dict.Set("split_id", split.split_id.value());
-            viewport_dict.Set("active_pane", split.active_pane);
-          } else {
-            presentation = "single";
-          }
-        } else if (workspace_service->state().RemoteActiveTab(viewport.id)) {
-          presentation = "remote";
-        }
-        viewport_dict.Set("presentation", presentation);
-        viewport_dict.Set("displayed_tabs", std::move(displayed_tabs));
-        viewports_list.Append(std::move(viewport_dict));
-      }
-      root.Set("viewports", std::move(viewports_list));
-      int browsers = 0;
-      int visible = 0;
-      for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-        ++browsers;
-        BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-            tangent::BrowserForInterface(window));
-        if (view && view->GetWidget() && view->GetWidget()->IsVisible()) {
-          ++visible;
-        }
-      }
-      root.Set("browser_count", browsers);
-      root.Set("visible_browser_count", visible);
-      root.Set("invariants", TangentInvariants::Check().ToValue());
-      std::string json;
-      base::JSONWriter::Write(root, &json);
-      base::WriteFile(base::FilePath("/tmp/tangent-test-state.json"), json);
+      WriteStateDump();
       continue;
     }
     // Keyboard: "key <name>" — a full keypress (2 parts, NO x/y) routed through
@@ -400,6 +217,193 @@ void TangentTestInput::PollTestInput() {
     view_->OnMouseEvent(&event);
   }
 }
+
+void TangentTestInput::WriteStateDump() {
+  base::DictValue root;
+  root.Set("active_space", view_->ActiveSpaceIdString());
+  root.Set("empty_state", view_->empty_state_);
+  base::ListValue spaces_list;
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  base::FilePath user_data_dir;
+  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
+  TangentWorkspaceService* workspace_service =
+      TangentWorkspaceService::GetInstance();
+  const workspace::WorkspaceSnapshot workspace_snapshot =
+      workspace_service->CatalogSnapshot();
+  for (const workspace::SpaceRecord& space : workspace_snapshot.spaces) {
+    base::DictValue space_dict;
+    const std::string space_id = space.id.value();
+    space_dict.Set("id", space_id);
+    space_dict.Set("profile_key", space.profile_key.value());
+    const std::optional<workspace::DurableProfileKey> durable_profile =
+        workspace::DurableProfileKey::CreateExact(space.profile_key.value());
+    Profile* space_profile =
+        profile_manager && durable_profile
+            ? profile_manager->GetProfileByPath(
+                  user_data_dir.Append(durable_profile->basename().path()))
+            : nullptr;
+    Browser* space_host =
+        space_profile
+            ? TangentWorkspaceService::GetInstance()->SpaceHostBrowser(space_id)
+            : nullptr;
+    TabStripModel* space_model =
+        space_host ? space_host->tab_strip_model() : nullptr;
+    Browser* favorites_host =
+        space_profile
+            ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+                  space_profile)
+            : nullptr;
+    TabStripModel* favorites_model =
+        favorites_host ? favorites_host->tab_strip_model() : nullptr;
+    base::ListValue tab_list;
+    base::ListValue tab_details;
+    for (int index = 0; space_model && index < space_model->count(); ++index) {
+      content::WebContents* contents = space_model->GetWebContentsAt(index);
+      if (contents && !contents->IsBeingDestroyed()) {
+        const std::string tab_id =
+            TangentTabId::GetOrCreate(contents).AsLowercaseString();
+        tab_list.Append(tab_id);
+        base::DictValue detail;
+        detail.Set("id", tab_id);
+        const std::optional<split_tabs::SplitTabId> split_id =
+            space_model->GetSplitForTab(index);
+        detail.Set("split_id", split_id ? split_id->ToString() : std::string());
+        detail.Set("claimed_viewport", workspace_service->DisplayingViewportId(
+                                           space.profile_key.value(), tab_id));
+        tab_details.Append(std::move(detail));
+      }
+    }
+    content::WebContents* active_contents =
+        space_model ? space_model->GetActiveWebContents() : nullptr;
+    space_dict.Set(
+        "active_tab",
+        active_contents
+            ? TangentTabId::GetOrCreate(active_contents).AsLowercaseString()
+            : std::string());
+    space_dict.Set("profile_loaded", space_profile != nullptr);
+    space_dict.Set("tabs", std::move(tab_list));
+    space_dict.Set("tab_details", std::move(tab_details));
+    base::ListValue saved_list;
+    TangentSavedTabBridge* saved_bridge =
+        TangentSavedTabBridge::GetForProfile(space_profile);
+    if (saved_bridge) {
+      // Space rows plus the profile's shared favorites, mirroring the
+      // GPUI projection's two walks.
+      std::vector<TangentSavedTabBridge::Row> saved_rows =
+          saved_bridge->FavoriteRows();
+      std::vector<TangentSavedTabBridge::Row> space_rows =
+          saved_bridge->RowsForSpace(base::Uuid::ParseLowercase(space_id));
+      saved_rows.insert(saved_rows.end(),
+                        std::make_move_iterator(space_rows.begin()),
+                        std::make_move_iterator(space_rows.end()));
+      for (const TangentSavedTabBridge::Row& saved_row : saved_rows) {
+        base::DictValue saved_dict;
+        saved_dict.Set("saved_id", saved_row.saved_id.AsLowercaseString());
+        saved_dict.Set("title", base::UTF16ToUTF8(saved_row.title));
+        saved_dict.Set("url", saved_row.url.spec());
+        saved_dict.Set("favorite", saved_row.is_favorite);
+        saved_dict.Set("folder_membership",
+                       saved_row.is_favorite ? "favorites" : "space");
+        saved_dict.Set("is_folder", saved_row.is_folder);
+        saved_dict.Set("tab_id", saved_row.tab_id.is_valid()
+                                     ? saved_row.tab_id.AsLowercaseString()
+                                     : std::string());
+        content::WebContents* space_instance =
+            saved_row.tab_id.is_valid()
+                ? TangentTabId::FindInModel(space_model, saved_row.tab_id)
+                : nullptr;
+        content::WebContents* favorite_instance =
+            saved_row.tab_id.is_valid()
+                ? TangentTabId::FindInModel(favorites_model, saved_row.tab_id)
+                : nullptr;
+        const char* instance_host =
+            space_instance && favorite_instance
+                ? "conflict"
+                : (space_instance ? "space"
+                                  : (favorite_instance ? "favorites" : "none"));
+        content::WebContents* materialization =
+            space_instance ? space_instance : favorite_instance;
+        TabStripModel* instance_model =
+            space_instance ? space_model
+                           : (favorite_instance ? favorites_model : nullptr);
+        saved_dict.Set("instance_host", instance_host);
+        saved_dict.Set("loaded", materialization != nullptr);
+        saved_dict.Set(
+            "active",
+            materialization && instance_model &&
+                materialization == instance_model->GetActiveWebContents());
+        saved_list.Append(std::move(saved_dict));
+      }
+    }
+    space_dict.Set("saved_tabs", std::move(saved_list));
+    spaces_list.Append(std::move(space_dict));
+  }
+  root.Set("spaces", std::move(spaces_list));
+  base::ListValue viewports_list;
+  for (const workspace::ViewportRecord& viewport :
+       workspace_snapshot.viewports) {
+    const workspace::SpaceRecord* committed_space =
+        viewport.committed_space_id
+            ? workspace_service->state().FindSpace(*viewport.committed_space_id)
+            : nullptr;
+    base::DictValue viewport_dict;
+    viewport_dict.Set("id", viewport.id.value());
+    viewport_dict.Set("focused", viewport.focused);
+    viewport_dict.Set("committed_space",
+                      viewport.committed_space_id
+                          ? viewport.committed_space_id->value()
+                          : std::string());
+    base::ListValue displayed_tabs;
+    for (const workspace::DisplayedTab* displayed :
+         viewport.all_displayed_tabs()) {
+      base::DictValue tab_dict;
+      tab_dict.Set("id", displayed->tab_id.value());
+      tab_dict.Set("favorite", displayed->is_favorite);
+      tab_dict.Set("claimed_viewport",
+                   committed_space ? workspace_service->DisplayingViewportId(
+                                         committed_space->profile_key.value(),
+                                         displayed->tab_id.value())
+                                   : std::string());
+      displayed_tabs.Append(std::move(tab_dict));
+    }
+    std::string presentation = "landing";
+    if (viewport.displayed) {
+      if (std::holds_alternative<workspace::DisplayedSplit>(
+              *viewport.displayed)) {
+        presentation = "split";
+        const workspace::DisplayedSplit& split =
+            std::get<workspace::DisplayedSplit>(*viewport.displayed);
+        viewport_dict.Set("split_id", split.split_id.value());
+        viewport_dict.Set("active_pane", split.active_pane);
+      } else {
+        presentation = "single";
+      }
+    } else if (workspace_service->state().RemoteActiveTab(viewport.id)) {
+      presentation = "remote";
+    }
+    viewport_dict.Set("presentation", presentation);
+    viewport_dict.Set("displayed_tabs", std::move(displayed_tabs));
+    viewports_list.Append(std::move(viewport_dict));
+  }
+  root.Set("viewports", std::move(viewports_list));
+  int browsers = 0;
+  int visible = 0;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    ++browsers;
+    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
+        tangent::BrowserForInterface(window));
+    if (view && view->GetWidget() && view->GetWidget()->IsVisible()) {
+      ++visible;
+    }
+  }
+  root.Set("browser_count", browsers);
+  root.Set("visible_browser_count", visible);
+  root.Set("invariants", TangentInvariants::Check().ToValue());
+  std::string json;
+  base::JSONWriter::Write(root, &json);
+  base::WriteFile(state_path_, json);
+}
+
 }  // namespace tangent
 
 #endif  // !defined(OFFICIAL_BUILD)

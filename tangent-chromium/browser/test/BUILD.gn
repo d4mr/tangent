@@ -30,6 +30,7 @@ source_set("browser_tests") {
     "tangent_restore_browsertest.mm",
     "tangent_split_presenter_browsertest.mm",
     "tangent_steal_characterization_browsertest.mm",
+    "tangent_test_input_browsertest.cc",
     "tangent_workspace_presentation_browsertest.mm",
   ]
 
