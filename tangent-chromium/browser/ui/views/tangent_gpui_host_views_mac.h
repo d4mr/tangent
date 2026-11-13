@@ -33,7 +33,7 @@ API_AVAILABLE(macos(26.0))
 // Hosts the GPUI UNDERLAY's CAMetalLayer: the paint-only second GPUI surface of
 // the sandwich, slot 2 of [backdrop] < underlay < views compositor (every page)
 // < GPUI overlay. Chromium's SubviewSorter (components/remote_cocoa/app_shim/
-// native_widget_ns_window_bridge.mm, IsTangentUnderlayView — patched in by
+// native_widget_ns_window_bridge.mm, TangentSubviewOrder — patched in by
 // tangent-chromium/patches/apply-wiring.py) sorts any NSView answering
 // -tangentBelowCompositor BELOW ViewsCompositorSuperview and ABOVE the
 // background effect views, so the underlay keeps its slot across every

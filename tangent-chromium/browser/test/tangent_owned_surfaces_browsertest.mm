@@ -759,6 +759,43 @@ gfx::Rect FrameAboveTheChrome(content::WebContents* page, NSWindow* window) {
                    NSWidth(frame), NSHeight(frame));
 }
 
+// Where each sandwich rank sits in `content`'s subviews, back to front
+// (docs/peek.md 13.12, 13.14; TangentSubviewOrder in apply-wiring.py): -1 for
+// a rank with no view. The backdrop is a background effect view.
+struct SandwichIndexes {
+  int backdrop = -1;
+  int underlay = -1;
+  int compositor = -1;
+  int overlay = -1;
+  int above_overlay = -1;
+};
+
+SandwichIndexes SandwichOrder(NSView* content) {
+  SandwichIndexes indexes;
+  int index = 0;
+  for (NSView* subview in content.subviews) {
+    if ([subview isKindOfClass:[NSVisualEffectView class]] ||
+        [NSStringFromClass([subview class]) isEqualToString:
+                                                @"NSGlassEffectView"]) {
+      indexes.backdrop = index;
+    } else if ([subview respondsToSelector:NSSelectorFromString(
+                                               @"tangentBelowCompositor")]) {
+      indexes.underlay = index;
+    } else if ([NSStringFromClass([subview class])
+                   isEqualToString:@"ViewsCompositorSuperview"]) {
+      indexes.compositor = index;
+    } else if ([subview isKindOfClass:NSClassFromString(
+                                          @"TangentGpuiHostView")]) {
+      indexes.overlay = index;
+    } else if ([subview respondsToSelector:NSSelectorFromString(
+                                               @"tangentAboveOverlay")]) {
+      indexes.above_overlay = index;
+    }
+    ++index;
+  }
+  return indexes;
+}
+
 // An extension action's popup is Tangent's floating panel: GPUI draws the glass
 // and places it, and the page shows in a layer above the GPUI chrome at that
 // place, in the window: never a Views bubble (which the strict audit refuses).
@@ -829,6 +866,19 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                                   NSHeight(window.contentView.bounds)))
                   .Contains(shown))
       << shown.ToString();
+  // The popup's native attach re-sorted the content view (SubviewSorter):
+  // every sandwich rank is in its slot, back to front.
+  const SandwichIndexes order = SandwichOrder(window.contentView);
+  ASSERT_GE(order.underlay, 0);
+  ASSERT_GE(order.compositor, 0);
+  ASSERT_GE(order.overlay, 0);
+  ASSERT_GE(order.above_overlay, 0);
+  if (order.backdrop >= 0) {
+    EXPECT_LT(order.backdrop, order.underlay);
+  }
+  EXPECT_LT(order.underlay, order.compositor);
+  EXPECT_LT(order.compositor, order.overlay);
+  EXPECT_LT(order.overlay, order.above_overlay);
 
   // The page closes itself.
   {

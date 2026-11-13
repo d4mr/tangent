@@ -42,74 +42,87 @@ TRANSITIONS = [
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
     # Sandwich compositing (tangent/docs/sandwich-compositing-eval.md,
-    # peek.md 13.12): the GPUI UNDERLAY host view must sort BELOW the views
-    # compositor. Stock SubviewSorter sorts every unaffiliated NSView above it
-    # on each native-view attach; a selector marker opts the underlay out.
-    (
-        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  if ([view.identifier\n"
-        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
-        "    return true;\n"
-        "  }\n"
-        "\n"
-        "  return false;\n"
-        "}\n"
-        "\n"
-        "}  // namespace\n",
-        "  if ([view.identifier\n"
-        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
-        "    return true;\n"
-        "  }\n"
-        "\n"
-        "  return false;\n"
-        "}\n"
-        "\n"
-        "// Tangent: a host view answering -tangentBelowCompositor is the GPUI\n"
-        "// UNDERLAY (tangent/docs/peek.md 13.12, the sandwich model). It sorts BELOW\n"
-        "// the views compositor (web content composites over it) and ABOVE background\n"
-        "// effect views (the desktop backdrop stays behind it). Without this the\n"
-        "// generic rule in SubviewSorter sorts every unaffiliated view above the\n"
-        "// compositor, which is what keeps the GPUI OVERLAY frontmost.\n"
-        "bool IsTangentUnderlayView(NSView* view) {\n"
-        '  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n'
-        "}\n"
-        "\n"
-        "}  // namespace\n",
-        "IsTangentUnderlayView(NSView* view)",
-    ),
-    (
-        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  if (lhs_is_bg != rhs_is_bg) {\n"
-        "    return lhs_is_bg ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n",
-        "  if (lhs_is_bg != rhs_is_bg) {\n"
-        "    return lhs_is_bg ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n"
-        "  // Tangent: the GPUI underlay (IsTangentUnderlayView) sorts between the\n"
-        "  // background effect views and the compositor, in the same symmetric form.\n"
-        "  bool lhs_underlay = IsTangentUnderlayView(lhs);\n"
-        "  bool rhs_underlay = IsTangentUnderlayView(rhs);\n"
-        "  if (lhs_underlay != rhs_underlay) {\n"
-        "    return lhs_underlay ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n",
-        "bool lhs_underlay = IsTangentUnderlayView(lhs);",
-    ),
-    # The Peek page LAYER (tangent/docs/peek.md 13.14) sorts ABOVE everything,
-    # the GPUI overlay included: the overlay is frontmost only by the stock
+    # peek.md 13.12, 13.14): two NSView ranks stock SubviewSorter does not
+    # know, decided by one Tangent rule at the sorter's entry. The GPUI
+    # UNDERLAY sorts above the background effect views and BELOW the views
+    # compositor (stock sorts every unaffiliated view above it on each
+    # native-view attach). The Peek page LAYER sorts ABOVE everything, the GPUI
+    # overlay included: the overlay is frontmost only by the stock
     # "unassociated views sort last" rule, and two unassociated views compare
-    # NSOrderedSame, so without this marker the Peek layer's place above the
-    # overlay would depend on the sort's stability.
+    # NSOrderedSame, so without the rule the Peek layer's place above the
+    # overlay would depend on the sort's stability. Selector markers opt the
+    # two views in.
     (
         "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n',
-        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n\n// Tangent: a view answering -tangentAboveOverlay is the Peek page LAYER\n// (tangent/docs/peek.md 13.14). It sorts ABOVE every other content subview,\n// the GPUI overlay included.\nbool IsTangentPeekLayerView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")];\n}\n',
-        "IsTangentPeekLayerView(NSView* view)",
+        "  if ([view.identifier\n"
+        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
+        "    return true;\n"
+        "  }\n"
+        "\n"
+        "  return false;\n"
+        "}\n"
+        "\n"
+        "}  // namespace\n",
+        "  if ([view.identifier\n"
+        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
+        "    return true;\n"
+        "  }\n"
+        "\n"
+        "  return false;\n"
+        "}\n"
+        "\n"
+        "// Tangent: the sandwich model's two NSView ranks (tangent/docs/peek.md\n"
+        "// 13.12, 13.14), decided before the stock order. A view answering\n"
+        "// -tangentAboveOverlay is the Peek page LAYER: it sorts above every other\n"
+        "// content subview, the GPUI overlay included. A view answering\n"
+        "// -tangentBelowCompositor is the GPUI UNDERLAY: it sorts above the\n"
+        "// background effect views (the desktop backdrop stays behind it) and below\n"
+        "// everything else, the views compositor included (web content composites\n"
+        "// over it). Returns false when the stock order decides.\n"
+        "bool TangentSubviewOrder(NSView* lhs,\n"
+        "                         NSView* rhs,\n"
+        "                         NSComparisonResult* order) {\n"
+        '  SEL const above_overlay = NSSelectorFromString(@"tangentAboveOverlay");\n'
+        "  if ([lhs respondsToSelector:above_overlay]) {\n"
+        "    *order = NSOrderedDescending;\n"
+        "    return true;\n"
+        "  }\n"
+        "  if ([rhs respondsToSelector:above_overlay]) {\n"
+        "    *order = NSOrderedAscending;\n"
+        "    return true;\n"
+        "  }\n"
+        '  SEL const below_compositor =\n'
+        '      NSSelectorFromString(@"tangentBelowCompositor");\n'
+        "  const bool lhs_underlay = [lhs respondsToSelector:below_compositor];\n"
+        "  const bool rhs_underlay = [rhs respondsToSelector:below_compositor];\n"
+        "  if (lhs_underlay == rhs_underlay) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  // The underlay sorts first unless the other view is a background effect\n"
+        "  // view.\n"
+        "  const bool underlay_first =\n"
+        "      !IsBackgroundEffectView(lhs_underlay ? rhs : lhs);\n"
+        "  *order = lhs_underlay == underlay_first ? NSOrderedAscending\n"
+        "                                          : NSOrderedDescending;\n"
+        "  return true;\n"
+        "}\n"
+        "\n"
+        "}  // namespace\n",
+        "bool TangentSubviewOrder(NSView* lhs,",
     ),
     (
         "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
-        "  // Tangent: the Peek page layer is frontmost, above the GPUI overlay.\n  if (IsTangentPeekLayerView(lhs)) {\n    return NSOrderedDescending;\n  }\n  if (IsTangentPeekLayerView(rhs)) {\n    return NSOrderedAscending;\n  }\n\n  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
-        "IsTangentPeekLayerView(lhs)",
+        "NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n"
+        "                                 __kindof NSView* rhs,\n"
+        "                                 void* rank_as_void) {\n",
+        "NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n"
+        "                                 __kindof NSView* rhs,\n"
+        "                                 void* rank_as_void) {\n"
+        "  if (NSComparisonResult tangent_order;\n"
+        "      TangentSubviewOrder(lhs, rhs, &tangent_order)) {\n"
+        "    return tangent_order;\n"
+        "  }\n",
+        "TangentSubviewOrder(lhs, rhs, &tangent_order)",
     ),
     # Peek target=_blank needs renderer-owned link/form facts before Chromium
     # creates a normal tab. Carry them through the existing window-creation
