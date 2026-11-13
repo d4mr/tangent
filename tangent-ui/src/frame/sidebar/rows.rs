@@ -87,6 +87,9 @@ impl SidebarView {
             &theme,
             is_active,
         )
+        .role(gpui::Role::Tab)
+        .aria_label(title.clone())
+        .aria_selected(is_active)
         // The row's group comes from `sidebar_row` (SIDEBAR_ROW_GROUP): its
         // squircle hover plate keys off it, and the hover control below
         // shares it. Setting a per-caller group here would REPLACE it.
@@ -126,7 +129,7 @@ impl SidebarView {
             renaming,
             theme.text_primary,
             theme.ink(row_title_role(is_active, !is_loaded, false)),
-            title,
+            title.clone(),
         ));
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
         // the row stays); "✕" removes an UNLOADED one from saved.
@@ -136,6 +139,8 @@ impl SidebarView {
             if is_loaded { crate::icons::MINUS } else { crate::icons::X },
             theme.text_muted,
         )
+            .role(gpui::Role::Button)
+            .aria_label(format!("{} {title}", if is_loaded { "Unload" } else { "Remove" }))
             .invisible()
             .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
             .on_mouse_down(
@@ -177,6 +182,8 @@ impl SidebarView {
         let folder_id = folder.key().clone();
         let folder_label = folder_id.uuid();
         let collapse_folder_id = folder_id.clone();
+        // The fact, not the fold's motion: this window shows it open.
+        let expanded = !self.state.borrow().collapsed_saved_folders.contains(&folder_id);
         let context_folder_id = folder.target();
         let title = if folder.title.is_empty() {
             "New Folder".to_string()
@@ -190,6 +197,9 @@ impl SidebarView {
             // "this is where it lands" light the saved zone uses.
             drop_target,
         )
+        .role(gpui::Role::Button)
+        .aria_label(title.clone())
+        .aria_expanded(expanded)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
@@ -608,6 +618,9 @@ impl SidebarView {
                 }
                 .into(),
             ))
+            .role(gpui::Role::Tab)
+            .aria_label(favorite.title.clone())
+            .aria_selected(is_active)
             .group("favorite-tile")
             .relative()
             .flex()

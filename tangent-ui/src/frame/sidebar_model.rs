@@ -75,9 +75,22 @@ pub(crate) struct DragFacts {
     pub active: bool,
 }
 
+/// Whether and how the sidebar is on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Presence {
+    /// Points, as the user sized it.
+    pub width: f32,
+    pub collapsed: bool,
+    /// Hidden until the pointer reaches the window's edge.
+    pub autohide: bool,
+    /// Auto-hidden and shown over the page for now.
+    pub peek: bool,
+}
+
 /// Everything the sidebar shows for one window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SidebarModel {
+    pub presence: Presence,
     /// The rail, in order.
     pub spaces: Vec<SpaceItem>,
     /// The space the sidebar shows.
@@ -93,6 +106,12 @@ pub(crate) struct SidebarModel {
 
 impl SidebarModel {
     pub(crate) fn capture(state: &WindowState, drag: Option<&TabDrag>) -> Self {
+        let presence = Presence {
+            width: f32::from(state.sidebar_width),
+            collapsed: state.sidebar_collapsed,
+            autohide: state.sidebar_autohide,
+            peek: state.sidebar_peek,
+        };
         let spaces = state
             .presented_spaces()
             .into_iter()
@@ -113,7 +132,7 @@ impl SidebarModel {
             active: drag.active,
         });
         let Some(space) = state.active_space_id else {
-            return Self { spaces, drag, ..Self::default() };
+            return Self { presence, spaces, drag, ..Self::default() };
         };
         let live = |key: &TabKey| {
             let tab = state.tabs.iter().find(|tab| &tab.key == key);
@@ -171,7 +190,7 @@ impl SidebarModel {
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
         let order = state.visible_tabs(space).into_iter().map(EntryId::from).collect();
-        Self { spaces, space: Some(space), favorites, saved: saved_rows, today, drag, order }
+        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, drag, order }
     }
 
     /// One line per fact, for logs and diffs: what changed between two
@@ -179,7 +198,7 @@ impl SidebarModel {
     pub(crate) fn lines(&self) -> Vec<String> {
         let id = |id: &EntryId| match id {
             EntryId::Live(key) => format!("live:{}", key.uuid()),
-            EntryId::Saved(key) => format!("saved:{key:?}"),
+            EntryId::Saved(key) => format!("saved:{}", key.uuid()),
         };
         let entry = |e: &Entry| {
             format!(
@@ -194,7 +213,14 @@ impl SidebarModel {
                 if e.split_group != 0 { format!(" split{}", e.split_group) } else { String::new() },
             )
         };
-        let mut out = Vec::new();
+        let presence = &self.presence;
+        let mut out = vec![format!(
+            "sidebar width {}{}{}{}",
+            presence.width,
+            if presence.collapsed { " collapsed" } else { "" },
+            if presence.autohide { " autohide" } else { "" },
+            if presence.peek { " peek" } else { "" },
+        )];
         for space in &self.spaces {
             out.push(format!("space {} {:?}{}", space.id, space.name, if space.active { " active" } else { "" }));
         }

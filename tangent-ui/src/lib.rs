@@ -2635,6 +2635,22 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
             let Some(handle) = window_from(handle) else {
                 return false;
             };
+            if kind == 4 {
+                // The pointer left the GPUI-forwarded frame region (into web
+                // content): retract a peeked auto-hidden sidebar HERE, at the
+                // one seam that reliably observes the exit. The render-side
+                // retract listeners only see moves INSIDE the frame, so a
+                // pointer teleporting into content would strand the peek
+                // forever (the stuck-transient family — see docs/idioms.md
+                // "Transient UI state"). A TTL is wrong for peek (a resting
+                // pointer inside the sidebar must not retract it); the exit
+                // event is the truth. A window fact, so it holds whichever
+                // overlay takes the input. The borrow ends before the
+                // dispatch below, per the scroll_is_momentum discipline.
+                if frame::pointer_left_chrome(&handle.state) {
+                    frame::notify_window(&handle);
+                }
+            }
             // Under the Secant overlay switch the window's one hit-test tree
             // is Secant's: GPUI's root is not seen and takes no input.
             #[cfg(feature = "secant-overlay")]
@@ -2644,83 +2660,16 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                 });
             }
 
-            let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
-            let modifiers = modifiers_from_bits(modifiers);
-
-            let input = match kind {
-                0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button: mouse_button_from_index(button),
-                    position,
-                    modifiers,
-                    click_count: click_count.max(1) as usize,
-                    first_mouse: false,
-                }),
-                1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: mouse_button_from_index(button),
-                    position,
-                    modifiers,
-                    click_count: click_count.max(1) as usize,
-                }),
-                2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position,
-                    pressed_button: (button != u32::MAX && click_count > 0)
-                        .then(|| mouse_button_from_index(button)),
-                    modifiers,
-                }),
-                3 | 5 | 6 | 7 => {
-                    // Scroll transport (include/tangent_gpui.h): 3 = plain
-                    // wheel / fingers-down update, 5 = gesture began, 6 =
-                    // gesture ended/cancelled, 7 = momentum (fling) tick.
-                    let touch_phase = match kind {
-                        5 => gpui::TouchPhase::Started,
-                        6 => gpui::TouchPhase::Ended,
-                        _ => gpui::TouchPhase::Moved,
-                    };
-                    // Momentum side-channel: written here, BEFORE the
-                    // dispatch below, and only read by scroll listeners
-                    // DURING it — the borrow ends at this statement, so it
-                    // never spans the dispatch (see
-                    // WindowState::scroll_is_momentum).
-                    handle.state.borrow_mut().scroll_is_momentum = kind == 7;
-                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-                        position,
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(
-                            gpui::px(delta_x as f32),
-                            gpui::px(delta_y as f32),
-                        )),
-                        modifiers,
-                        touch_phase,
-                        source: gpui::ScrollSource::Pointer,
-                    })
-                }
-                4 => {
-                    // The pointer left the GPUI-forwarded frame region (into
-                    // web content): retract a peeked auto-hidden sidebar HERE,
-                    // at the one seam that reliably observes the exit. The
-                    // render-side retract listeners only see moves INSIDE the
-                    // frame, so a pointer teleporting into content would
-                    // strand the peek forever (the stuck-transient family —
-                    // see docs/idioms.md "Transient UI state"). A TTL is
-                    // wrong for peek (a resting pointer inside the sidebar
-                    // must not retract it); the exit event is the truth.
-                    // Borrow ends before the dispatch below, per the
-                    // scroll_is_momentum discipline above.
-                    let peek_cleared = {
-                        let mut state = handle.state.borrow_mut();
-                        std::mem::take(&mut state.sidebar_peek)
-                    };
-                    if peek_cleared {
-                        frame::notify_window(&handle);
-                    }
-                    gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers,
-                    })
-                }
-                _ => return false,
+            let Some(input) = platform_mouse_input(kind, x, y, button, modifiers, click_count, delta_x, delta_y) else {
+                return false;
             };
-
+            if matches!(kind, 3 | 5 | 6 | 7) {
+                // Momentum side-channel: written here, BEFORE the dispatch
+                // below, and only read by scroll listeners DURING it — the
+                // borrow ends at this statement, so it never spans the
+                // dispatch (see WindowState::scroll_is_momentum).
+                handle.state.borrow_mut().scroll_is_momentum = kind == 7;
+            }
             handle.window.dispatch_input(input)
         },
     )
@@ -4521,6 +4470,60 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
             hash
         },
     )
+}
+
+/// One host mouse event (`tangent_gpui_window_handle_mouse`'s arguments)
+/// as the GPUI input it dispatches; `None` for a kind the host does not
+/// send. The behavioural gate drives GPUI through this same mapping.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn platform_mouse_input(
+    kind: u32,
+    x: f64,
+    y: f64,
+    button: u32,
+    modifiers: u32,
+    click_count: u32,
+    delta_x: f64,
+    delta_y: f64,
+) -> Option<gpui::PlatformInput> {
+    let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
+    let modifiers = modifiers_from_bits(modifiers);
+    Some(match kind {
+        0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: mouse_button_from_index(button),
+            position,
+            modifiers,
+            click_count: click_count.max(1) as usize,
+            first_mouse: false,
+        }),
+        1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: mouse_button_from_index(button),
+            position,
+            modifiers,
+            click_count: click_count.max(1) as usize,
+        }),
+        2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: (button != u32::MAX && click_count > 0).then(|| mouse_button_from_index(button)),
+            modifiers,
+        }),
+        // Scroll transport (include/tangent_gpui.h): 3 = plain wheel /
+        // fingers-down update, 5 = gesture began, 6 = gesture
+        // ended/cancelled, 7 = momentum (fling) tick.
+        3 | 5 | 6 | 7 => gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(delta_x as f32), gpui::px(delta_y as f32))),
+            modifiers,
+            touch_phase: match kind {
+                5 => gpui::TouchPhase::Started,
+                6 => gpui::TouchPhase::Ended,
+                _ => gpui::TouchPhase::Moved,
+            },
+            source: gpui::ScrollSource::Pointer,
+        }),
+        4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent { position, pressed_button: None, modifiers }),
+        _ => return None,
+    })
 }
 
 fn modifiers_from_bits(bits: u32) -> gpui::Modifiers {

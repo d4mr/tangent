@@ -1,0 +1,770 @@
+//! The behavioural gate (P2): a ported overlay surface may look different
+//! from GPUI's, but for the same input it must do the same thing.
+//!
+//! A [`Script`] is a seed (window state) and a list of [`Step`]s: clicks,
+//! drags and keys aimed at what assistive technology names (layouts differ
+//! between the overlays, names do not), window points for page/chrome
+//! probes, host pushes and commands. [`run`] drives one script into a
+//! [`Driver`] and logs, per step:
+//!
+//! * `took`: whether the overlay took each host input (the FFI's return,
+//!   which decides page versus chrome),
+//! * `event`: every host event, in order — the chrome's only calls into
+//!   the host, commands included (`browser_command`), and the geometry it
+//!   reports (window drag zones, input claims),
+//! * `model`: the sidebar's facts that changed ([`SidebarModel::lines`]),
+//!   the state transitions,
+//! * `focus`: the control holding keyboard focus when it moved,
+//! * `names`: the labelled nodes (role, name, selection) the overlay gives
+//!   assistive technology, where they changed.
+//!
+//! [`GpuiDriver`] drives the production [`BrowserFrame`] the way the FFI
+//! does (`platform_mouse_input`, `dispatch_keystroke`). [`SecantDriver`] is
+//! the product under the switch: the same frame mounted and rendering
+//! unseen (it still runs the clocks and the commands), with input going to
+//! a Secant [`OverlayRoot`] through `secant_overlay::dispatch`. [`diff`]
+//! compares two logs step by step.
+//!
+//! The expected logs for the sidebar scripts are GPUI's, checked in under
+//! `behaviour_gate/expected/`; `TANGENT_BEHAVIOUR_BLESS=1` rewrites them.
+
+use std::collections::HashMap;
+
+use gpui::accesskit::{Node, NodeId, Role, TreeUpdate};
+use gpui::{TestAppContext, VisualTestContext};
+use uuid::Uuid;
+
+use super::secant_overlay::{self, OverlayPaint, OverlayRoot};
+use super::sidebar_model::SidebarModel;
+use super::test_window::{self, SPACE, take_events};
+use super::*;
+use crate::commands::Command;
+use crate::state::{BROWSER, ProfileKey, SavedTab, SavedTarget, Space, Tab, TabKey};
+use crate::theme::SpaceTheme;
+
+// ---- scripts -------------------------------------------------------------------
+
+/// Where a pointer step acts.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum At {
+    /// The centre of the node assistive technology calls `label`, with `role`.
+    Named(Role, &'static str),
+    /// A window point (logical px), named for the log: a page/chrome probe.
+    Point(&'static str, f32, f32),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Click(At),
+    RightClick(At),
+    /// Click with Command held.
+    CmdClick(At),
+    Hover(At),
+    /// Press on the first, move there in steps, release.
+    Drag(At, At),
+    /// The pointer left the chrome for the page.
+    Exit,
+    /// A key press in GPUI's keystroke syntax (`"cmd-t"`, `"shift-tab"`).
+    Key(&'static str),
+    /// The host's keyboard focus moved onto or off the chrome.
+    ChromeKeyboard(bool),
+    /// A command the host's menu or accelerator ran.
+    Command(Command),
+    /// A push from the host, described for the log.
+    Host(&'static str, fn(&mut WindowState)),
+}
+
+impl Step {
+    fn describe(&self) -> String {
+        let at = |at: &At| match at {
+            At::Named(role, label) => format!("{role:?} {label:?}"),
+            At::Point(name, x, y) => format!("{name} ({x}, {y})"),
+        };
+        match self {
+            Step::Click(a) => format!("click {}", at(a)),
+            Step::RightClick(a) => format!("right-click {}", at(a)),
+            Step::CmdClick(a) => format!("cmd-click {}", at(a)),
+            Step::Hover(a) => format!("hover {}", at(a)),
+            Step::Drag(a, b) => format!("drag {} to {}", at(a), at(b)),
+            Step::Exit => "pointer exits to the page".into(),
+            Step::Key(key) => format!("key {key}"),
+            Step::ChromeKeyboard(held) => format!("chrome keyboard {}", if *held { "held" } else { "released" }),
+            Step::Command(command) => format!("command {command:?}"),
+            Step::Host(what, _) => format!("host: {what}"),
+        }
+    }
+}
+
+pub(super) struct Script {
+    pub name: &'static str,
+    pub seed: fn(&mut WindowState),
+    pub steps: Vec<Step>,
+}
+
+// ---- what assistive technology gets ----------------------------------------------
+
+/// One accessibility tree, from either overlay (both build AccessKit 0.24).
+pub(super) struct A11y {
+    nodes: HashMap<NodeId, Node>,
+    order: Vec<NodeId>,
+    root: NodeId,
+    focus: NodeId,
+    /// Node bounds over this give logical window points.
+    scale: f64,
+}
+
+impl A11y {
+    pub(super) fn new(update: TreeUpdate, scale: f64) -> Self {
+        let root = update.tree.as_ref().map_or_else(|| update.nodes[0].0, |tree| tree.root);
+        let order = update.nodes.iter().map(|(id, _)| *id).collect();
+        Self { nodes: update.nodes.into_iter().collect(), order, root, focus: update.focus, scale }
+    }
+
+    fn walk(&self, from: NodeId) -> Vec<NodeId> {
+        let mut out = vec![from];
+        if let Some(node) = self.nodes.get(&from) {
+            for child in node.children() {
+                out.extend(self.walk(*child));
+            }
+        }
+        out
+    }
+
+    fn named(&self, role: Role, label: &str) -> Option<&Node> {
+        self.order
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .find(|node| node.role() == role && node.label() == Some(label))
+    }
+
+    /// The centre of the named node, in logical window points.
+    pub(super) fn centre(&self, role: Role, label: &str) -> Option<(f32, f32)> {
+        let rect = self.named(role, label)?.bounds()?;
+        Some((((rect.x0 + rect.x1) / 2.0 / self.scale) as f32, ((rect.y0 + rect.y1) / 2.0 / self.scale) as f32))
+    }
+
+    /// Every labelled node of the sidebar (the subtree named "Sidebar", or
+    /// the whole tree when there is none), in the order assistive
+    /// technology walks it.
+    pub(super) fn names(&self) -> Vec<String> {
+        let scope = self
+            .order
+            .iter()
+            .copied()
+            .find(|id| self.nodes[id].label() == Some("Sidebar"))
+            .unwrap_or(self.root);
+        self.walk(scope)
+            .into_iter()
+            .filter_map(|id| {
+                let node = self.nodes.get(&id)?;
+                let label = node.label()?;
+                Some(format!(
+                    "{:?} {label:?}{}{}{}",
+                    node.role(),
+                    match node.is_selected() {
+                        Some(true) => " selected",
+                        _ => "",
+                    },
+                    match node.is_expanded() {
+                        Some(true) => " expanded",
+                        Some(false) => " collapsed",
+                        None => "",
+                    },
+                    if node.is_disabled() { " disabled" } else { "" },
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn focused(&self) -> String {
+        match self.nodes.get(&self.focus) {
+            Some(node) => match node.label() {
+                Some(label) => format!("{:?} {label:?}", node.role()),
+                None => format!("{:?}", node.role()),
+            },
+            None => "nothing".into(),
+        }
+    }
+}
+
+// ---- drivers -------------------------------------------------------------------
+
+/// One overlay, driven as the host drives it.
+pub(super) trait Driver {
+    /// A host mouse event (`tangent_gpui_window_handle_mouse`'s
+    /// arguments); whether the overlay took it.
+    fn mouse(&mut self, kind: u32, x: f32, y: f32, button: u32, bits: u32, clicks: u32) -> bool;
+    /// A key press and release; whether the overlay took the press.
+    fn key(&mut self, keystroke: &gpui::Keystroke) -> bool;
+    fn chrome_keyboard(&mut self, held: bool);
+    fn command(&mut self, command: Command);
+    fn host(&mut self, push: fn(&mut WindowState));
+    fn a11y(&mut self) -> A11y;
+    fn model(&mut self) -> SidebarModel;
+}
+
+/// The host's modifier bits (`tangent_gpui.h`).
+fn modifier_bits(modifiers: &gpui::Modifiers) -> u32 {
+    u32::from(modifiers.control) | u32::from(modifiers.alt) << 1 | u32::from(modifiers.shift) << 2 | u32::from(modifiers.platform) << 3
+}
+
+fn frame_of(cx: &mut VisualTestContext) -> Entity<BrowserFrame> {
+    cx.update(|window, _| window.root::<BrowserFrame>()).flatten().expect("the window's root is the frame")
+}
+
+/// Mount the production frame on `seed`, as a window is created, with a
+/// screen reader connected and the mount's own host events drained.
+/// Motion is reduced: what the chrome does may not depend on how far an
+/// animation got, and the geometry it reports is then the settled one.
+fn mount(cx: &mut TestAppContext, seed: fn(&mut WindowState)) -> (&mut VisualTestContext, Rc<RefCell<WindowState>>) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (cx, state) = test_window::mount(cx, seed);
+    cx.activate_a11y();
+    (cx, state)
+}
+
+/// The GPUI overlay, driven through the FFI's own mapping.
+pub(super) struct GpuiDriver<'a> {
+    cx: &'a mut VisualTestContext,
+    state: Rc<RefCell<WindowState>>,
+}
+
+impl<'a> GpuiDriver<'a> {
+    pub(super) fn mount(cx: &'a mut TestAppContext, seed: fn(&mut WindowState)) -> Self {
+        let (cx, state) = mount(cx, seed);
+        Self { cx, state }
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        for _ in 0..3 {
+            test_window::tick(self.cx);
+        }
+    }
+}
+
+impl Driver for GpuiDriver<'_> {
+    fn mouse(&mut self, kind: u32, x: f32, y: f32, button: u32, bits: u32, clicks: u32) -> bool {
+        if kind == 4 {
+            pointer_left_chrome(&self.state);
+        }
+        let Some(input) = crate::platform_mouse_input(kind, x as f64, y as f64, button, bits, clicks, 0.0, 0.0) else {
+            return false;
+        };
+        let took = {
+            let _guard = DispatchGuard::enter();
+            self.cx.update(|window, cx| !window.dispatch_event(input, cx).propagate)
+        };
+        self.settle();
+        took
+    }
+
+    fn key(&mut self, keystroke: &gpui::Keystroke) -> bool {
+        let took = {
+            let _guard = DispatchGuard::enter();
+            let keystroke = keystroke.clone();
+            self.cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx))
+        };
+        {
+            let _guard = DispatchGuard::enter();
+            let up = gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: keystroke.clone() });
+            self.cx.update(|window, cx| window.dispatch_event(up, cx));
+        }
+        self.settle();
+        took
+    }
+
+    fn chrome_keyboard(&mut self, held: bool) {
+        let frame = frame_of(self.cx);
+        frame.update_in(self.cx, |frame, window, cx| frame.set_chrome_keyboard(held, window, cx));
+        self.settle();
+    }
+
+    fn command(&mut self, command: Command) {
+        let frame = frame_of(self.cx);
+        frame.update_in(self.cx, |frame, window, cx| frame.run_command(command, window, cx));
+        self.settle();
+    }
+
+    fn host(&mut self, push: fn(&mut WindowState)) {
+        push(&mut self.state.borrow_mut());
+        self.settle();
+    }
+
+    fn a11y(&mut self) -> A11y {
+        self.cx.run_until_parked();
+        let scale = self.cx.update(|window, _| window.scale_factor()) as f64;
+        A11y::new(self.cx.a11y_tree().expect("a tree once a screen reader is connected"), scale)
+    }
+
+    fn model(&mut self) -> SidebarModel {
+        let frame = frame_of(self.cx);
+        let drag = self.cx.update(|_, cx| frame.read(cx).drag_ui.borrow().tab_drag.clone());
+        SidebarModel::capture(&self.state.borrow(), drag.as_ref())
+    }
+}
+
+/// The product under the switch: the frame mounted and rendering unseen,
+/// input to a Secant root.
+pub(super) struct SecantDriver<'a> {
+    cx: &'a mut VisualTestContext,
+    state: Rc<RefCell<WindowState>>,
+    root: Rc<RefCell<OverlayRoot>>,
+    size: (f32, f32),
+}
+
+impl<'a> SecantDriver<'a> {
+    /// `surface` builds the Secant root's tree from the window's state and
+    /// its host bridge.
+    pub(super) fn mount(
+        cx: &'a mut TestAppContext,
+        seed: fn(&mut WindowState),
+        surface: impl Fn(Rc<RefCell<WindowState>>, HostBridge) -> secant::El + 'static,
+    ) -> Self {
+        let (cx, state) = mount(cx, seed);
+        let size = {
+            let state = state.borrow();
+            (state.width as f32, state.height as f32)
+        };
+        let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
+        let root = Rc::new(RefCell::new(OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()))));
+        let mut driver = Self { cx, state, root, size };
+        driver.settle();
+        take_events();
+        driver
+    }
+
+    /// The unseen GPUI frame ticks, then the Secant root lays out at the
+    /// window's size, as a host tick runs them.
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        for _ in 0..3 {
+            test_window::tick(self.cx);
+        }
+        let (width, height) = self.size;
+        self.root.borrow_mut().layout(OverlayPaint::default(), width, height);
+    }
+}
+
+impl Driver for SecantDriver<'_> {
+    fn mouse(&mut self, kind: u32, x: f32, y: f32, button: u32, bits: u32, clicks: u32) -> bool {
+        if kind == 4 {
+            pointer_left_chrome(&self.state);
+        }
+        let took = secant_overlay::dispatch(&self.root, |root| {
+            root.handle_mouse(kind, x as f64, y as f64, button, bits, clicks, 0.0, 0.0)
+        });
+        self.settle();
+        took
+    }
+
+    fn key(&mut self, keystroke: &gpui::Keystroke) -> bool {
+        let bits = modifier_bits(&keystroke.modifiers);
+        let text = keystroke.key_char.as_deref();
+        let took = secant_overlay::dispatch(&self.root, |root| root.handle_key(true, &keystroke.key, text, bits));
+        secant_overlay::dispatch(&self.root, |root| root.handle_key(false, &keystroke.key, text, bits));
+        self.settle();
+        took
+    }
+
+    fn chrome_keyboard(&mut self, _held: bool) {
+        // The FFI still hands this to the GPUI root (`frame::set_chrome_keyboard`),
+        // which is unseen under the switch: the Secant root is not told.
+        self.settle();
+    }
+
+    fn command(&mut self, command: Command) {
+        // Commands run in the GPUI root's executor under the switch too.
+        let frame = frame_of(self.cx);
+        frame.update_in(self.cx, |frame, window, cx| frame.run_command(command, window, cx));
+        self.settle();
+    }
+
+    fn host(&mut self, push: fn(&mut WindowState)) {
+        push(&mut self.state.borrow_mut());
+        self.settle();
+    }
+
+    fn a11y(&mut self) -> A11y {
+        let mut root = self.root.borrow_mut();
+        A11y::new(secant::a11y::Bridge::new().full(root.ui()), 1.0)
+    }
+
+    fn model(&mut self) -> SidebarModel {
+        SidebarModel::capture(&self.state.borrow(), None)
+    }
+}
+
+// ---- running and comparing ---------------------------------------------------------
+
+/// Run `script` into `driver`; the log, one fact per line.
+pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
+    let mut log = vec![format!("script {}", script.name)];
+    let mut a11y = driver.a11y();
+    let mut model = driver.model().lines();
+    let mut names = a11y.names();
+    let mut focus = a11y.focused();
+    log.push("mount".into());
+    log.extend(take_events().into_iter().map(|event| format!("  event {event}")));
+    log.extend(model.iter().map(|line| format!("  model {line}")));
+    log.extend(names.iter().map(|line| format!("  names {line}")));
+    log.push(format!("  focus {focus}"));
+    // The pointer's last position: a press starts where the pointer is.
+    let mut pointer = (0.0, 0.0);
+    for (index, step) in script.steps.iter().enumerate() {
+        log.push(format!("step {index}: {}", step.describe()));
+        let mut took = Vec::new();
+        let locate = |at: &At, a11y: &A11y| match at {
+            At::Named(role, label) => a11y.centre(*role, label),
+            At::Point(_, x, y) => Some((*x, *y)),
+        };
+        let press = |driver: &mut dyn Driver, took: &mut Vec<String>, at: (f32, f32), button: u32, bits: u32| {
+            took.push(format!("down {}", driver.mouse(0, at.0, at.1, button, bits, 1)));
+            took.push(format!("up {}", driver.mouse(1, at.0, at.1, button, bits, 1)));
+        };
+        match step {
+            Step::Click(at) | Step::RightClick(at) | Step::CmdClick(at) | Step::Hover(at) => {
+                let Some(point) = aim(driver, at) else {
+                    log.push("  missing target".into());
+                    continue;
+                };
+                pointer = point;
+                match step {
+                    Step::Click(_) => press(driver, &mut took, point, 0, 0),
+                    Step::RightClick(_) => press(driver, &mut took, point, 1, 0),
+                    Step::CmdClick(_) => press(driver, &mut took, point, 0, 8),
+                    _ => {}
+                }
+            }
+            Step::Drag(from, to) => {
+                let Some(to) = locate(to, &a11y) else {
+                    log.push("  missing target".into());
+                    continue;
+                };
+                let Some(from) = aim(driver, from) else {
+                    log.push("  missing target".into());
+                    continue;
+                };
+                took.push(format!("down {}", driver.mouse(0, from.0, from.1, 0, 0, 1)));
+                const STEPS: usize = 8;
+                let mut moved = Vec::new();
+                for i in 1..=STEPS {
+                    let t = i as f32 / STEPS as f32;
+                    let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                    moved.push(driver.mouse(2, x, y, 0, 0, 1).to_string());
+                }
+                took.push(format!("drag {}", moved.join(" ")));
+                took.push(format!("up {}", driver.mouse(1, to.0, to.1, 0, 0, 1)));
+                pointer = to;
+            }
+            Step::Exit => took.push(format!("exit {}", driver.mouse(4, pointer.0, pointer.1, u32::MAX, 0, 0))),
+            Step::Key(keys) => {
+                let keystroke = gpui::Keystroke::parse(keys).expect("a script's keystroke parses");
+                took.push(format!("key {}", driver.key(&keystroke)));
+            }
+            Step::ChromeKeyboard(held) => driver.chrome_keyboard(*held),
+            Step::Command(command) => driver.command(*command),
+            Step::Host(_, push) => driver.host(*push),
+        }
+        if !took.is_empty() {
+            log.push(format!("  took {}", took.join(", ")));
+        }
+        log.extend(take_events().into_iter().map(|event| format!("  event {event}")));
+        a11y = driver.a11y();
+        let next = driver.model().lines();
+        log.extend(model.iter().filter(|line| !next.contains(line)).map(|line| format!("  model - {line}")));
+        log.extend(next.iter().filter(|line| !model.contains(line)).map(|line| format!("  model + {line}")));
+        model = next;
+        let next = a11y.names();
+        log.extend(names.iter().filter(|line| !next.contains(line)).map(|line| format!("  names - {line}")));
+        log.extend(next.iter().filter(|line| !names.contains(line)).map(|line| format!("  names + {line}")));
+        names = next;
+        let next = a11y.focused();
+        if next != focus {
+            log.push(format!("  focus {next}"));
+            focus = next;
+        }
+    }
+    log
+}
+
+/// Move the pointer onto `at` the way a person aims: to where it shows,
+/// then again if hovering moved it (a row's hover controls shift what they
+/// make room for), until it holds still. Where it ended up. How often it
+/// moved is the layout's business, so the moves are not logged.
+fn aim(driver: &mut dyn Driver, at: &At) -> Option<(f32, f32)> {
+    let locate = |driver: &mut dyn Driver| match at {
+        At::Named(role, label) => driver.a11y().centre(*role, label),
+        At::Point(_, x, y) => Some((*x, *y)),
+    };
+    let mut point = locate(driver)?;
+    for _ in 0..3 {
+        driver.mouse(2, point.0, point.1, u32::MAX, 0, 0);
+        let next = locate(driver)?;
+        if next == point {
+            break;
+        }
+        point = next;
+    }
+    Some(point)
+}
+
+/// Where `actual` departs from `expected`, step by step: `None` when they
+/// agree on every line.
+pub(super) fn diff(expected: &[String], actual: &[String]) -> Option<String> {
+    fn blocks(log: &[String]) -> Vec<(&str, Vec<&str>)> {
+        let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in log {
+            if line.starts_with("  ") {
+                if let Some((_, lines)) = out.last_mut() {
+                    lines.push(line.as_str());
+                }
+            } else {
+                out.push((line.as_str(), Vec::new()));
+            }
+        }
+        out
+    }
+    let (expected, actual) = (blocks(expected), blocks(actual));
+    let mut report = String::new();
+    for index in 0..expected.len().max(actual.len()) {
+        let (head, want) = expected.get(index).map_or(("<none>", &[][..]), |(head, lines)| (*head, &lines[..]));
+        let (got_head, got) = actual.get(index).map_or(("<none>", &[][..]), |(head, lines)| (*head, &lines[..]));
+        let mut block = String::new();
+        if head != got_head {
+            block.push_str(&format!("  expected `{head}`, ran `{got_head}`\n"));
+        }
+        for line in want.iter().filter(|line| !got.contains(line)) {
+            block.push_str(&format!("  - {}\n", line.trim_start()));
+        }
+        for line in got.iter().filter(|line| !want.contains(line)) {
+            block.push_str(&format!("  + {}\n", line.trim_start()));
+        }
+        if !block.is_empty() {
+            report.push_str(&format!("{head}\n{block}"));
+        }
+    }
+    (!report.is_empty()).then_some(report)
+}
+
+fn expected_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frame/behaviour_gate/expected").join(format!("{name}.txt"))
+}
+
+/// The checked-in log `script` must produce.
+pub(super) fn expected(name: &str) -> Option<Vec<String>> {
+    std::fs::read_to_string(expected_path(name)).ok().map(|text| text.lines().map(str::to_string).collect())
+}
+
+// ---- the sidebar's scripts -----------------------------------------------------------
+
+const HOME: Uuid = Uuid::from_u128(0x40e);
+
+fn key(n: u128) -> TabKey {
+    TabKey::new(ProfileKey::new("Default"), Uuid::from_u128(n))
+}
+
+fn tab(n: u128, title: &str) -> Tab {
+    Tab {
+        key: key(n),
+        title: title.into(),
+        url: format!("https://{}.example/", title.to_lowercase()),
+        favicon_png: None,
+        is_loading: false,
+        is_audible: false,
+        is_muted: false,
+        split_group: 0,
+        space_id: SPACE,
+    }
+}
+
+fn saved(n: u128, title: &str, depth: u8) -> SavedTab {
+    SavedTab {
+        target: SavedTarget::new(ProfileKey::new("Default"), SPACE, Uuid::from_u128(0x1000 + n)),
+        title: title.into(),
+        url: format!("https://{}.example/", title.to_lowercase()),
+        favicon_png: None,
+        tab_key: None,
+        is_favorite: false,
+        favorite_index: 0,
+        icon: String::new(),
+        is_folder: false,
+        depth,
+        has_peek: false,
+        peek_is_loading: false,
+        peek_favicon_png: None,
+    }
+}
+
+/// Two spaces; favourites Docs (unbound) and Mail (bound to a live tab);
+/// Saved: Notes (bound), folder Reading holding Paper and Essay; Today:
+/// Alpha, Beta (active), Gamma (audible).
+pub(super) fn sidebar_seed(state: &mut WindowState) {
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        let home = Space { id: HOME, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() };
+        browser.spaces.push(home);
+    });
+    let mut gamma = tab(3, "Gamma");
+    gamma.is_audible = true;
+    state.tabs = vec![tab(1, "Alpha"), tab(2, "Beta"), gamma, tab(10, "Mail"), tab(11, "Notes")];
+    let mut docs = saved(1, "Docs", 0);
+    docs.is_favorite = true;
+    let mut mail = saved(2, "Mail", 0);
+    (mail.is_favorite, mail.favorite_index, mail.tab_key) = (true, 1, Some(key(10)));
+    let mut notes = saved(3, "Notes", 0);
+    notes.tab_key = Some(key(11));
+    let mut reading = saved(4, "Reading", 0);
+    reading.is_folder = true;
+    state.saved_tabs = vec![docs, mail, notes, reading, saved(5, "Paper", 1), saved(6, "Essay", 1)];
+    state.active_tab_id = Some(key(2));
+}
+
+fn tabbed(role: Role, label: &'static str) -> At {
+    At::Named(role, label)
+}
+
+pub(super) fn sidebar_scripts() -> Vec<Script> {
+    use Role::{Button, Tab as T};
+    use Step::*;
+    let s = |name, steps| Script { name, seed: sidebar_seed, steps };
+    vec![
+        s("today_select_close", vec![
+            Click(tabbed(T, "Gamma")),
+            Host("Gamma is displayed", |state| state.active_tab_id = Some(key(3))),
+            Click(tabbed(Button, "Close Alpha")),
+        ]),
+        s("today_mute_context", vec![Click(tabbed(Button, "Mute Gamma")), RightClick(tabbed(T, "Beta")), Key("escape")]),
+        s("new_tab", vec![Click(tabbed(Button, "New Tab")), Key("escape")]),
+        s("favorites", vec![Click(tabbed(T, "Docs")), CmdClick(tabbed(T, "Mail")), Click(tabbed(T, "Mail"))]),
+        s("saved_rows", vec![
+            Click(tabbed(T, "Notes")),
+            RightClick(tabbed(T, "Notes")),
+            Hover(tabbed(T, "Notes")),
+            Click(tabbed(Button, "Unload Notes")),
+        ]),
+        s("folder", vec![
+            Click(tabbed(Button, "Reading")),
+            Click(tabbed(Button, "Reading")),
+            RightClick(tabbed(Button, "Reading")),
+        ]),
+        s("today_drag_reorder", vec![Drag(tabbed(T, "Alpha"), tabbed(T, "Gamma"))]),
+        s("today_drag_to_saved", vec![Drag(tabbed(T, "Gamma"), tabbed(T, "Notes"))]),
+        s("spaces", vec![
+            Click(tabbed(T, "Home")),
+            RightClick(tabbed(T, "Work")),
+            Click(tabbed(Button, "New Space")),
+        ]),
+        s("keyboard_walk", {
+            let mut steps = vec![ChromeKeyboard(true)];
+            steps.extend(std::iter::repeat_n(Key("tab"), 12));
+            steps.extend([Key("enter"), Key("shift-tab"), Key("space"), Key("escape")]);
+            steps
+        }),
+        s("commands", vec![
+            Command(crate::commands::Command::NextTab),
+            Command(crate::commands::Command::PreviousTab),
+            Command(crate::commands::Command::SelectTab(crate::commands::Ordinal::Nth(1))),
+            Command(crate::commands::Command::ToggleSidebar),
+        ]),
+        s("regions", vec![
+            Click(At::Point("page centre", 800.0, 450.0)),
+            Click(At::Point("sidebar below the rows", 120.0, 820.0)),
+            Click(At::Point("top bar gap", 700.0, 20.0)),
+            Exit,
+        ]),
+        s("peek_exit", vec![
+            Host("sidebar auto-hidden and peeked", |state| {
+                state.sidebar_autohide = true;
+                state.sidebar_peek = true;
+            }),
+            Hover(At::Point("over the peeked sidebar", 100.0, 300.0)),
+            Exit,
+        ]),
+    ]
+}
+
+// ---- tests -------------------------------------------------------------------------
+
+/// GPUI's sidebar matches its checked-in logs: the expected behaviour the
+/// Secant sidebar is held to.
+#[gpui::test]
+fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
+    let bless = std::env::var_os("TANGENT_BEHAVIOUR_BLESS").is_some();
+    let mut failures = String::new();
+    for script in sidebar_scripts() {
+        let log = {
+            let mut driver = GpuiDriver::mount(cx, script.seed);
+            run(&mut driver, &script)
+        };
+        if bless {
+            let path = expected_path(script.name);
+            std::fs::create_dir_all(path.parent().expect("a directory")).expect("the expected directory");
+            std::fs::write(&path, log.join("\n") + "\n").expect("the expected log writes");
+            continue;
+        }
+        match expected(script.name) {
+            None => failures.push_str(&format!("{}: no expected log (TANGENT_BEHAVIOUR_BLESS=1)\n", script.name)),
+            Some(want) => {
+                if let Some(report) = diff(&want, &log) {
+                    failures.push_str(&format!("{}:\n{report}", script.name));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The gate passes what is the same: GPUI against GPUI, each script on a
+/// fresh window.
+#[gpui::test]
+fn the_gate_passes_gpui_against_gpui(cx: &mut TestAppContext) {
+    for script in sidebar_scripts() {
+        let first = run(&mut GpuiDriver::mount(cx, script.seed), &script);
+        let second = run(&mut GpuiDriver::mount(cx, script.seed), &script);
+        assert_eq!(diff(&first, &second), None, "{}", script.name);
+        assert!(first.iter().any(|line| line.starts_with("  event ")), "{}: the log records host events", script.name);
+    }
+}
+
+/// A Secant Today list that selects the row BELOW the one pressed: plausible
+/// to look at, wrong in what it tells the host.
+fn wrong_today(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> secant::El {
+    use secant::prelude::*;
+    let model = SidebarModel::capture(&state.borrow(), None);
+    let ids: Vec<_> = model.today.iter().map(|entry| entry.id.clone()).collect();
+    let mut list = column().role(secant::Role::TabList).label("Tabs");
+    for (index, entry) in model.today.iter().enumerate() {
+        let next = ids[(index + 1) % ids.len()].clone();
+        let bridge = bridge.clone();
+        list = list.child(
+            el().size(200.0, 30.0)
+                .role(secant::Role::Tab)
+                .label(entry.title.clone())
+                .selected(entry.active)
+                .fill(Paint::white(0.1))
+                .on_press(move |_| {
+                    if let super::sidebar_model::EntryId::Live(target) = &next {
+                        bridge.emit(crate::host_event::HostEvent::TabSelected { target: target.clone() });
+                    }
+                }),
+        );
+    }
+    column().label("Sidebar").child(list)
+}
+
+/// The gate fails what differs: a Secant surface that selects the wrong
+/// tab is caught on the host event it sends.
+#[gpui::test]
+fn the_gate_fails_a_wrong_secant_surface(cx: &mut TestAppContext) {
+    let script = Script { name: "select", seed: sidebar_seed, steps: vec![Step::Click(At::Named(Role::Tab, "Gamma"))] };
+    let gpui = run(&mut GpuiDriver::mount(cx, script.seed), &script);
+    let secant = run(&mut SecantDriver::mount(cx, script.seed, wrong_today), &script);
+    let again = run(&mut SecantDriver::mount(cx, script.seed, wrong_today), &script);
+    assert_eq!(diff(&secant, &again), None, "the Secant driver is deterministic");
+    let report = diff(&gpui, &secant).expect("a wrong surface fails the gate");
+    let gamma = key(3).uuid().to_string();
+    let alpha = key(1).uuid().to_string();
+    assert!(report.lines().any(|line| line.starts_with("  - event") && line.contains("tab_selected") && line.contains(&gamma)), "{report}");
+    assert!(report.lines().any(|line| line.starts_with("  + event") && line.contains("tab_selected") && line.contains(&alpha)), "{report}");
+}

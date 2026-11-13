@@ -90,8 +90,11 @@ mod secant_host;
 mod secant_underlay;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_overlay;
-#[cfg(any(test, feature = "secant-overlay"))]
+// Widens to the overlay feature when the Secant sidebar reads it.
+#[cfg(test)]
 pub(crate) mod sidebar_model;
+#[cfg(all(test, feature = "secant-overlay"))]
+mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
 mod parity_harness;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -562,6 +565,19 @@ pub(crate) fn alert_window() -> Option<(u64, WindowEntry)> {
     })
 }
 
+/// What the app needs before its first window: components, key bindings,
+/// the component theme. One function, so a test app (the behavioural gate)
+/// is set up exactly as the product's.
+pub(crate) fn init_chrome_app(cx: &mut App) {
+    gpui_component::init(cx);
+    bind_host_translated_input_keys(cx);
+    bind_chrome_focus_keys(cx);
+    // init defaults the component theme to LIGHT; our chrome is dark —
+    // without this the Input caret/selection render near-black on the dark
+    // palette.
+    gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+}
+
 /// Chrome keyboard focus: Tab and Shift-Tab walk the chrome's tab
 /// stops; Escape hands keyboard focus back to the page.
 pub(crate) fn bind_chrome_focus_keys(cx: &mut App) {
@@ -1011,6 +1027,12 @@ pub fn notify_window(entry: &WindowEntry) {
     // firewall swallowed it, and the dirty state was then never painted.
     // The 120 Hz host frame tick consumes this latch once the app is free.
     entry.pending_repaint.request();
+}
+
+/// The pointer left the chrome for web content: a peeked auto-hidden
+/// sidebar retracts. Whether that changed anything (the window repaints).
+pub(crate) fn pointer_left_chrome(state: &RefCell<WindowState>) -> bool {
+    std::mem::take(&mut state.borrow_mut().sidebar_peek)
 }
 
 /// The host's keyboard focus moved onto or off a window's chrome
@@ -2064,15 +2086,7 @@ pub fn create_window(
             let platform = TangentPlatform::new();
             let app = Application::with_platform(platform.clone())
                 .with_assets(crate::icons::IconAssets)
-                .run_embedded(|cx| {
-                    gpui_component::init(cx);
-                    bind_host_translated_input_keys(cx);
-                    bind_chrome_focus_keys(cx);
-                    // init defaults the component theme to LIGHT; our chrome
-                    // is dark — without this the Input caret/selection render
-                    // near-black on the dark palette.
-                    gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
-                });
+                .run_embedded(init_chrome_app);
             *app_slot = Some((app, platform));
         }
         let (app, platform) = app_slot.as_ref().expect("initialized above");

@@ -760,6 +760,9 @@ impl SidebarView {
                         };
                         let mut space_element = div()
                             .id(ElementId::Name(format!("space-{}", space.id).into()))
+                            .role(gpui::Role::Tab)
+                            .aria_label(space.name.clone())
+                            .aria_selected(is_active)
                             .group(space_group.clone())
                             .relative()
                             .flex()
@@ -940,6 +943,8 @@ impl SidebarView {
                 div().flex_1().flex().items_center().justify_end().child(
                     div()
                         .id("new-space")
+                        .role(gpui::Role::Button)
+                        .aria_label("New Space")
                         .group("new-space")
                         .flex()
                         .items_center()

@@ -72,7 +72,7 @@ pub(super) fn mount(
     }
     let theme = Theme::default_dark();
     let theme_shared = Rc::new(RefCell::new(theme.clone()));
-    cx.update(gpui_component::init);
+    cx.update(init_chrome_app);
     let frame_state = state.clone();
     let window = cx
         .update(|cx| {
