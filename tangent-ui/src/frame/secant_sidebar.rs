@@ -1,0 +1,211 @@
+//! The sidebar: secant-kit's chrome parts over the [`SidebarModel`]. The look
+//! is the kit's; what a press does is held by the behavioural gate
+//! (`behaviour_gate.rs`): the host events and their order, the took/not-taken
+//! answers, the names.
+//!
+//! Presses reach the host through the window's [`HostBridge`] (deferred:
+//! sent after the root's borrow is released). What only the GPUI root can
+//! do while it still runs unseen, its command executor, is asked for
+//! through [`SidebarHost::commands`] and run by the root's owner after the
+//! input (the window's tick, or the gate's driver).
+//!
+//! Ported so far: Today and the favourites. The other sections are present
+//! with their names and are wired section by section.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use secant::prelude::*;
+use secant_kit::chrome::{Audio, PressOn, RowEnd, action_row, favorite, favorites, folder_row, row_list, sidebar, space_dots, tab_row};
+use secant_kit::chrome::Glyph;
+
+use super::HostBridge;
+use super::drag_regions::probe_keys;
+use super::sidebar_model::{Entry, EntryId, SidebarModel};
+use crate::commands::Command;
+use crate::host_event::HostEvent;
+use crate::state::{SavedKey, SavedTarget, WindowState};
+
+/// What the sidebar's presses act through: one per window.
+pub(crate) struct Host {
+    state: Rc<RefCell<WindowState>>,
+    bridge: HostBridge,
+    /// A press on a drag source is held: what GPUI's armed tab drag is, and
+    /// like it, it keeps the window's drag zones off until the button is up.
+    armed: Cell<bool>,
+    /// Commands for the GPUI root's executor, run after the input.
+    commands: RefCell<Vec<Command>>,
+}
+
+impl Host {
+    pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
+        Rc::new(Self { state, bridge, armed: Cell::new(false), commands: RefCell::new(Vec::new()) })
+    }
+
+    fn emit(&self, event: HostEvent) {
+        self.bridge.emit(event);
+    }
+
+    /// The saved row `key` names, as the host addresses it.
+    fn saved_target(&self, key: &SavedKey) -> Option<SavedTarget> {
+        let state = self.state.borrow();
+        let space = state.active_space_id?;
+        state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key).map(|row| row.target())
+    }
+
+    /// The live tab bound to saved row `key`, when it is loaded.
+    fn bound_tab(&self, key: &SavedKey) -> Option<crate::state::TabKey> {
+        let state = self.state.borrow();
+        let space = state.active_space_id?;
+        state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
+    }
+
+    /// Whether a press on a drag source is held.
+    pub(crate) fn armed(&self) -> bool {
+        self.armed.get()
+    }
+
+    /// The primary button came up: no press is held.
+    pub(crate) fn released(&self) {
+        self.armed.set(false);
+    }
+
+    /// The commands asked for since the last call, in order.
+    pub(crate) fn take_commands(&self) -> Vec<Command> {
+        std::mem::take(&mut self.commands.borrow_mut())
+    }
+}
+
+/// The window's [`Host`], as the root's model (absent until the overlay
+/// is attached to a window).
+#[derive(Clone, Default)]
+pub(crate) struct SidebarHost(pub Option<Rc<Host>>);
+
+fn audio(entry: &Entry) -> Audio {
+    if entry.muted {
+        Audio::Muted
+    } else if entry.audible {
+        Audio::Playing
+    } else {
+        Audio::Silent
+    }
+}
+
+fn row_key(id: &EntryId) -> String {
+    match id {
+        EntryId::Live(key) => format!("tab-{}", key.uuid()),
+        EntryId::Saved(key) => format!("saved-{}", key.uuid()),
+    }
+}
+
+/// A Today row: selects as the button goes down (and arms a drag), as
+/// GPUI's does; the press is not the chrome's alone.
+fn today_row(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> El {
+    let EntryId::Live(target) = entry.id.clone() else {
+        return el();
+    };
+    let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
+    tab_row(cx, entry.title.clone())
+        .key(row_key(&entry.id))
+        .selected(entry.active)
+        .loading(entry.loading)
+        .audio(audio(entry))
+        .press_on(PressOn::Down)
+        .claims(false)
+        .drag(entry.id.clone())
+        .on_press(move |_, _| {
+            select.armed.set(true);
+            select.emit(HostEvent::TabSelected { target: target.clone() });
+        })
+        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
+        .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
+        .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
+        .into()
+}
+
+/// A favourite tile. A plain press activates it as the button comes up
+/// (a saved favourite) or selects its tab; Command on a loaded saved
+/// favourite demotes its instance to an ordinary tab.
+fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chrome::FavoriteTile {
+    let (press, menu) = (host.clone(), host.clone());
+    let id = entry.id.clone();
+    let menu_id = entry.id.clone();
+    favorite(cx, entry.title.clone())
+        .key(row_key(&entry.id))
+        .selected(entry.active)
+        .loading(entry.loading)
+        .audio(audio(entry))
+        .claims(false)
+        .drag(entry.id.clone())
+        .on_press(move |_, modifiers| match &id {
+            EntryId::Live(target) => press.emit(HostEvent::TabSelected { target: target.clone() }),
+            EntryId::Saved(key) => {
+                if modifiers.cmd
+                    && let Some(target) = press.bound_tab(key)
+                {
+                    press.emit(HostEvent::FavoriteDemoted { target });
+                } else if let Some(target) = press.saved_target(key) {
+                    press.emit(HostEvent::SavedTabActivated { target });
+                }
+            }
+        })
+        .on_context_menu(move |_, _| {
+            if let EntryId::Live(target) = &menu_id {
+                menu.emit(HostEvent::TabContextRequested { target: target.clone() });
+            }
+        })
+}
+
+/// A Saved row (not wired yet: its names only).
+fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8) -> El {
+    let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
+    tab_row(cx, entry.title.clone()).key(row_key(&entry.id)).selected(entry.active).indent(depth).end(end, |_| {}).into()
+}
+
+/// The sidebar for `model`, its presses acting through `host`.
+pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El {
+    let width = model.presence.width;
+    let side = sidebar(cx).width(width);
+    let inner = side.inner_width();
+    let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
+    let grid = favorites(cx).width(inner).tiles(tiles);
+
+    // Saved: rows, and folders holding the rows under them.
+    let mut saved: Vec<El> = Vec::new();
+    let mut rows = model.saved.iter().peekable();
+    while let Some(row) = rows.next() {
+        match row.folder {
+            Some((collapsed, _)) => {
+                let mut folder = folder_row(cx, row.entry.title.clone(), !collapsed).key(row_key(&row.entry.id));
+                while let Some(child) = rows.next_if(|child| child.depth > row.depth) {
+                    folder = folder.child(saved_row(cx, &child.entry, 0));
+                }
+                saved.push(folder.into());
+            }
+            None => saved.push(saved_row(cx, &row.entry, row.depth)),
+        }
+    }
+
+    let new_tab = {
+        let host = host.clone();
+        action_row(cx, Glyph::Plus, "New Tab").claims(false).on_press(move |_, _| host.commands.borrow_mut().push(Command::NewTab))
+    };
+    let today: Vec<El> = model.today.iter().map(|entry| today_row(cx, entry, host)).collect();
+    let today = El::from(row_list(cx, "Tabs").children(today)).role(Role::TabList).key(probe_keys::TODAY);
+
+    let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
+    let spaces = space_dots(cx).spaces(model.spaces.iter().map(|space| space.name.clone())).active(active).on_add(|_| {});
+
+    El::from(
+        sidebar(cx)
+            .width(width)
+            .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
+            .child(grid)
+            .children(saved)
+            .child(new_tab)
+            .child(today)
+            .footer(spaces),
+    )
+    .key(probe_keys::SCROLL_VIEWPORT)
+}

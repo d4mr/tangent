@@ -195,6 +195,7 @@ impl SidebarModel {
 
     /// One line per fact, for logs and diffs: what changed between two
     /// captures reads as the lines that differ.
+    #[cfg(test)]
     pub(crate) fn lines(&self) -> Vec<String> {
         let id = |id: &EntryId| match id {
             EntryId::Live(key) => format!("live:{}", key.uuid()),

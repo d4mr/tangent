@@ -90,9 +90,10 @@ mod secant_host;
 mod secant_underlay;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_overlay;
-// Widens to the overlay feature when the Secant sidebar reads it.
-#[cfg(test)]
+#[cfg(any(test, feature = "secant-overlay"))]
 pub(crate) mod sidebar_model;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_sidebar;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -893,6 +894,7 @@ fn tick_secant_overlay(entry: &WindowEntry) {
                     Some(cell) => overlay.root().take_over_drag_zones(cell, HostBridge::for_window(entry.state.clone())),
                     None => log::error!("the Secant overlay could not take the drag zones over; GPUI keeps them"),
                 }
+                overlay.root().attach_sidebar(entry.state.clone(), HostBridge::for_window(entry.state.clone()));
                 SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
             }
             Err(error) => {
@@ -920,6 +922,22 @@ fn tick_secant_overlay(entry: &WindowEntry) {
         // Every tick: the frame's gating flags change without this root
         // laying out (a palette opening). Deduped, so only changes leave.
         overlay.root().push_drag_zones(fullscreen);
+    }
+}
+
+/// Run what the Secant overlay's input asked of the GPUI root's command
+/// executor, after the input, as the run-command FFI does.
+#[cfg(feature = "secant-overlay")]
+pub(crate) fn run_overlay_commands(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
+    let commands = match overlay.try_borrow_mut() {
+        Ok(mut overlay) => overlay.root().take_commands(),
+        Err(_) => return,
+    };
+    let gpui_window = entry.gpui_window;
+    for command in commands {
+        update_app_later(move |cx| {
+            gpui_window.update(cx, |frame, window, cx| frame.run_command(command, window, cx)).ok();
+        });
     }
 }
 

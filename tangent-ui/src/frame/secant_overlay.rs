@@ -34,6 +34,8 @@ use secant::Rounding;
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::secant_host::{HostLayer, Schedule, Tick, paint};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, GeometrySource};
+use super::secant_sidebar::{self, SidebarHost};
+use super::sidebar_model::SidebarModel;
 use super::{DispatchGuard, HostBridge, StripScrim};
 use crate::state::WindowState;
 use crate::theme::Theme;
@@ -47,6 +49,8 @@ pub(crate) fn requested() -> bool {
 /// shared theme.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OverlayPaint {
+    /// The sidebar.
+    pub sidebar: Option<SidebarModel>,
     pub scrim: Option<StripScrim>,
     pub agent: AgentOverlayPaint,
 }
@@ -59,7 +63,10 @@ impl OverlayPaint {
         } else {
             super::peek_strip_scrim(theme, state.effective_sidebar_width(), state.width as f32, state.peek_recede)
         };
-        Self { scrim, agent: AgentOverlayPaint::capture(state, theme) }
+        // The drag in progress is the GPUI root's (its DragUi); the Secant
+        // sidebar's own drags are Secant's, so none comes from there.
+        let sidebar = (!state.fullscreen).then(|| SidebarModel::capture(state, None));
+        Self { sidebar, scrim, agent: AgentOverlayPaint::capture(state, theme) }
     }
 }
 
@@ -101,8 +108,11 @@ pub(crate) fn agent_element(agent: &AgentOverlayPaint) -> El {
 }
 
 /// The root: every surface, in z-order.
-pub(crate) fn element(overlay: &OverlayPaint) -> El {
+pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let mut root = stack().fill_width().fill_height();
+    if let (Some(model), SidebarHost(Some(host))) = (&overlay.sidebar, &*cx.read::<SidebarHost>()) {
+        root = root.child(secant_sidebar::element(cx, model, host));
+    }
     if let Some(scrim) = &overlay.scrim {
         root = root.child(scrim_element(scrim));
     }
@@ -111,7 +121,8 @@ pub(crate) fn element(overlay: &OverlayPaint) -> El {
 
 pub(crate) fn new_ui(scale: f32) -> Ui {
     let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
-        element(&cx.read::<OverlayPaint>())
+        let paint = cx.read::<OverlayPaint>();
+        element(cx, &paint)
     });
     ui.set_rounding(Rounding::DevicePixels { scale });
     ui
@@ -188,6 +199,8 @@ pub(crate) struct OverlayRoot {
     touched: bool,
     /// Where this root's chrome geometry goes, once it is the shown overlay.
     zones: Option<ChromeZones>,
+    /// What the sidebar's presses act through, once it is attached.
+    sidebar: Option<Rc<secant_sidebar::Host>>,
 }
 
 /// The window's drag-zone cell: this root's layout is what the zones are cut
@@ -223,7 +236,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -233,6 +246,19 @@ impl OverlayRoot {
         cell.borrow_mut().last_sent = None;
         let geometry = keyed_geometry(&self.ui);
         self.zones = Some(ChromeZones { cell, bridge, geometry });
+    }
+
+    /// Give the sidebar the window's state and bridge to act through.
+    pub(crate) fn attach_sidebar(&mut self, state: Rc<RefCell<WindowState>>, bridge: HostBridge) {
+        let host = secant_sidebar::Host::new(state, bridge);
+        self.ui.provide(SidebarHost(Some(host.clone())));
+        self.sidebar = Some(host);
+    }
+
+    /// The commands the chrome asked the GPUI root's executor for since the
+    /// last call.
+    pub(crate) fn take_commands(&mut self) -> Vec<crate::commands::Command> {
+        self.sidebar.as_ref().map(|host| host.take_commands()).unwrap_or_default()
     }
 
     /// Push the zones this root's last layout and the frame's gating flags
@@ -245,7 +271,11 @@ impl OverlayRoot {
             let Ok(cell) = zones.cell.try_borrow() else {
                 return;
             };
-            drag_regions::compute_drag_zones(&drag_regions::layout_from(&cell, &zones.geometry, fullscreen))
+            let mut layout = drag_regions::layout_from(&cell, &zones.geometry, fullscreen);
+            // A press held on a drag source may become a drag: no zones until
+            // it is up.
+            layout.enabled &= !self.sidebar.as_ref().is_some_and(|host| host.armed());
+            drag_regions::compute_drag_zones(&layout)
         };
         drag_regions::push_drag_zones(&zones.cell, &zones.bridge, computed);
     }
@@ -261,7 +291,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -304,7 +334,13 @@ impl OverlayRoot {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
         let handled = mouse_input(kind, x, y, button, bits, clicks, dx, dy).is_some_and(|input| self.ui.input(input).yes());
-        self.settle(handled)
+        let handled = self.settle(handled);
+        if kind == 1 && button == 0
+            && let Some(host) = &self.sidebar
+        {
+            host.released();
+        }
+        handled
     }
 
     /// One host key event; whether a surface took it. An unclaimed printable
@@ -452,6 +488,7 @@ mod tests {
         s.peek_recede = 0.5;
         let theme = Theme::default_dark();
         OverlayPaint {
+            sidebar: None,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
         }
@@ -573,12 +610,15 @@ mod tests {
     fn the_overlay_paint_follows_the_window() {
         let theme = Theme::default_dark();
         let mut s = state();
-        assert_eq!(OverlayPaint::capture(&s, &theme), OverlayPaint::default(), "nothing receded, no tab driven");
+        let rest = OverlayPaint::capture(&s, &theme);
+        assert_eq!((rest.scrim, rest.agent), (None, AgentOverlayPaint::default()), "nothing receded, no tab driven");
+        assert_eq!(rest.sidebar, Some(SidebarModel::capture(&s, None)), "the sidebar shows the window's facts");
         s.peek_recede = 0.25;
         let receded = OverlayPaint::capture(&s, &theme);
         assert!(receded.scrim.is_some_and(|scrim| scrim.color.a > 0.0));
         s.fullscreen = true;
-        assert_eq!(OverlayPaint::capture(&s, &theme).scrim, None, "fullscreen paints no chrome");
+        let fullscreen = OverlayPaint::capture(&s, &theme);
+        assert_eq!((fullscreen.scrim, fullscreen.sidebar), (None, None), "fullscreen paints no chrome");
     }
 
     thread_local! {

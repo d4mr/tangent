@@ -1607,6 +1607,9 @@ impl SidebarView {
                     // tiles' own edge, on the same gutter line as the row
                     // plates, so its corners are the tiles' ring radius.
                     let mut grid = div()
+                        .id("favorites-grid")
+                        .role(gpui::Role::Group)
+                        .aria_label("Favorites")
                         .flex()
                         .flex_col()
                         .gap(theme.space.xs)

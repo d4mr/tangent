@@ -223,7 +223,7 @@ fn the_top_bar_is_a_toolbar_of_labelled_controls(cx: &mut TestAppContext) {
 fn the_sidebar_lists_tabs_by_title_with_the_active_one_selected(cx: &mut TestAppContext) {
     let cx = mount(cx);
     let tree = tree(cx);
-    let list = only(&tree, Role::TabList);
+    let list = labelled(&tree, Role::TabList, "Tabs");
     let tabs: Vec<(String, bool)> = walk(&tree, list)
         .into_iter()
         .map(|id| node(&tree, id))

@@ -720,6 +720,9 @@ impl SidebarView {
             )
             .child(
                 div()
+                    .id("space-rail")
+                    .role(gpui::Role::TabList)
+                    .aria_label("Spaces")
                     .flex()
                     .items_center()
                     .w(px(layout.run_width))

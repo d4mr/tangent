@@ -16,6 +16,7 @@ mount
   model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Navigation "Sidebar"
+  names Group "Favorites"
   names Tab "Docs"
   names Tab "Mail"
   names Tab "Notes"
@@ -34,6 +35,7 @@ mount
   names Tab "Gamma"
   names Button "Mute Gamma"
   names Button "Close Gamma"
+  names TabList "Spaces"
   names Tab "Work" selected
   names Tab "Home"
   names Button "New Space"

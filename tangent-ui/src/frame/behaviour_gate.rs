@@ -321,6 +321,8 @@ pub(super) struct SecantDriver<'a> {
     state: Rc<RefCell<WindowState>>,
     root: Rc<RefCell<OverlayRoot>>,
     size: (f32, f32),
+    /// What the root shows, from the window's state.
+    paint: fn(&WindowState) -> OverlayPaint,
 }
 
 impl<'a> SecantDriver<'a> {
@@ -332,35 +334,62 @@ impl<'a> SecantDriver<'a> {
         surface: impl Fn(Rc<RefCell<WindowState>>, HostBridge) -> secant::El + 'static,
     ) -> Self {
         let (cx, state) = mount(cx, seed);
+        let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
+        let root = OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()));
+        Self::attach(cx, state, root, |_| OverlayPaint::default())
+    }
+
+    /// The product's root, showing the surfaces ported so far.
+    pub(super) fn mount_product(cx: &'a mut TestAppContext, seed: fn(&mut WindowState)) -> Self {
+        let (cx, state) = mount(cx, seed);
+        let mut root = OverlayRoot::new(1.0);
+        root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
+        Self::attach(cx, state, root, |state| OverlayPaint { sidebar: Some(SidebarModel::capture(state, None)), ..OverlayPaint::default() })
+    }
+
+    /// As the overlay does when it attaches: the GPUI root's own mount
+    /// reports are dropped (it is unseen), and the drag zones are cut from
+    /// this root's layout from now on.
+    fn attach(
+        cx: &'a mut VisualTestContext,
+        state: Rc<RefCell<WindowState>>,
+        root: OverlayRoot,
+        paint: fn(&WindowState) -> OverlayPaint,
+    ) -> Self {
         let size = {
             let state = state.borrow();
             (state.width as f32, state.height as f32)
         };
-        let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
-        let root = Rc::new(RefCell::new(OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()))));
-        // As the overlay does when it attaches: the drag zones are cut from
-        // this root's layout from now on.
+        let root = Rc::new(RefCell::new(root));
         let frame = frame_of(cx);
         let cell = cx.update(|_, cx| frame.read(cx).drag_regions.clone());
         root.borrow_mut().take_over_drag_zones(cell, HostBridge::for_window(state.clone()));
-        let mut driver = Self { cx, state, root, size };
+        let mut driver = Self { cx, state, root, size, paint };
         driver.settle();
-        take_events();
         driver
     }
 
     /// The unseen GPUI frame ticks, then the Secant root lays out at the
     /// window's size, as a host tick runs them.
     fn settle(&mut self) {
+        // What the chrome asked of the GPUI root's executor.
+        let commands = self.root.borrow_mut().take_commands();
+        let frame = frame_of(self.cx);
+        for command in commands {
+            frame.update_in(self.cx, |frame, window, cx| frame.run_command(command, window, cx));
+        }
         self.cx.run_until_parked();
         for _ in 0..3 {
             test_window::tick(self.cx);
         }
         let (width, height) = self.size;
-        let fullscreen = self.state.borrow().fullscreen;
+        let (fullscreen, paint) = {
+            let state = self.state.borrow();
+            (state.fullscreen, (self.paint)(&state))
+        };
         let _guard = DispatchGuard::enter();
         let mut root = self.root.borrow_mut();
-        root.layout(OverlayPaint::default(), width, height);
+        root.layout(paint, width, height);
         root.push_drag_zones(fullscreen);
     }
 }
@@ -843,4 +872,21 @@ fn the_gate_fails_a_wrong_secant_surface(cx: &mut TestAppContext) {
     let alpha = key(1).uuid().to_string();
     assert!(report.lines().any(|line| line.starts_with("  - event") && line.contains("tab_selected") && line.contains(&gamma)), "{report}");
     assert!(report.lines().any(|line| line.starts_with("  + event") && line.contains("tab_selected") && line.contains(&alpha)), "{report}");
+}
+
+/// The Secant sidebar against GPUI's expected logs, for the sections
+/// ported so far. Prints the diff; fails on any.
+#[gpui::test]
+#[ignore = "open until the kit's tile role, row-button and press-focus changes land, the top bar and command bar are ported, and the zone-geometry rule is decided"]
+fn secant_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
+    const PORTED: [&str; 4] = ["today_select_close", "today_mute_context", "new_tab", "favorites"];
+    let mut failures = String::new();
+    for script in sidebar_scripts().into_iter().filter(|script| PORTED.contains(&script.name)) {
+        let log = run(&mut SecantDriver::mount_product(cx, script.seed), &script);
+        let want = expected(script.name).expect("an expected log");
+        if let Some(report) = diff(&want, &log) {
+            failures.push_str(&format!("{}:\n{report}", script.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures}");
 }
