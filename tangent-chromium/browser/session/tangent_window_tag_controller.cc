@@ -11,6 +11,10 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "components/sessions/core/command_storage_manager.h"
+#include "components/sessions/core/session_service_commands.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
@@ -56,6 +60,60 @@ bool IsTangentInternalSessionWindow(
       ParseRestoredWindowIdentity(extra_data).kind;
   return kind != RestoredWindowIdentity::Kind::kOrdinary &&
          kind != RestoredWindowIdentity::Kind::kViewport;
+}
+
+bool SkipMalformedSessionWindow(
+    const std::map<std::string, std::string>& extra_data) {
+  if (ParseRestoredWindowIdentity(extra_data).kind !=
+      RestoredWindowIdentity::Kind::kMalformed) {
+    return false;
+  }
+  LOG(WARNING) << "Tangent: skipping a malformed internal session "
+                  "window record";
+  return true;
+}
+
+void ApplyRestoredWindowIdentity(
+    const std::map<std::string, std::string>& extra_data,
+    BrowserWindowCreateParams& params) {
+  const RestoredWindowIdentity identity =
+      ParseRestoredWindowIdentity(extra_data);
+  if (identity.kind == RestoredWindowIdentity::Kind::kSpaceHost) {
+    params.tangent_internal_browser_role =
+        static_cast<int32_t>(InternalBrowserRole::kSpace);
+    params.tangent_space_id = identity.space_id;
+  } else if (identity.kind == RestoredWindowIdentity::Kind::kFavoritesHost) {
+    params.tangent_internal_browser_role =
+        static_cast<int32_t>(InternalBrowserRole::kFavoritesHost);
+  }
+}
+
+void AppendWindowIdentityRebuildCommands(
+    BrowserWindowInterface* browser,
+    sessions::CommandStorageManager& command_storage_manager) {
+  const SessionID window_id = browser->GetSessionID();
+  const InternalBrowserInfo* info = GetInternalBrowserInfo(window_id.id());
+  if (info && info->role == InternalBrowserRole::kSpace &&
+      !info->space_id.empty()) {
+    command_storage_manager.AppendRebuildCommand(
+        sessions::CreateAddWindowExtraDataCommand(
+            window_id, kSessionWindowRoleKey, kSessionWindowRoleSpaceValue));
+    command_storage_manager.AppendRebuildCommand(
+        sessions::CreateAddWindowExtraDataCommand(
+            window_id, kSessionWindowSpaceUuidKey, info->space_id));
+  }
+  if (info && info->role == InternalBrowserRole::kFavoritesHost) {
+    command_storage_manager.AppendRebuildCommand(
+        sessions::CreateAddWindowExtraDataCommand(
+            window_id, kSessionWindowRoleKey,
+            kSessionWindowRoleFavoritesValue));
+  }
+  if (const std::optional<std::string> viewport_space =
+          ViewportSessionSpace(browser)) {
+    command_storage_manager.AppendRebuildCommand(
+        sessions::CreateAddWindowExtraDataCommand(
+            window_id, kSessionWindowViewportSpaceKey, *viewport_space));
+  }
 }
 
 namespace {
@@ -107,7 +165,7 @@ void ForgetViewportSessionSpace(SessionID shell_id) {
 
 void RestoreViewportShell(
     const std::map<std::string, std::string>& extra_data,
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
   if (!browser) {
     return;
   }
@@ -118,23 +176,23 @@ void RestoreViewportShell(
   }
   TangentWorkspaceService::GetInstance()->RecordRestoredViewportSpace(
       browser->GetSessionID(), identity.space_id);
-  RecordViewportSessionSpace(browser, identity.space_id);
+  RecordViewportSessionSpace(BrowserForInterface(browser), identity.space_id);
 }
 
 void MaybeAdoptRestoredSpaceHost(
     const std::map<std::string, std::string>& extra_data,
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
   if (!browser) {
     return;
   }
   const RestoredWindowIdentity identity =
       ParseRestoredWindowIdentity(extra_data);
   if (identity.kind == RestoredWindowIdentity::Kind::kSpaceHost) {
-    AdoptRestoredSpaceHost(identity.space_id, browser);
+    AdoptRestoredSpaceHost(identity.space_id, BrowserForInterface(browser));
   } else if (identity.kind == RestoredWindowIdentity::Kind::kFavoritesHost) {
     // The favorites host: same hidden-restore path, per-profile identity
     // (catalog validation = the profile exists and is regular).
-    AdoptRestoredFavoritesHost(browser);
+    AdoptRestoredFavoritesHost(BrowserForInterface(browser));
   }
 }
 

@@ -16,9 +16,11 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/infobars/core/infobar_delegate.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -45,14 +47,46 @@ struct Rule {
 
 // Seeded from what Tangent knowingly still shows. Everything not listed is
 // kUnowned: the point of the audit is that an unknown surface is loud.
-constexpr std::array<Rule, 2> kRules = {{
+constexpr std::array<Rule, 3> kRules = {{
     {"PageInfoBubbleView",
      "stock site-info bubble anchored under the GPUI site button; replace "
      "(owned-surfaces)"},
     {"JavaScriptTabModalDialogViewViews",
      "stock JS alert/confirm/prompt, redirected into the visible window; "
      "replace"},
+    {"StockInfoBarStrip",
+     "Tangent's own window over an attached Peek page holding the Peek "
+     "tab's unowned stock infobars (each reported as infobar:<id>); goes "
+     "when every infobar kind is a card (owned-surfaces)"},
 }};
+
+// The unowned surfaces Tangent knowingly shows as stock Chromium UI on the
+// visible window presenting their tab (docs/surfaces.md, "Unowned surfaces
+// show through"). They are still kUnowned, logged at ERROR every time and
+// counted; listing one only keeps --tangent-strict-surfaces from failing the
+// process for it. A name off this list still fails every test, and so does any
+// `hidden-host:` name: a surface left on a window nobody sees is never
+// known-good.
+struct KnownUnowned {
+  std::string_view surface_name;
+  // Why it may show as stock for now, and what owning it would take.
+  std::string_view reason;
+};
+
+// infobars::InfoBarDelegate::InfoBarIdentifier values are stable ("never
+// renumber", infobar_delegate.h); the static_assert catches it if one moves.
+static_assert(infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE == 93);
+
+constexpr std::array<KnownUnowned, 2> kKnownUnowned = {{
+    {"QRCodeGeneratorBubble",
+     "stock QR code bubble, hung from the presenting pane's top edge; no "
+     "GPUI share sheet yet"},
+    {"infobar:93",
+     "stock tab-sharing infobar (TAB_SHARING_INFOBAR_DELEGATE) in the "
+     "presenting pane's strip; its buttons have no card kind yet"},
+}};
+
+constexpr std::string_view kHiddenHostPrefix = "hidden-host:";
 
 SurfaceAudit* g_audit = nullptr;
 
@@ -61,10 +95,23 @@ std::map<std::string, int>& ExpectedUnowned() {
   return *expected;
 }
 
+bool IsKnownUnowned(std::string_view surface_name) {
+  if (base::StartsWith(surface_name, kHiddenHostPrefix)) {
+    return false;
+  }
+  for (const KnownUnowned& known : kKnownUnowned) {
+    if (known.surface_name == surface_name) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Whether an unowned `surface_name` must fail the process.
 bool StrictFor(const std::string& surface_name) {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(
              switches::kTangentStrictSurfaces) &&
+         !IsKnownUnowned(surface_name) &&
          !ExpectedUnowned().contains(surface_name);
 }
 
@@ -175,7 +222,7 @@ SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
 }
 
 void SurfaceAudit::Judge(views::Widget* widget) {
-  const std::string name = SurfaceNameOf(widget);
+  std::string name = SurfaceNameOf(widget);
   switch (Classify(widget, name)) {
     case SurfaceDisposition::kFrame:
       return;
@@ -185,12 +232,17 @@ void SurfaceAudit::Judge(views::Widget* widget) {
       }
       return;
     case SurfaceDisposition::kUnowned:
+      // A surface left on a window nobody sees is its own, never-known
+      // failure (PresentUnownedSurface found no viewport for its tab).
+      if (OnHiddenHost(widget)) {
+        name = base::StrCat({kHiddenHostPrefix, name});
+      }
       ++unowned_counts_[name];
       LOG(ERROR) << "tangent-unowned-surface: " << name
-                 << " (widget name '" << widget->GetName() << "'"
-                 << (OnHiddenHost(widget) ? ", on a hidden host" : "")
-                 << "): Chromium showed UI Tangent does not draw; see "
-                    "docs/owned-surfaces.md";
+                 << " (widget name '" << widget->GetName()
+                 << "'): Chromium showed UI Tangent does not draw"
+                 << (IsKnownUnowned(name) ? " (known, shown as stock)" : "")
+                 << "; see docs/surfaces.md";
       CHECK(!StrictFor(name)) << "unowned surface under "
                                  "--tangent-strict-surfaces: "
                               << name;
@@ -264,8 +316,9 @@ void SurfaceAudit::ReportUnowned(std::string_view surface_name) {
     ++g_audit->unowned_counts_[name];
   }
   LOG(ERROR) << "tangent-unowned-surface: " << name
-             << ": Chromium raised UI Tangent does not draw; see "
-                "docs/owned-surfaces.md";
+             << ": Chromium raised UI Tangent does not draw"
+             << (IsKnownUnowned(name) ? " (known, shown as stock)" : "")
+             << "; see docs/surfaces.md";
   CHECK(!StrictFor(name)) << "unowned surface under "
                              "--tangent-strict-surfaces: "
                           << name;
@@ -284,6 +337,11 @@ SurfaceAudit::ScopedExpectedUnownedForTesting::
   if (--it->second == 0) {
     ExpectedUnowned().erase(it);
   }
+}
+
+// static
+bool SurfaceAudit::IsKnownUnownedForTesting(std::string_view surface_name) {
+  return IsKnownUnowned(surface_name);
 }
 
 // static

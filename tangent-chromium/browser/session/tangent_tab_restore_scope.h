@@ -50,10 +50,16 @@ inline constexpr char kClosedTabSpaceKey[] = "tangent.space_uuid";
 bool BrowserRecordsClosedTabs(BrowserWindowInterface* window);
 
 // Tags a closing tab's restore entry with its owning space host's SpaceId.
-// Called from the BrowserLiveTabContext extra-data seam. No-op when the
-// tab's owner is not a kSpace host.
+// No-op when the tab's owner is not a kSpace host.
 void PopulateClosedTabSpace(content::WebContents* contents,
                             std::map<std::string, std::string>* extra_data);
+
+// Everything Tangent adds to a closing tab's restore entry, called from the
+// BrowserLiveTabContext::GetExtraDataForTab seam: the durable TabId, then the
+// owning space (PopulateClosedTabSpace).
+void PopulateClosedTabExtraData(
+    content::WebContents* contents,
+    std::map<std::string, std::string>* extra_data);
 
 // What restoring one closed entry means, decided before anything is
 // restored. Every restored tab lands in ONE space host: the tabs an entry

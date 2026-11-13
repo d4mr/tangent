@@ -31,9 +31,11 @@ enum class SurfaceDisposition {
   // Deliberately native (macOS panels) or stock-and-tracked: listed with a
   // reason, reported once per class per run.
   kTolerated,
-  // Anything else, and anything at all on a hidden host's window (nobody
-  // sees it, so no rule applies). Reported at ERROR every time; CHECKs under
-  // --tangent-strict-surfaces.
+  // Anything else, and anything at all on a hidden host's window (nobody sees
+  // it, so no rule applies; counted as `hidden-host:<name>`). Reported at ERROR
+  // every time; CHECKs under --tangent-strict-surfaces unless the name is on
+  // the known-unowned list (shown as stock on the presenting viewport) or a
+  // ScopedExpectedUnownedForTesting covers it.
   kUnowned,
 };
 
@@ -70,6 +72,11 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
   // download warning the card cannot answer) that no adapter draws: kUnowned,
   // with the widget audit's log and strict CHECK.
   static void ReportUnowned(std::string_view surface_name);
+
+  // Whether `surface_name` is on the known-unowned list: still kUnowned and
+  // reported, but not fatal under --tangent-strict-surfaces. Never true for
+  // a `hidden-host:` name.
+  static bool IsKnownUnownedForTesting(std::string_view surface_name);
 
   // Number of times each surface name was seen as kUnowned in this process.
   static const std::map<std::string, int>& UnownedCountsForTesting();

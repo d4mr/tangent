@@ -2099,7 +2099,7 @@ TEST_F(WorkspaceCoordinatorTest,
 // it is a pane of. The displayed split closes first through the one split
 // gateway (native single pane verified, host split removed, published); the
 // favorite transaction then moves a single tab.
-class FavoriteSplitPaneTest : public WorkspaceCoordinatorTest {
+class WorkspaceFavoriteSplitPaneTest : public WorkspaceCoordinatorTest {
  protected:
   void SetUp() override {
     WorkspaceCoordinatorTest::SetUp();
@@ -2130,7 +2130,7 @@ class FavoriteSplitPaneTest : public WorkspaceCoordinatorTest {
   DisplayedSplit split;
 };
 
-TEST_F(FavoriteSplitPaneTest, TheActivePaneLeavesTheSplitThenBecomesFavorite) {
+TEST_F(WorkspaceFavoriteSplitPaneTest, TheActivePaneLeavesTheSplitThenBecomesFavorite) {
   const TabId active = split.panes[split.active_pane].tab_id;
   EXPECT_EQ(Favorite(active), FavoriteMutationOutcome::kCommitted);
   EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
@@ -2143,7 +2143,7 @@ TEST_F(FavoriteSplitPaneTest, TheActivePaneLeavesTheSplitThenBecomesFavorite) {
   ExpectValid();
 }
 
-TEST_F(FavoriteSplitPaneTest, TheOtherPaneLeavesTheViewportOnTheActivePane) {
+TEST_F(WorkspaceFavoriteSplitPaneTest, TheOtherPaneLeavesTheViewportOnTheActivePane) {
   const TabId active = split.panes[split.active_pane].tab_id;
   const TabId other = split.panes[1 - split.active_pane].tab_id;
   EXPECT_EQ(Favorite(other), FavoriteMutationOutcome::kCommitted);
@@ -2155,7 +2155,7 @@ TEST_F(FavoriteSplitPaneTest, TheOtherPaneLeavesTheViewportOnTheActivePane) {
   ExpectValid();
 }
 
-TEST_F(FavoriteSplitPaneTest, AFailedSplitCloseMovesNothing) {
+TEST_F(WorkspaceFavoriteSplitPaneTest, AFailedSplitCloseMovesNothing) {
   presentation.fail_next = true;
   EXPECT_EQ(Favorite(split.panes[split.active_pane].tab_id),
             FavoriteMutationOutcome::kLiveMoveFailed);
@@ -4491,7 +4491,7 @@ TEST_F(WorkspaceCoordinatorTest, FallthroughBindsTheSpaceHostItPrepares) {
 
 // Fixture: S1 (host 5) shown by viewport 1, viewport 2 committed to hostless S2
 // and displaying favorite tab 1.
-class FavoriteDemotionPolicyTest : public WorkspaceCoordinatorTest {
+class WorkspaceFavoriteDemotionPolicyTest : public WorkspaceCoordinatorTest {
 protected:
   void SetUp() override {
     Add(Space(1), Profile(1));
@@ -4526,7 +4526,7 @@ protected:
   }
 };
 
-TEST_F(FavoriteDemotionPolicyTest, UnfavoriteDemotesIntoTheClaimantsSpace) {
+TEST_F(WorkspaceFavoriteDemotionPolicyTest, UnfavoriteDemotesIntoTheClaimantsSpace) {
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
       Saved(1), Tab(1), /*favorite=*/false,
@@ -4538,7 +4538,7 @@ TEST_F(FavoriteDemotionPolicyTest, UnfavoriteDemotesIntoTheClaimantsSpace) {
   ExpectDemotedIntoClaimantSpace();
 }
 
-TEST_F(FavoriteDemotionPolicyTest, RemoveRowDemotesIntoTheClaimantsSpace) {
+TEST_F(WorkspaceFavoriteDemotionPolicyTest, RemoveRowDemotesIntoTheClaimantsSpace) {
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.RemoveSavedRow(
       Saved(1), Tab(1),
@@ -4553,7 +4553,7 @@ TEST_F(FavoriteDemotionPolicyTest, RemoveRowDemotesIntoTheClaimantsSpace) {
 // An explicit folder names S1, but the instance is on screen in S2. One
 // atomic effect cannot honour both, so the request is refused before any
 // effect rather than splitting the row from its live tab (rule 17).
-TEST_F(FavoriteDemotionPolicyTest,
+TEST_F(WorkspaceFavoriteDemotionPolicyTest,
        MoveToFolderOfAnotherSpaceThanTheClaimantIsRefused) {
   const WorkspaceSnapshot before = coordinator.state().Snapshot();
   std::optional<FavoriteMutationOutcome> outcome;

@@ -37,6 +37,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_native_view_host.h"
 #include "tangent/browser/ui/views/tangent_peek_layer_view.h"
+#include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/layer.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -175,6 +176,7 @@ private:
 PeekOverlayPresenter::PeekOverlayPresenter(TangentBrowserView *host_view)
     : tangent_view_(host_view),
       layer_(std::make_unique<PeekNativeLayer>()),
+      stock_infobars_(std::make_unique<PeekStockInfoBars>(host_view)),
       observer_(std::make_unique<ContentsObserver>(this)) {}
 
 PeekOverlayPresenter::~PeekOverlayPresenter() {
@@ -185,6 +187,7 @@ PeekOverlayPresenter::~PeekOverlayPresenter() {
   // so its exact attachment cannot remain visible. Logical Peek lifetime is
   // owned by WorkspaceState/coordinator and is not changed here.
   DetachWithoutReceipt();
+  stock_infobars_.reset();
   layer_.reset();
   tangent_view_ = nullptr;
 }
@@ -310,6 +313,10 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
   if (observer_) {
     observer_->Observe(nullptr);
   }
+  // Its infobars leave with it.
+  if (stock_infobars_) {
+    stock_infobars_->Present(nullptr, {});
+  }
   // The page leaves the layer first (so its NSView leaves the window through
   // the layer's removal exactly once), then its home gets it back; then the
   // layer itself leaves the content view. Plate colour and snapshot are
@@ -389,6 +396,9 @@ void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
   if (target_.contents != contents) {
     return;
   }
+  if (stock_infobars_) {
+    stock_infobars_->Present(nullptr, {});
+  }
   if (layer_) {
     layer_->ClearPageView();
     layer_->Remove();
@@ -447,6 +457,8 @@ void PeekOverlayPresenter::ApplyLayout() {
   layer_->SetPageVisible(page_painted_);
   layer_->SetFrame(bounds_, SuperviewHeight());
   layer_->SetPresentation(presented_, snapshot_alpha_);
+  // The Peek tab's unowned infobars show over the top of its settled page.
+  stock_infobars_->Present(target_.contents, bounds_);
 }
 
 // Per-pane destruction watch: each attached contents is observed so the pane
@@ -480,6 +492,7 @@ TransplantController::TransplantController(TangentBrowserView *host_view)
   // transform; their NSView geometry must stay the untransformed bounds.
   auto host = std::make_unique<TangentNativeViewHost>();
   panes_[0].host = host_view_->AddChildView(std::move(host));
+  panes_[0].stock = std::make_unique<PaneStockSurfaces>(host_view_);
   panes_[0].observer = std::make_unique<PaneObserver>(this);
   peek_ = std::make_unique<PeekOverlayPresenter>(host_view_);
   panes_[1].observer = std::make_unique<PaneObserver>(this);
@@ -490,6 +503,9 @@ TransplantController::~TransplantController() {
   // destroyed before the BrowserView base tears down child views). Detach the
   // NSViews so they do not dangle; do NOT re-bind to a possibly-closing home.
   for (Pane &pane : panes_) {
+    if (pane.stock) {
+      pane.stock->Present(nullptr);
+    }
     if (pane.contents) {
       JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
           pane.contents, /*transplanted=*/false);
@@ -514,6 +530,39 @@ TransplantController::~TransplantController() {
 
 views::View *TransplantController::pane_host_view(int pane) const {
   return pane == 0 || pane == 1 ? panes_[pane].host.get() : nullptr;
+}
+
+PaneStockSurfaces *TransplantController::stock_surfaces(int pane) const {
+  return pane == 0 || pane == 1 ? panes_[pane].stock.get() : nullptr;
+}
+
+views::View *
+TransplantController::StockAnchorFor(content::WebContents *contents) const {
+  for (int i = 0; i < 2; ++i) {
+    if (contents && panes_[i].contents == contents && panes_[i].stock &&
+        pane_is_attached(i)) {
+      return panes_[i].stock->anchor();
+    }
+  }
+  return nullptr;
+}
+
+web_modal::WebContentsModalDialogHost *
+TransplantController::StockDialogHostFor(content::WebContents *contents) const {
+  views::View *const anchor = StockAnchorFor(contents);
+  for (const Pane &pane : panes_) {
+    if (anchor && pane.stock && pane.stock->anchor() == anchor) {
+      return pane.stock->dialog_host();
+    }
+  }
+  return nullptr;
+}
+
+bool TransplantController::OwnsStockSurfaceView(
+    const views::View *view) const {
+  return std::ranges::any_of(panes_, [view](const Pane &pane) {
+    return pane.stock && pane.stock->Owns(view);
+  });
 }
 
 content::WebContents *TransplantController::transplanted_contents() const {
@@ -565,6 +614,7 @@ void TransplantController::EnsureSecondaryHost() {
   }
   auto host = std::make_unique<TangentNativeViewHost>();
   panes_[1].host = host_view_->AddChildView(std::move(host));
+  panes_[1].stock = std::make_unique<PaneStockSurfaces>(host_view_);
 }
 
 bool TransplantController::AttachPane(int pane_index,
@@ -593,6 +643,9 @@ bool TransplantController::AttachPane(int pane_index,
   // pane invalidates before anything can deref a freed WebContents). The owning
   // Browser is never cached — derived fresh via OwningBrowserOf at every use.
   pane.observer->Observe(contents);
+  // The tab's unowned infobars show where the tab does. Every pane that held
+  // it has released it (claims are exclusive; a transfer detaches first).
+  pane.stock->Present(contents);
 
   return true;
 }
@@ -612,6 +665,7 @@ void TransplantController::DetachPane(int pane_index) {
               owner->tab_strip_model()->GetActiveWebContents() == contents);
   pane.contents = nullptr;
   pane.observer->Observe(nullptr);
+  pane.stock->Present(nullptr);
 
   // The same primitive used by Peek parks the NSView parentless, rebinds only
   // a visible non-internal active owner, otherwise hides, and restores dialog
@@ -920,6 +974,9 @@ void TransplantController::OnPaneContentsDestroyed(
              "follows)";
   pane.contents = nullptr;
   pane.observer->Observe(nullptr);
+  if (pane.stock) {
+    pane.stock->Present(nullptr);
+  }
   if (contents) {
     JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
         contents, /*transplanted=*/false);

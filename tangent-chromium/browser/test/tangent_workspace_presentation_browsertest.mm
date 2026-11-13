@@ -81,10 +81,14 @@
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tab_sharing/mock_tab_sharing_ui.h"
+#include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/views/infobars/infobar_view.h"
+#include "components/infobars/content/content_infobar_manager.h"
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
@@ -159,10 +163,12 @@
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/windowless_open.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "tangent_gpui.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/gtest_mac.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -179,6 +185,17 @@
 
 namespace tangent {
 namespace {
+
+// An extension function as ExtensionFunctionRegistry::NewFunction makes it
+// for a real call: named, so Tangent's function seam
+// (tangent_extension_functions.cc) recognizes it before Run().
+template <typename Function>
+scoped_refptr<Function> NewExtensionFunction() {
+  scoped_refptr<Function> function = base::MakeRefCounted<Function>();
+  function->SetName(Function::static_function_name());
+  function->set_histogram_value(Function::static_histogram_value());
+  return function;
+}
 
 using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
@@ -822,6 +839,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(AppMenuProfileForWindow(browser()), browser()->GetProfile());
   SelectSpace(secondary_space_id);
   EXPECT_EQ(AppMenuProfileForWindow(browser()), secondary_profile);
+}
+
+// Cmd+W on a Tangent viewport is Close Tab although the viewport's own strip
+// holds no tabs. AppController -windowHasBrowserTabs: asks this first, by
+// native window; no window resolves to no viewport.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       CloseTabAcceleratorFollowsTheViewportWindow) {
+  EXPECT_TRUE(
+      ShouldUseCloseTabAccelerator(browser()->GetWindow()->GetNativeWindow()));
+  EXPECT_FALSE(ShouldUseCloseTabAccelerator(gfx::NativeWindow()));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -1919,7 +1946,7 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_GT(extension_tab_id, 0);
 
   scoped_refptr<extensions::TabsMoveFunction> move =
-      base::MakeRefCounted<extensions::TabsMoveFunction>();
+      NewExtensionFunction<extensions::TabsMoveFunction>();
   const std::string error =
       extensions::api_test_utils::RunFunctionAndReturnError(
           move.get(),
@@ -5802,7 +5829,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectTab(first);
 
   scoped_refptr<extensions::TabsGroupFunction> group =
-      base::MakeRefCounted<extensions::TabsGroupFunction>();
+      NewExtensionFunction<extensions::TabsGroupFunction>();
   const std::string error =
       extensions::api_test_utils::RunFunctionAndReturnError(
           group.get(),
@@ -5830,7 +5857,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // tabs.createSplit has no Tangent preflight; the gateway's CreateSplit is
   // the only thing between it and the hidden host's model.
   scoped_refptr<extensions::TabsCreateSplitFunction> split =
-      base::MakeRefCounted<extensions::TabsCreateSplitFunction>();
+      NewExtensionFunction<extensions::TabsCreateSplitFunction>();
   const std::string error =
       extensions::api_test_utils::RunFunctionAndReturnError(
           split.get(),
@@ -5893,7 +5920,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // TabListInterface::HighlightTabs and would respond with the window. The
   // gateway's refusal must replace that response.
   scoped_refptr<extensions::TabsHighlightFunction> highlight =
-      base::MakeRefCounted<extensions::TabsHighlightFunction>();
+      NewExtensionFunction<extensions::TabsHighlightFunction>();
   const std::string error =
       extensions::api_test_utils::RunFunctionAndReturnError(
           highlight.get(),
@@ -5922,7 +5949,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NE(first_contents, nullptr);
 
   scoped_refptr<extensions::TabsCreateFunction> create =
-      base::MakeRefCounted<extensions::TabsCreateFunction>();
+      NewExtensionFunction<extensions::TabsCreateFunction>();
   std::optional<base::Value> created =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
           create.get(),
@@ -5953,7 +5980,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectTab(first);
 
   scoped_refptr<extensions::TabsDuplicateFunction> duplicate =
-      base::MakeRefCounted<extensions::TabsDuplicateFunction>();
+      NewExtensionFunction<extensions::TabsDuplicateFunction>();
   std::optional<base::Value> duplicated =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
           duplicate.get(),
@@ -6047,7 +6074,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const GURL host_url = host_contents->GetVisibleURL();
 
   scoped_refptr<extensions::TabsGetSelectedFunction> get_selected =
-      base::MakeRefCounted<extensions::TabsGetSelectedFunction>();
+      NewExtensionFunction<extensions::TabsGetSelectedFunction>();
   std::optional<base::Value> selected =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
           get_selected.get(), "[]", browser()->GetProfile());
@@ -6059,7 +6086,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(content::WaitForLoadStop(host_contents));
   content::TestNavigationObserver favorite_reload(favorite_contents);
   ASSERT_TRUE(extensions::api_test_utils::RunFunction(
-      base::MakeRefCounted<extensions::TabsReloadFunction>(), "[]",
+      NewExtensionFunction<extensions::TabsReloadFunction>(), "[]",
       browser()->GetProfile()));
   EXPECT_EQ(host_contents->GetController().GetPendingEntry(), nullptr);
   favorite_reload.Wait();
@@ -6071,7 +6098,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const GURL target = embedded_test_server()->GetURL("/title1.html");
   content::TestNavigationObserver favorite_update(favorite_contents);
   scoped_refptr<extensions::TabsUpdateFunction> update =
-      base::MakeRefCounted<extensions::TabsUpdateFunction>();
+      NewExtensionFunction<extensions::TabsUpdateFunction>();
   update->set_extension(
       extensions::ExtensionBuilder("No-tabId updater").Build());
   std::optional<base::Value> updated =
@@ -6106,7 +6133,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       extensions::ExtensionBuilder("Popup opener").Build();
 
   scoped_refptr<extensions::WindowsCreateFunction> popup =
-      base::MakeRefCounted<extensions::WindowsCreateFunction>();
+      NewExtensionFunction<extensions::WindowsCreateFunction>();
   popup->set_extension(extension);
   std::optional<base::Value> created =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
@@ -6121,7 +6148,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   const auto refusal = [&](const std::string &args) {
     scoped_refptr<extensions::WindowsCreateFunction> function =
-        base::MakeRefCounted<extensions::WindowsCreateFunction>();
+        NewExtensionFunction<extensions::WindowsCreateFunction>();
     function->set_extension(extension);
     function->SetName("windows.create");
     return extensions::api_test_utils::RunFunctionAndReturnError(
@@ -6328,7 +6355,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL url = embedded_test_server()->GetURL("/title1.html");
   scoped_refptr<extensions::TabsCreateFunction> create =
-      base::MakeRefCounted<extensions::TabsCreateFunction>();
+      NewExtensionFunction<extensions::TabsCreateFunction>();
   create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
   std::optional<base::Value> tab =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
@@ -6366,7 +6393,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL url = embedded_test_server()->GetURL("/title1.html");
   scoped_refptr<extensions::TabsCreateFunction> create =
-      base::MakeRefCounted<extensions::TabsCreateFunction>();
+      NewExtensionFunction<extensions::TabsCreateFunction>();
   create->set_extension(extensions::ExtensionBuilder("Tab opener").Build());
   std::optional<base::Value> tab =
       extensions::api_test_utils::RunFunctionAndReturnSingleResult(
@@ -7483,6 +7510,76 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   ExpectSystemInvariants();
 }
 
+// A stock infobar raised for the attached Peek's tab (a kind with its own
+// view, not a GPUI card) shows over the top of the Peek PAGE, in Tangent's
+// strip window above the Peek layer, and leaves with the attachment
+//. The Peek page is a native layer above the
+// GPUI overlay, so a strip in the views hierarchy would sit under it.
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       StockInfoBarsShowOverTheAttachedPeekPage) {
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  PeekOverlayPresenter *const presenter =
+      view_->transplant_controller()->peek_presenter();
+  ASSERT_NE(presenter, nullptr);
+  ASSERT_TRUE(presenter->is_attached());
+  PeekStockInfoBars *const bars = presenter->stock_infobars_for_testing();
+  ASSERT_NE(bars, nullptr);
+
+  testing::NiceMock<MockTabSharingUI> sharing_ui;
+  infobars::InfoBar *const infobar = TabSharingInfoBarDelegate::Create(
+      infobars::ContentInfoBarManager::FromWebContents(peek.peek),
+      /*old_infobar=*/nullptr, content::GlobalRenderFrameHostId(),
+      content::GlobalRenderFrameHostId(), u"Shared tab", u"Capturer",
+      peek.peek, TabSharingInfoBarDelegate::TabRole::kCapturedTab,
+      TabSharingInfoBarDelegate::ButtonState::NOT_SHOWN,
+      /*captured_surface_control_active=*/false, &sharing_ui,
+      TabSharingInfoBarDelegate::TabShareType::CAPTURE);
+  ASSERT_NE(infobar, nullptr);
+  auto *const infobar_view = static_cast<InfoBarView *>(infobar);
+  ASSERT_NE(bars->widget_for_testing(), nullptr)
+      << "an infobar on the attached Peek's tab needs the Peek's strip";
+  views::Widget *const strip_widget = bars->widget_for_testing();
+  EXPECT_EQ(infobar_view->parent(), bars->strip_for_testing())
+      << "the Peek's infobar is in the Peek's strip, not a pane's";
+  EXPECT_EQ(strip_widget->parent(), view_->GetWidget())
+      << "the strip's window is a child of the presenting viewport";
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return strip_widget->IsVisible() && infobar_view->IsDrawn() &&
+           infobar_view->height() > 0;
+  })) << "the Peek's infobar must show, non-empty: window visible="
+         << strip_widget->IsVisible()
+         << " bounds=" << strip_widget->GetWindowBoundsInScreen().ToString()
+         << " strip=" << bars->strip_for_testing()->bounds().ToString()
+         << " bar drawn=" << infobar_view->IsDrawn()
+         << " height=" << infobar_view->height()
+         << " computed=" << infobar->computed_height()
+         << " target=" << infobar->target_height() << " animating="
+         << std::as_const(*infobar).animation().is_animating() << " at "
+         << std::as_const(*infobar).animation().GetCurrentValue();
+
+  gfx::Rect page = presenter->bounds();
+  views::View::ConvertRectToScreen(view_->GetWidget()->GetRootView(), &page);
+  const gfx::Rect strip_bounds = strip_widget->GetWindowBoundsInScreen();
+  EXPECT_EQ(strip_bounds.origin(), page.origin())
+      << "the strip hangs from the top of the Peek page: "
+      << strip_bounds.ToString() << " vs page " << page.ToString();
+  EXPECT_EQ(strip_bounds.width(), page.width());
+  EXPECT_GT(strip_bounds.height(), 0);
+  EXPECT_LE(strip_bounds.height(), page.height());
+
+  infobars::ContentInfoBarManager::FromWebContents(peek.peek)
+      ->RemoveAllInfoBars(/*animate=*/false);
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return !strip_widget->IsVisible(); }))
+      << "an empty Peek strip hides";
+
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+  EXPECT_FALSE(bars->widget_for_testing() &&
+               bars->widget_for_testing()->IsVisible());
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest, ZoomZoomsTheAttachedPeek) {
   // Every browser test runs with strict surfaces, so Chromium's own zoom
   // bubble raising anywhere fails this test: the indicator is Tangent's.
@@ -7636,6 +7733,113 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                                         ContentSettingsType::NOTIFICATIONS),
             CONTENT_SETTING_BLOCK);
   SetSiteControlsPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+// windows.get, windows.getCurrent and tabs.getAllInWindow carry no Tangent
+// code of their own: each answers through the resolved controller's
+// CreateWindowValueForExtension/CreateTabList, which the window-controller
+// seam makes logical. A committed and a background space both answer with
+// their logical window, never a hidden host's SessionID.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WindowReadsAnswerLogicallyThroughTheControllerSeam) {
+  const std::string current_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string background_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *current_host = AddBoundSpace(current_space);
+  Browser *background_host = AddBoundSpace(background_space);
+  ASSERT_NE(current_host, nullptr);
+  ASSERT_NE(background_host, nullptr);
+  const std::string current_tab = AddTab(current_host, /*foreground=*/true);
+  AddTab(background_host, /*foreground=*/true);
+  AddTab(background_host, /*foreground=*/false);
+  SelectSpace(current_space);
+  SelectTab(current_tab);
+  ASSERT_TRUE(TangentExtensionApi::Present(view_->viewport_id()));
+  Profile *profile = browser()->GetProfile();
+
+  const int current_window = TangentExtensionApi::CurrentLogicalWindowId(
+      profile, /*include_incognito=*/false);
+  ASSERT_GE(current_window, 0);
+  const int background_window = TangentExtensionApi::LogicalWindowId(
+      background_host->tab_strip_model()->GetWebContentsAt(0));
+  ASSERT_GE(background_window, 0);
+  ASSERT_NE(background_window, current_window);
+  const std::set<int> host_ids = {current_host->GetSessionID().id(),
+                                  background_host->GetSessionID().id()};
+
+  const auto tab_ids = [](const base::ListValue &tabs) {
+    std::vector<int> ids;
+    for (const base::Value &tab : tabs) {
+      ids.push_back(tab.GetDict().FindInt("id").value_or(-1));
+    }
+    return ids;
+  };
+  const auto expect_window = [&](const std::optional<base::Value> &window,
+                                 int window_id) {
+    ASSERT_TRUE(window && window->is_dict());
+    EXPECT_EQ(window->GetDict().FindInt("id"), window_id);
+    const std::string *type = window->GetDict().FindString("type");
+    ASSERT_NE(type, nullptr);
+    EXPECT_EQ(*type, "normal");
+    const base::ListValue *tabs = window->GetDict().FindList("tabs");
+    ASSERT_NE(tabs, nullptr);
+    EXPECT_EQ(tab_ids(*tabs),
+              tab_ids(TangentExtensionApi::CreateTabList(
+                  window_id, /*extension=*/nullptr,
+                  extensions::mojom::ContextType::kPrivilegedExtension)));
+    for (const base::Value &tab : *tabs) {
+      EXPECT_EQ(tab.GetDict().FindInt("windowId"), window_id);
+    }
+  };
+
+  for (const int window_id : {current_window, background_window}) {
+    SCOPED_TRACE(window_id);
+    expect_window(extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+                      NewExtensionFunction<extensions::WindowsGetFunction>(),
+                      base::StringPrintf("[%d, {\"populate\": true}]",
+                                         window_id),
+                      profile),
+                  window_id);
+    std::optional<base::Value> tabs =
+        extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+            NewExtensionFunction<extensions::TabsGetAllInWindowFunction>(),
+            base::StringPrintf("[%d]", window_id), profile);
+    ASSERT_TRUE(tabs && tabs->is_list());
+    EXPECT_EQ(tab_ids(tabs->GetList()),
+              tab_ids(TangentExtensionApi::CreateTabList(
+                  window_id, /*extension=*/nullptr,
+                  extensions::mojom::ContextType::kPrivilegedExtension)));
+  }
+  EXPECT_EQ(tab_ids(TangentExtensionApi::CreateTabList(
+                        background_window, /*extension=*/nullptr,
+                        extensions::mojom::ContextType::kPrivilegedExtension))
+                .size(),
+            2u);
+
+  expect_window(extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+                    NewExtensionFunction<extensions::WindowsGetCurrentFunction>(),
+                    "[{\"populate\": true}]", profile),
+                current_window);
+  std::optional<base::Value> current_tabs =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          NewExtensionFunction<extensions::TabsGetAllInWindowFunction>(),
+          "[]", profile);
+  ASSERT_TRUE(current_tabs && current_tabs->is_list());
+  EXPECT_EQ(tab_ids(current_tabs->GetList()),
+            tab_ids(TangentExtensionApi::CreateTabList(
+                current_window, /*extension=*/nullptr,
+                extensions::mojom::ContextType::kPrivilegedExtension)));
+
+  // A hidden host's SessionID names no window.
+  for (const int host_id : host_ids) {
+    EXPECT_NE(extensions::api_test_utils::RunFunctionAndReturnError(
+                  NewExtensionFunction<extensions::WindowsGetFunction>(),
+                  base::StringPrintf("[%d]", host_id), profile)
+                  .find("No window with id"),
+              std::string::npos);
+  }
   ExpectSystemInvariants();
 }
 

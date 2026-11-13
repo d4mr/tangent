@@ -17,8 +17,12 @@
 
 class Browser;
 class BrowserWindowInterface;
-class Profile;
 class SessionService;
+struct BrowserWindowCreateParams;
+
+namespace sessions {
+class CommandStorageManager;
+}
 
 namespace tangent {
 
@@ -41,10 +45,11 @@ namespace tangent {
 //                                         the last write wins.
 //
 // Writers: TangentWindowTagController (live write when the browser becomes
-// tracked) and the rebuild re-emit in SessionServiceBase::
-// BuildCommandsForBrowser (window extra data is an incremental command; a
-// command-log compaction would silently drop it otherwise, and an untagged
-// restored host comes back as a visible window — the worst failure mode).
+// tracked) and the rebuild re-emit AppendWindowIdentityRebuildCommands, from
+// SessionServiceBase::BuildCommandsForBrowser (window extra data is an
+// incremental command; a command-log compaction would silently drop it
+// otherwise, and an untagged restored host comes back as a visible window —
+// the worst failure mode).
 // Reader: SessionRestoreImpl (via ParseRestoredWindowIdentity below), which
 // skips malformed records, restores tagged windows hidden and hands them to
 // MaybeAdoptRestoredSpaceHost.
@@ -89,6 +94,29 @@ RestoredWindowIdentity ParseRestoredWindowIdentity(
 bool IsTangentInternalSessionWindow(
     const std::map<std::string, std::string>& extra_data);
 
+// Whether SessionRestoreImpl skips the record before creating any Browser:
+// true (and logged) exactly for a malformed record.
+bool SkipMalformedSessionWindow(
+    const std::map<std::string, std::string>& extra_data);
+
+// Stamps a restored window's host identity into its creation params, so the
+// identity exists before Browser features and observers initialize: a space
+// host gets kSpace and its SpaceId, the favorites host kFavoritesHost; every
+// other record is left as Chromium built it. Called by SessionRestoreImpl::
+// CreateRestoredBrowser just before CreateBrowserWindow.
+void ApplyRestoredWindowIdentity(
+    const std::map<std::string, std::string>& extra_data,
+    BrowserWindowCreateParams& params);
+
+// The rebuild re-emit of the tags above, called by SessionServiceBase::
+// BuildCommandsForBrowser for the regular session (never the app session):
+// window extra data is an incremental command, so a command-log compaction
+// would drop the tags without it. Appends, in order: a space host's role and
+// SpaceId, the favorites host's role, and a viewport shell's last SpaceId.
+void AppendWindowIdentityRebuildCommands(
+    BrowserWindowInterface* browser,
+    sessions::CommandStorageManager& command_storage_manager);
+
 // The one writer of a viewport shell's session SpaceId, called from the
 // workspace projection sink when the viewport's committed space changes.
 // `space_id` is the durable committed SpaceId, or empty for none. Writes only
@@ -101,14 +129,14 @@ std::optional<std::string> ViewportSessionSpace(
 // Drops the writer's memo when the shell's Browser goes away.
 void ForgetViewportSessionSpace(SessionID shell_id);
 
-// Restore seam for a viewport shell: called by SessionRestoreImpl for a
-// restored tabless viewport record, once its Browser exists. Hands the
-// SpaceId to the workspace service for the shell's startup selection and
-// records it into the new session, so the window keeps it until its first
-// commit.
+// Restore seam for a viewport shell: called by SessionRestoreImpl for every
+// restored record, once its Browser exists; a no-op unless the record is a
+// viewport. Hands the SpaceId to the workspace service for the shell's
+// startup selection and records it into the new session, so the window keeps
+// it until its first commit.
 void RestoreViewportShell(
     const std::map<std::string, std::string>& extra_data,
-    Browser* browser);
+    BrowserWindowInterface* browser);
 
 // The restore hand-over seam: called by SessionRestoreImpl for each restored
 // window after its tabs exist. Untagged windows are ignored. Space hosts are
@@ -118,16 +146,11 @@ void RestoreViewportShell(
 // duplicate host is closed (deterministic discard, VLOG'd). While the catalog
 // authority is unestablished nothing can judge a space host, so it is kept
 // hidden and unadopted, and its session record survives for a later launch.
+// The per-profile gate is answered by SessionRestoreAttempt
+// (tangent_session_restore_attempt.h) once every window was offered here.
 void MaybeAdoptRestoredSpaceHost(
     const std::map<std::string, std::string>& extra_data,
-    Browser* browser);
-
-// Completion half of the hand-over. Called after all restored windows were
-// offered above; final whatever `success` says (a read error is logged).
-void CompleteTangentSessionRestore(Profile* profile, bool success);
-// Called from every SessionRestoreImpl exit. After the completion above it is
-// a no-op; a restorer deleted before it abandons the in-flight attempt.
-void AbandonTangentSessionRestore(Profile* profile);
+    BrowserWindowInterface* browser);
 
 // Write side of the tagging contract, owned per-Browser by
 // BrowserWindowFeatures for session-persisted internal hosts only (kSpace

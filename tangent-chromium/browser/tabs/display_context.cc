@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -401,6 +402,21 @@ std::vector<DisplayContext> DisplayContextRegistry::AllByFocusRecency() {
         return left.last_focus_rank > right.last_focus_rank;
       });
   return contexts;
+}
+
+BrowserWindowInterface* PresentationWindowForTab(tabs::TabInterface* tab) {
+  if (!tab) {
+    return nullptr;
+  }
+  content::WebContents* const contents = tab->GetContents();
+  // The presentation map's own answer (either pane of a verified split),
+  // never a guess from the host's active tab or from NSView parentage.
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForContents(contents);
+  if (contents && context.contents == contents && context.viewport_browser) {
+    return context.viewport_browser.get();
+  }
+  return tab->GetBrowserWindowInterface();
 }
 
 }  // namespace tangent

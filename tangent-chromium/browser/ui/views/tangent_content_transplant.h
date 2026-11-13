@@ -28,9 +28,15 @@ class NativeViewHost;
 class View;
 } // namespace views
 
+namespace web_modal {
+class WebContentsModalDialogHost;
+} // namespace web_modal
+
 namespace tangent {
 
+class PaneStockSurfaces;
 class PeekNativeLayer;
+class PeekStockInfoBars;
 class TangentBrowserView;
 
 // One pane of a requested transplant presentation: the contents and the
@@ -130,6 +136,10 @@ public:
 
   bool is_attached() const { return attached_; }
   const PeekAttachmentTarget &target() const { return target_; }
+  // The attached Peek page's unowned infobars.
+  PeekStockInfoBars *stock_infobars_for_testing() const {
+    return stock_infobars_.get();
+  }
   const gfx::Rect &bounds() const { return bounds_; }
   int corner_radius() const { return corner_radius_; }
 
@@ -147,6 +157,8 @@ private:
 
   raw_ptr<TangentBrowserView> tangent_view_;
   std::unique_ptr<PeekNativeLayer> layer_;
+  // Presented the attached Peek's tab where the attachment changes.
+  std::unique_ptr<PeekStockInfoBars> stock_infobars_;
   PeekAttachmentTarget target_;
   gfx::Rect bounds_;
   int corner_radius_ = 0;
@@ -255,6 +267,23 @@ public:
   views::View *pane_host_view(int pane) const;
   PeekOverlayPresenter *peek_presenter() const { return peek_.get(); }
 
+  // Where `pane` shows the Chromium surfaces Tangent does not own: the strip of
+  // its tab's unowned infobars and the anchor unowned bubbles hang from. Each
+  // pane's follow its attachment: set where the pane attaches, released where
+  // it detaches or its contents dies. Null for pane 1 until its host exists.
+  PaneStockSurfaces *stock_surfaces(int pane) const;
+  // The anchor an unowned bubble raised for `contents` hangs from: that of
+  // the pane showing it, checked against AppKit (pane_is_attached). Null
+  // when no pane of this viewport shows `contents`.
+  views::View *StockAnchorFor(content::WebContents *contents) const;
+  // Where a tab-modal dialog raised for `contents` is placed: the dialog
+  // host of the pane showing it, under the same AppKit check. Null when no
+  // pane of this viewport shows `contents`.
+  web_modal::WebContentsModalDialogHost *
+  StockDialogHostFor(content::WebContents *contents) const;
+  // Whether `view` is one of the panes' stock-surface views.
+  bool OwnsStockSurfaceView(const views::View *view) const;
+
   // The next attachment read-back reports what AppKit would if the island
   // did not show the attached panes (their NSViews parented elsewhere).
   void FailNextAttachmentReadBackForTesting();
@@ -266,6 +295,8 @@ private:
     raw_ptr<views::NativeViewHost> host = nullptr; // owned by the view tree
     raw_ptr<content::WebContents> contents = nullptr;
     std::unique_ptr<PaneObserver> observer;
+    // Created with `host`; its views are owned by the view tree too.
+    std::unique_ptr<PaneStockSurfaces> stock;
   };
 
   // Saved previous presentation for the both-or-nothing restore.

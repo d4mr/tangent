@@ -559,6 +559,14 @@ class TangentBrowserView : public BrowserView,
   // sheet). Position dialogs against the GPUI content bounds.
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost()
       override;
+  // The host a TabDialogManager dialog raised for `web_contents` is placed
+  // by. TabDialogManager reads it through the window presenting the tab
+  //: in a
+  // viewport that is the pane showing the tab (centered over that pane's
+  // page), else this window's GPUI-bound host. A hidden host keeps
+  // BrowserView's answer: it is read only for a tab no viewport presents.
+  web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHostFor(
+      content::WebContents* web_contents) override;
 
   // Find in page is an owned surface (docs/surfaces.md): the Browser's
   // FindBarController drives Tangent's FindBar, which publishes the find as a

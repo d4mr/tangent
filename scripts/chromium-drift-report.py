@@ -128,7 +128,12 @@ def run_wiring(report: Report, present: set[str]):
         if relative not in present:
             continue
         text = path.read_text()
-        if old_text in text:
+        # The gateway's own rule, not a copy of it: a transition whose
+        # replacement contains its old text (an include added after another)
+        # is settled once the replacement is present. Testing only for the
+        # old text applied it again on the second pass, and reported the
+        # gateway as non-idempotent when it was not.
+        if not wiring.transition_settled(text, old_text, new_text):
             path.write_text(text.replace(old_text, new_text, 1))
 
     for relative, anchor, insertion, marker in wiring.EDITS:

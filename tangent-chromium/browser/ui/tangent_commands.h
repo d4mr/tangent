@@ -6,6 +6,7 @@
 
 #include "base/functional/callback_forward.h"
 #include "chrome/browser/profiles/profile_metrics.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace base {
 class FilePath;
@@ -62,13 +63,15 @@ Browser* BrowserForUnhandledCommand(Browser* browser, int command_id);
 // and Exit to reach their normal Chromium implementations.
 bool ShouldExecuteWithoutSelectedTab(int command_id);
 
-// True for a visible Tangent viewport. Chromium's macOS menu normally decides
-// whether Cmd+W means Close Tab or Close Window by inspecting the physical tab
-// strip. Tangent viewport strips are intentionally empty because presenters
-// own the logical tabs, so that heuristic must use the viewport identity
-// instead. Empty Tangent spaces are included: Cmd+W is then a handled no-op,
-// never an implicit window close. Cmd+Shift+W remains Close Window.
-bool ShouldUseCloseTabAccelerator(BrowserWindowInterface* browser);
+// True when `window` is a visible Tangent viewport. Chromium's macOS menu
+// normally decides whether Cmd+W means Close Tab or Close Window by
+// inspecting the physical tab strip (AppController -windowHasBrowserTabs:,
+// which asks this first). Tangent viewport strips are intentionally empty
+// because presenters own the logical tabs, so that heuristic must use the
+// viewport identity instead. Empty Tangent spaces are included: Cmd+W is then
+// a handled no-op, never an implicit window close. Cmd+Shift+W remains Close
+// Window.
+bool ShouldUseCloseTabAccelerator(gfx::NativeWindow window);
 
 // True when `browser`'s window must stay open with an empty tab strip: its
 // last tab was taken by another window and the ghost viewport (bring-back

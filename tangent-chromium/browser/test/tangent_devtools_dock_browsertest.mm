@@ -28,6 +28,7 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/sessions/core/session_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "content/public/browser/web_contents.h"
@@ -385,6 +386,72 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   ExpectInvariants();
   DevToolsWindowTesting::CloseDevToolsWindowSync(second_devtools);
   DevToolsWindowTesting::CloseDevToolsWindowSync(first_devtools);
+}
+
+// The presentation seams DevToolsWindow asks first. InspectedBrowserWindow
+// (both GetInspectedBrowserWindow()s: keyboard forwarding, eye dropper,
+// toolbar updates) answers the presenting viewport's window while a viewport
+// shows the tab, null once only its hidden host holds it, and leaves a tab
+// of a stock Browser (an undocked frontend's own window) to the stock
+// lookup. ResolveCreateTarget (DevToolsWindow::Create) docks only where the
+// tab is presented and records that viewport as the window to activate on
+// close.
+IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
+                       InspectedWindowAndCreateTargetFollowThePresentation) {
+  const std::string first =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* first_host = AddBoundSpace(first);
+  Browser* second_host = AddBoundSpace(second);
+  ASSERT_NE(first_host, nullptr);
+  ASSERT_NE(second_host, nullptr);
+  content::WebContents* inspected = AddTab(first_host, true);
+  AddTab(second_host, true);
+  SelectSpace(view_, first);
+  SelectTab(view_, inspected);
+  TangentDevToolsDockCoordinator* coordinator =
+      TangentDevToolsDockCoordinator::GetInstance();
+
+  EXPECT_FALSE(coordinator->InspectedBrowserWindow(nullptr).has_value());
+  const std::optional<BrowserWindow*> presented =
+      coordinator->InspectedBrowserWindow(inspected);
+  ASSERT_TRUE(presented.has_value()) << "the stock owner lookup would answer "
+                                        "the hidden space host";
+  EXPECT_EQ(*presented, BrowserWindow::FromBrowser(browser()));
+  bool can_dock = true;
+  SessionID activation = SessionID::InvalidValue();
+  coordinator->ResolveCreateTarget(inspected, &can_dock, &activation);
+  EXPECT_TRUE(can_dock);
+  EXPECT_EQ(activation, browser()->GetSessionID());
+
+  SelectSpace(view_, second);
+  base::RunLoop().RunUntilIdle();
+  const std::optional<BrowserWindow*> hidden =
+      coordinator->InspectedBrowserWindow(inspected);
+  ASSERT_TRUE(hidden.has_value());
+  EXPECT_EQ(*hidden, nullptr) << "a hidden host's window answered";
+  can_dock = true;
+  activation = browser()->GetSessionID();
+  coordinator->ResolveCreateTarget(inspected, &can_dock, &activation);
+  EXPECT_FALSE(can_dock);
+  EXPECT_FALSE(activation.is_valid());
+
+  SelectSpace(view_, first);
+  SelectTab(view_, inspected);
+  DevToolsWindow* devtools = OpenDocked(inspected);
+  ASSERT_NE(devtools, nullptr);
+  DevToolsWindowTesting* testing = DevToolsWindowTesting::Get(devtools);
+  view_->ChooseDevToolsDockSide("undocked");
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !devtools->IsDocked() && testing->browser();
+  }));
+  EXPECT_FALSE(
+      coordinator->InspectedBrowserWindow(testing->main_web_contents())
+          .has_value())
+      << "a stock Browser's tab must keep the stock lookup";
+  ExpectInvariants();
+  DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
 }
 
 // The window's dock side is the frontend's dock state: undocking from

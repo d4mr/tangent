@@ -65,7 +65,12 @@ class AppIdentityTest(unittest.TestCase):
 
 
 HOST = ROOT / "tangent-chromium" / "browser" / "ui"
-VIEW = HOST / "views" / "tangent_browser_view.cc"
+# TangentBrowserView's definitions span tangent_browser_view*.cc.
+VIEW_SOURCES = sorted((HOST / "views").glob("tangent_browser_view*.cc"))
+
+
+def view_source():
+    return "\n".join(path.read_text() for path in VIEW_SOURCES)
 
 # What a handler's parse calls require of the payload. A TabTarget or
 # SavedTarget is a nested "target" object (ParseTabTarget / ParseSavedTarget).
@@ -98,7 +103,7 @@ def handler_bodies():
     table = re.findall(
         r"TANGENT_GPUI_EVENT_HANDLER\((k\w+),\s*(\w+)\)",
         (HOST / "views" / "tangent_gpui_event_handlers.inc").read_text())
-    source = VIEW.read_text()
+    source = view_source()
     bodies = {}
     for constant, method in table:
         body = method_body(source, method)
@@ -109,7 +114,7 @@ def handler_bodies():
 
 def harness_verbs():
     """The first words PollTestInput acts on."""
-    body = method_body(VIEW.read_text(), "PollTestInput")
+    body = method_body(view_source(), "PollTestInput")
     return set(re.findall(r'parts\[0\] == "(\w+)"', body))
 
 

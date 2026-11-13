@@ -4,14 +4,17 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_DEVTOOLS_DOCK_COORDINATOR_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_DEVTOOLS_DOCK_COORDINATOR_H_
 
+#include <optional>
 #include <vector>
 
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/values.h"
 
+class BrowserWindow;
 class BrowserWindowInterface;
 class DevToolsWindow;
+class SessionID;
 
 namespace content {
 class WebContents;
@@ -49,6 +52,23 @@ class TangentDevToolsDockCoordinator {
 
   // Content-aware capability decision used only after stock capability gates.
   bool CanDock(content::WebContents* inspected_contents);
+
+  // DevToolsWindow::Create, after its stock dock check: where the frontend
+  // may dock and which window it hands activation back to on close both
+  // follow the viewport presenting the tab, never a hidden host. Clears
+  // `can_dock` when CanDock refuses, and sets the Mac activation target to
+  // the presenting Browser's session id (invalid when none presents it).
+  void ResolveCreateTarget(content::WebContents* inspected_contents,
+                           bool* can_dock,
+                           SessionID* activation_browser_session_id);
+
+  // DevTools' inspected BrowserWindow (keyboard forwarding, eye dropper,
+  // toolbar updates), asked first by both GetInspectedBrowserWindow()s.
+  // When Tangent's answer differs from the stock owner lookup, the presenting
+  // viewport's window, or null for a tab only a hidden host holds; nullopt
+  // when they agree (a stock Browser's tab), so the stock lookup stands.
+  std::optional<BrowserWindow*> InspectedBrowserWindow(
+      content::WebContents* inspected_contents);
 
   // Whether a Tangent viewport presents `inspected_contents`, so Tangent
   // draws the docked split: DevToolsWindow::Create then loads the frontend

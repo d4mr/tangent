@@ -20,6 +20,10 @@ namespace content {
 class WebContents;
 }
 
+namespace tabs {
+class TabInterface;
+}
+
 namespace tangent {
 
 // Immutable, task-scoped answer to "what is this physical Tangent window
@@ -115,6 +119,14 @@ class DisplayContextRegistry {
 
   std::vector<Entry> entries_;
 };
+
+// The one presentation helper for UI anchoring: the viewport window that
+// presents `tab` now (either pane of a split), or, when no viewport presents
+// it, the tab's owning host (`OwningWindowForTab`, which is
+// `tab->GetBrowserWindowInterface()`). Only UI anchoring may use this;
+// commands, profile state, tab features and lifecycle use the owner. Null only
+// for a null tab or a tab no Browser holds.
+BrowserWindowInterface* PresentationWindowForTab(tabs::TabInterface* tab);
 
 }  // namespace tangent
 

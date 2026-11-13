@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "components/pref_registry/pref_registry_syncable.h"
+#include "components/sessions/core/session_id.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -86,6 +87,35 @@ bool TangentDevToolsDockCoordinator::CanDock(
          (PresentationBrowserForContents(inspected_contents) ||
           !GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
               inspected_contents));
+}
+
+void TangentDevToolsDockCoordinator::ResolveCreateTarget(
+    content::WebContents* inspected_contents,
+    bool* can_dock,
+    SessionID* activation_browser_session_id) {
+  if (!CanDock(inspected_contents)) {
+    *can_dock = false;
+  }
+  BrowserWindowInterface* presentation =
+      PresentationBrowserForContents(inspected_contents);
+  *activation_browser_session_id =
+      presentation ? presentation->GetSessionID() : SessionID::InvalidValue();
+}
+
+std::optional<BrowserWindow*>
+TangentDevToolsDockCoordinator::InspectedBrowserWindow(
+    content::WebContents* inspected_contents) {
+  if (!inspected_contents) {
+    return std::nullopt;
+  }
+  BrowserWindowInterface* presentation =
+      PresentationBrowserForContents(inspected_contents);
+  if (presentation ==
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          inspected_contents)) {
+    return std::nullopt;
+  }
+  return presentation ? BrowserWindow::FromBrowser(presentation) : nullptr;
 }
 
 BrowserWindowInterface*

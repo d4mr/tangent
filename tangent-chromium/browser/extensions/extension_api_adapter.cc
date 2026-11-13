@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
@@ -37,6 +38,7 @@
 #include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/extensions/space_proxy_metadata_cache.h"
+#include "tangent/browser/extensions/tangent_extension_functions.h"
 #include "tangent/browser/extensions/tangent_tab_list_gateway.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -540,6 +542,9 @@ void EnsureEventBridgeInstalled() {
     return;
   }
   installed = true;
+  // Functions a test creates directly never pass through the registration
+  // that installs the seam in production.
+  InstallTangentExtensionFunctions();
   static base::NoDestructor<ProductionProjectionSource> source;
   ExtensionTopology* topology = ExtensionTopology::GetInstance();
   topology->SetProjectionSource(source.get());
@@ -671,11 +676,22 @@ std::optional<LogicalWindowSnapshot> VisibleWindow(Profile* profile,
 }
 
 // The mutation executor for a space logical window is the space's live host
-// tabs.create({windowId}) creates in that space's host — committed by a
-// viewport or not — window-scoped tab operations command that model, and
-// cross-window tabs.move is the explicit host-to-host TabModel move (the
-// stock path resolves both windows through here; cross-profile fails in
-// windows_util's profile check). Hostless space windows fail closed.
+// (one TabStripModel <-> one logical window): tabs.create({windowId}) creates
+// in that space's host — committed by a viewport or not — window-scoped tab
+// operations command that model, and cross-window tabs.move is the explicit
+// host-to-host TabModel move (the stock path resolves both windows through
+// here; cross-profile fails in windows_util's profile check). Hostless space
+// windows fail closed. windows_util's type-filter rule (CanOperateOnWindow):
+// kNoWindowFilter, the filter of every call that names no windowTypes, admits
+// every type. MatchesFilter alone would refuse it, and with it windows.get(id)
+// for a background space and every current-window read that names no
+// windowTypes.
+bool PassesTypeFilter(const WindowController& controller,
+                      WindowController::TypeFilter filter) {
+  return filter == WindowController::kNoWindowFilter ||
+         controller.MatchesFilter(filter);
+}
+
 WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
   Browser* host =
       LiveSpaceHostById(window.space_id.value().AsLowercaseString());
@@ -1117,6 +1133,37 @@ WindowController* TangentExtensionApi::ResolveCurrentWindow(
     bool include_incognito) {
   auto window = CurrentWindowSnapshot(profile, include_incognito);
   return window ? ControllerForWindow(*window) : nullptr;
+}
+
+// static
+std::optional<bool> TangentExtensionApi::ResolveWindowForFunction(
+    const ExtensionFunction& function,
+    int window_id,
+    WindowController::TypeFilter filter,
+    WindowController** out_controller) {
+  DCHECK(out_controller);
+  *out_controller = nullptr;
+  Profile* profile = Profile::FromBrowserContext(function.browser_context());
+  const bool include_incognito = function.include_incognito_information();
+  if (window_id == extension_misc::kCurrentWindowId) {
+    if (CurrentLogicalWindowId(profile, include_incognito) < 0) {
+      return std::nullopt;
+    }
+    WindowController* controller =
+        ResolveCurrentWindow(profile, include_incognito);
+    if (!controller || !PassesTypeFilter(*controller, filter)) {
+      return false;
+    }
+    *out_controller = controller;
+    return true;
+  }
+  WindowController* controller =
+      ResolveWindow(profile, window_id, include_incognito);
+  if (!controller || !PassesTypeFilter(*controller, filter)) {
+    return std::nullopt;
+  }
+  *out_controller = controller;
+  return true;
 }
 
 // static

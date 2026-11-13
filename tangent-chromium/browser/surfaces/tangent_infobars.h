@@ -8,6 +8,10 @@ namespace content {
 class WebContents;
 }
 
+namespace infobars {
+class InfoBarDelegate;
+}
+
 namespace tangent::surfaces {
 
 // Publishes every infobar of `contents` as an owned surface of the tab, for
@@ -24,6 +28,13 @@ namespace tangent::surfaces {
 // custom view Tangent does not draw: it is reported to the surface audit as
 // unowned, never silently lost.
 void WatchInfoBars(content::WebContents* contents);
+
+// Whether Tangent draws infobars of `delegate`'s kind itself (a GPUI card):
+// the confirm kinds. The one predicate both readers use: WatchInfoBars
+// publishes exactly these as cards and reports every other kind unowned, and
+// a viewport pane's stock strip (PaneStockSurfaces) shows exactly the others,
+// so an infobar is drawn once, either as a card or as stock UI.
+bool IsOwnedInfoBar(const infobars::InfoBarDelegate& delegate);
 
 }  // namespace tangent::surfaces
 

@@ -9,14 +9,19 @@ source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "tangent_session_restore_attempt_unittest.cc",
     "tangent_tab_restore_scope_unittest.cc",
     "tangent_window_tag_controller_unittest.cc",
   ]
 
   deps = [
     "//base",
+    "//chrome/browser/sessions",
     "//chrome/browser/ui",
+    "//chrome/browser/ui/browser_window:create_browser_window",
+    "//chrome/test:test_support_unit",
     "//components/sessions",
+    "//content/test:test_support",
     "//testing/gtest",
   ]
 }

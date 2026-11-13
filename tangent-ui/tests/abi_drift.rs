@@ -34,31 +34,24 @@ fn fnv1a(text: &str) -> u64 {
     })
 }
 
+/// The C++ bridge: the loader .mm, the header that shares its function-pointer
+/// table, and the other translation units that call it.
 fn cpp_host() -> String {
-    std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm"),
-    )
-    .expect("failed to read the C++ GPUI loader")
-}
-
-fn macro_invocation_args(src: &str, macro_name: &str) -> BTreeSet<String> {
-    let needle = format!("{macro_name}(");
-    let mut args = BTreeSet::new();
-    let mut at = 0;
-    while let Some(relative) = src[at..].find(&needle) {
-        let start = at + relative + needle.len();
-        let arg: String = src[start..]
-            .chars()
-            .skip_while(|character| character.is_whitespace())
-            .take_while(|character| is_ident_char(*character))
-            .collect();
-        at = start + arg.len();
-        if !arg.is_empty() && arg != "name" && arg != "member" {
-            args.insert(arg);
-        }
-    }
-    args
+    let views =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tangent-chromium/browser/ui/views");
+    [
+        "tangent_browser_view_mac.mm",
+        "tangent_gpui_bridge_mac_internal.h",
+        "tangent_browser_view_mac_push.mm",
+        "tangent_gpui_host_views_mac.mm",
+    ]
+    .iter()
+    .map(|name| {
+        std::fs::read_to_string(views.join(name))
+            .unwrap_or_else(|error| panic!("failed to read the C++ bridge {name}: {error}"))
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn normalize_schema(text: &str) -> String {
@@ -339,27 +332,64 @@ fn runtime_fingerprint_source_hashes_track_all_reviewed_schemas() {
     assert_eq!(cpp_runtime_schema_hashes(&cpp_host), actual);
 }
 
+/// The names in the header's `TANGENT_GPUI_FOR_EACH_ENTRY_POINT(X)` list.
+fn header_entry_point_list(header: &str) -> Vec<String> {
+    let src = strip_c_comments(header);
+    let marker = "#define TANGENT_GPUI_FOR_EACH_ENTRY_POINT(X)";
+    let start = src
+        .find(marker)
+        .expect("missing TANGENT_GPUI_FOR_EACH_ENTRY_POINT")
+        + marker.len();
+    let mut names = Vec::new();
+    // The rest of the #define line is its continuation backslash.
+    for line in src[start..].lines().skip(1) {
+        let line = line.trim();
+        let Some(item) = line.strip_prefix("X(") else {
+            break;
+        };
+        let name: String = item.chars().take_while(|c| is_ident_char(*c)).collect();
+        names.push(name);
+        if !line.ends_with('\\') {
+            break;
+        }
+    }
+    names
+}
+
 #[test]
 fn browser_loader_requires_and_enforces_the_abi_handshake() {
     let cpp_host = cpp_host();
-    let api_members = macro_invocation_args(&cpp_host, "TANGENT_GPUI_API_MEMBER");
-    let required_symbols = macro_invocation_args(&cpp_host, "TANGENT_GPUI_SYMBOL");
+    // The loader's function table and its required-symbol list are both
+    // expanded from the header's one entry-point list, which must name every
+    // declared entry point exactly once.
+    let list = header_entry_point_list(HEADER);
+    let listed: BTreeSet<String> = list.iter().cloned().collect();
+    assert_eq!(list.len(), listed.len(), "an entry point is listed twice");
+    let declared: BTreeSet<String> = header_declared_fns(HEADER)
+        .into_iter()
+        .map(|name| name.trim_start_matches("tangent_gpui_").to_string())
+        .collect();
     assert!(
-        !api_members.is_empty(),
-        "parsed zero TangentGpuiApi members"
+        !listed.is_empty(),
+        "parsed zero entry points from the header list"
     );
     assert_eq!(
-        api_members, required_symbols,
-        "every callable TangentGpuiApi member must have a required kApiSymbols row"
+        listed, declared,
+        "TANGENT_GPUI_FOR_EACH_ENTRY_POINT must list every declared tangent_gpui_* function"
+    );
+    assert!(
+        cpp_host.contains("TANGENT_GPUI_FOR_EACH_ENTRY_POINT(TANGENT_GPUI_API_MEMBER)")
+            && cpp_host.contains("TANGENT_GPUI_FOR_EACH_ENTRY_POINT(TANGENT_GPUI_SYMBOL)"),
+        "the loader must build both TangentGpuiApi and kApiSymbols from the header list"
     );
     // A dylib without the fingerprint can still export the core entry points.
     // Making either handshake optional would let such an image interpret
     // current struct arrays with an obsolete stride before any schema check can
     // run.
     assert!(
-        cpp_host.contains("TANGENT_GPUI_SYMBOL(version)")
-            && cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint)")
-            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_seal_to_space)"),
+        ["version", "abi_fingerprint", "window_seal_to_space"]
+            .iter()
+            .all(|name| listed.contains(*name)),
         "the exact-version loader must resolve both handshake symbols and every state push"
     );
     assert!(

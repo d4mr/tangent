@@ -12,6 +12,8 @@
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/sessions/core/session_id.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
@@ -229,7 +231,9 @@ bool ShouldExecuteWithoutSelectedTab(int command_id) {
   return command_id == IDC_RESTORE_TAB || IsVisibleWindowCommand(command_id);
 }
 
-bool ShouldUseCloseTabAccelerator(BrowserWindowInterface *browser) {
+bool ShouldUseCloseTabAccelerator(gfx::NativeWindow window) {
+  BrowserWindowInterface *browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(window);
   if (!browser || browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
       browser->IsDeleteScheduled()) {
     return false;

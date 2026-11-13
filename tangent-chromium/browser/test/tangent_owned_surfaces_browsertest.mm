@@ -28,9 +28,16 @@
 //     sees it;
 //   - a surface on contents no window can ever show is reported and
 //     dismissed; one on a hidden space host's tab waits for a window;
+//   - unowned surfaces show through: a stock bubble and a stock infobar raised
+//     for a tab of a hidden space host show, visible and non-empty, on the
+//     viewport window presenting the tab, and the audit still reports both; a
+//     bubble for a tab no window presents stays on its host and is reported as
+//     hidden-host, which strict never admits;
 //   - an extension action's popup is Tangent's floating panel: its page
 //     shows in the window, above the GPUI chrome, never in a Views bubble.
 
+#include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +49,7 @@
 #include "base/command_line.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/test_future.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
@@ -52,6 +60,12 @@
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/login/login_handler.h"
+#include "chrome/browser/ui/qrcode_generator/qrcode_generator_bubble_controller.h"
+#include "chrome/browser/ui/tab_sharing/mock_tab_sharing_ui.h"
+#include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
+#include "chrome/browser/ui/views/infobars/infobar_view.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
+#include "chrome/browser/ui/views/qrcode_generator/qrcode_generator_bubble.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
 #include "chrome/browser/ui/browser.h"
@@ -61,6 +75,8 @@
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/download_close_type.h"
 #include "chrome/browser/ui/extensions/reload_page_dialog_controller.h"
+#include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
@@ -84,6 +100,7 @@
 #include "components/password_manager/core/common/password_manager_ui.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
@@ -101,6 +118,10 @@
 #include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/models/dialog_model.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
@@ -112,6 +133,9 @@
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_stock_surfaces.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/page_transition_types.h"
@@ -1071,6 +1095,20 @@ IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
   }
 }
 
+// A location-bar bubble constructed with the tab it is raised for, as most
+// stock ones are; nobody in Tangent owns or tolerates it.
+class TabNamingTestBubble : public LocationBarBubbleDelegateView {
+  METADATA_HEADER(TabNamingTestBubble, LocationBarBubbleDelegateView)
+
+ public:
+  TabNamingTestBubble(views::View* anchor, content::WebContents* contents)
+      : LocationBarBubbleDelegateView(anchor, contents) {
+    SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+  }
+};
+BEGIN_METADATA(TabNamingTestBubble)
+END_METADATA
+
 // A views class nobody in Tangent owns or tolerates.
 class UnownedTestSurfaceView : public views::View {
   METADATA_HEADER(UnownedTestSurfaceView, views::View)
@@ -1180,6 +1218,263 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       surfaces::SurfaceAudit::Classify(widget.get(), "PageInfoBubbleView"),
       surfaces::SurfaceDisposition::kUnowned);
   widget->CloseNow();
+}
+
+// Unowned surfaces show through. Chromium resolves a tab's window through its
+// Browser, a hidden space host here; a stock bubble and a stock infobar raised
+// for that tab must still show, usable, on the viewport window presenting it,
+// and the audit must still report both.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       UnownedSurfacesShowOnThePresentingViewport) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  TangentBrowserView* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_NE(view, nullptr);
+  view->InitializeWorkspaceViewportForTesting();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string profile_key = ProfileRuntimeKey(browser()->GetProfile());
+  service->EnsureCatalogInitialized(profile_key);
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::Status> created;
+  service->CreateDetachedSpace(space_id, profile_key, "Stock",
+                               "phosphor:planet", created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::Status::kOk);
+  base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+  service->OpenTabInSpace(space_id, GURL("data:text/html,<p>page</p>"),
+                          opened.GetCallback());
+  const std::optional<workspace::TabTarget> tab = opened.Get();
+  ASSERT_TRUE(tab);
+  base::test::TestFuture<workspace::SelectionOutcome> space_selected;
+  service->SelectSpace(view->viewport_id(), space_id,
+                       space_selected.GetCallback());
+  ASSERT_EQ(space_selected.Get(), workspace::SelectionOutcome::kCommitted);
+  base::test::TestFuture<workspace::TabSelectionOutcome> tab_selected;
+  service->SelectTab(view->viewport_id(), *tab, tab_selected.GetCallback());
+  ASSERT_EQ(tab_selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  const TangentWorkspaceService::ResolvedTabTarget resolved =
+      service->Resolve(*tab);
+  ASSERT_TRUE(resolved);
+  content::WebContents* const page = resolved.contents;
+  Browser* const host = resolved.host;
+  ASSERT_TRUE(IsInternalBrowser(host));
+  ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  TransplantController* const transplant = view->transplant_controller();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return transplant->StockAnchorFor(page) != nullptr; }))
+      << "the viewport's pane must present the page";
+  views::Widget* const viewport_widget = view->GetWidget();
+  views::Widget* const host_widget =
+      BrowserView::GetBrowserViewForBrowser(host)->GetWidget();
+  ASSERT_NE(viewport_widget, host_widget);
+  const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
+  const auto count_of = [&](const std::string& name) {
+    return counts.contains(name) ? counts.at(name) : 0;
+  };
+
+  // A stock bubble, raised through Chromium's own controller: it resolves
+  // its anchor through the tab's Browser, the hidden host's toolbar.
+  const std::string bubble_name = "QRCodeGeneratorBubble";
+  ASSERT_TRUE(surfaces::SurfaceAudit::IsKnownUnownedForTesting(bubble_name));
+  const int bubble_before = count_of(bubble_name);
+  auto* qr = qrcode_generator::QRCodeGeneratorBubbleController::Get(page);
+  qr->ShowBubble(embedded_test_server()->GetURL("/empty.html"));
+  ASSERT_TRUE(qr->IsBubbleShown());
+  ASSERT_NE(qr->qrcode_generator_bubble_view(), nullptr);
+  views::Widget* const bubble =
+      static_cast<qrcode_generator::QRCodeGeneratorBubble*>(
+          qr->qrcode_generator_bubble_view())
+          ->GetWidget();
+  ASSERT_NE(bubble, nullptr);
+  EXPECT_TRUE(bubble->IsVisible()) << "the stock bubble must show";
+  EXPECT_FALSE(bubble->GetWindowBoundsInScreen().IsEmpty())
+      << "the stock bubble must not be zero-sized";
+  EXPECT_EQ(bubble->parent(), viewport_widget)
+      << "the stock bubble must be parented to the presenting viewport";
+  EXPECT_TRUE(viewport_widget->GetWindowBoundsInScreen().Contains(
+      bubble->GetWindowBoundsInScreen().origin()))
+      << "the stock bubble hangs inside the presenting window";
+  EXPECT_EQ(count_of(bubble_name), bubble_before + 1)
+      << "the audit must still report the stock bubble";
+  EXPECT_EQ(count_of("hidden-host:" + bubble_name), 0);
+  qr->HideBubble();
+
+  // A tab-modal dialog through Chromium's TabDialogManager (autofill
+  // payments, FedCM and credential leak take this path): parented to the
+  // viewport presenting the tab and placed over the pane showing it, never
+  // by the hidden host's geometry.
+  tabs::TabInterface* const page_tab = tabs::TabInterface::GetFromContents(page);
+  const auto show_tab_modal = [&]() -> std::unique_ptr<views::Widget> {
+    ui::DialogModel::Builder dialog_builder;
+    dialog_builder.SetInternalName("TangentTabModalProbe");
+    dialog_builder.AddParagraph(ui::DialogModelLabel(u"Probe"));
+    auto model_host = views::BubbleDialogModelHost::CreateModal(
+        dialog_builder.Build(), ui::mojom::ModalType::kChild);
+    model_host->SetOwnershipOfNewWidget(
+        views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+    // Judged when built, so expected only until then.
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_dialog(
+        std::string(model_host->GetContentsView()->GetClassName()));
+    return page_tab->GetTabFeatures()->tab_dialog_manager()->CreateAndShowDialog(
+        model_host.release(), std::make_unique<tabs::TabDialogManager::Params>());
+  };
+  {
+    std::unique_ptr<views::Widget> dialog = show_tab_modal();
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_EQ(dialog->parent(), viewport_widget)
+        << "the tab-modal dialog is parented to the presenting viewport";
+    EXPECT_TRUE(base::test::RunUntil([&] { return dialog->IsVisible(); }))
+        << "the tab-modal dialog must show";
+    const gfx::Rect pane_page = transplant->pane_host_view(0)->GetBoundsInScreen();
+    const gfx::Rect dialog_bounds = dialog->GetWindowBoundsInScreen();
+    EXPECT_FALSE(dialog_bounds.IsEmpty());
+    EXPECT_TRUE(pane_page.Contains(dialog_bounds.CenterPoint()))
+        << "the dialog lies over the presenting pane: " << dialog_bounds.ToString()
+        << " in " << pane_page.ToString();
+    EXPECT_LE(std::abs(dialog_bounds.CenterPoint().x() -
+                       pane_page.CenterPoint().x()),
+              2)
+        << "the dialog is centered over the pane's page";
+    EXPECT_GE(dialog_bounds.y(), pane_page.y() - 32)
+        << "the dialog hangs from the top of the pane's page";
+    dialog->CloseNow();
+  }
+
+  // A stock infobar (a kind with its own view, not a GPUI card), raised
+  // through Chromium's own factory on the tab's InfoBarManager.
+  const std::string infobar_name = base::StrCat(
+      {"infobar:",
+       base::NumberToString(static_cast<int>(
+           infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE))});
+  ASSERT_TRUE(surfaces::SurfaceAudit::IsKnownUnownedForTesting(infobar_name));
+  const int infobar_before = count_of(infobar_name);
+  testing::NiceMock<MockTabSharingUI> sharing_ui;
+  infobars::InfoBar* const infobar = TabSharingInfoBarDelegate::Create(
+      infobars::ContentInfoBarManager::FromWebContents(page),
+      /*old_infobar=*/nullptr, content::GlobalRenderFrameHostId(),
+      content::GlobalRenderFrameHostId(), u"Shared tab", u"Capturer", page,
+      TabSharingInfoBarDelegate::TabRole::kCapturedTab,
+      TabSharingInfoBarDelegate::ButtonState::NOT_SHOWN,
+      /*captured_surface_control_active=*/false, &sharing_ui,
+      TabSharingInfoBarDelegate::TabShareType::CAPTURE);
+  ASSERT_NE(infobar, nullptr);
+  auto* const infobar_view = static_cast<InfoBarView*>(infobar);
+  views::View* const strip =
+      transplant->stock_surfaces(0)->strip();
+  EXPECT_EQ(infobar_view->parent(), strip)
+      << "the stock infobar must be in the presenting pane's strip";
+  EXPECT_EQ(strip->parent(), view);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return infobar_view->IsDrawn() && infobar_view->height() > 0 &&
+           strip->height() > 0;
+  })) << "the stock infobar must show, non-empty";
+  EXPECT_EQ(infobar_view->GetWidget(), viewport_widget)
+      << "the stock infobar must show in the presenting viewport's window";
+  EXPECT_EQ(count_of(infobar_name), infobar_before + 1)
+      << "the audit must still report the stock infobar";
+  {
+    // The strip is a keyboard pane of the window while it shows a bar, as
+    // Chrome's infobar container is (pane cycling, F6 / Cmd+Opt+Down).
+    std::vector<views::View*> panes;
+    // Through the WidgetDelegate interface FocusManager cycles with.
+    static_cast<views::WidgetDelegate*>(view)->GetAccessiblePanes(&panes);
+    EXPECT_TRUE(std::ranges::find(panes, strip) != panes.end())
+        << "the stock infobar strip is in the pane-focus cycle";
+  }
+  {
+    // The pane's page starts below its strip, and so does a tab-modal
+    // dialog raised for its tab: the pane's dialog host, not the window's
+    // content rect, which the strip's top shares.
+    std::unique_ptr<views::Widget> dialog = show_tab_modal();
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(base::test::RunUntil([&] { return dialog->IsVisible(); }));
+    const gfx::Rect strip_in_screen = strip->GetBoundsInScreen();
+    EXPECT_GE(dialog->GetWindowBoundsInScreen().y(),
+              strip_in_screen.bottom() - 16)
+        << "a tab-modal dialog hangs below the pane's stock strip, not over "
+           "it: dialog "
+        << dialog->GetWindowBoundsInScreen().ToString() << ", strip "
+        << strip_in_screen.ToString();
+    dialog->CloseNow();
+  }
+  infobars::ContentInfoBarManager::FromWebContents(page)->RemoveAllInfoBars(
+      /*animate=*/false);
+  EXPECT_TRUE(base::test::RunUntil([&] { return !strip->GetVisible(); }))
+      << "an empty strip gives the page its height back";
+  {
+    std::vector<views::View*> panes;
+    // Through the WidgetDelegate interface FocusManager cycles with.
+    static_cast<views::WidgetDelegate*>(view)->GetAccessiblePanes(&panes);
+    EXPECT_TRUE(std::ranges::find(panes, strip) == panes.end())
+        << "an empty strip is no keyboard stop";
+  }
+
+  // A tab no viewport presents: the bubble stays where Chromium put it
+  // (tab-model.md, the owner), and the audit names it hidden-host, a name no
+  // allowlist admits: strict fails it unless expected here.
+  Browser* const unpresented_host = HiddenSpaceHost();
+  ASSERT_TRUE(unpresented_host);
+  chrome::AddTabAt(unpresented_host,
+                   embedded_test_server()->GetURL("/empty.html"), -1,
+                   /*foreground=*/true);
+  content::WebContents* const unpresented =
+      unpresented_host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(unpresented));
+  const std::string hidden_name = "hidden-host:" + bubble_name;
+  ASSERT_FALSE(surfaces::SurfaceAudit::IsKnownUnownedForTesting(hidden_name));
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(
+      hidden_name);
+  const int hidden_before = count_of(hidden_name);
+  auto* unpresented_qr =
+      qrcode_generator::QRCodeGeneratorBubbleController::Get(unpresented);
+  unpresented_qr->ShowBubble(embedded_test_server()->GetURL("/empty.html"));
+  ASSERT_NE(unpresented_qr->qrcode_generator_bubble_view(), nullptr);
+  views::Widget* const stranded =
+      static_cast<qrcode_generator::QRCodeGeneratorBubble*>(
+          unpresented_qr->qrcode_generator_bubble_view())
+          ->GetWidget();
+  EXPECT_EQ(stranded->parent(),
+            BrowserView::GetBrowserViewForBrowser(unpresented_host)
+                ->GetWidget());
+  EXPECT_EQ(count_of(hidden_name), hidden_before + 1)
+      << "a surface left on a hidden host is reported as hidden-host";
+  unpresented_qr->HideBubble();
+
+  // The bubble's own tab, not its host's active tab (rule 7): a background
+  // tab of the SAME presented host is presented nowhere, so a bubble that
+  // names it (every LocationBarBubbleDelegateView constructed with its
+  // WebContents: translate, page info, cookie controls, save card...) stays
+  // on the host and is reported hidden-host. Resolving the host's active
+  // tab instead would hang it from the page pane, over the wrong tab. The
+  // QR code bubble above names no tab (it passes none to its base), so it
+  // takes the logged fallback; this bubble is a minimal one that does.
+  {
+    chrome::AddTabAt(host, embedded_test_server()->GetURL("/empty.html"), -1,
+                     /*foreground=*/false);
+    content::WebContents* const background =
+        host->tab_strip_model()->GetWebContentsAt(
+            host->tab_strip_model()->count() - 1);
+    ASSERT_NE(background, page);
+    ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(), page)
+        << "the presented page stays the host's active tab";
+    ASSERT_TRUE(content::WaitForLoadStop(background));
+    const std::string stranded_name = "hidden-host:TabNamingTestBubble";
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_stranded(
+        stranded_name);
+    const int stranded_before = count_of(stranded_name);
+    std::unique_ptr<views::Widget> background_bubble(
+        views::BubbleDialogDelegateView::CreateBubble(
+            std::make_unique<TabNamingTestBubble>(
+                BrowserView::GetBrowserViewForBrowser(host), background),
+            views::Widget::InitParams::CLIENT_OWNS_WIDGET));
+    ASSERT_NE(background_bubble, nullptr);
+    EXPECT_EQ(background_bubble->parent(), host_widget)
+        << "a bubble for a tab no viewport presents is not moved to the pane "
+           "presenting its host's active tab";
+    EXPECT_EQ(count_of(stranded_name), stranded_before + 1);
+    background_bubble->CloseNow();
+  }
 }
 
 // Records the answers a surface was given.

@@ -33,88 +33,10 @@ PATCHES = []
 # Emptied at every Chromium pin bump: a bump re-pins from a pristine tree
 # (docs/chromium-upgrade.md), so no already-wired tree is left to migrate.
 TRANSITIONS = [
-    # The docked split's geometry is GPUI's: UpdateBrowserWindow no longer
-    # carries a stock resizing strategy to the presenter.
-    (
-        "chrome/browser/devtools/devtools_window_views.cc",
-        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
-        "  // topology refresh when the binding is not already in place.\n"
-        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n",
-        "  // Dock topology only: in a Tangent viewport the split's geometry is\n"
-        "  // GPUI's, and no stock strategy reaches the presenter.\n"
-        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestRefresh(GetInspectedWebContents());\n",
-    ),
-    # the viewport key is read for every restored record, not only
-    # the tabless ones.
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "      // Tangent: a viewport shell record restores its window and the\n"
-        "      // space it showed; it never holds tabs, so the tab steps below do\n"
-        "      // not apply (the load kept it only for its viewport key).\n"
-        "      if (window->tabs.empty()) {\n"
-        "        tangent::RestoreViewportShell(window->extra_data,\n"
-        "                                      tangent::BrowserForInterface(browser));\n"
-        "        if (browser != browser_) {\n",
-        "      // Tangent: every record's viewport key is read, whether or not it\n"
-        "      // holds tabs, so a shell that held a tab keeps its space.\n"
-        "      tangent::RestoreViewportShell(window->extra_data,\n"
-        "                                    tangent::BrowserForInterface(browser));\n"
-        "      // A viewport shell record restores its window and the space it\n"
-        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
-        "      // (the load kept it only for its viewport key).\n"
-        "      if (window->tabs.empty()) {\n"
-        "        if (browser != browser_) {\n",
-    ),
-    # restored identities pass the admission rule, not a bare attach.
-    (
-        "chrome/browser/ui/browser_tabrestore.cc",
-        '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
-        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
-    ),
-    (
-        "chrome/browser/ui/browser_tabrestore.cc",
-        "  // TabStripModel; reconciliation is validation, never assignment.\n"
-        "  tangent::TangentTabId::RestoreFromExtraData(web_contents.get(),\n"
-        "                                              extra_data);\n",
-        "  // TabStripModel; reconciliation is validation, never assignment.\n"
-        "  // A favorite's identity is admitted only into the favorites host.\n"
-        "  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),\n"
-        "                                    extra_data);\n",
-    ),
-    # SF-JS: a transplanted pane is foremost while its viewport is the last
-    # active browser, as a stock tab is; the dialog's own sheet takes key.
-    (
-        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
-        "    // the exact claiming viewport, then require its physical widget to be the\n"
-        "    // active/frontmost browser window before allowing page-modal UI.\n"
-        "    const tangent::DisplayContext context =\n"
-        "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
-        "            web_contents_);\n"
-        "    BrowserView* viewport_view =\n"
-        "        context.viewport_browser\n"
-        "            ? BrowserView::GetBrowserViewForBrowser(\n"
-        "                  context.viewport_browser.get())\n"
-        "            : nullptr;\n"
-        "    return context.contents == web_contents_ && viewport_view &&\n"
-        "           viewport_view->GetWidget() &&\n"
-        "           viewport_view->GetWidget()->IsActive();\n",
-        "    // the exact claiming viewport and require it to be the last active\n"
-        "    // browser, as below for a stock tab. Not the active one: the dialog's\n"
-        "    // own sheet takes key from it, and so does another app, and neither\n"
-        "    // switches the user away from the tab.\n"
-        "    const tangent::DisplayContext context =\n"
-        "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
-        "            web_contents_);\n"
-        "    return context.contents == web_contents_ && context.viewport_browser &&\n"
-        "           static_cast<BrowserWindowInterface*>(\n"
-        "               context.viewport_browser.get()) ==\n"
-        "               GetLastActiveBrowserWindowInterfaceWithAnyProfile();\n",
-    ),
+    # Empty. The tree switch (scripts/point-chromium-tree.py) replays the
+    # wiring over pristine copies of every stock file, so no already-wired
+    # tree is ever left to migrate and a transition never applies. Emptied
+    # 2026-11-13 (C2, docs/secant-migration-plan.md).
 ]
 
 EDITS = [
@@ -1045,29 +967,6 @@ EDITS = [
         "deleted product entry must publish no Guest event",
     ),
     (
-        "chrome/browser/app_controller_mac.mm",
-        "void UpdateProfileInUse(Profile* profile) {\n"
-        "  if (!profile) {\n"
-        "    return;\n"
-        "  }\n"
-        "  [AppController.sharedController setLastProfile:profile];\n"
-        "}\n"
-        "\n",
-        "// Tangent: Guest profile callback deleted with Guest entry points.\n"
-        "\n",
-        "Guest profile callback deleted with Guest entry points",
-    ),
-    (
-        "chrome/browser/app_controller_mac.mm",
-        "void CreateGuestProfileIfNeeded() {\n"
-        "  g_browser_process->profile_manager()->CreateProfileAsync(\n"
-        "      ProfileManager::GetGuestProfilePath(),\n"
-        "      base::BindOnce(&UpdateProfileInUse));\n"
-        "}\n",
-        "void CreateGuestProfileIfNeeded() {}\n",
-        "void CreateGuestProfileIfNeeded() {}",
-    ),
-    (
         "chrome/browser/ui/browser_command_controller.cc",
         "bool BrowserCommandController::SupportsCommand(int id) const {\n"
         "  return command_updater_->SupportsCommand(id);\n"
@@ -1355,39 +1254,33 @@ EDITS = [
     # The per-tab twin of the hunk above: TabStripModel consults these two
     # delegate seams while a window (or CloseAllTabs during shutdown) closes
     # individual tabs. Without the gate a hidden host's tab would still
-    # dispatch beforeunload from the tab-close path.
+    # dispatch beforeunload from the tab-close path. Each gate is the first
+    # statement, so the anchor is the signature alone and upstream's body is
+    # untouched (it returned false on this gate before evaluating anything).
     (
         "chrome/browser/ui/unload_controller.cc",
         "bool UnloadController::ShouldRunUnloadListenerBeforeClosing(\n"
-        "    content::WebContents* web_contents) {\n"
-        "  return !force_skip_warning_user_on_close_ &&\n"
-        "         ShouldRunUnloadEventsHelper(web_contents);\n"
-        "}\n",
+        "    content::WebContents* web_contents) {\n",
         "bool UnloadController::ShouldRunUnloadListenerBeforeClosing(\n"
         "    content::WebContents* web_contents) {\n"
         "  // Tangent: hidden internal Browsers skip the beforeunload listener check.\n"
-        "  return !tangent::ShouldSkipUnloadEventsOnClose(\n"
-        "             tangent::BrowserForInterface(browser_)) &&\n"
-        "         !force_skip_warning_user_on_close_ &&\n"
-        "         ShouldRunUnloadEventsHelper(web_contents);\n"
-        "}\n",
+        "  if (tangent::ShouldSkipUnloadEventsOnClose(\n"
+        "          tangent::BrowserForInterface(browser_))) {\n"
+        "    return false;\n"
+        "  }\n",
         "skip the beforeunload listener check",
     ),
     (
         "chrome/browser/ui/unload_controller.cc",
         "bool UnloadController::RunUnloadListenerBeforeClosing(\n"
-        "    content::WebContents* web_contents) {\n"
-        "  return !force_skip_warning_user_on_close_ &&\n"
-        "         RunUnloadEventsHelper(web_contents);\n"
-        "}\n",
+        "    content::WebContents* web_contents) {\n",
         "bool UnloadController::RunUnloadListenerBeforeClosing(\n"
         "    content::WebContents* web_contents) {\n"
         "  // Tangent: hidden internal Browsers skip firing unload events on close.\n"
-        "  return !tangent::ShouldSkipUnloadEventsOnClose(\n"
-        "             tangent::BrowserForInterface(browser_)) &&\n"
-        "         !force_skip_warning_user_on_close_ &&\n"
-        "         RunUnloadEventsHelper(web_contents);\n"
-        "}\n",
+        "  if (tangent::ShouldSkipUnloadEventsOnClose(\n"
+        "          tangent::BrowserForInterface(browser_))) {\n"
+        "    return false;\n"
+        "  }\n",
         "skip firing unload events on close",
     ),
     # Persist the stable Tangent identity through Chromium's regular session:
@@ -1396,28 +1289,21 @@ EDITS = [
     # the rebuild re-emit below survives command-log compaction). Restoration
     # stamps identity before the WebContents/Browser is observable, so
     # reconciliation is validation, never assignment.
+    # session_service_base.cc's one include tuple, for every hook below.
     (
         "chrome/browser/sessions/session_service_base.cc",
         '#include "components/sessions/core/session_types.h"\n',
         '#include "components/sessions/core/session_types.h"\n'
-        '#include "components/sessions/core/session_service_commands.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        "tangent/browser/tabs/tangent_tab_id.h",
-    ),
-    (
-        "chrome/browser/sessions/session_service_base.cc",
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
         '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
         "tangent/browser/session/tangent_window_tag_controller.h",
     ),
     # Window extra data is an incremental command; a command-log rebuild
     # (compaction) reconstructs the log solely from BuildCommandsForBrowser
     # and would silently drop the space-host tags — the restored host would
-    # come back as a visible untagged window. Re-emit them on every rebuild.
-    # Regular sessions only: AppSessionService shares this base class but
-    # never tracks space hosts.
+    # come back as a visible untagged window. Re-emit them on every rebuild,
+    # with a viewport shell's SpaceId. Regular sessions only:
+    # AppSessionService shares this base class but never tracks space hosts.
     (
         "chrome/browser/sessions/session_service_base.cc",
         "  command_storage_manager()->AppendRebuildCommand(\n"
@@ -1429,38 +1315,13 @@ EDITS = [
         "          browser->GetSessionID(),\n"
         "          WindowTypeForBrowserType(browser->GetType())));\n"
         "\n"
-        "  // Tangent: space-host identity must survive command-log compaction\n"
-        "  // (an untagged restored host would become a visible window).\n"
+        "  // Tangent: host and viewport identity must survive command-log\n"
+        "  // compaction (an untagged restored host would become a visible window).\n"
         "  if (session_service_type_ == SessionServiceType::kSessionRestore) {\n"
-        "    if (const tangent::InternalBrowserInfo* tangent_info =\n"
-        "            tangent::GetInternalBrowserInfo(browser->GetSessionID().id());\n"
-        "        tangent_info &&\n"
-        "        tangent_info->role == tangent::InternalBrowserRole::kSpace &&\n"
-        "        !tangent_info->space_id.empty()) {\n"
-        "      command_storage_manager()->AppendRebuildCommand(\n"
-        "          sessions::CreateAddWindowExtraDataCommand(\n"
-        "              browser->GetSessionID(),\n"
-        "              tangent::kSessionWindowRoleKey,\n"
-        "              tangent::kSessionWindowRoleSpaceValue));\n"
-        "      command_storage_manager()->AppendRebuildCommand(\n"
-        "          sessions::CreateAddWindowExtraDataCommand(\n"
-        "              browser->GetSessionID(),\n"
-        "              tangent::kSessionWindowSpaceUuidKey,\n"
-        "              tangent_info->space_id));\n"
-        "    }\n"
-        "    if (const tangent::InternalBrowserInfo* tangent_info =\n"
-        "            tangent::GetInternalBrowserInfo(browser->GetSessionID().id());\n"
-        "        tangent_info &&\n"
-        "        tangent_info->role ==\n"
-        "            tangent::InternalBrowserRole::kFavoritesHost) {\n"
-        "      command_storage_manager()->AppendRebuildCommand(\n"
-        "          sessions::CreateAddWindowExtraDataCommand(\n"
-        "              browser->GetSessionID(),\n"
-        "              tangent::kSessionWindowRoleKey,\n"
-        "              tangent::kSessionWindowRoleFavoritesValue));\n"
-        "    }\n"
+        "    tangent::AppendWindowIdentityRebuildCommands(\n"
+        "        browser, *command_storage_manager());\n"
         "  }\n",
-        "space-host identity must survive command-log compaction",
+        "tangent::AppendWindowIdentityRebuildCommands(",
     ),
     (
         "chrome/browser/sessions/session_service_base.h",
@@ -1521,12 +1382,16 @@ EDITS = [
         "  std::string app_id = apps::GetAppIdForWebContents(contents);\n",
         "durable identity must enter the incremental command log",
     ),
+    # browser_live_tab_context.cc's one include tuple, for both hooks: a
+    # closing tab's restore entry carries its durable TabId and owning space
+    # (PopulateClosedTabExtraData), and ShowBrowserWindow below.
     (
         "chrome/browser/ui/browser_live_tab_context.cc",
         '#include "components/sessions/content/content_platform_specific_tab_data.h"\n',
         '#include "components/sessions/content/content_platform_specific_tab_data.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        "tangent/browser/tabs/tangent_tab_id.h",
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
     (
         "chrome/browser/ui/browser_live_tab_context.cc",
@@ -1534,15 +1399,14 @@ EDITS = [
         "                              &extra_data);\n",
         "  glic::PopulateGlicExtraData(tab_strip_model_->GetTabAtIndex(index),\n"
         "                              &extra_data);\n"
-        "  tangent::TangentTabId::PopulateExtraData(\n"
+        "  tangent::PopulateClosedTabExtraData(\n"
         "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n",
-        "TangentTabId::PopulateExtraData",
+        "tangent::PopulateClosedTabExtraData(",
     ),
     (
         "chrome/browser/ui/browser_tabrestore.cc",
         '#include "ui/gfx/range/range.h"\n',
         '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
         '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
         "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
@@ -1563,29 +1427,37 @@ EDITS = [
         "  glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);\n",
         "tangent::AdmitRestoredTabIdentity",
     ),
-    # Tangent: profiles are backing stores for spaces, never a user-facing
-    # launch choice. If every visible browser window somehow disappears while
-    # the process remains alive, a Dock click must reopen the primary Tangent
-    # window instead of exposing Chromium's multi-profile picker.
+    # app_controller_mac.mm's one include tuple, for every hook below: the
+    # close-tab accelerator, the closed-entry restore and app-menu profile
+    #, and the windowless open of a link from another app.
+    # remove-bookmark-ntp-download-surfaces.py later moves the
+    # tangent_commands.h line after net/base/filename_util.h.
     (
         "chrome/browser/app_controller_mac.mm",
         '#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"\n',
         '#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"\n'
-        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        '#include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"\n'
+        '#include "chrome/browser/profiles/profile_io_data.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
+        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n'
+        '#include "components/custom_handlers/protocol_handler_registry.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n'
+        '#include "tangent/browser/ui/tangent_commands.h"\n'
+        '#include "url/origin.h"\n',
         "tangent/browser/ui/tangent_commands.h",
     ),
+    # Cmd+W on a Tangent viewport is Close Tab: its strip is empty by design
+    # (hidden hosts own the tabs), so the stock tab-count heuristic would make
+    # it Close Window. The first statement, ahead of upstream's own nil check
+    # (FindBrowserWithWindow finds nothing for a nil window).
     (
         "chrome/browser/app_controller_mac.mm",
-        "  return browser &&\n"
-        "         browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
-        "         !browser->GetTabStripModel()->empty();\n",
-        "  if (tangent::ShouldUseCloseTabAccelerator(browser)) {\n"
+        "- (BOOL)windowHasBrowserTabs:(NSWindow*)window {\n",
+        "- (BOOL)windowHasBrowserTabs:(NSWindow*)window {\n"
+        "  if (tangent::ShouldUseCloseTabAccelerator(gfx::NativeWindow(window))) {\n"
         "    return YES;\n"
-        "  }\n"
-        "  return browser &&\n"
-        "         browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
-        "         !browser->GetTabStripModel()->empty();\n",
-        "ShouldUseCloseTabAccelerator(browser)",
+        "  }\n",
+        "tangent::ShouldUseCloseTabAccelerator(gfx::NativeWindow(window))",
     ),
     # Tangent: suppress native toast bubbles. ToastController anchors its
     # bubble to kTopContainerElementId, which TangentBrowserViewLayout zeroes,
@@ -2233,23 +2105,6 @@ EDITS = [
         "  last_device_permission_refresh_ = refresh_now;\n",
         "last_device_permission_refresh_ = refresh_now;",
     ),
-    (
-        "chrome/browser/ui/browser_live_tab_context.cc",
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
-        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
-        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
-        "tangent/browser/session/tangent_tab_restore_scope.h",
-    ),
-    (
-        "chrome/browser/ui/browser_live_tab_context.cc",
-        "  tangent::TangentTabId::PopulateExtraData(\n"
-        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n",
-        "  tangent::TangentTabId::PopulateExtraData(\n"
-        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n"
-        "  tangent::PopulateClosedTabSpace(\n"
-        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n",
-        "tangent::PopulateClosedTabSpace",
-    ),
     # Tangent extension-model Stage 0: keep the
     # hidden per-profile home browsers OUT of the extension API's world.
     # Gate 1/3 — the single window-visibility gate. Covers all five
@@ -2260,12 +2115,6 @@ EDITS = [
         '#include "chrome/browser/extensions/browser_extension_window_controller.h"\n',
         '#include "chrome/browser/extensions/browser_extension_window_controller.h"\n'
         "\n"
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent_headless_registry.h",
-    ),
-    (
-        "chrome/browser/extensions/browser_extension_window_controller.cc",
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
         '#include "tangent/browser/tangent_headless_registry.h"\n'
         '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
@@ -2287,16 +2136,20 @@ EDITS = [
     ),
     (
         "chrome/browser/extensions/browser_extension_window_controller.cc",
-        "    mojom::ContextType context) const {\n"
-        "  base::DictValue dict;\n",
+        "base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(\n"
+        "    const Extension* extension,\n"
+        "    PopulateTabBehavior populate_tab_behavior,\n"
+        "    mojom::ContextType context) const {\n",
+        "base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(\n"
+        "    const Extension* extension,\n"
+        "    PopulateTabBehavior populate_tab_behavior,\n"
         "    mojom::ContextType context) const {\n"
         "  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(\n"
         "      const_cast<BrowserExtensionWindowController*>(this));\n"
         "  if (logical_id >= 0) {\n"
         "    return tangent::TangentExtensionApi::CreateWindowValue(\n"
         "        logical_id, extension, populate_tab_behavior, context);\n"
-        "  }\n"
-        "  base::DictValue dict;\n",
+        "  }\n",
         "TangentExtensionApi::CreateWindowValue",
     ),
     (
@@ -2382,12 +2235,6 @@ EDITS = [
         '#include "chrome/browser/extensions/chrome_extension_function_details.h"\n',
         '#include "chrome/browser/extensions/chrome_extension_function_details.h"\n'
         "\n"
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent_headless_registry.h",
-    ),
-    (
-        "chrome/browser/extensions/chrome_extension_function_details.cc",
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
         '#include "tangent/browser/tangent_headless_registry.h"\n'
         '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
@@ -2398,21 +2245,14 @@ EDITS = [
         "    const {\n",
         "WindowController* ChromeExtensionFunctionDetails::GetCurrentWindowController()\n"
         "    const {\n"
-        "  Profile* profile = Profile::FromBrowserContext(function_->browser_context());\n"
-        "  if (tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
-        "          profile, function_->include_incognito_information()) >= 0) {\n"
+        "  if (Profile* const tangent_profile =\n"
+        "          Profile::FromBrowserContext(function_->browser_context());\n"
+        "      tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
+        "          tangent_profile, function_->include_incognito_information()) >= 0) {\n"
         "    return tangent::TangentExtensionApi::ResolveCurrentWindow(\n"
-        "        profile, function_->include_incognito_information());\n"
+        "        tangent_profile, function_->include_incognito_information());\n"
         "  }\n\n",
         "TangentExtensionApi::ResolveCurrentWindow",
-    ),
-    (
-        "chrome/browser/extensions/chrome_extension_function_details.cc",
-        "  Profile* profile = Profile::FromBrowserContext(function_->browser_context());\n\n"
-        "  WindowController* window_controller = nullptr;\n",
-        "  // Tangent current-window profile was resolved at method entry.\n"
-        "  WindowController* window_controller = nullptr;\n",
-        "Tangent current-window profile was resolved",
     ),
     (
         "chrome/browser/extensions/chrome_extension_function_details.cc",
@@ -2761,52 +2601,56 @@ EDITS = [
         '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
     ),
+    # Each lookup enters at its own signature as the first statement.
+    # ExtensionTabUtil::GetWindowId(browser) needs no hook: it returns the
+    # controller's GetWindowId(), which the controller seam makes logical.
     (
         "chrome/browser/extensions/extension_tab_util.cc",
-        "  if (window_id == extension_misc::kCurrentWindowId) {\n",
-        "  if (window_id == extension_misc::kCurrentWindowId) {\n"
-        "    Profile* profile = Profile::FromBrowserContext(\n"
-        "        details.function()->browser_context());\n"
-        "    if (tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
-        "            profile,\n"
-        "            details.function()->include_incognito_information()) >= 0) {\n"
-        "      return tangent::TangentExtensionApi::ResolveCurrentWindow(\n"
-        "          profile,\n"
-        "          details.function()->include_incognito_information());\n"
-        "    }\n",
+        "WindowController* ExtensionTabUtil::GetControllerFromWindowID(\n"
+        "    const ChromeExtensionFunctionDetails& details,\n"
+        "    int window_id,\n"
+        "    std::string* error) {\n",
+        "WindowController* ExtensionTabUtil::GetControllerFromWindowID(\n"
+        "    const ChromeExtensionFunctionDetails& details,\n"
+        "    int window_id,\n"
+        "    std::string* error) {\n"
+        "  if (Profile* const tangent_profile = Profile::FromBrowserContext(\n"
+        "          details.function()->browser_context());\n"
+        "      window_id == extension_misc::kCurrentWindowId &&\n"
+        "      tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
+        "          tangent_profile,\n"
+        "          details.function()->include_incognito_information()) >= 0) {\n"
+        "    return tangent::TangentExtensionApi::ResolveCurrentWindow(\n"
+        "        tangent_profile,\n"
+        "        details.function()->include_incognito_information());\n"
+        "  }\n",
         "TangentExtensionApi::ResolveCurrentWindow",
     ),
     (
         "chrome/browser/extensions/extension_tab_util.cc",
-        "    std::string* error_message) {\n"
-        "  const Profile* incognito_profile =\n",
+        "WindowController* ExtensionTabUtil::GetControllerInProfileWithId(\n"
+        "    Profile* profile,\n"
+        "    int window_id,\n"
+        "    bool also_match_incognito_profile,\n"
+        "    std::string* error_message) {\n",
+        "WindowController* ExtensionTabUtil::GetControllerInProfileWithId(\n"
+        "    Profile* profile,\n"
+        "    int window_id,\n"
+        "    bool also_match_incognito_profile,\n"
         "    std::string* error_message) {\n"
         "  if (WindowController* controller =\n"
         "          tangent::TangentExtensionApi::ResolveWindow(\n"
         "              profile, window_id, also_match_incognito_profile)) {\n"
         "    return controller;\n"
-        "  }\n"
-        "  const Profile* incognito_profile =\n",
+        "  }\n",
         "TangentExtensionApi::ResolveWindow",
     ),
     (
         "chrome/browser/extensions/extension_tab_util.cc",
-        "int ExtensionTabUtil::GetWindowId(BrowserWindowInterface* browser) {\n"
-        "  return WindowControllerFromBrowser(browser)->GetWindowId();\n"
-        "}\n\n"
         "int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {\n"
         "  return sessions::SessionTabHelper::IdForTab(web_contents).id();\n"
         "}\n\n"
-        "int ExtensionTabUtil::GetWindowIdOfTab(const WebContents* web_contents) {\n"
-        "  return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)\n"
-        "      .id();\n"
-        "}\n",
-        "int ExtensionTabUtil::GetWindowId(BrowserWindowInterface* browser) {\n"
-        "  WindowController* controller = WindowControllerFromBrowser(browser);\n"
-        "  const int logical_id =\n"
-        "      tangent::TangentExtensionApi::LogicalWindowId(controller);\n"
-        "  return logical_id >= 0 ? logical_id : controller->GetWindowId();\n"
-        "}\n\n"
+        "int ExtensionTabUtil::GetWindowIdOfTab(const WebContents* web_contents) {\n",
         "int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {\n"
         "  const int logical_id = tangent::TangentExtensionApi::LogicalTabId(\n"
         "      const_cast<WebContents*>(web_contents));\n"
@@ -2820,10 +2664,7 @@ EDITS = [
         "      const_cast<WebContents*>(web_contents));\n"
         "  if (logical_id >= 0) {\n"
         "    return logical_id;\n"
-        "  }\n"
-        "  return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)\n"
-        "      .id();\n"
-        "}\n",
+        "  }\n",
         "TangentExtensionApi::LogicalTabId",
     ),
     # ExtensionAction values are extension-visible per-tab facts. Tangent
@@ -2871,47 +2712,30 @@ EDITS = [
         "  ScrubTabForExtension(extension, contents, &tab_object, scrub_tab_behavior);\n",
         "TangentExtensionApi::OverrideTab",
     ),
+    # ExtensionTabUtil::CreateWindowValueForExtension(browser) needs no hook:
+    # it forwards to the controller's, which the controller seam makes
+    # logical. GetTabById resolves a logical id first; ResolveTab writes the
+    # out-parameters only on success, so the stock zeroing that follows a
+    # miss is unchanged.
     (
         "chrome/browser/extensions/extension_tab_util.cc",
-        "  return WindowControllerFromBrowser(&browser)->CreateWindowValueForExtension(\n"
-        "      extension, populate_tab_behavior, context);\n"
-        "}\n\n"
-        "// static\n"
-        "ExtensionTabUtil::ScrubTabBehavior ExtensionTabUtil::GetScrubTabBehavior(\n",
-        "  WindowController* controller = WindowControllerFromBrowser(&browser);\n"
-        "  const int logical_id =\n"
-        "      tangent::TangentExtensionApi::LogicalWindowId(controller);\n"
-        "  if (logical_id >= 0) {\n"
-        "    return tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "        logical_id, extension, populate_tab_behavior, context);\n"
-        "  }\n"
-        "  return controller->CreateWindowValueForExtension(\n"
-        "      extension, populate_tab_behavior, context);\n"
-        "}\n\n"
-        "// static\n"
-        "ExtensionTabUtil::ScrubTabBehavior ExtensionTabUtil::GetScrubTabBehavior(\n",
-        "return tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "        logical_id, extension, populate_tab_behavior, context)",
-    ),
-    (
-        "chrome/browser/extensions/extension_tab_util.cc",
-        "  Profile* incognito_profile =\n"
-        "      include_incognito\n"
-        "          ? (profile ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)\n"
-        "                     : nullptr)\n"
-        "          : nullptr;\n\n"
-        "  for (WindowController* window : *WindowControllerList::GetInstance()) {\n",
-        "  Profile* incognito_profile =\n"
-        "      include_incognito\n"
-        "          ? (profile ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)\n"
-        "                     : nullptr)\n"
-        "          : nullptr;\n\n"
+        "bool ExtensionTabUtil::GetTabById(int tab_id,\n"
+        "                                  content::BrowserContext* browser_context,\n"
+        "                                  bool include_incognito,\n"
+        "                                  WindowController** out_window,\n"
+        "                                  WebContents** out_contents,\n"
+        "                                  int* out_tab_index) {\n",
+        "bool ExtensionTabUtil::GetTabById(int tab_id,\n"
+        "                                  content::BrowserContext* browser_context,\n"
+        "                                  bool include_incognito,\n"
+        "                                  WindowController** out_window,\n"
+        "                                  WebContents** out_contents,\n"
+        "                                  int* out_tab_index) {\n"
         "  if (tangent::TangentExtensionApi::ResolveTab(\n"
         "          tab_id, browser_context, include_incognito, out_window, out_contents,\n"
         "          out_tab_index)) {\n"
         "    return true;\n"
-        "  }\n\n"
-        "  for (WindowController* window : *WindowControllerList::GetInstance()) {\n",
+        "  }\n",
         "TangentExtensionApi::ResolveTab",
     ),
     (
@@ -2921,44 +2745,27 @@ EDITS = [
         '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
     ),
+    # windows.* window resolution: one first-statement call. A logical
+    # answer (found, or a recognized current window with no host) returns
+    # here; anything else runs the stock lookup unchanged.
     (
         "chrome/browser/extensions/api/tabs/windows_util.cc",
-        "  *out_controller = nullptr;\n"
-        "  if (window_id == extension_misc::kCurrentWindowId) {\n",
-        "  *out_controller = nullptr;\n"
-        "  Profile* profile =\n"
-        "      Profile::FromBrowserContext(function->browser_context());\n"
-        "  if (window_id == extension_misc::kCurrentWindowId) {\n"
-        "    if (tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
-        "            profile, function->include_incognito_information()) >= 0) {\n"
-        "      extensions::WindowController* window_controller =\n"
-        "          tangent::TangentExtensionApi::ResolveCurrentWindow(\n"
-        "              profile, function->include_incognito_information());\n"
-        "      if (window_controller && window_controller->MatchesFilter(filter)) {\n"
-        "        *out_controller = window_controller;\n"
-        "        return true;\n"
-        "      }\n"
-        "      return false;\n"
-        "    }\n",
-        "TangentExtensionApi::ResolveCurrentWindow",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/windows_util.cc",
-        "  } else {\n"
-        "    if (extensions::WindowController* window_controller =\n"
-        "            extensions::WindowControllerList::GetInstance()\n",
-        "  } else {\n"
-        "    if (extensions::WindowController* window_controller =\n"
-        "            tangent::TangentExtensionApi::ResolveWindow(\n"
-        "                profile, window_id,\n"
-        "                function->include_incognito_information());\n"
-        "        window_controller && window_controller->MatchesFilter(filter)) {\n"
-        "      *out_controller = window_controller;\n"
-        "      return true;\n"
-        "    }\n"
-        "    if (extensions::WindowController* window_controller =\n"
-        "            extensions::WindowControllerList::GetInstance()\n",
-        "TangentExtensionApi::ResolveWindow",
+        "bool GetControllerFromWindowID(ExtensionFunction* function,\n"
+        "                               int window_id,\n"
+        "                               extensions::WindowController::TypeFilter filter,\n"
+        "                               extensions::WindowController** out_controller,\n"
+        "                               std::string* error) {\n",
+        "bool GetControllerFromWindowID(ExtensionFunction* function,\n"
+        "                               int window_id,\n"
+        "                               extensions::WindowController::TypeFilter filter,\n"
+        "                               extensions::WindowController** out_controller,\n"
+        "                               std::string* error) {\n"
+        "  if (std::optional<bool> tangent_resolved =\n"
+        "          tangent::TangentExtensionApi::ResolveWindowForFunction(\n"
+        "              *function, window_id, filter, out_controller)) {\n"
+        "    return *tangent_resolved;\n"
+        "  }\n",
+        "TangentExtensionApi::ResolveWindowForFunction",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
@@ -2969,213 +2776,8 @@ EDITS = [
         '#include "tangent/browser/extensions/extension_topology.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
     ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  base::DictValue windows = window_controller->CreateWindowValueForExtension(\n"
-        "      extension(), populate_tab_behavior, source_context_type());\n"
-        "  return RespondNow(WithArguments(std::move(windows)));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {\n",
-        "  base::DictValue windows;\n"
-        "  if (params->window_id >= 0 &&\n"
-        "      tangent::ExtensionTopology::GetInstance()->WindowById(\n"
-        "          tangent::LogicalWindowId(params->window_id))) {\n"
-        "    windows = tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "        params->window_id, extension(), populate_tab_behavior,\n"
-        "        source_context_type());\n"
-        "  } else {\n"
-        "    windows = window_controller->CreateWindowValueForExtension(\n"
-        "        extension(), populate_tab_behavior, source_context_type());\n"
-        "  }\n"
-        "  return RespondNow(WithArguments(std::move(windows)));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {\n",
-        "params->window_id >= 0 &&",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  base::DictValue windows = window_controller->CreateWindowValueForExtension(\n"
-        "      extension(), populate_tab_behavior, source_context_type());\n"
-        "  return RespondNow(WithArguments(std::move(windows)));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {\n",
-        "  const int logical_window_id =\n"
-        "      tangent::TangentExtensionApi::LogicalWindowId(window_controller);\n"
-        "  base::DictValue windows =\n"
-        "      logical_window_id >= 0\n"
-        "          ? tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "                logical_window_id, extension(), populate_tab_behavior,\n"
-        "                source_context_type())\n"
-        "          : window_controller->CreateWindowValueForExtension(\n"
-        "                extension(), populate_tab_behavior, source_context_type());\n"
-        "  return RespondNow(WithArguments(std::move(windows)));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {\n",
-        "logical_window_id >= 0",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  tabs_internal::ApiParameterExtractor<windows::GetCurrent::Params> extractor(\n"
-        "      params);\n"
-        "  WindowController* window_controller = nullptr;\n",
-        "  tabs_internal::ApiParameterExtractor<windows::GetCurrent::Params> extractor(\n"
-        "      params);\n"
-        "  const int current_logical_window_id =\n"
-        "      tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
-        "          Profile::FromBrowserContext(browser_context()),\n"
-        "          include_incognito_information());\n"
-        "  if (current_logical_window_id >= 0) {\n"
-        "    WindowController::PopulateTabBehavior populate_tab_behavior =\n"
-        "        extractor.populate_tabs() ? WindowController::kPopulateTabs\n"
-        "                                  : WindowController::kDontPopulateTabs;\n"
-        "    return RespondNow(\n"
-        "        WithArguments(tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "            current_logical_window_id, extension(), populate_tab_behavior,\n"
-        "            source_context_type())));\n"
-        "  }\n"
-        "  WindowController* window_controller = nullptr;\n",
-        "current_logical_window_id =",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  tabs_internal::ApiParameterExtractor<windows::GetLastFocused::Params>\n"
-        "      extractor(params);\n\n"
-        "  BrowserWindowInterface* last_focused_browser = nullptr;\n",
-        "  tabs_internal::ApiParameterExtractor<windows::GetLastFocused::Params>\n"
-        "      extractor(params);\n\n"
-        "  const int current_logical_window_id =\n"
-        "      tangent::TangentExtensionApi::CurrentLogicalWindowId(\n"
-        "          Profile::FromBrowserContext(browser_context()),\n"
-        "          include_incognito_information());\n"
-        "  if (current_logical_window_id >= 0) {\n"
-        "    WindowController::PopulateTabBehavior populate_tab_behavior =\n"
-        "        extractor.populate_tabs() ? WindowController::kPopulateTabs\n"
-        "                                  : WindowController::kDontPopulateTabs;\n"
-        "    return RespondNow(\n"
-        "        WithArguments(tangent::TangentExtensionApi::CreateWindowValue(\n"
-        "            current_logical_window_id, extension(), populate_tab_behavior,\n"
-        "            source_context_type())));\n"
-        "  }\n\n"
-        "  BrowserWindowInterface* last_focused_browser = nullptr;\n",
-        "GetLastFocused::Params>\n"
-        "      extractor(params);\n\n"
-        "  const int current_logical_window_id",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  base::ListValue window_list;\n"
-        "  WindowController::PopulateTabBehavior populate_tab_behavior =\n"
-        "      extractor.populate_tabs() ? WindowController::kPopulateTabs\n"
-        "                                : WindowController::kDontPopulateTabs;\n"
-        "  for (WindowController* controller : *WindowControllerList::GetInstance()) {\n",
-        "  Profile* profile = Profile::FromBrowserContext(browser_context());\n"
-        "  WindowController::PopulateTabBehavior populate_tab_behavior =\n"
-        "      extractor.populate_tabs() ? WindowController::kPopulateTabs\n"
-        "                                : WindowController::kDontPopulateTabs;\n"
-        "  base::ListValue window_list =\n"
-        "      tangent::TangentExtensionApi::CreateAllWindowValues(\n"
-        "          profile, include_incognito_information(), extension(),\n"
-        "          populate_tab_behavior, source_context_type());\n"
-        "  for (WindowController* controller : *WindowControllerList::GetInstance()) {\n",
-        "CreateAllWindowValues(\n          profile",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "      continue;\n"
-        "    }\n"
-        "    window_list.Append(ExtensionTabUtil::CreateWindowValueForExtension(\n",
-        "      continue;\n"
-        "    }\n"
-        "    // Normal Tangent windows are represented by the logical list above.\n"
-        "    // Preserve Chromium's stock app/devtools/popup windows alongside it.\n"
-        "    if (controller->GetWindowTypeText() == \"normal\" &&\n"
-        "        !tangent::ExtensionTopology::GetInstance()\n"
-        "             ->WindowsForProfile(controller->profile())\n"
-        "             .empty()) {\n"
-        "      continue;\n"
-        "    }\n"
-        "    window_list.Append(ExtensionTabUtil::CreateWindowValueForExtension(\n",
-        "Normal Tangent windows are represented by the logical list",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {\n"
-        "  // windowId defaults to \"current\" window.\n"
-        "  int window_id = extension_misc::kCurrentWindowId;\n\n"
-        "  std::optional<tabs::GetSelected::Params> params =\n"
-        "      tabs::GetSelected::Params::Create(args());\n"
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n"
-        "  if (params->window_id) {\n"
-        "    window_id = *params->window_id;\n"
-        "  }\n\n"
-        "  std::string error;\n"
-        "  WindowController* window_controller =\n"
-        "      ExtensionTabUtil::GetControllerFromWindowID(\n"
-        "          ChromeExtensionFunctionDetails(this), window_id, &error);\n"
-        "  if (!window_controller) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      window_controller->GetBrowserWindowInterface();\n",
-        "ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {\n"
-        "  // windowId defaults to \"current\" window.\n"
-        "  int window_id = extension_misc::kCurrentWindowId;\n\n"
-        "  std::optional<tabs::GetSelected::Params> params =\n"
-        "      tabs::GetSelected::Params::Create(args());\n"
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n"
-        "  if (params->window_id) {\n"
-        "    window_id = *params->window_id;\n"
-        "  }\n\n"
-        "  std::string error;\n"
-        "  WindowController* window_controller =\n"
-        "      ExtensionTabUtil::GetControllerFromWindowID(\n"
-        "          ChromeExtensionFunctionDetails(this), window_id, &error);\n"
-        "  if (!window_controller) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n\n"
-        "  const int logical_window_id =\n"
-        "      window_id >= 0\n"
-        "          ? window_id\n"
-        "          : tangent::TangentExtensionApi::LogicalWindowId(window_controller);\n"
-        "  if (auto logical_window =\n"
-        "          tangent::ExtensionTopology::GetInstance()->WindowById(\n"
-        "              tangent::LogicalWindowId(logical_window_id));\n"
-        "      logical_window && logical_window->active_tab) {\n"
-        "    auto logical_tab =\n"
-        "        tangent::ExtensionTopology::GetInstance()->TabByExtensionId(\n"
-        "            *logical_window->active_tab);\n"
-        "    if (logical_tab && logical_tab->contents) {\n"
-        "      return RespondNow(ArgumentList(\n"
-        "          tabs::Get::Results::Create(tabs_internal::CreateTabObjectHelper(\n"
-        "              logical_tab->contents.get(), extension(), source_context_type(),\n"
-        "              nullptr, static_cast<int>(logical_tab->index)))));\n"
-        "    }\n"
-        "  }\n\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      window_controller->GetBrowserWindowInterface();\n",
-        "logical_window && logical_window->active_tab",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  return RespondNow(WithArguments(\n"
-        "      window_controller->CreateTabList(extension(), source_context_type())));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction TabsQueryFunction::Run() {\n",
-        "  const int logical_window_id =\n"
-        "      window_id >= 0\n"
-        "          ? window_id\n"
-        "          : tangent::TangentExtensionApi::LogicalWindowId(window_controller);\n"
-        "  if (tangent::ExtensionTopology::GetInstance()->WindowById(\n"
-        "          tangent::LogicalWindowId(logical_window_id))) {\n"
-        "    return RespondNow(WithArguments(tangent::TangentExtensionApi::CreateTabList(\n"
-        "        logical_window_id, extension(), source_context_type())));\n"
-        "  }\n\n"
-        "  return RespondNow(WithArguments(\n"
-        "      window_controller->CreateTabList(extension(), source_context_type())));\n"
-        "}\n\n"
-        "ExtensionFunction::ResponseAction TabsQueryFunction::Run() {\n",
-        "CreateTabList(\n        logical_window_id",
-    ),
+    # tabs.getAllInWindow answers through the resolved controller's
+    # CreateTabList, which the controller seam already makes logical.
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "    int tab_index) {\n"
@@ -3256,77 +2858,6 @@ EDITS = [
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  if (query_info_.group_id.has_value()) {\n"
-        "    std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();\n"
-        "    if (query_info_.group_id.value() == -1) {\n"
-        "      if (group.has_value()) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    } else if (!group.has_value()) {\n"
-        "      return false;\n"
-        "    } else if (ExtensionTabUtil::GetGroupId(group.value()) !=\n"
-        "               query_info_.group_id.value()) {\n"
-        "      return false;\n"
-        "    }\n"
-        "  }\n",
-        "  if (query_info_.group_id.has_value()) {\n"
-        "    if (logical_tab) {\n"
-        "      if (query_info_.group_id.value() != logical_tab->group_id.value_or(-1)) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    } else {\n"
-        "      std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();\n"
-        "      if (query_info_.group_id.value() == -1) {\n"
-        "        if (group.has_value()) {\n"
-        "          return false;\n"
-        "        }\n"
-        "      } else if (!group.has_value()) {\n"
-        "        return false;\n"
-        "      } else if (ExtensionTabUtil::GetGroupId(group.value()) !=\n"
-        "                 query_info_.group_id.value()) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    }\n"
-        "  }\n",
-        "logical_tab->group_id.value_or(-1)",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  if (query_info_.split_view_id.has_value()) {\n"
-        "    std::optional<split_tabs::SplitTabId> split = candidate_tab->GetSplit();\n"
-        "    if (query_info_.split_view_id.value() == -1) {\n"
-        "      if (split.has_value()) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    } else if (!split.has_value() ||\n"
-        "               ExtensionTabUtil::GetSplitId(split.value()) !=\n"
-        "                   query_info_.split_view_id.value()) {\n"
-        "      return false;\n"
-        "    }\n"
-        "  }\n",
-        "  if (query_info_.split_view_id.has_value()) {\n"
-        "    if (logical_tab) {\n"
-        "      if (query_info_.split_view_id.value() !=\n"
-        "          logical_tab->split_id.value_or(-1)) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    } else {\n"
-        "      std::optional<split_tabs::SplitTabId> split = candidate_tab->GetSplit();\n"
-        "      if (query_info_.split_view_id.value() == -1) {\n"
-        "        if (split.has_value()) {\n"
-        "          return false;\n"
-        "        }\n"
-        "      } else if (!split.has_value() ||\n"
-        "                 ExtensionTabUtil::GetSplitId(split.value()) !=\n"
-        "                     query_info_.split_view_id.value()) {\n"
-        "        return false;\n"
-        "      }\n"
-        "    }\n"
-        "  }\n",
-        "logical_tab->split_id.value_or(-1)",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "  CHECK_LT(tab_index, tab_list.GetTabCount());\n"
         "  if (tab_list.GetActiveIndex() != tab_index) {\n",
         "  if (std::optional<bool> tangent_activated =\n"
@@ -3338,19 +2869,6 @@ EDITS = [
         "  CHECK_LT(tab_index, tab_list.GetTabCount());\n"
         "  if (tab_list.GetActiveIndex() != tab_index) {\n",
         "TangentExtensionApi::ActivateLogicalTab",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  int new_index = params->move_properties.index;\n",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  // A cross-window move detaches then inserts synchronously. Hold the\n"
-        "  // Tangent projection barrier for the whole request so extensions\n"
-        "  // observe stable detach/attach identity, never remove/create.\n"
-        "  const tangent::ExtensionTopologyMutationBarrier\n"
-        "      tangent_topology_mutation_barrier;\n\n"
-        "  int new_index = params->move_properties.index;\n",
-        "tangent_topology_mutation_barrier",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
@@ -3384,26 +2902,6 @@ EDITS = [
         "  // logical move returned an explicit coordinator outcome above.\n\n"
         "  WindowController* source_window = nullptr;\n",
         "Only non-Tangent ids reach the stock move path",
-    ),
-    # Array requests validate every Tangent tab before the first physical
-    # mutation. In particular, a late favorite/invalid id cannot turn an error
-    # response into a partially committed move.
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  size_t num_tabs = 0;\n"
-        "  std::string error;\n"
-        "  if (params->tab_ids.as_integers) {\n",
-        "  size_t num_tabs = 0;\n"
-        "  std::string error;\n"
-        "  if (params->tab_ids.as_integers) {\n"
-        "    if (std::optional<bool> preflight =\n"
-        "            tangent::TangentExtensionApi::PreflightLogicalTabMoves(\n"
-        "                *params->tab_ids.as_integers, browser_context(),\n"
-        "                include_incognito_information(), window_id, &error);\n"
-        "        preflight && !*preflight) {\n"
-        "      return RespondNow(Error(std::move(error)));\n"
-        "    }\n",
-        "PreflightLogicalTabMoves",
     ),
     # A logical window can validly exist before its first physical host.
     # tabs.create is the explicit host-materialization gateway for that state;
@@ -3479,95 +2977,6 @@ EDITS = [
         "void TabsCreateFunction::OnBrowserWindowCreated(\n"
         "    BrowserWindowInterface* browser) {\n",
         "void TabsCreateFunction::OnTangentLogicalWindowMaterialized(",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  content::WebContents* web_contents = nullptr;\n"
-        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        "  content::WebContents* web_contents = nullptr;\n"
-        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),\n"
-        "          tangent::TabListMutation::kDuplicateTab, &error)) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n"
-        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        "tangent::TabListMutation::kDuplicateTab, &error",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  } else {\n"
-        "    tab_id = *params->tab_id;\n"
-        "  }\n"
-        "\n"
-        "  int tab_index = -1;\n"
-        "  WindowController* window = nullptr;\n"
-        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        "  } else {\n"
-        "    tab_id = *params->tab_id;\n"
-        "  }\n"
-        "\n"
-        "  // Tangent: refuse before tabs.update applies its first property.\n"
-        "  if (params->update_properties.pinned &&\n"
-        "      tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),\n"
-        "          *params->update_properties.pinned\n"
-        "              ? tangent::TabListMutation::kPinTab\n"
-        "              : tangent::TabListMutation::kUnpinTab,\n"
-        "          &error)) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n"
-        "  if (params->update_properties.highlighted &&\n"
-        "      tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),\n"
-        "          tangent::TabListMutation::kHighlightActiveOnly, &error)) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n"
-        "\n"
-        "  int tab_index = -1;\n"
-        "  WindowController* window = nullptr;\n"
-        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        "tangent::TabListMutation::kHighlightActiveOnly, &error",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "                               std::string* error) {\n"
-        "  if (std::optional<bool> moved =\n"
-        "          tangent::TangentExtensionApi::MoveWithinLogicalWindow(\n",
-        "                               std::string* error) {\n"
-        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),\n"
-        "          tangent::TabListMutation::kMoveTab, error)) {\n"
-        "    return false;\n"
-        "  }\n"
-        "  if (std::optional<bool> moved =\n"
-        "          tangent::TangentExtensionApi::MoveWithinLogicalWindow(\n",
-        "tangent::TabListMutation::kMoveTab, error",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  for (int tab_id : tab_ids) {\n"
-        "    WindowController* tab_window = nullptr;\n",
-        "  for (int tab_id : tab_ids) {\n"
-        "    if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "            tab_id, browser_context(), include_incognito_information(),\n"
-        "            tangent::TabListMutation::kAddTabsToGroup, &error)) {\n"
-        "      return RespondNow(Error(std::move(error)));\n"
-        "    }\n"
-        "    WindowController* tab_window = nullptr;\n",
-        "tangent::TabListMutation::kAddTabsToGroup, &error",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
-        "  WindowController* window = nullptr;\n",
-        "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
-        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),\n"
-        "          tangent::TabListMutation::kUngroup, error)) {\n"
-        "    return false;\n"
-        "  }\n"
-        "  WindowController* window = nullptr;\n",
-        "tangent::TabListMutation::kUngroup, error",
     ),
     # interception where extension code resolves a tab list. Every
     # Tangent logical Browser registers TangentTabListGateway as its
@@ -3669,6 +3078,25 @@ EDITS = [
     # report success. The refusal attaches to the extension function whose
     # Run() is on the stack and replaces whatever that function responds, so
     # the extension always sees Tangent's error and never a false success.
+    # The function seam's hook is installed where Chrome registers its
+    # extension functions, which runs before the first function is created by
+    # name (ExtensionFunctionRegistry's constructor).
+    (
+        "chrome/browser/extensions/chrome_extensions_browser_api_provider.cc",
+        '#include "extensions/buildflags/buildflags.h"\n',
+        '#include "extensions/buildflags/buildflags.h"\n'
+        '#include "tangent/browser/extensions/tangent_extension_functions.h"\n',
+        "tangent/browser/extensions/tangent_extension_functions.h",
+    ),
+    (
+        "chrome/browser/extensions/chrome_extensions_browser_api_provider.cc",
+        "void ChromeExtensionsBrowserAPIProvider::RegisterExtensionFunctions(\n"
+        "    ExtensionFunctionRegistry* registry) {\n",
+        "void ChromeExtensionsBrowserAPIProvider::RegisterExtensionFunctions(\n"
+        "    ExtensionFunctionRegistry* registry) {\n"
+        "  tangent::InstallTangentExtensionFunctions();\n",
+        "tangent::InstallTangentExtensionFunctions();",
+    ),
     (
         "extensions/browser/extension_function.h",
         "  // Whether this function has responded.\n"
@@ -3696,7 +3124,8 @@ EDITS = [
         "extensions/browser/extension_function.cc",
         '#include "base/dcheck_is_on.h"\n',
         '#include "base/auto_reset.h"\n'
-        '#include "base/dcheck_is_on.h"\n',
+        '#include "base/dcheck_is_on.h"\n'
+        '#include "tangent/browser/extensions/extension_function_seam.h"\n',
         '#include "base/auto_reset.h"\n',
     ),
     (
@@ -3711,6 +3140,16 @@ EDITS = [
         "}\n"
         "\n"
         "}  // namespace\n"
+        "\n"
+        "namespace tangent {\n"
+        "\n"
+        "// Tangent: the function seam's hook (extension_function_seam.h).\n"
+        "ExtensionFunctionPreRunHook& ExtensionFunctionPreRunHookSlot() {\n"
+        "  static ExtensionFunctionPreRunHook hook = nullptr;\n"
+        "  return hook;\n"
+        "}\n"
+        "\n"
+        "}  // namespace tangent\n"
         "\n"
         "// static\n"
         "ExtensionFunction* ExtensionFunction::RecordEmbedderRefusal(\n"
@@ -3733,6 +3172,24 @@ EDITS = [
         "bool ExtensionFunction::ShouldSkipQuotaLimiting() const {\n",
         "  base::AutoReset<ExtensionFunction*> running(\n"
         "      &RunningFunctionForEmbedderRefusal(), this);\n"
+        "  // Tangent: the function seam answers or refuses before Run(), or\n"
+        "  // holds `tangent_scope` across it (extension_function_seam.h).\n"
+        "  base::ScopedClosureRunner tangent_scope;\n"
+        "  if (tangent::ExtensionFunctionPreRunHook tangent_hook =\n"
+        "          tangent::ExtensionFunctionPreRunHookSlot();\n"
+        "      tangent_hook && has_args()) {\n"
+        "    base::ListValue tangent_results;\n"
+        "    std::string tangent_error;\n"
+        "    switch (tangent_hook(*this, args(), tangent_results, tangent_error,\n"
+        "                         tangent_scope)) {\n"
+        "      case tangent::ExtensionFunctionPreRun::kRespond:\n"
+        "        return RespondNow(ArgumentList(std::move(tangent_results)));\n"
+        "      case tangent::ExtensionFunctionPreRun::kRespondWithError:\n"
+        "        return RespondNow(Error(std::move(tangent_error)));\n"
+        "      case tangent::ExtensionFunctionPreRun::kRun:\n"
+        "        break;\n"
+        "    }\n"
+        "  }\n"
         "  return Run();\n"
         "}\n"
         "\n"
@@ -3884,29 +3341,6 @@ EDITS = [
         "    return tangent::TangentExtensionApi::LogicalActiveContents(logical_id);\n"
         "  }\n",
         "TangentExtensionApi::LogicalActiveContents(logical_id);",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "    return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));\n"
-        "  }\n"
-        "  ::tabs::TabInterface* tab = tab_list->GetActiveTab();\n"
-        "  if (!tab) {\n"
-        "    return RespondNow(Error(tabs_constants::kNoSelectedTabError));\n"
-        "  }\n",
-        "    return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));\n"
-        "  }\n"
-        "  // Tangent: the window's logical active tab, not the host's.\n"
-        "  content::WebContents* const active_contents =\n"
-        "      window_controller->GetActiveTab();\n"
-        "  ::tabs::TabInterface* tab =\n"
-        "      active_contents\n"
-        "          ? ::tabs::TabInterface::MaybeGetFromContents(active_contents)\n"
-        "          : nullptr;\n"
-        "  if (!tab) {\n"
-        "    return RespondNow(Error(tabs_constants::kNoSelectedTabError));\n"
-        "  }\n",
-        "  // Tangent: the window's logical active tab, not the host's.\n"
-        "  content::WebContents* const active_contents =\n",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
@@ -4103,19 +3537,24 @@ EDITS = [
         "    } else {\n",
         "zero startup tabs stay zero",
     ),
-    # SessionRestore's always-create-tabbed-browser fallback is the FIFTH NTP
-    # injection site — and on macOS the DEFAULT path: kSetDefaultToContinue-
-    # Session makes the default startup type LAST, so a no-session launch
-    # rides SYNCHRONOUS_RESTORE into FinishedTabCreation, which opens its own
-    # chrome://newtab when nothing restored.
+    # session_restore.cc's one include tuple, for every hook below and the
+    # session-read tuples further down.
     (
         "chrome/browser/sessions/session_restore.cc",
         '#include "chrome/browser/sessions/session_restore.h"\n',
         '#include "chrome/browser/sessions/session_restore.h"\n'
         "\n"
+        '#include "tangent/browser/session/tangent_session_restore_attempt.h"\n'
+        '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n'
         '#include "tangent/browser/ui/tangent_startup.h"\n',
-        "tangent_startup.h",
+        "tangent/browser/session/tangent_session_restore_attempt.h",
     ),
+    # SessionRestore's always-create-tabbed-browser fallback is the FIFTH NTP
+    # injection site — and on macOS the DEFAULT path: kSetDefaultToContinue-
+    # Session makes the default startup type LAST, so a no-session launch
+    # rides SYNCHRONOUS_RESTORE into FinishedTabCreation, which opens its own
+    # chrome://newtab when nothing restored.
     (
         "chrome/browser/sessions/session_restore.cc",
         "        // No tab browsers were created and no URLs were supplied on"
@@ -4146,16 +3585,14 @@ EDITS = [
     # promotion, no merge into an existing visible browser, never
     # shown/activated, and handed to the workspace service for catalog
     # validation + adoption after their tabs exist. A favorites host has no
-    # SpaceId: the owning profile IS its identity.
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        '#include "tangent/browser/ui/tangent_startup.h"\n',
-        '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
-        '#include "tangent/browser/tangent_browser_for_interface.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n'
-        '#include "tangent/browser/ui/tangent_startup.h"\n',
-        "tangent/browser/session/tangent_window_tag_controller.h",
-    ),
+    # SpaceId: the owning profile IS its identity. Every decision is Tangent
+    # code (tangent_window_tag_controller.h, one parser); each tuple below is
+    # the point in ProcessSessionWindows' control flow where upstream state
+    # (has_visible_browser, the browser choice, show_state, the normal and
+    # active browsers, Show, the tab steps) takes the answer. Classifying the
+    # windows up front instead would change upstream's is_first_window and
+    # empty-session paths for a skipped record.
+    #
     # a. A hidden host must never count as (or be promoted to) the visible
     #    startup window.
     (
@@ -4190,14 +3627,11 @@ EDITS = [
         "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
         "      ++(*window_count);\n",
         "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
-        "      if (tangent::ParseRestoredWindowIdentity(window->extra_data).kind ==\n"
-        "          tangent::RestoredWindowIdentity::Kind::kMalformed) {\n"
-        "        LOG(WARNING) << \"Tangent: skipping a malformed internal session \"\n"
-        "                        \"window record\";\n"
+        "      if (tangent::SkipMalformedSessionWindow(window->extra_data)) {\n"
         "        continue;\n"
         "      }\n"
         "      ++(*window_count);\n",
-        "Tangent: skipping a malformed internal session",
+        "tangent::SkipMalformedSessionWindow(window->extra_data)",
     ),
     # b. Never merge an internal host's tabs into the pre-existing visible
     #    browser.
@@ -4224,31 +3658,20 @@ EDITS = [
         "            !tangent::IsTangentInternalSessionWindow(window->extra_data)",
     ),
     # d. Creation-time identity: role + SpaceId enter BrowserWindowCreateParams
-    #    before CreateBrowserWindow (mirrors the vertical-tab-strip extra-data
-    #    block), so the headless registry, extension gates, and keep-open
+    #    before CreateBrowserWindow (after the app-params reassignment above
+    #    it), so the headless registry, extension gates, and keep-open
     #    policies see the host from its first instruction.
     (
         "chrome/browser/sessions/session_restore.cc",
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "    if (const tangent::RestoredWindowIdentity tangent_identity =\n"
-        "            tangent::ParseRestoredWindowIdentity(extra_data);\n"
-        "        tangent_identity.kind ==\n"
-        "        tangent::RestoredWindowIdentity::Kind::kSpaceHost) {\n"
-        "      params.tangent_internal_browser_role =\n"
-        "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
-        "      params.tangent_space_id = tangent_identity.space_id;\n"
-        "    } else if (tangent_identity.kind ==\n"
-        "               tangent::RestoredWindowIdentity::Kind::kFavoritesHost) {\n"
-        "      params.tangent_internal_browser_role = static_cast<int32_t>(\n"
-        "          tangent::InternalBrowserRole::kFavoritesHost);\n"
-        "    }\n"
+        "    tangent::ApplyRestoredWindowIdentity(extra_data, params);\n"
         "\n"
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "tangent::ParseRestoredWindowIdentity(extra_data);",
+        "tangent::ApplyRestoredWindowIdentity(extra_data, params);",
     ),
     # e. A hidden host is never the restore's \"normal browser\" result: it
     #    must not receive startup URLs, must not be the browser returned to
@@ -4266,6 +3689,9 @@ EDITS = [
         "if (is_normal_window && !tangent::IsInternalBrowser(browser))",
     ),
     # f. Never activate a hidden host, even if a stale record marked it active.
+    #    Then the viewport shell: every record's viewport key is read, and a tabless record
+    #    (the load keeps one only for that key) shows its window and skips the
+    #    tab steps, which CHECK for tabs.
     (
         "chrome/browser/sessions/session_restore.cc",
         "      if (window->window_id == active_window_id) {\n"
@@ -4274,12 +3700,27 @@ EDITS = [
         "      if (window->window_id == active_window_id &&\n"
         "          !tangent::IsInternalBrowser(browser)) {\n"
         "        browser_to_activate = browser;\n"
+        "      }\n"
+        "\n"
+        "      // Tangent: every record's viewport key is read, whether or not it\n"
+        "      // holds tabs, so a shell that held a tab keeps its space.\n"
+        "      tangent::RestoreViewportShell(window->extra_data, browser);\n"
+        "      // A viewport shell record restores its window and the space it\n"
+        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
+        "      // (the load kept it only for its viewport key).\n"
+        "      if (window->tabs.empty()) {\n"
+        "        if (browser != browser_) {\n"
+        "          browser->GetWindow()->Show();\n"
+        "          BrowserInitState::From(browser)->set_is_session_restore(false);\n"
+        "        }\n"
+        "        continue;\n"
         "      }\n",
-        "window->window_id == active_window_id &&\n"
-        "          !tangent::IsInternalBrowser(browser)",
+        "tangent::RestoreViewportShell(window->extra_data, browser);",
     ),
     # g. Restored space hosts stay hidden: activate the selected tab (loads
-    #    it) but never Show() the window.
+    #    it) but never Show() the window. TangentBrowserView::Show() refuses an
+    #    internal host too, but logs that refusal as a stray Show with a stack;
+    #    restore is not stray, so it never calls Show.
     (
         "chrome/browser/sessions/session_restore.cc",
         "    if (browser_ == browser) {\n"
@@ -4303,7 +3744,8 @@ EDITS = [
     # h. Hand-over seam: after a window's tabs exist, a tagged host is
     #    validated against the workspace catalog and adopted (or closed) by
     #    the workspace service — an explicit callback, never a BrowserList
-    #    scan.
+    #    scan. The per-profile gate completes once every window passed here
+    #    (tangent::SessionRestoreAttempt, below).
     (
         "chrome/browser/sessions/session_restore.cc",
         "      CHECK(browser->GetTabStripModel()->GetActiveWebContents());\n"
@@ -4313,43 +3755,9 @@ EDITS = [
         "      // Tangent: hand restored hidden space hosts to the workspace\n"
         "      // layer for catalog validation and adoption; a deleted/rebound/\n"
         "      // duplicate record is closed there (deterministic discard).\n"
-        "      tangent::MaybeAdoptRestoredSpaceHost(\n"
-        "          window->extra_data, tangent::BrowserForInterface(browser));\n"
+        "      tangent::MaybeAdoptRestoredSpaceHost(window->extra_data, browser);\n"
         "    }\n",
-        "tangent::MaybeAdoptRestoredSpaceHost(\n"
-        "          window->extra_data,",
-    ),
-    # i. Completion half of the restore gate: adoption above is per-window;
-    #    PrepareSpace may materialize only after the entire profile restore
-    #    completed successfully.
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "    SessionRestore::on_session_restored_callbacks()->Notify(\n"
-        "        profile_, static_cast<int>(restored_tabs.size()));\n"
-        "    return result;\n",
-        "    SessionRestore::on_session_restored_callbacks()->Notify(\n"
-        "        profile_, static_cast<int>(restored_tabs.size()));\n"
-        "    // Tangent: every restored window has now passed the hidden-host adoption\n"
-        "    // hand-over above. Only this completion opens the per-profile PrepareSpace\n"
-        "    // gate, and it is final: a read error is logged, never replayed.\n"
-        "    tangent::CompleteTangentSessionRestore(profile_, !read_error_);\n"
-        "    return result;\n",
-        "CompleteTangentSessionRestore(profile_, !read_error_)",
-    ),
-    # i2. Every restorer exit answers the gate. An async restorer whose browser
-    #     closes mid-restore deletes itself in OnBrowserClosed without reaching
-    #     the completion seam above, which left PrepareSpace waiting forever
-    #. The destructor sees every exit; after the seam it is a no-op.
-    #     The restorer's ScopedProfileKeepAlive keeps profile_ valid here.
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "  ~SessionRestoreImpl() override { GetActiveSessionRestorers().erase(this); }\n",
-        "  ~SessionRestoreImpl() override {\n"
-        "    // Tangent: answers the per-profile PrepareSpace gate from every exit.\n"
-        "    tangent::AbandonTangentSessionRestore(profile_);\n"
-        "    GetActiveSessionRestorers().erase(this);\n"
-        "  }\n",
-        "tangent::AbandonTangentSessionRestore(profile_)",
+        "tangent::MaybeAdoptRestoredSpaceHost(window->extra_data, browser);",
     ),
     # Cmd+N (File > New Window) rides OpenEmptyWindow, which injects the same
     # NTP tab: gate it through the same predicate so a new window opens on
@@ -4529,6 +3937,156 @@ EDITS = [
         "  }\n",
         "hidden hosts never flip split state.",
     ),
+    # Unowned surfaces show through: a hidden
+    # host never presents its active tab's infobars. Its zeroed container
+    # would otherwise hold the tab's stock InfoBarViews where nobody sees
+    # them; the presenting viewport pane's stock strip shows them instead
+    # (PaneStockSurfaces).
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "  infobar_container_->ChangeInfoBarManager(\n"
+        "      infobars::ContentInfoBarManager::FromWebContents(new_contents));\n",
+        "  // Tangent: a window that never presents contents never presents its\n"
+        "  // infobars either; the viewport pane's stock strip does.\n"
+        "  if (ShouldBindActiveContentsToBrowserView()) {\n"
+        "    infobar_container_->ChangeInfoBarManager(\n"
+        "        infobars::ContentInfoBarManager::FromWebContents(new_contents));\n"
+        "  }\n",
+        "infobars either; the viewport pane's stock strip does.",
+    ),
+    # Unowned surfaces show through: the one
+    # seam where an unowned dialog or bubble whose window is a hidden host
+    # is moved to the viewport presenting the host's active tab, before its
+    # native window exists.
+    (
+        "chrome/browser/ui/views/chrome_views_delegate.cc",
+        '#include "components/version_info/version_info.h"\n',
+        '#include "components/version_info/version_info.h"\n'
+        '#include "tangent/browser/surfaces/tangent_unowned_presentation.h"\n',
+        "tangent_unowned_presentation.h",
+    ),
+    (
+        "chrome/browser/ui/views/chrome_views_delegate.cc",
+        "void ChromeViewsDelegate::OnBeforeWidgetInit(\n"
+        "    views::Widget::InitParams* params,\n"
+        "    views::internal::NativeWidgetDelegate* delegate) {\n",
+        "void ChromeViewsDelegate::OnBeforeWidgetInit(\n"
+        "    views::Widget::InitParams* params,\n"
+        "    views::internal::NativeWidgetDelegate* delegate) {\n"
+        "  tangent::surfaces::PresentUnownedSurface(params);\n",
+        "tangent::surfaces::PresentUnownedSurface(params);",
+    ),
+    # The views delegate may choose a surface's parent (ChromeViewsDelegate
+    # above), so Init records parent_ after consulting it rather than
+    # before. Stock never changes params.parent there, so for stock the
+    # order is unobservable.
+    (
+        "ui/views/widget/widget.cc",
+        "  if (params.parent && GetWidgetForNativeView(params.parent)) {\n"
+        "    parent_ = GetWidgetForNativeView(params.parent)->GetWeakPtr();\n"
+        "  }\n"
+        "\n"
+        "  // Subscribe to parent's paint-as-active change and theme changes.\n"
+        "  if (parent_) {\n"
+        "    parent_paint_as_active_subscription_ =\n"
+        "        parent_->RegisterPaintAsActiveChangedCallback(\n"
+        "            base::BindRepeating(&Widget::OnParentShouldPaintAsActiveChanged,\n"
+        "                                base::Unretained(this)));\n"
+        "    if (base::FeatureList::IsEnabled(::features::kThemeChangeOptimization)) {\n"
+        "      parent_theme_observer_ =\n"
+        "          std::make_unique<ParentThemeObserver>(this, parent_.get());\n"
+        "    }\n"
+        "  }\n"
+        "\n"
+        "  params.child |= (params.type == InitParams::TYPE_CONTROL);\n"
+        "  is_top_level_ = !params.child;\n"
+        "  is_autosized_ = params.autosize;\n"
+        "\n"
+        "  if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&\n"
+        "      params.type != views::Widget::InitParams::TYPE_WINDOW) {\n"
+        "    params.opacity = views::Widget::InitParams::WindowOpacity::kOpaque;\n"
+        "  }\n"
+        "\n"
+        "  // ViewsDelegate::OnBeforeWidgetInit() may change `params.delegate` either by\n"
+        "  // setting it to null or assigning a different value to it, so handle both\n"
+        "  // cases.\n"
+        "  ViewsDelegate::GetInstance()->OnBeforeWidgetInit(&params, this);\n",
+        "  params.child |= (params.type == InitParams::TYPE_CONTROL);\n"
+        "  is_top_level_ = !params.child;\n"
+        "  is_autosized_ = params.autosize;\n"
+        "\n"
+        "  if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&\n"
+        "      params.type != views::Widget::InitParams::TYPE_WINDOW) {\n"
+        "    params.opacity = views::Widget::InitParams::WindowOpacity::kOpaque;\n"
+        "  }\n"
+        "\n"
+        "  // ViewsDelegate::OnBeforeWidgetInit() may change `params.delegate` either by\n"
+        "  // setting it to null or assigning a different value to it, so handle both\n"
+        "  // cases.\n"
+        "  ViewsDelegate::GetInstance()->OnBeforeWidgetInit(&params, this);\n"
+        "\n"
+        "  // Tangent: parent_ is recorded after OnBeforeWidgetInit, which may\n"
+        "  // choose the widget's parent (docs/owned-surfaces.md §4.3).\n"
+        "  if (params.parent && GetWidgetForNativeView(params.parent)) {\n"
+        "    parent_ = GetWidgetForNativeView(params.parent)->GetWeakPtr();\n"
+        "  }\n"
+        "\n"
+        "  // Subscribe to parent's paint-as-active change and theme changes.\n"
+        "  if (parent_) {\n"
+        "    parent_paint_as_active_subscription_ =\n"
+        "        parent_->RegisterPaintAsActiveChangedCallback(\n"
+        "            base::BindRepeating(&Widget::OnParentShouldPaintAsActiveChanged,\n"
+        "                                base::Unretained(this)));\n"
+        "    if (base::FeatureList::IsEnabled(::features::kThemeChangeOptimization)) {\n"
+        "      parent_theme_observer_ =\n"
+        "          std::make_unique<ParentThemeObserver>(this, parent_.get());\n"
+        "    }\n"
+        "  }\n",
+        "Tangent: parent_ is recorded after OnBeforeWidgetInit",
+    ),
+    # A tab-modal dialog (TabDialogManager: autofill payments, FedCM,
+    # credential leak, ...) is parented to, placed by and observes the window
+    # that PRESENTS its tab, never the hidden space host that owns it
+    #. The three reads of "the host window" go
+    # through the presentation helper, which answers the owner itself for a
+    # tab no viewport presents, so a stock Browser is unchanged. Model state
+    # (the blocked bit, visibility, minimized) stays on the owner.
+    (
+        "chrome/browser/ui/tabs/tab_dialog_manager.cc",
+        '#include "components/web_modal/web_contents_modal_dialog_host.h"\n',
+        '#include "components/web_modal/web_contents_modal_dialog_host.h"\n'
+        '#include "tangent/browser/tabs/display_context.h"\n',
+        '#include "tangent/browser/tabs/display_context.h"\n',
+    ),
+    (
+        "chrome/browser/ui/tabs/tab_dialog_manager.cc",
+        "  BrowserWindowInterface* const host_browser_window =\n"
+        "      tab_interface->GetBrowserWindowInterface();\n"
+        "  gfx::Point position =\n",
+        "  BrowserWindowInterface* const host_browser_window =\n"
+        "      tangent::PresentationWindowForTab(tab_interface);\n"
+        "  gfx::Point position =\n",
+        "      tangent::PresentationWindowForTab(tab_interface);\n"
+        "  gfx::Point position =\n",
+    ),
+    (
+        "chrome/browser/ui/tabs/tab_dialog_manager.cc",
+        "    BrowserWindowInterface* const host_browser_window =\n"
+        "        tab_->GetBrowserWindowInterface();\n",
+        "    BrowserWindowInterface* const host_browser_window =\n"
+        "        tangent::PresentationWindowForTab(tab_);\n",
+        "tangent::PresentationWindowForTab(tab_);",
+    ),
+    (
+        "chrome/browser/ui/tabs/tab_dialog_manager.cc",
+        "views::Widget* TabDialogManager::GetHostWidget() const {\n"
+        "  auto* const browser_window_interface =\n"
+        "      tab_interface_->GetBrowserWindowInterface();\n",
+        "views::Widget* TabDialogManager::GetHostWidget() const {\n"
+        "  auto* const browser_window_interface =\n"
+        "      tangent::PresentationWindowForTab(tab_interface_);\n",
+        "tangent::PresentationWindowForTab(tab_interface_);",
+    ),
     # Dock capability is content-aware and immutable for the DevToolsWindow
     # lifetime. The superseded blanket CanDockDevtools=false tuple is removed
     # by TRANSITIONS above; this decision runs once at Create through the
@@ -4570,72 +4128,48 @@ EDITS = [
         "DevtoolsUIController::DevtoolsWebViewController::DevtoolsWebViewController(\n",
         "->SetScrimVisibility(web_contents, visible)",
     ),
+    # Create: one pure insertion after the stock dock check. Docking and the
+    # Mac close-activation target follow the presenting viewport; upstream's
+    # owner lookup and its own gates are untouched.
     (
         "chrome/browser/devtools/devtools_window.cc",
-        "    DevtoolsUIController* devtools_ui_controller =\n"
-        "        browser ? DevtoolsUIController::From(browser) : nullptr;\n"
         "    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {\n"
         "      can_dock = false;\n"
         "    }\n",
-        "    DevtoolsUIController* devtools_ui_controller =\n"
-        "        browser ? DevtoolsUIController::From(browser) : nullptr;\n"
-        "    if (!devtools_ui_controller ||\n"
-        "        !devtools_ui_controller->CanDockDevtools() ||\n"
-        "        !tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "             ->CanDock(inspected_web_contents)) {\n"
+        "    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {\n"
         "      can_dock = false;\n"
-        "    }\n",
-        "->CanDock(inspected_web_contents)",
+        "    }\n"
+        "    // Tangent: docking and the window activated on close follow the\n"
+        "    // viewport presenting the tab, never a hidden host.\n"
+        "    tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "        ->ResolveCreateTarget(inspected_web_contents, &can_dock,\n"
+        "                              &inspected_browser_session_id);\n",
+        "->ResolveCreateTarget(inspected_web_contents, &can_dock,",
     ),
+    # Show, docked: one pure insertion after the stock owner lookup. The
+    # owner's DCHECK still runs; from here `inspected_browser` is the
+    # presenting viewport, which modal parenting, show and focus use.
     (
         "chrome/browser/devtools/devtools_window.cc",
-        "#if BUILDFLAG(IS_MAC)\n"
-        "    if (browser) {\n"
-        "      inspected_browser_session_id = browser->GetSessionID();\n"
-        "    }\n"
-        "#endif  // BUILDFLAG(IS_MAC)\n",
-        "#if BUILDFLAG(IS_MAC)\n"
-        "    BrowserWindowInterface* presentation_browser =\n"
-        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "            ->PresentationBrowserForContents(inspected_web_contents);\n"
-        "    if (presentation_browser) {\n"
-        "      inspected_browser_session_id = presentation_browser->GetSessionID();\n"
-        "    }\n"
-        "#endif  // BUILDFLAG(IS_MAC)\n",
-        "presentation_browser->GetSessionID()",
-    ),
-    (
-        "chrome/browser/devtools/devtools_window.cc",
-        "    BrowserWindowInterface* inspected_browser =\n"
-        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
-        "            inspected_web_contents);\n"
         "    DCHECK(inspected_browser);\n"
         "\n"
-        "    RegisterModalDialogManager(inspected_browser);\n"
-        "\n"
-        "    // Tell inspected browser to update splitter and switch to inspected panel.\n"
-        "    ui::BaseWindow* inspected_window = inspected_browser->GetWindow();\n",
-        "    BrowserWindowInterface* inspected_owner =\n"
-        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
-        "            inspected_web_contents);\n"
-        "    BrowserWindowInterface* presenting_browser =\n"
+        "    RegisterModalDialogManager(inspected_browser);\n",
+        "    DCHECK(inspected_browser);\n"
+        "    // Tangent: model activation stays on the owner (ActivateInspectedTab,\n"
+        "    // posted below); modal parenting, show and focus use the viewport\n"
+        "    // presenting the tab. A docked frontend no viewport presents stays\n"
+        "    // hidden; never synthesize an undocked browser as recovery.\n"
+        "    inspected_browser =\n"
         "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
         "            ->PresentationBrowserForContents(inspected_web_contents);\n"
-        "    DCHECK(inspected_owner);\n"
-        "    if (!presenting_browser || !presenting_browser->GetWindow()) {\n"
-        "      // A still-docked frontend with no presenting viewport remains\n"
-        "      // hidden; never synthesize an undocked browser as recovery.\n"
+        "    if (!inspected_browser || !inspected_browser->GetWindow()) {\n"
         "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
         "          ->RequestRefresh(inspected_web_contents);\n"
         "      return;\n"
         "    }\n"
         "\n"
-        "    RegisterModalDialogManager(presenting_browser);\n"
-        "\n"
-        "    // Model activation stays on the owner; visible show/focus and modal\n"
-        "    // parenting use the presenting viewport.\n"
-        "    ui::BaseWindow* inspected_window = presenting_browser->GetWindow();\n",
-        "Model activation stays on the owner",
+        "    RegisterModalDialogManager(inspected_browser);\n",
+        "    if (!inspected_browser || !inspected_browser->GetWindow()) {\n",
     ),
     (
         "chrome/browser/devtools/devtools_window.cc",
@@ -4648,29 +4182,22 @@ EDITS = [
         "TangentDevToolsDockCoordinator::GetInstance()\n"
         "        ->RequestRefresh(inspected_web_contents);",
     ),
+    # Undocked close (Mac): the stock block activates the browser recorded
+    # in inspected_browser_session_id_ (the presenting viewport at Create).
+    # A pure insertion re-records it as the viewport presenting the tab now,
+    # when one does; the stock block then finds and activates that one.
     (
         "chrome/browser/devtools/devtools_window.cc",
-        "  if (!is_docked_ && inspected_browser_session_id_.is_valid()) {\n"
-        "    BrowserWindowInterface* const browser =\n"
-        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithID(\n"
-        "            inspected_browser_session_id_);\n"
-        "    if (browser && browser->GetWindow()) {\n"
-        "      browser->GetWindow()->Activate();\n"
-        "    }\n"
-        "  }\n",
+        "  if (!is_docked_ && inspected_browser_session_id_.is_valid()) {\n",
         "  if (!is_docked_) {\n"
-        "    BrowserWindowInterface* browser =\n"
-        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "            ->PresentationBrowserForContents(GetInspectedWebContents());\n"
-        "    if (!browser && inspected_browser_session_id_.is_valid()) {\n"
-        "      browser = GlobalBrowserCollection::GetInstance()->FindBrowserWithID(\n"
-        "          inspected_browser_session_id_);\n"
+        "    if (BrowserWindowInterface* const tangent_presenting =\n"
+        "            tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "                ->PresentationBrowserForContents(GetInspectedWebContents())) {\n"
+        "      inspected_browser_session_id_ = tangent_presenting->GetSessionID();\n"
         "    }\n"
-        "    if (browser && browser->GetWindow()) {\n"
-        "      browser->GetWindow()->Activate();\n"
-        "    }\n"
-        "  }\n",
-        "PresentationBrowserForContents(GetInspectedWebContents())",
+        "  }\n"
+        "  if (!is_docked_ && inspected_browser_session_id_.is_valid()) {\n",
+        "inspected_browser_session_id_ = tangent_presenting->GetSessionID();",
     ),
     (
         "chrome/browser/devtools/devtools_window.cc",
@@ -4704,51 +4231,30 @@ EDITS = [
         'tangent_devtools_dock_coordinator.h"\n',
         "tangent_devtools_dock_coordinator.h",
     ),
+    # Both inspected-window lookups (keyboard forwarding, eye dropper,
+    # toolbar updates) ask the presentation gateway first; where its answer
+    # matches the stock owner lookup, the stock body runs unchanged.
     (
         "chrome/browser/devtools/devtools_window.cc",
+        "BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {\n",
         "BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {\n"
-        "  if (!inspected_web_contents_) {\n"
-        "    return nullptr;\n"
-        "  }\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
-        "          inspected_web_contents_.get());\n"
-        "  return browser ? BrowserWindow::FromBrowser(browser) : nullptr;\n"
-        "}\n",
-        "BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {\n"
-        "  if (!inspected_web_contents_) {\n"
-        "    return nullptr;\n"
-        "  }\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "          ->PresentationBrowserForContents(inspected_web_contents_.get());\n"
-        "  return browser ? BrowserWindow::FromBrowser(browser) : nullptr;\n"
-        "}\n",
-        "PresentationBrowserForContents(inspected_web_contents_.get())",
+        "  if (const std::optional<BrowserWindow*> tangent_window =\n"
+        "          tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "              ->InspectedBrowserWindow(inspected_web_contents_.get())) {\n"
+        "    return *tangent_window;\n"
+        "  }\n",
+        "->InspectedBrowserWindow(inspected_web_contents_.get())",
     ),
     (
         "chrome/browser/devtools/devtools_window_views.cc",
+        "BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {\n",
         "BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {\n"
-        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
-        "  if (!inspected_web_contents) {\n"
-        "    return nullptr;\n"
-        "  }\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
-        "          inspected_web_contents);\n"
-        "  return browser ? BrowserWindow::FromBrowser(browser) : nullptr;\n"
-        "}\n",
-        "BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {\n"
-        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
-        "  if (!inspected_web_contents) {\n"
-        "    return nullptr;\n"
-        "  }\n"
-        "  BrowserWindowInterface* browser =\n"
-        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "          ->PresentationBrowserForContents(inspected_web_contents);\n"
-        "  return browser ? BrowserWindow::FromBrowser(browser) : nullptr;\n"
-        "}\n",
-        "PresentationBrowserForContents(inspected_web_contents);",
+        "  if (const std::optional<BrowserWindow*> tangent_window =\n"
+        "          tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "              ->InspectedBrowserWindow(GetInspectedWebContents())) {\n"
+        "    return *tangent_window;\n"
+        "  }\n",
+        "->InspectedBrowserWindow(GetInspectedWebContents())",
     ),
     (
         "chrome/browser/devtools/devtools_window_views.cc",
@@ -4875,15 +4381,15 @@ EDITS = [
         "->ProjectDockSide(\n"
         "      web_contents_, settings.GetDict());",
     ),
+    # The saved split's pref, registered first: registration order within a
+    # registry has no effect, and the signature is the stable anchor.
     (
         "chrome/browser/devtools/devtools_window.cc",
-        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
-        "      /* enabled */ 0);\n"
-        "}\n",
-        "      prefs::kDevToolsGoogleDeveloperProgramProfileAvailability,\n"
-        "      /* enabled */ 0);\n"
-        "  tangent::RegisterDevToolsDockPrefs(registry);\n"
-        "}\n",
+        "void DevToolsWindow::RegisterProfilePrefs(\n"
+        "    user_prefs::PrefRegistrySyncable* registry) {\n",
+        "void DevToolsWindow::RegisterProfilePrefs(\n"
+        "    user_prefs::PrefRegistrySyncable* registry) {\n"
+        "  tangent::RegisterDevToolsDockPrefs(registry);\n",
         "tangent::RegisterDevToolsDockPrefs(registry);",
     ),
     # The presenting window's hooks (tangent_devtools_dock_coordinator): its
@@ -5035,84 +4541,6 @@ EDITS = [
         "      this._dispatchOnInspectorFrontendAPI('setDockSide', [dockSide]);\n"
         "    }\n",
         "this._dispatchOnInspectorFrontendAPI('setDockSide', [dockSide]);",
-    ),
-    # Logical windows are spaces. windows.create may make a popup/panel
-    # window (a stock popup Browser with a stock frame, the same home as a
-    # page's window.open popup: password-manager pop-outs, wallet prompts).
-    # A normal window, a tab moved out of its space, or an Incognito window
-    # is refused before stock code changes anything (an Incognito request
-    # creates the OTR profile further down). Bounds/focus mutation of a space
-    # window has no defined Tangent transition and is refused below.
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||\n",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  if (extension()) {\n"
-        "    const bool tangent_popup =\n"
-        "        params->create_data &&\n"
-        "        (params->create_data->type == windows::CreateType::kPopup ||\n"
-        "         params->create_data->type == windows::CreateType::kPanel);\n"
-        "    const bool tangent_moves_tab =\n"
-        "        params->create_data && params->create_data->tab_id.has_value();\n"
-        "    const bool tangent_incognito =\n"
-        "        params->create_data &&\n"
-        "        params->create_data->incognito.value_or(false);\n"
-        "    std::string tangent_error;\n"
-        "    if (tangent::TangentExtensionApi::ShouldRejectWindowCreate(\n"
-        "            *this, tangent_popup, tangent_moves_tab, tangent_incognito,\n"
-        "            &tangent_error)) {\n"
-        "      return RespondNow(Error(std::move(tangent_error)));\n"
-        "    }\n"
-        "  }\n\n"
-        "  DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||\n",
-        "*this, tangent_popup, tangent_moves_tab, tangent_incognito,",
-    ),
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  WindowController* window_controller = nullptr;\n"
-        "  std::string error;\n",
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
-        "  std::string error;\n"
-        "  if (extension() &&\n"
-        "      tangent::TangentExtensionApi::ShouldRejectWindowUpdate(\n"
-        "          Profile::FromBrowserContext(browser_context()),\n"
-        "          params->window_id, include_incognito_information(),\n"
-        "          &error)) {\n"
-        "    return RespondNow(Error(std::move(error)));\n"
-        "  }\n\n"
-        "  WindowController* window_controller = nullptr;\n",
-        "ShouldRejectWindowUpdate",
-    ),
-    # Tangent: windows.remove on a logical SPACE window is rejected
-    # — space lifecycle belongs to
-    # Tangent's UI, never to an extension call. Without this guard the wired
-    # ResolveWindow hands WindowsRemoveFunction the hidden space host and
-    # Close() would tear it down.
-    (
-        "chrome/browser/extensions/api/tabs/tabs_api.cc",
-        "ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {\n"
-        "  std::optional<windows::Remove::Params> params =\n"
-        "      windows::Remove::Params::Create(args());\n"
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n",
-        "ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {\n"
-        "  std::optional<windows::Remove::Params> params =\n"
-        "      windows::Remove::Params::Create(args());\n"
-        "  EXTENSION_FUNCTION_VALIDATE(params);\n"
-        "\n"
-        "  {\n"
-        "    // Tangent: a logical SPACE window may not be removed by an\n"
-        "    // extension (extension-model.md §4).\n"
-        "    std::string tangent_error;\n"
-        "    if (tangent::TangentExtensionApi::ShouldRejectWindowRemove(\n"
-        "            Profile::FromBrowserContext(browser_context()),\n"
-        "            params->window_id, include_incognito_information(),\n"
-        "            &tangent_error)) {\n"
-        "      return RespondNow(Error(std::move(tangent_error)));\n"
-        "    }\n"
-        "  }\n",
-        "ShouldRejectWindowRemove",
     ),
     # Tangent: nil-hitTest draggable regions swallow scrollWheel too — AppKit
     # routes scrolls through the same hitTest that enables native drag, so the
@@ -5321,13 +4749,9 @@ EDITS = [
     #   - A space host's window is never shown by a restore.
     #   - The History menu follows the displayed space's profile, so other
     #     profiles' closed tabs are listed while their spaces are shown.
-    (
-        "chrome/browser/app_controller_mac.mm",
-        '#include "tangent/browser/ui/tangent_commands.h"\n',
-        '#include "tangent/browser/ui/tangent_commands.h"\n'
-        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
-        "tangent/browser/session/tangent_tab_restore_scope.h",
-    ),
+    # DoRestoreTab stays a whole-body replacement: Tangent replaces it
+    # unconditionally, and a returning first statement would leave upstream's
+    # body unreachable (-Wunreachable-code-aggressive is an error).
     (
         "chrome/browser/app_controller_mac.mm",
         "void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {\n"
@@ -5398,13 +4822,6 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/browser_live_tab_context.cc",
-        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
-        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent/browser/tangent_headless_registry.h",
-    ),
-    (
-        "chrome/browser/ui/browser_live_tab_context.cc",
         "void BrowserLiveTabContext::ShowBrowserWindow() {\n"
         "  base_window_->Show();\n"
         "}\n",
@@ -5459,147 +4876,82 @@ EDITS = [
         "            browser->GetWindow()) {\n",
         "tangent::ViewportSessionSpace(browser)) &&",
     ),
-    (
-        "chrome/browser/sessions/session_service_base.cc",
-        "              tangent::kSessionWindowRoleFavoritesValue));\n"
-        "    }\n"
-        "  }\n",
-        "              tangent::kSessionWindowRoleFavoritesValue));\n"
-        "    }\n"
-        "    // Tangent: a viewport shell's SpaceId survives compaction too.\n"
-        "    if (const std::optional<std::string> viewport_space =\n"
-        "            tangent::ViewportSessionSpace(browser)) {\n"
-        "      command_storage_manager()->AppendRebuildCommand(\n"
-        "          sessions::CreateAddWindowExtraDataCommand(\n"
-        "              browser->GetSessionID(),\n"
-        "              tangent::kSessionWindowViewportSpaceKey,\n"
-        "              *viewport_space));\n"
-        "    }\n"
-        "  }\n",
-        "a viewport shell's SpaceId survives compaction too",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "      if (window->window_id == active_window_id &&\n"
-        "          !tangent::IsInternalBrowser(browser)) {\n"
-        "        browser_to_activate = browser;\n"
-        "      }\n",
-        "      if (window->window_id == active_window_id &&\n"
-        "          !tangent::IsInternalBrowser(browser)) {\n"
-        "        browser_to_activate = browser;\n"
-        "      }\n"
-        "\n"
-        "      // Tangent: every record's viewport key is read, whether or not it\n"
-        "      // holds tabs, so a shell that held a tab keeps its space.\n"
-        "      tangent::RestoreViewportShell(window->extra_data,\n"
-        "                                    tangent::BrowserForInterface(browser));\n"
-        "      // A viewport shell record restores its window and the space it\n"
-        "      // showed; it never holds tabs, so the tab steps below do not apply\n"
-        "      // (the load kept it only for its viewport key).\n"
-        "      if (window->tabs.empty()) {\n"
-        "        if (browser != browser_) {\n"
-        "          browser->GetWindow()->Show();\n"
-        "          BrowserInitState::From(browser)->set_is_session_restore(false);\n"
-        "        }\n"
-        "        continue;\n"
-        "      }\n",
-        "a shell that held a tab keeps its space",
-    ),
     # A restore ends if a session service it reads is destroyed under the
     # read. The service drops the
     # reply, so the restorer used to wait forever, holding its keep-alive,
-    # and quit hung.
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "#include \"chrome/browser/sessions/session_service.h\"\n",
-        "#include \"chrome/browser/sessions/session_service.h\"\n"
-        "#include \"base/scoped_multi_source_observation.h\"\n"
-        "#include \"chrome/browser/sessions/session_service_base_observer.h\"\n",
-        "#include \"chrome/browser/sessions/session_service_base_observer.h\"",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "class SessionRestoreImpl : public BrowserCollectionObserver {\n",
-        "class SessionRestoreImpl : public BrowserCollectionObserver,\n"
-        "                           public SessionServiceBaseObserver {\n",
-        "public SessionServiceBaseObserver {",
-    ),
+    # and quit hung. tangent::SessionRestoreAttempt watches the reads and
+    # answers the per-profile gate; SessionRestoreImpl owns one and carries
+    # only these calls: a watch before each GetLastSession, the processing
+    # scope as ProcessSessionWindowsAndNotify's first statement, and the
+    # member, whose destructor answers the gate from every restorer exit.
     (
         "chrome/browser/sessions/session_restore.cc",
         "      CHECK(service);\n"
         "      service->GetLastSession(",
         "      CHECK(service);\n"
-        "      tangent_read_sources_.AddObservation(service);\n"
+        "      tangent_attempt_.WatchRead(service);\n"
         "      service->GetLastSession(",
-        "tangent_read_sources_.AddObservation(service);",
+        "tangent_attempt_.WatchRead(service);",
     ),
     (
         "chrome/browser/sessions/session_restore.cc",
         "      CHECK(app_service);\n",
         "      CHECK(app_service);\n"
-        "      tangent_read_sources_.AddObservation(app_service);\n",
-        "tangent_read_sources_.AddObservation(app_service);",
+        "      tangent_attempt_.WatchRead(app_service);\n",
+        "tangent_attempt_.WatchRead(app_service);",
     ),
     (
         "chrome/browser/sessions/session_restore.cc",
-        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
-        "      }\n",
-        "        quit_closure_for_sync_restore_ = base::OnceClosure();\n"
-        "      }\n"
-        "      // Tangent: a read whose service was destroyed under it restores\n"
-        "      // nothing.\n"
-        "      if (tangent_read_lost_) {\n"
-        "        delete this;\n"
-        "        return nullptr;\n"
-        "      }\n",
-        "if (tangent_read_lost_) {",
+        "  BrowserWindowInterface* ProcessSessionWindowsAndNotify(\n"
+        "      std::vector<std::unique_ptr<sessions::SessionWindow>>* windows,\n"
+        "      SessionID active_window_id) {\n",
+        "  BrowserWindowInterface* ProcessSessionWindowsAndNotify(\n"
+        "      std::vector<std::unique_ptr<sessions::SessionWindow>>* windows,\n"
+        "      SessionID active_window_id) {\n"
+        "    // Tangent: a read lost to a destroyed session service restores\n"
+        "    // nothing. Otherwise the per-profile gate completes as this returns,\n"
+        "    // after every restored window passed the adoption hand-over.\n"
+        "    const tangent::SessionRestoreAttempt::Processing tangent_processing =\n"
+        "        tangent_attempt_.BeginProcessing(read_error_);\n"
+        "    if (tangent_processing.read_lost()) {\n"
+        "      return nullptr;\n"
+        "    }\n",
+        "tangent_attempt_.BeginProcessing(read_error_);",
     ),
     (
         "chrome/browser/sessions/session_restore.cc",
-        "    SortWindowsByWindowId();\n",
-        "    // Tangent: every read is in; no service destruction can lose one now.\n"
-        "    tangent_read_sources_.RemoveAllObservations();\n"
-        "    SortWindowsByWindowId();\n",
-        "every read is in; no service destruction can lose one now",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "  Profile* profile() { return profile_; }\n",
-        "  // SessionServiceBaseObserver:\n"
-        "  // Tangent: a service destroyed under an outstanding read (quit during a\n"
-        "  // lazy restore) never answers it, so the restore ends here. The\n"
-        "  // destructor abandons the Tangent gate and drops the keep-alives.\n"
-        "  void OnDestroying(SessionServiceBase* service) override {\n"
-        "    tangent_read_sources_.RemoveAllObservations();\n"
-        "    tangent_read_lost_ = true;\n"
-        "    if (synchronous_) {\n"
-        "      if (quit_closure_for_sync_restore_) {\n"
-        "        std::move(quit_closure_for_sync_restore_).Run();\n"
-        "      }\n"
-        "      return;\n"
-        "    }\n"
-        "    // Posted: this runs inside the service's destructor. Nothing can\n"
-        "    // delete this restorer before the task runs.\n"
-        "    browser_collection_observation_.Reset();\n"
-        "    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,\n"
-        "                                                                  this);\n"
-        "  }\n"
+        "  bool read_error_ = false;\n"
         "\n"
-        "  Profile* profile() { return profile_; }\n",
-        "void OnDestroying(SessionServiceBase* service) override {",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "  base::OnceClosure quit_closure_for_sync_restore_;\n",
-        "  base::OnceClosure quit_closure_for_sync_restore_;\n"
+        "  base::WeakPtrFactory<SessionRestoreImpl> weak_factory_{this};\n"
+        "};\n",
+        "  bool read_error_ = false;\n"
         "\n"
-        "  // Tangent: the session services with a read outstanding, and whether one\n"
-        "  // was destroyed under its read.\n"
-        "  base::ScopedMultiSourceObservation<SessionServiceBase,\n"
-        "                                     SessionServiceBaseObserver>\n"
-        "      tangent_read_sources_{this};\n"
-        "  bool tangent_read_lost_ = false;\n",
-        "tangent_read_sources_{this};",
+        "  // Tangent: this restore's session reads and its per-profile gate\n"
+        "  // (tangent/browser/session/tangent_session_restore_attempt.h). Destroyed\n"
+        "  // before the keep-alives, it abandons the gate from every exit. A lost\n"
+        "  // read ends the restore: it quits a synchronous restore's nested loop,\n"
+        "  // or deletes an asynchronous one (posted: this runs inside the\n"
+        "  // service's destructor, and nothing can delete the restorer first).\n"
+        "  tangent::SessionRestoreAttempt tangent_attempt_{\n"
+        "      profile_, base::BindOnce(\n"
+        "                    [](SessionRestoreImpl* restorer) {\n"
+        "                      if (restorer->synchronous_) {\n"
+        "                        if (restorer->quit_closure_for_sync_restore_) {\n"
+        "                          std::move(\n"
+        "                              restorer->quit_closure_for_sync_restore_)\n"
+        "                              .Run();\n"
+        "                        }\n"
+        "                        return;\n"
+        "                      }\n"
+        "                      restorer->browser_collection_observation_.Reset();\n"
+        "                      base::SingleThreadTaskRunner::GetCurrentDefault()\n"
+        "                          ->DeleteSoon(FROM_HERE, restorer);\n"
+        "                    },\n"
+        "                    base::Unretained(this))};\n"
+        "\n"
+        "  base::WeakPtrFactory<SessionRestoreImpl> weak_factory_{this};\n"
+        "};\n",
+        "tangent::SessionRestoreAttempt tangent_attempt_{",
     ),
     # Quit runs beforeunload for every tab that has one, hidden spaces
     # included, through one gateway. The shutdown scan admits hidden
@@ -6228,20 +5580,9 @@ EDITS = [
     # A link opened from another app (Tangent as the default browser) is a
     # windowless open of the profile: each URL lands in the space a window shows
     # for it, else one window opened on its last-used space for them all. No
-    # tab is put in a viewport shell.
-    (
-        "chrome/browser/app_controller_mac.mm",
-        '#include "chrome/browser/ui/startup/startup_tab.h"\n',
-        '#include "chrome/browser/ui/startup/startup_tab.h"\n'
-        '#include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"\n'
-        '#include "chrome/browser/profiles/profile_io_data.h"\n'
-        '#include "chrome/browser/ui/navigator/browser_navigator.h"\n'
-        '#include "chrome/browser/ui/navigator/browser_navigator_params.h"\n'
-        '#include "components/custom_handlers/protocol_handler_registry.h"\n'
-        '#include "url/origin.h"\n',
-        '#include "chrome/browser/profiles/profile_io_data.h"\n'
-'#include "chrome/browser/ui/navigator/browser_navigator.h"',
-    ),
+    # tab is put in a viewport shell. Its includes are in the file's one
+    # include tuple. It stays a replacement of the stock body for the same
+    # reason as DoRestoreTab: Tangent replaces it unconditionally.
     (
         "chrome/browser/app_controller_mac.mm",
         "  // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser\n"

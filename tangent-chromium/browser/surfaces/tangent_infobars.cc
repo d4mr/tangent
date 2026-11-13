@@ -144,7 +144,9 @@ class TangentInfoBars : public content::WebContentsUserData<TangentInfoBars>,
 
   // infobars::InfoBarManager::Observer:
   void OnInfoBarAdded(infobars::InfoBar* infobar) override {
-    if (!infobar->delegate()->AsConfirmInfoBarDelegate()) {
+    if (!IsOwnedInfoBar(*infobar->delegate())) {
+      // Shown as stock UI by the pane presenting the tab
+      // (PaneStockSurfaces), and reported so it gets owned.
       SurfaceAudit::ReportUnowned(base::StrCat(
           {"infobar:",
            base::NumberToString(static_cast<int>(
@@ -191,6 +193,10 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(TangentInfoBars);
 
 void WatchInfoBars(content::WebContents* contents) {
   TangentInfoBars::CreateForWebContents(contents);
+}
+
+bool IsOwnedInfoBar(const infobars::InfoBarDelegate& delegate) {
+  return delegate.AsConfirmInfoBarDelegate() != nullptr;
 }
 
 }  // namespace tangent::surfaces

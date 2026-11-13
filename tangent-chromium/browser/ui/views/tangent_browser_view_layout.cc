@@ -16,6 +16,7 @@
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
+#include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
@@ -113,13 +114,18 @@ void TangentBrowserViewLayout::PlacePanes() {
       continue;
     }
     const GpuiPaneLayout& layout = placed.panes[pane];
+    // The tab's unowned infobars, stock, take the top of the pane's page and
+    // push it down, as a stock infobar does. With none, the page keeps its
+    // whole rect.
+    PaneStockSurfaces* stock = transplant->stock_surfaces(pane);
+    const gfx::Rect pane_page = stock ? stock->Place(layout.page) : layout.page;
     // The page fills its rect, unless DevTools' device toolbar (the toolbox
     // beneath it, which then owns the card's corners) has placed it inside.
     const gfx::Rect page =
-        devtools ? devtools->PageBounds(pane, layout.page) : layout.page;
+        devtools ? devtools->PageBounds(pane, pane_page) : pane_page;
     host->SetBoundsRect(page);
     ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
-                       radii(page == layout.page ? layout.page_corners : 0));
+                       radii(page == pane_page ? layout.page_corners : 0));
     if (devtools) {
       devtools->LayoutPane(pane, layout);
       views::WebView* frontend = devtools->web_view(pane);
@@ -303,12 +309,14 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     if (child == gpui_host_view || child == chrome_pane ||
         child == contents_container_view || child == pane0 ||
         child == pane1 || child == peek_scrim ||
+        (transplant && transplant->OwnsStockSurfaceView(child)) ||
         (devtools && devtools->IsManagedView(child))) {
       continue;
     }
-    // Infobars included: Chrome's popup surfaces (API-keys warning, session
-    // restore, etc.) never render — Tangent surfaces anything important
-    // through its own chrome.
+    // BrowserView's own infobar container included: it never shows a tab's
+    // infobars in a Tangent window (a hidden host never presents them, and
+    // a viewport shell's own tab strip holds no tabs). A presented tab's
+    // unowned infobars show in its pane's stock strip, placed above.
     zero_subtree(child);
   }
 

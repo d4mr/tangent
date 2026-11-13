@@ -52,7 +52,41 @@ CHROMIUM_SRC = shared_chromium_dir(ROOT) / "src"
 TABS_API = "chrome/browser/extensions/api/tabs/tabs_api.cc"
 API = "tangent::TangentExtensionApi::"
 
-# label -> (stock path, {added call: minimum net additions in that file}).
+# A contract part whose path starts with "//" is a Tangent source in this
+# repo, not a stock file: its calls are counted in the file's code (comment
+# lines dropped), since Tangent code is not added by a wiring hunk.
+FUNCTIONS = "//tangent-chromium/browser/extensions/tangent_extension_functions.cc"
+FN_API = "TangentExtensionApi::"
+# The function seam (docs/extension-model.md section 5): stock
+# RunWithValidation asks one installed hook before Run(), and the Tangent
+# handlers answer by function name. A contract carried by the seam holds only
+# while the hook is consulted, installed, and its handler registered.
+FUNCTION_SEAM = [
+    ("extensions/browser/extension_function.cc", {
+        "tangent::ExtensionFunctionPreRunHookSlot();\n": 1,
+        "        return RespondNow(Error(std::move(tangent_error)));\n": 1,
+        "        return RespondNow(ArgumentList(std::move(tangent_results)));\n": 1,
+    }),
+    ("chrome/browser/extensions/chrome_extensions_browser_api_provider.cc", {
+        "  tangent::InstallTangentExtensionFunctions();\n": 1,
+    }),
+    (FUNCTIONS, {
+        "ExtensionFunctionPreRunHookSlot() = &RunTangentExtensionFunctionPreRun;": 1,
+    }),
+]
+
+
+def seam(*handlers):
+    """Parts of a contract carried by the function seam: the seam itself plus,
+    in the handler file, each (registered name -> handler, {call: minimum})."""
+    parts = list(FUNCTION_SEAM)
+    for registration, calls in handlers:
+        parts.append((FUNCTIONS, {registration: 1, **calls}))
+    return parts
+
+
+# label -> (stock path, {added call: minimum net additions in that file}), or
+# a list of such parts that must all hold.
 CONTRACTS = {
     "tab-list gateway install": (
         "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
@@ -107,11 +141,24 @@ CONTRACTS = {
         "chrome/browser/extensions/browser_extension_window_controller.cc",
         {API + "LogicalActiveContents(logical_id);": 1},
     ),
-    "logical active tab (getSelected, captureVisibleTab)": (
-        TABS_API,
-        {"      window_controller->GetActiveTab();\n"
-         "  ::tabs::TabInterface* tab =": 2},
+    # The seam windows.get/getCurrent, tabs.getAllInWindow, windows events
+    # and ExtensionTabUtil::GetWindowId/CreateWindowValueForExtension answer
+    # through: a controller resolved to a Tangent window reports its logical
+    # id, window value and tab list, never its host's.
+    "logical window id, value and tab list (window controller)": (
+        "chrome/browser/extensions/browser_extension_window_controller.cc",
+        {"    return logical_id;\n": 1,
+         API + "CreateWindowValue(": 1,
+         API + "CreateTabList(": 1},
     ),
+    "logical active tab (getSelected, captureVisibleTab)": [
+        (TABS_API,
+         {"      window_controller->GetActiveTab();\n"
+          "  ::tabs::TabInterface* tab =": 1}),
+        *seam(('{"tabs.getSelected", &SelectedTab}',
+               {"logical_window->active_tab": 1,
+                "extensions::tabs_constants::kNoSelectedTabError": 1})),
+    ],
     "tabGroups logical windowId": (
         "chrome/browser/extensions/extension_tab_util.cc",
         {"    return ExtensionTabUtil::GetWindowId(browser);\n": 1},
@@ -123,17 +170,16 @@ CONTRACTS = {
     ),
     "window resolution": (
         "chrome/browser/extensions/api/tabs/windows_util.cc",
-        {API + "ResolveWindow(": 1, API + "ResolveCurrentWindow(": 1},
+        {API + "ResolveWindowForFunction(": 1},
     ),
     "current-window resolution": (
         "chrome/browser/extensions/chrome_extension_function_details.cc",
         {API + "ResolveCurrentWindow(": 1},
     ),
-    "windows.create rejection": (
-        TABS_API,
-        {API + "ShouldRejectWindowCreate(": 1,
-         "*this, tangent_popup, tangent_moves_tab, tangent_incognito,": 1},
-    ),
+    "windows.create rejection": seam(
+        ('{"windows.create", &WindowCreate}',
+         {FN_API + "ShouldRejectWindowCreate(": 1,
+          "*call.function, popup, moves_tab, incognito, &*call.error)": 1})),
     # Opens that name no window (docs/tab-model.md): a profile's window is
     # the window that shows it, and every tab open whose window stock would
     # choose by profile goes through tangent::RouteWindowlessOpen. With no
@@ -181,27 +227,47 @@ CONTRACTS = {
         "chrome/browser/app_controller_mac.mm",
         {"NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);": 1},
     ),
-    "windows.update rejection": (TABS_API, {API + "ShouldRejectWindowUpdate(": 1}),
-    "windows.remove rejection": (TABS_API, {API + "ShouldRejectWindowRemove(": 1}),
+    "windows.update rejection": seam(
+        ('{"windows.update", &WindowUpdate}',
+         {FN_API + "ShouldRejectWindowUpdate(": 1})),
+    "windows.remove rejection": seam(
+        ('{"windows.remove", &WindowRemove}',
+         {FN_API + "ShouldRejectWindowRemove(": 1})),
     "tabs.move destination routing": (TABS_API, {API + "MoveWithinLogicalWindow(": 1}),
-    "multi-tab move preflight": (TABS_API, {API + "PreflightLogicalTabMoves(": 1}),
-    "hostless-space enumeration": (TABS_API, {API + "CreateAllWindowValues(": 1}),
+    "multi-tab move preflight": seam(
+        ('{"tabs.move", &TabMove}',
+         {FN_API + "PreflightLogicalTabMoves(": 1,
+          "std::make_unique<ExtensionTopologyMutationBarrier>()": 1})),
+    # windows.getCurrent/getLastFocused name the current logical window, which
+    # exists for a committed hostless space; getAll lists every one.
+    "hostless-space enumeration": seam(
+        ('{"windows.getAll", &AllWindows}',
+         {FN_API + "CreateAllWindowValues(": 1}),
+        ('{"windows.getCurrent", &CurrentLogicalWindow<windows::GetCurrent::Params>}',
+         {FN_API + "CurrentLogicalWindowId(": 1}),
+        ('{"windows.getLastFocused",\n'
+         '     &CurrentLogicalWindow<windows::GetLastFocused::Params>}', {})),
     "hostless tabs.create materialization": (
         TABS_API, {API + "MaterializeLogicalWindow(": 1}),
     "tabs.update activation": (TABS_API, {API + "ActivateLogicalTab(": 1}),
-    "topology preflights": (
-        TABS_API,
-        {
-            API + "ShouldRejectTopologyMutation(": 6,
-            "tangent::TabListMutation::kDuplicateTab": 1,
-            "tangent::TabListMutation::kPinTab": 1,
-            "tangent::TabListMutation::kUnpinTab": 1,
-            "tangent::TabListMutation::kHighlightActiveOnly": 1,
-            "tangent::TabListMutation::kMoveTab": 1,
-            "tangent::TabListMutation::kAddTabsToGroup": 1,
-            "tangent::TabListMutation::kUngroup": 1,
-        },
-    ),
+    # Each verdict is given by Call::Refuses, the one place the handlers ask
+    # the gateway, before the function's first effect.
+    "topology preflights": seam(
+        ("bool Refuses(int tab_id, TabListMutation mutation) {\n"
+         "    return " + FN_API + "ShouldRejectTopologyMutation(", {}),
+        ('{"tabs.duplicate", &TabDuplicate}',
+         {"call.Refuses(params->tab_id, TabListMutation::kDuplicateTab)": 1}),
+        ('{"tabs.update", &TabUpdate}',
+         {"call.Refuses(tab_id, *pinned ? TabListMutation::kPinTab\n"
+          "                                             : TabListMutation::kUnpinTab)": 1,
+          "call.Refuses(tab_id, TabListMutation::kHighlightActiveOnly)": 1}),
+        ('{"tabs.move", &TabMove}',
+         {"call.Refuses(tab_id, TabListMutation::kMoveTab)": 1}),
+        ('{"tabs.group",\n'
+         '     &TabGrouping<tabs::Group::Params, TabListMutation::kAddTabsToGroup>}',
+         {"call.Refuses(tab_id, kMutation)": 1}),
+        ('{"tabs.ungroup",\n'
+         '     &TabGrouping<tabs::Ungroup::Params, TabListMutation::kUngroup>}', {})),
 }
 
 # Every virtual of stock TabListInterface: () for a read, otherwise the
@@ -456,20 +522,48 @@ def parse_edits(source, path):
     return [edit for edit in edits if isinstance(edit, tuple) and len(edit) == 4]
 
 
-def contract_failures(edits):
-    """Contracts whose calls a hunk on their stock path does not add."""
+def tangent_code(path):
+    """A Tangent source's text without its comment lines."""
+    return tangent_code_text((ROOT / path[2:]).read_text())
+
+
+def tangent_code_text(text):
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not line.lstrip().startswith("//"))
+
+
+def contract_parts(value):
+    return value if isinstance(value, list) else [value]
+
+
+def contract_failures(edits, read_tangent=tangent_code):
+    """Contracts whose calls a hunk on their stock path does not add, or whose
+    Tangent half (a "//" path) does not contain."""
     failures = []
-    for label, (path, calls) in CONTRACTS.items():
-        for call, minimum in calls.items():
-            added = sum(
-                replacement.count(call) - anchor.count(call)
-                for edit_path, anchor, replacement, _sentinel in edits
-                if edit_path == path
-            )
-            if added < minimum:
-                failures.append(
-                    f"{label}: {path} adds {added} of {minimum} `{call}`"
+    for label, value in CONTRACTS.items():
+        for path, calls in contract_parts(value):
+            if path.startswith("//"):
+                try:
+                    code = read_tangent(path)
+                except OSError as error:
+                    failures.append(f"{label}: cannot read {path}: {error}")
+                    continue
+                for call, minimum in calls.items():
+                    found = code.count(call)
+                    if found < minimum:
+                        failures.append(
+                            f"{label}: {path} has {found} of {minimum} `{call}`")
+                continue
+            for call, minimum in calls.items():
+                added = sum(
+                    replacement.count(call) - anchor.count(call)
+                    for edit_path, anchor, replacement, _sentinel in edits
+                    if edit_path == path
                 )
+                if added < minimum:
+                    failures.append(
+                        f"{label}: {path} adds {added} of {minimum} `{call}`"
+                    )
     return failures
 
 
@@ -684,6 +778,30 @@ def self_test():
             print(f"FAIL: {name} calls were mistaken for installed hunks")
             return 1
 
+    # A contract the function seam carries fails when the seam is not
+    # consulted, when a handler is unregistered, and when its call survives
+    # only in a comment.
+    no_hook = [edit for edit in real
+               if "tangent::ExtensionFunctionPreRunHookSlot();\n" not in edit[2]]
+    if not any(f.startswith("windows.remove rejection:")
+               for f in contract_failures(no_hook)):
+        print("FAIL: a seam contract passed with the hook never consulted")
+        return 1
+    handlers = tangent_code(FUNCTIONS)
+    unregistered = handlers.replace('{"windows.remove", &WindowRemove}', "")
+    if not any(f.startswith("windows.remove rejection:")
+               for f in contract_failures(real, lambda _path: unregistered)):
+        print("FAIL: an unregistered seam handler was accepted")
+        return 1
+    commented = tangent_code(FUNCTIONS).replace(
+        "TangentExtensionApi::ShouldRejectWindowRemove(",
+        "\n// TangentExtensionApi::ShouldRejectWindowRemove(\n")
+    if not any(f.startswith("windows.remove rejection:")
+               for f in contract_failures(
+                   real, lambda _path: tangent_code_text(commented))):
+        print("FAIL: a seam call only in a comment was accepted")
+        return 1
+
     # The inventory must fail on a new, unclassified site and on a removed one.
     sample = {
         "Navigate": "  Navigate(&params);",
@@ -773,7 +891,8 @@ def self_test():
     print(
         "PASS: checker accepts the tracked wiring and rejects a deleted "
         "gateway install, a misplaced guard, re-quoted and sentinel-only "
-        "calls, new or removed stock sites, missed call shapes, and an "
+        "calls, an unconsulted function seam, an unregistered or commented-out "
+        "seam handler, new or removed stock sites, missed call shapes, and an "
         "unclassified TabListInterface method or verdict"
     )
     return 0

@@ -319,6 +319,13 @@ void PopulateClosedTabSpace(content::WebContents* contents,
   (*extra_data)[kClosedTabSpaceKey] = info->space_id;
 }
 
+void PopulateClosedTabExtraData(
+    content::WebContents* contents,
+    std::map<std::string, std::string>* extra_data) {
+  TangentTabId::PopulateExtraData(contents, extra_data);
+  PopulateClosedTabSpace(contents, extra_data);
+}
+
 std::optional<ClosedEntrySelection> SelectNewestClosedEntry(
     const sessions::TabRestoreService::Entries& entries,
     ClosedEntrySpaceResolver resolve_space,

@@ -139,6 +139,19 @@ class TangentExtensionApi {
   static extensions::WindowController* ResolveCurrentWindow(
       Profile* profile,
       bool include_incognito);
+  // windows_util::GetControllerFromWindowID's logical answer, called as its
+  // first statement. Clears `*out_controller`. For the current window, when
+  // the requesting profile has a current logical window, answers it:
+  // true with that space host's controller when it passes `filter`, else
+  // false (a hostless current space; `error` is left as the caller set it).
+  // For an id naming a visible logical window with a live host passing
+  // `filter`, true with the host's controller. nullopt means not answered
+  // logically: the stock lookup runs as if Tangent were absent.
+  static std::optional<bool> ResolveWindowForFunction(
+      const ExtensionFunction& function,
+      int window_id,
+      extensions::WindowController::TypeFilter filter,
+      extensions::WindowController** out_controller);
   // Logical read identity for windows.getCurrent/getLastFocused and
   // tabs.query(currentWindow). Unlike ResolveCurrentWindow, this remains
   // available for a committed hostless space.

@@ -1266,6 +1266,95 @@ size_t tangent_gpui_agent_indicators(const char* target_id,
  * keyboard. Entering resumes on the control that had focus, else the first. */
 void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
 
+/* Every entry point above, by name without the tangent_gpui_ prefix. The
+ * host builds its function table and its required-symbol list from this one
+ * list, so a declaration the host does not load cannot exist
+ * (tests/abi_drift.rs checks the list against the declarations). */
+#define TANGENT_GPUI_FOR_EACH_ENTRY_POINT(X) \
+  X(init) \
+  X(create_window) \
+  X(destroy_window) \
+  X(window_on_frame) \
+  X(window_handle_mouse) \
+  X(window_handle_key) \
+  X(set_spaces) \
+  X(set_profiles) \
+  X(profile_deletion_refused) \
+  X(extension_refused) \
+  X(window_catalog_unavailable) \
+  X(window_set_tabs) \
+  X(window_set_saved_tabs) \
+  X(window_set_peek) \
+  X(window_set_peek_bounds_callback) \
+  X(window_set_peek_presentation_callback) \
+  X(window_set_page_panes) \
+  X(window_restore_devtools_dock) \
+  X(window_choose_devtools_dock_side) \
+  X(window_devtools_dock_side) \
+  X(window_attach_underlay) \
+  X(window_set_reading_list) \
+  X(window_set_active_space) \
+  X(window_seal_to_space) \
+  X(window_set_space_selection_request_result) \
+  X(window_set_space_draft_result) \
+  X(window_open_profile_creation) \
+  X(window_set_profile_creation_result) \
+  X(window_set_sidebar_width) \
+  X(window_set_nav_state) \
+  X(window_set_displayed_loading) \
+  X(window_set_zoom) \
+  X(window_set_site_controls) \
+  X(window_set_local_hour) \
+  X(window_set_url_bar_color) \
+  X(window_set_fullscreen) \
+  X(window_set_download) \
+  X(window_resized) \
+  X(window_set_scale) \
+  X(window_set_active) \
+  X(window_set_appearance) \
+  X(version) \
+  X(abi_fingerprint) \
+  X(window_set_active_tab) \
+  X(window_set_page) \
+  X(window_begin_space_rename) \
+  X(window_begin_space_icon_picker) \
+  X(window_begin_saved_folder_icon_picker) \
+  X(window_confirm_saved_folder_delete) \
+  X(window_confirm) \
+  X(withdraw_confirm) \
+  X(window_open_theme_picker) \
+  X(window_begin_tab_rename) \
+  X(window_begin_saved_folder_rename) \
+  X(window_begin_saved_tab_rename) \
+  X(window_open_palette) \
+  X(window_close_palette) \
+  X(command_binding_count) \
+  X(command_binding_at) \
+  X(window_run_command) \
+  X(window_set_extension_popup) \
+  X(window_set_remote_active) \
+  X(window_clear_ghost) \
+  X(window_set_empty) \
+  X(window_set_content_frame) \
+  X(window_set_palette_suggestions) \
+  X(window_set_extension_actions) \
+  X(window_set_media) \
+  X(window_set_history) \
+  X(window_set_downloads) \
+  X(window_set_surfaces) \
+  X(agent_start) \
+  X(agent_set_tabs) \
+  X(agent_attached) \
+  X(agent_message) \
+  X(agent_detached) \
+  X(agent_opened) \
+  X(agent_closed) \
+  X(agent_answer_pairing) \
+  X(agent_pending_prompt) \
+  X(agent_selection) \
+  X(agent_indicators) \
+  X(window_set_chrome_keyboard)
+
 #ifdef __cplusplus
 }
 #endif

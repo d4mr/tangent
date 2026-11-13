@@ -16,6 +16,9 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 
+// The C ABI of record. Constants below are spelled from it, never copied.
+#include "tangent_gpui.h"
+
 namespace gfx {
 class RectF;
 }  // namespace gfx
@@ -94,10 +97,10 @@ bool ForwardKeyEventGpuiMac(uintptr_t handle, const ui::KeyEvent& event);
 // BEGAN, UPDATE*, ENDED [, MOMENTUM*, ENDED] — the trailing ENDED closes the
 // momentum stream when one ran; plain mouse-wheel ticks are standalone
 // UPDATEs.
-inline constexpr uint32_t kGpuiScrollKindUpdate = 3;
-inline constexpr uint32_t kGpuiScrollKindBegan = 5;
-inline constexpr uint32_t kGpuiScrollKindEnded = 6;
-inline constexpr uint32_t kGpuiScrollKindMomentum = 7;
+inline constexpr uint32_t kGpuiScrollKindUpdate = TANGENT_MOUSE_SCROLL;
+inline constexpr uint32_t kGpuiScrollKindBegan = TANGENT_MOUSE_SCROLL_BEGAN;
+inline constexpr uint32_t kGpuiScrollKindEnded = TANGENT_MOUSE_SCROLL_ENDED;
+inline constexpr uint32_t kGpuiScrollKindMomentum = TANGENT_MOUSE_SCROLL_MOMENTUM;
 
 // Forward a scroll with its gesture phase encoded as one of the
 // kGpuiScrollKind* values above (TangentBrowserView::OnScrollEvent derives
@@ -498,79 +501,78 @@ struct GpuiDownloadRowInfo {
 // marshalled to TangentSurfaceInfo in SetSurfacesGpuiMac.
 // One owned-surface row (TangentSurfaceInfo): one shape for every kind; the
 // header documents how each kind reads the generic fields.
-// The constants below mirror tangent_gpui.h (static_asserted equal in the
-// .mm), so the projection need not include the FFI header.
+// The constants below are named views of tangent_gpui.h's defines.
 enum class GpuiSurfaceKind : uint32_t {
-  kPermission = 1,        // TANGENT_SURFACE_KIND_PERMISSION
-  kExtensionInstall = 2,  // TANGENT_SURFACE_KIND_EXTENSION_INSTALL
-  kDeviceChooser = 3,     // TANGENT_SURFACE_KIND_DEVICE_CHOOSER
-  kHttpAuth = 4,          // TANGENT_SURFACE_KIND_HTTP_AUTH
-  kDownloadWarning = 5,   // TANGENT_SURFACE_KIND_DOWNLOAD_WARNING
-  kInfoBar = 6,           // TANGENT_SURFACE_KIND_INFOBAR
-  kFind = 7,              // TANGENT_SURFACE_KIND_FIND
-  kPasswordSave = 8,      // TANGENT_SURFACE_KIND_PASSWORD_SAVE
-  kSadTab = 9,            // TANGENT_SURFACE_KIND_SAD_TAB
-  kContentChip = 10,      // TANGENT_SURFACE_KIND_CONTENT_CHIP
+  kPermission = TANGENT_SURFACE_KIND_PERMISSION,
+  kExtensionInstall = TANGENT_SURFACE_KIND_EXTENSION_INSTALL,
+  kDeviceChooser = TANGENT_SURFACE_KIND_DEVICE_CHOOSER,
+  kHttpAuth = TANGENT_SURFACE_KIND_HTTP_AUTH,
+  kDownloadWarning = TANGENT_SURFACE_KIND_DOWNLOAD_WARNING,
+  kInfoBar = TANGENT_SURFACE_KIND_INFOBAR,
+  kFind = TANGENT_SURFACE_KIND_FIND,
+  kPasswordSave = TANGENT_SURFACE_KIND_PASSWORD_SAVE,
+  kSadTab = TANGENT_SURFACE_KIND_SAD_TAB,
+  kContentChip = TANGENT_SURFACE_KIND_CONTENT_CHIP,
 };
 // GpuiSurfaceInfo::pane (TANGENT_SURFACE_PANE_*).
-inline constexpr uint32_t kGpuiSurfacePaneLeading = 0;
-inline constexpr uint32_t kGpuiSurfacePaneTrailing = 1;
-inline constexpr uint32_t kGpuiSurfacePanePeek = 2;
+inline constexpr uint32_t kGpuiSurfacePaneLeading = TANGENT_SURFACE_PANE_LEADING;
+inline constexpr uint32_t kGpuiSurfacePaneTrailing = TANGENT_SURFACE_PANE_TRAILING;
+inline constexpr uint32_t kGpuiSurfacePanePeek = TANGENT_SURFACE_PANE_PEEK;
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
-inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
-inline constexpr uint32_t kGpuiSurfaceItemExtensionPermissionDetail = 1;
-inline constexpr uint32_t kGpuiSurfaceItemChooserOption = 2;
-inline constexpr uint32_t kGpuiSurfaceItemChooserEmptyText = 3;
-inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterMessage = 4;
-inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterLink = 5;
-inline constexpr uint32_t kGpuiSurfaceItemAuthSavedCredential = 6;
-inline constexpr uint32_t kGpuiSurfaceItemDownloadSummary = 7;
-inline constexpr uint32_t kGpuiSurfaceItemDownloadDetail = 8;
-inline constexpr uint32_t kGpuiSurfaceItemDownloadAction = 9;
-inline constexpr uint32_t kGpuiSurfaceItemInfoBarMessage = 10;
-inline constexpr uint32_t kGpuiSurfaceItemInfoBarLink = 11;
-inline constexpr uint32_t kGpuiSurfaceItemFindText = 12;
-inline constexpr uint32_t kGpuiSurfaceItemFindFocus = 13;
-inline constexpr uint32_t kGpuiSurfaceItemFindMatches = 14;
-inline constexpr uint32_t kGpuiSurfaceItemFindActive = 15;
-inline constexpr uint32_t kGpuiSurfaceItemPasswordUsername = 16;
-inline constexpr uint32_t kGpuiSurfaceItemPasswordAction = 17;
-inline constexpr uint32_t kGpuiSurfaceItemSadTabMessage = 18;
-inline constexpr uint32_t kGpuiSurfaceItemSadTabSubMessage = 19;
-inline constexpr uint32_t kGpuiSurfaceItemSadTabErrorCode = 20;
-inline constexpr uint32_t kGpuiSurfaceItemSadTabLink = 21;
-inline constexpr uint32_t kGpuiSurfaceItemChipTooltip = 22;
-inline constexpr uint32_t kGpuiSurfaceItemChipMessage = 23;
-inline constexpr uint32_t kGpuiSurfaceItemChipEntry = 24;
-inline constexpr uint32_t kGpuiSurfaceItemChipManage = 25;
-inline constexpr uint32_t kGpuiSurfaceItemChipDone = 26;
+inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION;
+inline constexpr uint32_t kGpuiSurfaceItemExtensionPermissionDetail = TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL;
+inline constexpr uint32_t kGpuiSurfaceItemChooserOption = TANGENT_SURFACE_ITEM_CHOOSER_OPTION;
+inline constexpr uint32_t kGpuiSurfaceItemChooserEmptyText = TANGENT_SURFACE_ITEM_CHOOSER_EMPTY_TEXT;
+inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterMessage = TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE;
+inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterLink = TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK;
+inline constexpr uint32_t kGpuiSurfaceItemAuthSavedCredential = TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadSummary = TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadDetail = TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL;
+inline constexpr uint32_t kGpuiSurfaceItemDownloadAction = TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarMessage = TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarLink = TANGENT_SURFACE_ITEM_INFOBAR_LINK;
+inline constexpr uint32_t kGpuiSurfaceItemFindText = TANGENT_SURFACE_ITEM_FIND_TEXT;
+inline constexpr uint32_t kGpuiSurfaceItemFindFocus = TANGENT_SURFACE_ITEM_FIND_FOCUS;
+inline constexpr uint32_t kGpuiSurfaceItemFindMatches = TANGENT_SURFACE_ITEM_FIND_MATCHES;
+inline constexpr uint32_t kGpuiSurfaceItemFindActive = TANGENT_SURFACE_ITEM_FIND_ACTIVE;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordUsername = TANGENT_SURFACE_ITEM_PASSWORD_USERNAME;
+inline constexpr uint32_t kGpuiSurfaceItemPasswordAction = TANGENT_SURFACE_ITEM_PASSWORD_ACTION;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabMessage = TANGENT_SURFACE_ITEM_SAD_TAB_MESSAGE;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabSubMessage = TANGENT_SURFACE_ITEM_SAD_TAB_SUB_MESSAGE;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabErrorCode = TANGENT_SURFACE_ITEM_SAD_TAB_ERROR_CODE;
+inline constexpr uint32_t kGpuiSurfaceItemSadTabLink = TANGENT_SURFACE_ITEM_SAD_TAB_LINK;
+inline constexpr uint32_t kGpuiSurfaceItemChipTooltip = TANGENT_SURFACE_ITEM_CHIP_TOOLTIP;
+inline constexpr uint32_t kGpuiSurfaceItemChipMessage = TANGENT_SURFACE_ITEM_CHIP_MESSAGE;
+inline constexpr uint32_t kGpuiSurfaceItemChipEntry = TANGENT_SURFACE_ITEM_CHIP_ENTRY;
+inline constexpr uint32_t kGpuiSurfaceItemChipManage = TANGENT_SURFACE_ITEM_CHIP_MANAGE;
+inline constexpr uint32_t kGpuiSurfaceItemChipDone = TANGENT_SURFACE_ITEM_CHIP_DONE;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
-inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
-inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
-inline constexpr uint32_t kGpuiSurfaceItemProminent = 1u << 2;
-inline constexpr uint32_t kGpuiSurfaceItemSignalShift = 8;
+inline constexpr uint32_t kGpuiSurfaceItemConnected = TANGENT_SURFACE_ITEM_FLAG_CONNECTED;
+inline constexpr uint32_t kGpuiSurfaceItemPaired = TANGENT_SURFACE_ITEM_FLAG_PAIRED;
+inline constexpr uint32_t kGpuiSurfaceItemProminent = TANGENT_SURFACE_ITEM_FLAG_PROMINENT;
+inline constexpr uint32_t kGpuiSurfaceItemSignalShift = TANGENT_SURFACE_ITEM_SIGNAL_SHIFT;
 // GpuiSurfaceInfo::flags for kPermission (TANGENT_SURFACE_FLAG_PERMISSION_*).
-inline constexpr uint32_t kGpuiSurfacePermissionAllowOnce = 1u << 0;
-inline constexpr uint32_t kGpuiSurfacePermissionQuiet = 1u << 1;
+inline constexpr uint32_t kGpuiSurfacePermissionAllowOnce = TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE;
+inline constexpr uint32_t kGpuiSurfacePermissionQuiet = TANGENT_SURFACE_FLAG_PERMISSION_QUIET;
 // GpuiSurfaceInfo::flags for kDeviceChooser (TANGENT_SURFACE_FLAG_CHOOSER_*).
-inline constexpr uint32_t kGpuiSurfaceChooserMultiple = 1u << 0;
-inline constexpr uint32_t kGpuiSurfaceChooserChoosable = 1u << 1;
-inline constexpr uint32_t kGpuiSurfaceChooserOkWithoutChoice = 1u << 2;
-inline constexpr uint32_t kGpuiSurfaceChooserRescan = 1u << 3;
-inline constexpr uint32_t kGpuiSurfaceChooserSearching = 1u << 4;
-inline constexpr uint32_t kGpuiSurfaceChooserAdapterOff = 1u << 5;
-inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = 1u << 6;
+inline constexpr uint32_t kGpuiSurfaceChooserMultiple = TANGENT_SURFACE_FLAG_CHOOSER_MULTIPLE;
+inline constexpr uint32_t kGpuiSurfaceChooserChoosable = TANGENT_SURFACE_FLAG_CHOOSER_CHOOSABLE;
+inline constexpr uint32_t kGpuiSurfaceChooserOkWithoutChoice = TANGENT_SURFACE_FLAG_CHOOSER_OK_WITHOUT_CHOICE;
+inline constexpr uint32_t kGpuiSurfaceChooserRescan = TANGENT_SURFACE_FLAG_CHOOSER_RESCAN;
+inline constexpr uint32_t kGpuiSurfaceChooserSearching = TANGENT_SURFACE_FLAG_CHOOSER_SEARCHING;
+inline constexpr uint32_t kGpuiSurfaceChooserAdapterOff = TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF;
+inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED;
 // GpuiSurfaceInfo::flags for kHttpAuth (TANGENT_SURFACE_FLAG_AUTH_*).
-inline constexpr uint32_t kGpuiSurfaceAuthProxy = 1u << 0;
-inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceAuthProxy = TANGENT_SURFACE_FLAG_AUTH_PROXY;
+inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE;
 // GpuiSurfaceInfo::flags for kInfoBar (TANGENT_SURFACE_FLAG_INFOBAR_*).
-inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE;
 // GpuiSurfaceInfo::flags for kContentChip (TANGENT_SURFACE_FLAG_CHIP_*).
-inline constexpr uint32_t kGpuiSurfaceChipModifiable = 1u << 2;
-inline constexpr uint32_t kGpuiSurfaceChipOpen = 1u << 3;
-inline constexpr uint32_t kGpuiSurfaceChipAllowSelected = 1u << 4;
+inline constexpr uint32_t kGpuiSurfaceChipModifiable = TANGENT_SURFACE_FLAG_CHIP_MODIFIABLE;
+inline constexpr uint32_t kGpuiSurfaceChipOpen = TANGENT_SURFACE_FLAG_CHIP_OPEN;
+inline constexpr uint32_t kGpuiSurfaceChipAllowSelected = TANGENT_SURFACE_FLAG_CHIP_ALLOW_SELECTED;
 // GpuiSurfaceInfo::flags for kFind (TANGENT_SURFACE_FLAG_FIND_*).
-inline constexpr uint32_t kGpuiSurfaceFindFinal = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceFindFinal = TANGENT_SURFACE_FLAG_FIND_FINAL;
 struct GpuiSurfaceItem {
   uint32_t kind = 0;
   uint32_t flags = 0;
@@ -739,20 +741,19 @@ void ConfirmSavedFolderDeleteGpuiMac(uintptr_t handle,
                                      const std::string& folder_id,
                                      const std::string& profile_key,
                                      const std::string& space_id);
-// ConfirmGpuiMac's questions; mirror TANGENT_CONFIRM_* (static_asserted
-// equal in the .mm).
+// ConfirmGpuiMac's questions (TANGENT_CONFIRM_*).
 enum class GpuiConfirm : uint32_t {
-  kRemoveExtension = 0,     // words: the extension, then the one that asked
-  kReloadForExtensions = 1,  // words: the extensions the reload lets run
-  kCloseWithDownloads = 2,   // count: the downloads closing cancels
+  kRemoveExtension = TANGENT_CONFIRM_REMOVE_EXTENSION,     // words: the extension, then the one that asked
+  kReloadForExtensions = TANGENT_CONFIRM_RELOAD_FOR_EXTENSIONS,  // words: the extensions the reload lets run
+  kCloseWithDownloads = TANGENT_CONFIRM_CLOSE_WITH_DOWNLOADS,   // count: the downloads closing cancels
   // A page's dialogs. words: the frame's title, the message, then (a prompt)
   // the field's starting text.
-  kPageAlert = 3,
-  kPageConfirm = 4,
-  kPagePrompt = 5,
+  kPageAlert = TANGENT_CONFIRM_PAGE_ALERT,
+  kPageConfirm = TANGENT_CONFIRM_PAGE_CONFIRM,
+  kPagePrompt = TANGENT_CONFIRM_PAGE_PROMPT,
 };
 // TANGENT_CONFIRM_FLAG_REPORT: the Chrome Web Store can take a report.
-inline constexpr uint32_t kGpuiConfirmFlagReport = 1u << 0;
+inline constexpr uint32_t kGpuiConfirmFlagReport = TANGENT_CONFIRM_FLAG_REPORT;
 // Chromium asks the user `question` in this window: GPUI asks in Tangent's
 // own alert and answers confirm_answered with `id`. False when nothing was
 // presented.

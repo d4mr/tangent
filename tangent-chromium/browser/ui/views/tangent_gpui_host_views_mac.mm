@@ -1,0 +1,315 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
+
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <string_view>
+#include <utility>
+
+#include "base/apple/bundle_locations.h"
+#include "base/check_is_test.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/no_destructor.h"
+#include "base/path_service.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
+#include "tangent/browser/agent/tangent_agent_bridge.h"
+#include "tangent/browser/agent/tangent_agent_sessions.h"
+#include "tangent/browser/extensions/extension_refusal.h"
+#include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/tangent_switches.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent_gpui.h"
+#include "ui/base/accelerators/accelerator.h"
+#import "ui/base/accelerators/platform_accelerator_cocoa.h"
+#include "ui/events/event.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/views/widget/widget.h"
+
+
+// Based on BlurredView in GPUI (github.com/zed-industries/zed, Apache License
+// 2.0), here because Chromium owns this window's AppKit view stack.
+// NSVisualEffectView normally adds a material tint, desktop-color chameleon
+// layer, and saturation filter around its blur. Strip those layers after every
+// AppKit update so Tangent has exactly one colorless gaussian backdrop; GPUI
+// alone paints the space tint.
+void StripBlurLayerColor(CALayer* layer) {
+  if (!layer) {
+    return;
+  }
+
+  [layer setBackgroundColor:nil];
+  if ([[layer className] isEqualToString:@"CAChameleonLayer"]) {
+    [layer setHidden:YES];
+    return;
+  }
+
+  NSArray* filters = [layer filters];
+  for (NSUInteger index = 0; index < [filters count]; ++index) {
+    if (![[[filters objectAtIndex:index] description]
+            containsString:@"Saturat"]) {
+      continue;
+    }
+    NSMutableArray* remaining = [NSMutableArray arrayWithArray:filters];
+    [remaining removeObjectAtIndex:index];
+    [layer setFilters:remaining];
+    break;
+  }
+
+  for (CALayer* sublayer in [layer sublayers]) {
+    StripBlurLayerColor(sublayer);
+  }
+}
+
+@implementation TangentBlurredView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  self = [super initWithFrame:frame];
+  if (self) {
+    // The material picks the backdrop RECIPE, and only its blur survives
+    // updateLayer's strip — so it must be one that carries the full gaussian.
+    // GPUI's Selection choice is a within-window highlight material with a
+    // near-zero blur radius: behind a window it gives translucency with no
+    // frosting, so other windows stay legible through the frame.
+    // UnderWindowBackground is the AppKit material designed for behind-window
+    // sampling and carries the standard heavy blur.
+    [self setMaterial:NSVisualEffectMaterialUnderWindowBackground];
+    [self setState:NSVisualEffectStateActive];
+  }
+  return self;
+}
+
+- (void)updateLayer {
+  [super updateLayer];
+  StripBlurLayerColor([self layer]);
+}
+
+@end
+
+@implementation TangentOverlayBlurredView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  self = [super initWithFrame:frame];
+  if (self) {
+    [self setMaterial:NSVisualEffectMaterialHUDWindow];
+    [self setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
+    [self setState:NSVisualEffectStateActive];
+  }
+  return self;
+}
+
+- (void)updateLayer {
+  [super updateLayer];
+  StripBlurLayerColor([self layer]);
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+@end
+
+@implementation TangentOverlayGlassEffectView
+
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+@end
+
+@implementation TangentGpuiUnderlayView
+
+// The SubviewSorter marker. Chromium only asks
+// `respondsToSelector:@selector(tangentBelowCompositor)`; the selector NAME is
+// the contract, the return value is never read.
+- (BOOL)tangentBelowCompositor {
+  return YES;
+}
+
+// Paint-only: never claims a press. Over the island AppKit walks subviews
+// front-to-back and must fall through to the web-content NSViews; over chrome
+// BridgedContentView never consults subviews at all (it routes through the
+// views tree), so the underlay has no input role anywhere.
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return NO;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+@end
+
+@implementation TangentGpuiHostView
+@synthesize tangentHandle = _tangentHandle;
+@synthesize interceptEvents = _interceptEvents;
+@synthesize resizeZoneTopDown = _resizeZoneTopDown;
+@synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
+@synthesize inputClaimsTopDown = _inputClaimsTopDown;
+@synthesize backdropView = _backdropView;
+@synthesize overlayGlassPanel = _overlayGlassPanel;
+@synthesize overlayUsesGlassEffect = _overlayUsesGlassEffect;
+@synthesize underlayView = _underlayView;
+@synthesize tangentEmpty = _tangentEmpty;
+@synthesize themeTranslucency = _themeTranslucency;
+@synthesize tangentAccessibilityParent = _tangentAccessibilityParent;
+
+// AccessKit's subclass of this view answers children, hit test and focus
+// from GPUI's tree; the parent is the one fact it leaves to the view.
+- (id)accessibilityParent {
+  return self.tangentAccessibilityParent ?: [super accessibilityParent];
+}
+
+// `local` is an UNFLIPPED view-local point (the view is not flipped —
+// flipping would mirror the hosted Metal layer); the zones are stored
+// top-down, so compare against the distance from the view's top.
+- (BOOL)tangentHitsResizeZone:(NSPoint)local {
+  NSRect zone = self.resizeZoneTopDown;
+  if (NSIsEmptyRect(zone)) {
+    return NO;
+  }
+  const CGFloat y_from_top = NSHeight(self.bounds) - local.y;
+  return local.x >= NSMinX(zone) && local.x <= NSMaxX(zone) &&
+         y_from_top >= NSMinY(zone) && y_from_top <= NSMaxY(zone);
+}
+
+- (BOOL)tangentHitsPeekClaim:(NSPoint)local {
+  NSRect outer = self.peekClaimOuterTopDown;
+  if (NSIsEmptyRect(outer)) {
+    return NO;
+  }
+  const NSPoint top_down =
+      NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+  return NSPointInRect(top_down, outer);
+}
+
+- (BOOL)tangentHitsInputClaim:(NSPoint)local {
+  const NSPoint top_down =
+      NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+  for (NSValue* claim in self.inputClaimsTopDown) {
+    if (NSPointInRect(top_down, claim.rectValue)) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  if (self.interceptEvents) {
+    return [super hitTest:point];
+  }
+  NSPoint local = [self convertPoint:point fromView:[self superview]];
+  // Claim the sidebar-resize handle zone even while otherwise click-through:
+  // once the press lands here, AppKit delivers the WHOLE drag (dragged + up)
+  // to this view natively, so the gesture works from both sides of the
+  // island edge with no dependence on views-tree forwarding.
+  if ([self tangentHitsResizeZone:local]) {
+    return [super hitTest:point];
+  }
+  // While a Peek is attached, GPUI owns every island press outside the
+  // Peek's page rect (scrim dismiss, Peek bar, margin controls) — same
+  // permanent-claim rationale as the resize zone: those presses would
+  // otherwise be swallowed by the anchor's web view and the controls could
+  // never fire.
+  if ([self tangentHitsPeekClaim:local]) {
+    return [super hitTest:point];
+  }
+  if ([self tangentHitsInputClaim:local]) {
+    return [super hitTest:point];
+  }
+  return nil;
+}
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  // The island side of the handle zone never reaches the views tree, so
+  // TangentBrowserView::GetCursor cannot answer for it; an AppKit cursor
+  // rect shows the resize arrows over the full zone instead.
+  if (!NSIsEmptyRect(self.resizeZoneTopDown)) {
+    NSRect zone = self.resizeZoneTopDown;
+    NSRect flipped =
+        NSMakeRect(NSMinX(zone), NSHeight(self.bounds) - NSMaxY(zone),
+                   NSWidth(zone), NSHeight(zone));
+    [self addCursorRect:flipped cursor:[NSCursor resizeLeftRightCursor]];
+  }
+}
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+  return YES;
+}
+- (void)mouseDown:(NSEvent*)event {
+  // Window-drag dead zones are NOT claimed here: BridgedContentView's
+  // hitTest consults the views layer first and never descends to this view
+  // for the chrome region, so an NSView-side claim is unreachable there.
+  // The zones live in TangentBrowserView::NonClientHitTest (HTCAPTION),
+  // which AppKit turns into a native window drag upstream.
+  tangent::HostViewForwardMouse(self, event, /*kind=*/0, /*button=*/0);
+}
+- (void)mouseUp:(NSEvent*)event {
+  tangent::HostViewForwardMouse(self, event, /*kind=*/1, /*button=*/0);
+}
+- (void)rightMouseDown:(NSEvent*)event {
+  tangent::HostViewForwardMouse(self, event, /*kind=*/0, /*button=*/1);
+}
+- (void)rightMouseUp:(NSEvent*)event {
+  tangent::HostViewForwardMouse(self, event, /*kind=*/1, /*button=*/1);
+}
+- (void)mouseDragged:(NSEvent*)event {
+  tangent::HostViewForwardMouse(self, event, /*kind=*/2, /*button=*/0);
+}
+- (void)mouseMoved:(NSEvent*)event {
+  tangent::HostViewForwardMouse(self, event, /*kind=*/2, /*button=*/UINT32_MAX);
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  // Without a tracking area AppKit never delivers mouseMoved: to this view,
+  // so whenever hitTest claims events (palette/menu open, resize zone) hover
+  // states and tooltips in the GPUI overlay silently die — clicks worked,
+  // moves vanished. InVisibleRect tracks the whole view as it resizes.
+  for (NSTrackingArea* area in [self.trackingAreas copy]) {
+    [self removeTrackingArea:area];
+  }
+  NSTrackingArea* tracking = [[NSTrackingArea alloc]
+      initWithRect:NSZeroRect
+           options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
+                   NSTrackingInVisibleRect
+             owner:self
+          userInfo:nil];
+  [self addTrackingArea:tracking];
+}
+- (void)scrollWheel:(NSEvent*)event {
+  // Phase-aware: the intercept path (palette/transient UI open) carries the
+  // same 3/5/6/7 scroll-kind encoding as the views-tree OnScrollEvent path,
+  // so GPUI sees one gesture grammar regardless of which transport fired.
+  tangent::HostViewForwardMouse(self, event,
+                                tangent::GpuiScrollKindFromNSEvent(event),
+                                /*button=*/UINT32_MAX);
+}
+@end
