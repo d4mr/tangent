@@ -882,7 +882,12 @@ fn tick_secant_overlay(entry: &WindowEntry) {
         // Safety: the chrome view outlives its window entry; destroy
         // detaches the overlay before the host releases the view.
         let next = match unsafe { secant_overlay::SecantOverlay::attach(view, width, height, scale) } {
-            Ok(overlay) => SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay))),
+            Ok(overlay) => {
+                // GPUI's layers are hidden: it keeps drawing frames for what
+                // they report, but renders none.
+                entry.window.set_unseen(true);
+                SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
+            }
             Err(error) => {
                 log::error!("the Secant overlay did not attach: {error}");
                 SecantOverlaySlot::Failed

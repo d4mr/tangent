@@ -127,6 +127,11 @@ pub struct EmbeddedWindowInner {
     /// dirty, so a skipped present would blank the window forever. Force
     /// render+present on subsequent ticks until one sticks.
     present_failed: Cell<bool>,
+    /// Another root is shown in this surface's place (the Secant overlay,
+    /// P2): GPUI still lays out and paints a frame — its paint probes report
+    /// geometry to the host and its render writes the shared theme — but
+    /// the scene is not handed to the GPU, and nothing is owed.
+    unseen: Cell<bool>,
     /// Set once this surface's gpui window is dead. gpui's `update_window`
     /// takes the window out of its slot and only puts it back on the normal
     /// return path, so a panic inside ANY update of it (a draw, an input
@@ -281,6 +286,15 @@ impl EmbeddedWindowInner {
     /// clean ticks.
     pub fn present_pending(&self) -> bool {
         self.present_failed.get()
+    }
+
+    /// Whether another root is shown in this surface's place: frames are
+    /// still drawn (for what they report) but not rendered.
+    pub fn set_unseen(&self, unseen: bool) {
+        if !self.unseen.replace(unseen) && unseen {
+            self.present_failed.set(false);
+            log::info!("gpui surface unseen: frames are laid out and painted, not rendered");
+        }
     }
 
     /// Host reports a new logical size and/or scale factor.
@@ -511,6 +525,7 @@ impl TangentEmbeddedWindow {
             pending_physical_size: Cell::new(None),
             // Force the very first tick to render+present.
             present_failed: Cell::new(true),
+            unseen: Cell::new(false),
             poisoned: Cell::new(false),
             surface,
             a11y: RefCell::new(None),
@@ -723,6 +738,9 @@ impl PlatformWindow for TangentEmbeddedWindow {
                 .borrow_mut()
                 .renderer
                 .update_drawable_size(physical_size);
+        }
+        if self.inner.unseen.get() {
+            return;
         }
         let presented = self.inner.state.borrow_mut().renderer.draw(scene);
         let was_failed = self.inner.present_failed.replace(!presented);
