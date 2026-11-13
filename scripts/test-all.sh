@@ -44,6 +44,10 @@ run_cdp_protocol_check() {
     python3 "$TANGENT_PROJECT_ROOT/scripts/vendor-cdp-protocol.py" --check
 }
 
+# Browser tests that assert a frame rate (agent_foundation_browsertest.cc,
+# ExpectForeground). They run serially; see run_full_pyramid.
+FRAME_RATE_BROWSER_TESTS='TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground:TangentAgentFoundationTest.HoldSurvivesOtherSessions'
+
 # The agent endpoint's hostile-input parsers. The fuzz crate compiles only
 # those modules, never GPUI; nightly is required by cargo-fuzz.
 run_agent_fuzz_smoke() {
@@ -128,9 +132,24 @@ run_full_pyramid() {
 
     # Six parallel jobs take about half the time of one. Each launcher job has
     # its own temp --user-data-dir.
+    # TANGENT_BROWSER_TEST_ARGS (word-split, optional) adds launcher/browser
+    # switches, e.g. "--window-position=X,Y --window-size=W,H" to open the
+    # test windows on an off-screen display instead of in front of the user.
+    local -a browser_test_args=()
+    read -r -a browser_test_args <<< "${TANGENT_BROWSER_TEST_ARGS:-}"
     run_test_binary tangent_browser_tests \
-        --gtest_filter='Tangent*' \
+        --gtest_filter="Tangent*:-$FRAME_RATE_BROWSER_TESTS" \
         --test-launcher-jobs=6 \
+        ${browser_test_args[@]+"${browser_test_args[@]}"} \
+        || return $?
+    # Tests that assert a frame rate measure the machine as much as the code:
+    # under six parallel browsers a held hidden tab measured below its 55 fps
+    # floor and passed alone. They run one at a time, after the parallel
+    # batch, with their floors unchanged.
+    run_test_binary tangent_browser_tests \
+        --gtest_filter="$FRAME_RATE_BROWSER_TESTS" \
+        --test-launcher-jobs=1 \
+        ${browser_test_args[@]+"${browser_test_args[@]}"} \
         || return $?
 
     local target
@@ -174,7 +193,12 @@ run_self_test() {
         record_event "build-snapshot:$*"
     }
     run_test_binary() {
-        record_event "run:$1"
+        local binary="$1" arg serial=""
+        shift
+        for arg in "$@"; do
+            [ "$arg" = "--test-launcher-jobs=1" ] && serial=":serial"
+        done
+        record_event "run:$binary$serial"
     }
     run_signin_surfaces_gate() {
         record_event "signin-surfaces-gate"
@@ -194,6 +218,7 @@ run_self_test() {
         "signin-surfaces-gate"
         "run:unit_tests"
         "run:tangent_browser_tests"
+        "run:tangent_browser_tests:serial"
         "run:tangent_workspace_state_fuzzer"
         "run:tangent_gpui_event_router_fuzzer"
         "run:tangent_image_ingest_fuzzer"
@@ -212,6 +237,7 @@ run_self_test() {
         "agent-fuzz-smoke" \
         "signin-surfaces-gate" \
         "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
+        "run:tangent_browser_tests:serial" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
         fail_event="$mutation"

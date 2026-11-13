@@ -38,10 +38,14 @@ SUITE_RE = re.compile(
     re.MULTILINE,
 )
 # The runner's filter lives in one place; read it rather than duplicating it.
+# A filter is single-quoted, or double-quoted around `$NAME` references to
+# single-quoted assignments in the runner (a list two runs share).
 FILTER_RE = re.compile(
-    r"(unit_tests|tangent_browser_tests).*?--gtest_filter='([^']+)'",
+    r"(unit_tests|tangent_browser_tests).*?--gtest_filter=(['\"])(.+?)\2",
     re.DOTALL,
 )
+ASSIGNMENT_RE = re.compile(r"^([A-Z_][A-Z0-9_]*)='([^']*)'$", re.MULTILINE)
+REFERENCE_RE = re.compile(r"\$\{?([A-Z_][A-Z0-9_]*)\}?")
 LISTED_SUITE_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_/]*)\.(?:\s+#.*)?$", re.MULTILINE
 )
@@ -74,9 +78,21 @@ def source_suites(root: Path) -> dict[tuple[str, str], str]:
 def runner_filters(root: Path) -> dict[str, list[str]]:
     """gtest_filter patterns keyed by the binary that actually receives them."""
     runner = root / "scripts" / "test-all.sh"
+    text = runner.read_text()
+    assignments = dict(ASSIGNMENT_RE.findall(text))
     patterns: dict[str, list[str]] = {}
-    for match in FILTER_RE.finditer(runner.read_text()):
-        patterns[match.group(1)] = match.group(2).split(":")
+    for match in FILTER_RE.finditer(text):
+        value = match.group(3)
+        if match.group(2) == '"':
+            value = REFERENCE_RE.sub(
+                lambda ref: assignments.get(ref.group(1), ref.group(0)), value)
+            if "$" in value:
+                raise RuntimeError(
+                    f"scripts/test-all.sh filter `{match.group(3)}` names a "
+                    "variable that is not a single-quoted assignment")
+        # Every run of a binary contributes: a suite one run excludes and a
+        # later run selects is still run.
+        patterns.setdefault(match.group(1), []).extend(value.split(":"))
     return patterns
 
 
@@ -124,7 +140,11 @@ def listed_suites(root: Path, binary: str) -> set[str]:
 
 def main() -> int:
     root = repo_root()
-    patterns = runner_filters(root)
+    try:
+        patterns = runner_filters(root)
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
     if set(patterns) != set(TEST_BINARIES):
         print("ERROR: found no --gtest_filter in scripts/test-all.sh; this gate "
               "must verify both unit_tests and tangent_browser_tests",

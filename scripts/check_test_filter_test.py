@@ -126,6 +126,47 @@ class TestFilterCoverageTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def write_browser_runs(self, root: Path, *lines: str) -> None:
+        (root / "scripts" / "test-all.sh").write_text(
+            "\n".join(["out/unit_tests --gtest_filter='Nothing*'", *lines])
+        )
+        (
+            root / "tangent-chromium" / "browser" / "foo_tangent_unittest.cc"
+        ).unlink()
+        (
+            root / "tangent-chromium" / "browser" / "slow_browsertest.cc"
+        ).write_text("IN_PROC_BROWSER_TEST_F(SlowFrameTest, Holds) {}")
+        self.write_fake_gtest(root, "tangent_browser_tests", ("SlowFrameTest",))
+
+    def test_a_suite_selected_by_a_later_serial_run_through_a_variable_passes(
+        self,
+    ) -> None:
+        root = self.make_fixture()
+        self.write_browser_runs(
+            root,
+            "SERIAL='SlowFrameTest.*'",
+            'out/tangent_browser_tests --gtest_filter="Tangent*:-$SERIAL"',
+            'out/tangent_browser_tests --gtest_filter="$SERIAL"',
+        )
+
+        result = self.run_checker(root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_filter_naming_an_unassigned_variable_is_rejected(self) -> None:
+        root = self.make_fixture()
+        self.write_browser_runs(
+            root,
+            'out/tangent_browser_tests --gtest_filter="Tangent*:-$SERIAL"',
+            'out/tangent_browser_tests --gtest_filter="$SERIAL"',
+        )
+
+        result = self.run_checker(root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("not a single-quoted assignment", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
