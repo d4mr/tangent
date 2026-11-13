@@ -1,21 +1,31 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
-#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_test_input.h"
 
+#if !defined(OFFICIAL_BUILD)
+
+#include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
-#include "tangent/browser/ui/views/tangent_media_controller.h"
 
 namespace tangent {
 
-#if !defined(OFFICIAL_BUILD)
-void TangentBrowserView::PollTestInput() {
+TangentTestInput::TangentTestInput(TangentBrowserView& view) : view_(view) {}
+
+TangentTestInput::~TangentTestInput() = default;
+
+void TangentTestInput::Start() {
+  timer_.Start(FROM_HERE, base::Milliseconds(50), this,
+               &TangentTestInput::PollTestInput);
+}
+
+void TangentTestInput::PollTestInput() {
   // Command file: one op per line, coordinates in view-local (= window)
   // logical px. Core ops include "down x y" / "drag x y" / "up x y" /
   // "move x y", plus aimed semantic probes documented below.
   // Only the ACTIVE (key) window consumes the file, so scripts target the
   // frontmost window. The file is truncated after reading.
-  if (!GetWidget() || !GetWidget()->IsActive()) {
+  if (!view_->GetWidget() || !view_->GetWidget()->IsActive()) {
     return;
   }
   std::string commands;
@@ -40,7 +50,7 @@ void TangentBrowserView::PollTestInput() {
     if (parts[0] == "event") {
       size_t json_start = line.find(' ');
       if (json_start != std::string::npos) {
-        OnGpuiEvent(line.substr(json_start + 1));
+        view_->OnGpuiEvent(line.substr(json_start + 1));
       }
       continue;
     }
@@ -58,8 +68,8 @@ void TangentBrowserView::PollTestInput() {
     // state) to /tmp/tangent-test-state.json. Read-only; no UI driving.
     if (parts[0] == "dump") {
       base::DictValue root;
-      root.Set("active_space", ActiveSpaceIdString());
-      root.Set("empty_state", empty_state_);
+      root.Set("active_space", view_->ActiveSpaceIdString());
+      root.Set("empty_state", view_->empty_state_);
       base::ListValue spaces_list;
       ProfileManager* profile_manager = g_browser_process->profile_manager();
       base::FilePath user_data_dir;
@@ -329,7 +339,7 @@ void TangentBrowserView::PollTestInput() {
       if (character) {
         key_event.set_character(character);
       }
-      OnKeyEvent(&key_event);
+      view_->OnKeyEvent(&key_event);
       continue;
     }
     if (parts.size() < 3) {
@@ -356,7 +366,7 @@ void TangentBrowserView::PollTestInput() {
       gfx::Point wheel_point(x, y);
       ui::MouseWheelEvent wheel(gfx::Vector2d(delta_x, delta_y), wheel_point,
                                 wheel_point, base::TimeTicks::Now(), 0, 0);
-      OnMouseEvent(&wheel);
+      view_->OnMouseEvent(&wheel);
       continue;
     }
     ui::EventType type;
@@ -387,9 +397,9 @@ void TangentBrowserView::PollTestInput() {
     gfx::Point point(x, y);
     ui::MouseEvent event(type, point, point, base::TimeTicks::Now(), flags,
                          changed);
-    OnMouseEvent(&event);
+    view_->OnMouseEvent(&event);
   }
 }
-#endif
-
 }  // namespace tangent
+
+#endif  // !defined(OFFICIAL_BUILD)

@@ -82,10 +82,10 @@ FIND_TYPES = {"FindString": str, "FindBool": bool, "FindInt": int,
               "FindDouble": (int, float), "FindList": list, "FindDict": dict}
 
 
-def method_body(source, method):
-    """The brace-matched body of TangentBrowserView::`method`, or None."""
+def method_body(source, method, owner="TangentBrowserView"):
+    """The brace-matched body of `owner`::`method`, or None."""
     start = re.search(
-        rf"void TangentBrowserView::{method}\([^)]*\)\s*{{", source)
+        rf"void {owner}::{method}\([^)]*\)\s*{{", source)
     if not start:
         return None
     depth, index = 1, start.end()
@@ -114,7 +114,8 @@ def handler_bodies():
 
 def harness_verbs():
     """The first words PollTestInput acts on."""
-    body = method_body(view_source(), "PollTestInput")
+    body = method_body((HOST / "views" / "tangent_test_input.cc").read_text(),
+                       "PollTestInput", owner="TangentTestInput")
     return set(re.findall(r'parts\[0\] == "(\w+)"', body))
 
 

@@ -82,6 +82,7 @@ class TangentDevToolsDockPresenter;
 class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
+class TangentTestInput;
 class TangentPaletteAutocompleteController;
 class PeekOverlayPresenter;
 class TangentPeekScrimView;
@@ -587,6 +588,7 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
+  friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
   TangentBrowserView* TangentCommandTarget();
@@ -1091,13 +1093,8 @@ class TangentBrowserView : public BrowserView,
       zoom_controller_observation_{this};
 
 #if !defined(OFFICIAL_BUILD)
-  // Dev-only synthetic input (--tangent-test-input): polls a command file and
-  // replays mouse events through OnMouseEvent — the exact path real input
-  // takes past AppKit — so the chrome can be exercised autonomously. It is
-  // absent from official builds because the command file is intentionally
-  // writable by local test tooling.
-  void PollTestInput();
-  base::RepeatingTimer test_input_timer_;
+  // Dev-only synthetic input (--tangent-test-input); see TangentTestInput.
+  std::unique_ptr<TangentTestInput> test_input_;
 #endif
 
   class ModalDialogHost;

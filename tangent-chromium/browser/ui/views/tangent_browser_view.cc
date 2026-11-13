@@ -5,6 +5,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_test_input.h"
 
 namespace tangent {
 
@@ -1128,8 +1129,8 @@ bool TangentBrowserView::InitGpuiBridge() {
 #if !defined(OFFICIAL_BUILD)
     if (base::CommandLine::ForCurrentProcess()->HasSwitch(
             switches::kTangentTestInput)) {
-      test_input_timer_.Start(FROM_HERE, base::Milliseconds(50), this,
-                              &TangentBrowserView::PollTestInput);
+      test_input_ = std::make_unique<TangentTestInput>(*this);
+      test_input_->Start();
       VLOG(1) << "TangentBrowserView: test-input harness active";
     }
 #endif
