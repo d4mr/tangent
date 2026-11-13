@@ -6,6 +6,8 @@
 pub mod classify;
 #[path = "../../../src/agent/endpoint.rs"]
 pub mod endpoint;
+#[path = "../../../src/agent/indicators.rs"]
+pub mod indicators;
 #[path = "../../../src/agent/pairing.rs"]
 pub mod pairing;
 #[path = "../../../src/agent/peer.rs"]

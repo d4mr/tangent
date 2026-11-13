@@ -1146,7 +1146,11 @@ fn inside(dir: &Path, path: &Path) -> bool {
     }
 }
 
+// Explicit paths: the fuzz crate compiles this file by `#[path]`
+// (fuzz/src/agent/mod.rs), where an implicit child path would not resolve.
+#[path = "endpoint/observe.rs"]
 mod observe;
 
 #[cfg(test)]
+#[path = "endpoint/tests.rs"]
 mod tests;

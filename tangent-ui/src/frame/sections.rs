@@ -34,7 +34,7 @@ impl SidebarView {
             .px(theme.space.md)
             .cursor_pointer()
             .child(
-                components::section_header(&theme, "Reading list")
+                components::section_header(theme, "Reading list")
                     .group_hover("rl-header", |s| s.text_color(theme.text_secondary)),
             );
         if unread > 0 {
