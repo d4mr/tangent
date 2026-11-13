@@ -86,6 +86,21 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(sites.classify("chrome/a.cc", anchor, insertion),
                          "seam")
 
+    def test_a_commented_new_top_level_function_is_a_seam(self):
+        anchor = "}  // namespace\n"
+        insertion = ("// Tangent: why the hook exists.\n"
+                     "bool IsTangentView(NSView* view) {\n  return false;\n}\n"
+                     "\n}  // namespace\n")
+        self.assertEqual(sites.classify("chrome/a.mm", anchor, insertion),
+                         "seam")
+
+    def test_a_comment_before_a_statement_is_still_a_body_edit(self):
+        anchor = "  Foo();\n  Bar();\n"
+        insertion = ("  Foo();\n  // Tangent: a guard.\n"
+                     "  if (tangent::Skip()) {\n    return;\n  }\n  Bar();\n")
+        self.assertEqual(sites.classify("chrome/a.cc", anchor, insertion),
+                         "body")
+
     def test_insertion_inside_a_block_is_a_body_edit(self):
         anchor = textwrap.dedent("""\
               for (auto& window : windows) {
