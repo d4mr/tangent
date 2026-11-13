@@ -205,7 +205,6 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
             .children(saved)
             .child(new_tab)
             .child(today)
-            .footer(spaces),
+            .footer(El::from(spaces).key(probe_keys::SIDEBAR_FOOTER)),
     )
-    .key(probe_keys::SCROLL_VIEWPORT)
 }

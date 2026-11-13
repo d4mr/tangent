@@ -172,6 +172,25 @@ impl A11y {
             .collect()
     }
 
+    /// The controls a drag zone may not cover: what a press acts on,
+    /// labelled, with their bounds in logical window points.
+    fn controls(&self) -> Vec<(String, [f32; 4])> {
+        const CONTROLS: [Role; 8] =
+            [Role::Button, Role::Tab, Role::TextInput, Role::ListItem, Role::CheckBox, Role::Link, Role::MenuItem, Role::ComboBox];
+        self.order
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .filter(|node| CONTROLS.contains(&node.role()))
+            .filter_map(|node| {
+                let label = node.label()?;
+                let r = node.bounds()?;
+                let s = self.scale;
+                let rect = [(r.x0 / s) as f32, (r.y0 / s) as f32, ((r.x1 - r.x0) / s) as f32, ((r.y1 - r.y0) / s) as f32];
+                (rect[2] > 0.0 && rect[3] > 0.0).then(|| (format!("{:?} {label:?}", node.role()), rect))
+            })
+            .collect()
+    }
+
     pub(super) fn focused(&self) -> String {
         match self.nodes.get(&self.focus) {
             Some(node) => match node.label() {
@@ -451,6 +470,53 @@ impl Drop for SecantDriver<'_> {
 
 // ---- running and comparing ---------------------------------------------------------
 
+/// The window drag zones as behaviour, not geometry: whether any are up, logged
+/// when that changes; whether a press lands in one (the host would move the
+/// window instead); and that none covers a control.
+#[derive(Default)]
+struct Zones {
+    rects: Vec<[f32; 4]>,
+    present: bool,
+}
+
+impl Zones {
+    /// Log `events`, folding the zone pushes into presence changes.
+    fn digest(&mut self, events: Vec<String>, log: &mut Vec<String>) {
+        for event in events {
+            let parsed: serde_json::Value = serde_json::from_str(&event).unwrap_or_default();
+            if parsed["type"] != "window_drag_zones" {
+                log.push(format!("  event {event}"));
+                continue;
+            }
+            self.rects = parsed["zones"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|zone| ["x", "y", "w", "h"].map(|k| zone[k].as_f64().unwrap_or(0.0) as f32))
+                .collect();
+            let present = !self.rects.is_empty();
+            if present != self.present {
+                log.push(format!("  zones {}", if present { "present" } else { "cleared" }));
+                self.present = present;
+            }
+        }
+    }
+
+    fn contains(&self, (x, y): (f32, f32)) -> bool {
+        self.rects.iter().any(|[zx, zy, zw, zh]| x >= *zx && x < zx + zw && y >= *zy && y < zy + zh)
+    }
+
+    /// A line per control a zone covers: none, in either overlay.
+    fn overlaps(&self, a11y: &A11y, log: &mut Vec<String>) {
+        for (control, [cx, cy, cw, ch]) in a11y.controls() {
+            // Never in a passing log, so its geometry is only a diagnosis.
+            if let Some(zone) = self.rects.iter().find(|[zx, zy, zw, zh]| cx < zx + zw && *zx < cx + cw && cy < zy + zh && *zy < cy + ch) {
+                log.push(format!("  zone covers {control}: zone {zone:?}, control {:?}", [cx, cy, cw, ch]));
+            }
+        }
+    }
+}
+
 /// Run `script` into `driver`; the log, one fact per line.
 pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
     let mut log = vec![format!("script {}", script.name)];
@@ -458,8 +524,10 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
     let mut model = driver.model().lines();
     let mut names = a11y.names(script.scope);
     let mut focus = a11y.focused();
+    let mut zones = Zones::default();
     log.push("mount".into());
-    log.extend(take_events().into_iter().map(|event| format!("  event {event}")));
+    zones.digest(take_events(), &mut log);
+    zones.overlaps(&a11y, &mut log);
     log.extend(model.iter().map(|line| format!("  model {line}")));
     log.extend(names.iter().map(|line| format!("  names {line}")));
     log.push(format!("  focus {focus}"));
@@ -472,7 +540,10 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
             At::Named(role, label) => a11y.centre(*role, label),
             At::Point(_, x, y) => Some((*x, *y)),
         };
-        let press = |driver: &mut dyn Driver, took: &mut Vec<String>, at: (f32, f32), button: u32, bits: u32| {
+        let press = |driver: &mut dyn Driver, took: &mut Vec<String>, zones: &Zones, at: (f32, f32), button: u32, bits: u32| {
+            if zones.contains(at) {
+                took.push("in a drag zone".into());
+            }
             took.push(format!("down {}", driver.mouse(0, at.0, at.1, button, bits, 1)));
             took.push(format!("up {}", driver.mouse(1, at.0, at.1, button, bits, 1)));
         };
@@ -483,10 +554,13 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
                     continue;
                 };
                 pointer = point;
+                // What aiming changed (hover can raise or clear zones) is
+                // in place before the press asks whether it is in a zone.
+                zones.digest(take_events(), &mut log);
                 match step {
-                    Step::Click(_) => press(driver, &mut took, point, 0, 0),
-                    Step::RightClick(_) => press(driver, &mut took, point, 1, 0),
-                    Step::CmdClick(_) => press(driver, &mut took, point, 0, 8),
+                    Step::Click(_) => press(driver, &mut took, &zones, point, 0, 0),
+                    Step::RightClick(_) => press(driver, &mut took, &zones, point, 1, 0),
+                    Step::CmdClick(_) => press(driver, &mut took, &zones, point, 0, 8),
                     _ => {}
                 }
             }
@@ -499,6 +573,10 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
                     log.push("  missing target".into());
                     continue;
                 };
+                zones.digest(take_events(), &mut log);
+                if zones.contains(from) {
+                    took.push("in a drag zone".into());
+                }
                 took.push(format!("down {}", driver.mouse(0, from.0, from.1, 0, 0, 1)));
                 const STEPS: usize = 8;
                 let mut moved = Vec::new();
@@ -523,8 +601,9 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
         if !took.is_empty() {
             log.push(format!("  took {}", took.join(", ")));
         }
-        log.extend(take_events().into_iter().map(|event| format!("  event {event}")));
+        zones.digest(take_events(), &mut log);
         a11y = driver.a11y();
+        zones.overlaps(&a11y, &mut log);
         let next = driver.model().lines();
         log.extend(model.iter().filter(|line| !next.contains(line)).map(|line| format!("  model - {line}")));
         log.extend(next.iter().filter(|line| !model.contains(line)).map(|line| format!("  model + {line}")));

@@ -134,6 +134,10 @@ pub(crate) mod probe_keys {
     /// Its top edge is where the sidebar's content begins.
     pub(crate) const SIDEBAR_CONTENT: &str = "drag-sidebar-content";
     pub(crate) const SCROLL_VIEWPORT: &str = "drag-scroll-viewport";
+    /// Its top edge is where the sidebar's scrolling run ends (the space
+    /// rail and notices below it are controls, never a zone), for a
+    /// sidebar whose scroll viewport is not keyed itself.
+    pub(crate) const SIDEBAR_FOOTER: &str = "drag-sidebar-footer";
     /// Its bottom edge is the Today list's.
     pub(crate) const TODAY: &str = "drag-today";
 }
@@ -153,6 +157,7 @@ pub(crate) struct ChromeGeometry {
     pub sidebar_content: Option<[f32; 4]>,
     pub scroll_viewport: Option<[f32; 4]>,
     pub today: Option<[f32; 4]>,
+    pub sidebar_footer: Option<[f32; 4]>,
 }
 
 #[cfg(feature = "secant-overlay")]
@@ -171,6 +176,7 @@ impl ChromeGeometry {
             sidebar_content: rect_of_key(SIDEBAR_CONTENT),
             scroll_viewport: rect_of_key(SCROLL_VIEWPORT),
             today: rect_of_key(TODAY),
+            sidebar_footer: rect_of_key(SIDEBAR_FOOTER),
         }
     }
 }
@@ -185,9 +191,13 @@ pub(crate) fn layout_from(cell: &DragRegionUi, geometry: &ChromeGeometry, fullsc
         sidebar_width: cell.sidebar_width,
         sidebar_expanded: cell.sidebar_expanded,
         edge_strip: cell.edge_strip,
-        toggle_button: if cell.sidebar_expanded { geometry.toggle_button } else { None },
+        toggle_button: geometry.toggle_button,
         sidebar_content_top: geometry.sidebar_content.map(|[_, y, _, _]| y),
-        scroll_viewport: geometry.scroll_viewport,
+        // Unkeyed, the viewport runs from the content's top to the footer.
+        scroll_viewport: geometry.scroll_viewport.or_else(|| {
+            let ([x, y, w, _], [_, footer, _, _]) = (geometry.sidebar_content?, geometry.sidebar_footer?);
+            Some([x, y, w, footer - y])
+        }),
         today_bottom: geometry.today.map(|[_, y, _, h]| y + h),
         gutter: geometry.gutter,
         strip: geometry.strip,
@@ -360,35 +370,42 @@ pub(crate) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
     if let Some([gx, gy, gw, gh]) = layout.gutter {
         // The top frame gutter holds only the (non-interactive) loading
         // pill; the whole band drags. Inset from the island edge so the
-        // resize strip keeps winning there.
-        push_zone(&mut zones, gx + RESIZE_STRIP_HALF, gy, gx + gw, gy + gh);
+        // resize strip keeps winning there. With the sidebar hidden the
+        // toggle button sits beside the traffic lights and reaches into
+        // the gutter: the band stops short of it and resumes after it.
+        let toggle = toggle_in_band(layout, gy, gy + gh).map(|[tx, _, tw, _]| (tx - MARGIN, tx + tw + MARGIN));
+        push_band(&mut zones, gx + RESIZE_STRIP_HALF, gx + gw, gy, gy + gh, toggle.into_iter().collect());
     }
     if let Some([sx, sy, sw, sh]) = layout.strip {
         // Occupied intervals along the strip's x axis, inflated by the
         // margin; the gaps between them are the drag zones.
-        let mut occupied: Vec<(f32, f32)> = Vec::new();
-        for cluster in [
-            layout.nav_cluster,
-            layout.url_pill,
-            layout.copy_button,
-            layout.right_cluster,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let [cx, _, cw, _] = cluster;
-            occupied.push((cx - MARGIN, cx + cw + MARGIN));
-        }
-        occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut x = sx + RESIZE_STRIP_HALF;
-        for (start, end) in occupied {
-            push_zone(&mut zones, x, sy, start, sy + sh);
-            x = x.max(end);
-        }
-        push_zone(&mut zones, x, sy, sx + sw, sy + sh);
+        // The toggle counts when the hidden sidebar puts it in the strip.
+        let occupied = [layout.nav_cluster, layout.url_pill, layout.copy_button, layout.right_cluster, toggle_in_band(layout, sy, sy + sh)]
+            .into_iter()
+            .flatten()
+            .map(|[cx, _, cw, _]| (cx - MARGIN, cx + cw + MARGIN))
+            .collect();
+        push_band(&mut zones, sx + RESIZE_STRIP_HALF, sx + sw, sy, sy + sh, occupied);
     }
 
     zones
+}
+
+/// The sidebar toggle, when it reaches into the band from `y0` to `y1`.
+fn toggle_in_band(layout: &DragZoneLayout, y0: f32, y1: f32) -> Option<[f32; 4]> {
+    layout.toggle_button.filter(|[_, ty, _, th]| *ty < y1 && y0 < ty + th)
+}
+
+/// The band from `x0` to `x1` (and `y0` to `y1`) as drag zones, less the
+/// `occupied` x intervals.
+fn push_band(zones: &mut Vec<DragZone>, x0: f32, x1: f32, y0: f32, y1: f32, mut occupied: Vec<(f32, f32)>) {
+    occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut x = x0;
+    for (start, end) in occupied {
+        push_zone(zones, x, y0, start.min(x1), y1);
+        x = x.max(end);
+    }
+    push_zone(zones, x, y0, x1, y1);
 }
 
 /// Snapshot the probe cells into a pure [`DragZoneLayout`]. Every borrow is
@@ -499,6 +516,29 @@ mod tests {
             copy_button: Some([904.0, 15.0, 28.0, 28.0]),
             right_cluster: Some([1330.0, 12.0, 90.0, 28.0]),
         }
+    }
+
+    /// Auto-hidden, the sidebar's toggle sits beside the traffic lights and
+    /// its top reaches into the full-width gutter: no zone may take it
+    /// (a press there would move the window instead).
+    #[test]
+    fn the_gutter_stops_short_of_the_toggle_when_the_sidebar_is_hidden() {
+        let hidden = DragZoneLayout {
+            // Hidden, the sidebar is the frame's 8px edge.
+            sidebar_width: 8.0,
+            sidebar_expanded: false,
+            edge_strip: true,
+            gutter: Some([6.0, 0.0, 1434.0, 8.0]),
+            strip: Some([6.0, 8.0, 1426.0, 36.0]),
+            ..layout()
+        };
+        let zones = compute_drag_zones(&hidden);
+        let [tx, ty, tw, th] = hidden.toggle_button.expect("a toggle");
+        for zone in &zones {
+            let overlaps = tx < zone.x + zone.w && zone.x < tx + tw && ty < zone.y + zone.h && zone.y < ty + th;
+            assert!(!overlaps, "{zone:?} covers the toggle");
+        }
+        assert!(contains(&zones, 60.0, 2.0) && contains(&zones, 400.0, 2.0), "the gutter still drags either side: {zones:?}");
     }
 
     fn contains(zones: &[DragZone], x: f32, y: f32) -> bool {

@@ -1,7 +1,7 @@
 script command_bar_command
 mount
   event {"type":"input_claims","zones":[]}
-  event {"type":"window_drag_zones","zones":[{"x":112.0,"y":0.0,"w":82.0,"h":34.0},{"x":8.0,"y":366.0,"w":184.0,"h":498.0},{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":298.0,"y":8.0,"w":465.0,"h":36.0},{"x":889.0,"y":8.0,"w":465.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  zones present
   model sidebar width 200
   model space 00000000-0000-0000-0000-000000005ace "Work" active
   model space 00000000-0000-0000-0000-00000000040e "Home"
@@ -18,7 +18,7 @@ mount
   focus Window
 step 0: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
-  event {"type":"window_drag_zones","zones":[]}
+  zones cleared
   event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":356.0,"corner_radius":10.0}
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
@@ -100,7 +100,7 @@ step 9: key enter
   event {"type":"palette_closed"}
   event {"type":"palette_query","input":"toggle","generation":7}
   event {"type":"keyboard_claim_changed","claimed":false}
-  event {"type":"window_drag_zones","zones":[{"x":206.0,"y":0.0,"w":1186.0,"h":8.0},{"x":328.0,"y":8.0,"w":450.0,"h":36.0},{"x":904.0,"y":8.0,"w":450.0,"h":36.0},{"x":1386.0,"y":8.0,"w":6.0,"h":36.0}]}
+  zones present
   event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
   model - sidebar width 200
   model + sidebar width 200 collapsed
