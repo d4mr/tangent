@@ -255,10 +255,9 @@ impl OverlayRoot {
         self.sidebar = Some(host);
     }
 
-    /// The commands the chrome asked the GPUI root's executor for since the
-    /// last call.
-    pub(crate) fn take_commands(&mut self) -> Vec<crate::commands::Command> {
-        self.sidebar.as_ref().map(|host| host.take_commands()).unwrap_or_default()
+    /// What the chrome asked of the frame's root since the last call.
+    pub(crate) fn take_requests(&mut self) -> Vec<secant_sidebar::RootRequest> {
+        self.sidebar.as_ref().map(|host| host.take_requests()).unwrap_or_default()
     }
 
     /// Push the zones this root's last layout and the frame's gating flags

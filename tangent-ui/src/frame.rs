@@ -925,18 +925,18 @@ fn tick_secant_overlay(entry: &WindowEntry) {
     }
 }
 
-/// Run what the Secant overlay's input asked of the GPUI root's command
-/// executor, after the input, as the run-command FFI does.
+/// Run what the Secant overlay's input asked of the GPUI root, after the
+/// input, as the run-command FFI does.
 #[cfg(feature = "secant-overlay")]
-pub(crate) fn run_overlay_commands(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
-    let commands = match overlay.try_borrow_mut() {
-        Ok(mut overlay) => overlay.root().take_commands(),
+pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
+    let requests = match overlay.try_borrow_mut() {
+        Ok(mut overlay) => overlay.root().take_requests(),
         Err(_) => return,
     };
     let gpui_window = entry.gpui_window;
-    for command in commands {
+    for request in requests {
         update_app_later(move |cx| {
-            gpui_window.update(cx, |frame, window, cx| frame.run_command(command, window, cx)).ok();
+            gpui_window.update(cx, |frame, window, cx| frame.run_root_request(request, window, cx)).ok();
         });
     }
 }
@@ -2571,6 +2571,15 @@ impl BrowserFrame {
     /// Run one command from the command table, the one executor the
     /// palette, the menu bar and every accelerator reach. The table says
     /// where a command runs; this only carries it out.
+    /// One thing the Secant chrome asked of this root.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn run_root_request(&mut self, request: secant_sidebar::RootRequest, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            secant_sidebar::RootRequest::Command(command) => self.run_command(command, window, cx),
+            secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space, Some(cx)),
+        }
+    }
+
     pub fn run_command(
         &mut self,
         command: crate::commands::Command,

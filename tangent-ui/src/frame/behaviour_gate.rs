@@ -391,11 +391,11 @@ impl<'a> SecantDriver<'a> {
     /// The unseen GPUI frame ticks, then the Secant root lays out at the
     /// window's size, as a host tick runs them.
     fn settle(&mut self) {
-        // What the chrome asked of the GPUI root's executor.
-        let commands = self.root.borrow_mut().take_commands();
+        // What the chrome asked of the GPUI root.
+        let requests = self.root.borrow_mut().take_requests();
         let frame = frame_of(self.cx);
-        for command in commands {
-            frame.update_in(self.cx, |frame, window, cx| frame.run_command(command, window, cx));
+        for request in requests {
+            frame.update_in(self.cx, |frame, window, cx| frame.run_root_request(request, window, cx));
         }
         self.cx.run_until_parked();
         for _ in 0..3 {
@@ -953,19 +953,31 @@ fn the_gate_fails_a_wrong_secant_surface(cx: &mut TestAppContext) {
     assert!(report.lines().any(|line| line.starts_with("  + event") && line.contains("tab_selected") && line.contains(&alpha)), "{report}");
 }
 
-/// The Secant sidebar against GPUI's expected logs, for the sections
-/// ported so far. Prints the diff; fails on any.
-#[gpui::test]
-#[ignore = "open until the kit's tile role, row-button and press-focus changes land, the top bar and command bar are ported, and the zone-geometry rule is decided"]
-fn secant_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
-    const PORTED: [&str; 4] = ["today_select_close", "today_mute_context", "new_tab", "favorites"];
+/// Run `names` of the sidebar's scripts against their expected logs; every
+/// difference, by script.
+fn secant_sidebar_differences(cx: &mut TestAppContext, names: &[&str]) -> String {
     let mut failures = String::new();
-    for script in sidebar_scripts().into_iter().filter(|script| PORTED.contains(&script.name)) {
+    for script in sidebar_scripts().into_iter().filter(|script| names.contains(&script.name)) {
         let log = run(&mut SecantDriver::mount_product(cx, script.seed), &script);
         let want = expected(script.name).expect("an expected log");
         if let Some(report) = diff(&want, &log) {
             failures.push_str(&format!("{}:\n{report}", script.name));
         }
     }
+    failures
+}
+
+/// The sidebar does what its logs say.
+#[gpui::test]
+fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
+    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context"]);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The scripts still open, for the report.
+#[gpui::test]
+#[ignore = "open: the favourites' and rail's drag arming and press-focus of the sidebar, the rail's press answer, and the command bar (new_tab)"]
+fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
+    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites", "spaces"]);
     assert!(failures.is_empty(), "{failures}");
 }

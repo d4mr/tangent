@@ -5,9 +5,9 @@
 //!
 //! Presses reach the host through the window's [`HostBridge`] (deferred:
 //! sent after the root's borrow is released). What only the GPUI root can
-//! do while it still runs unseen, its command executor, is asked for
-//! through [`SidebarHost::commands`] and run by the root's owner after the
-//! input (the window's tick, or the gate's driver).
+//! do while it still runs unseen (its command executor, its space switch)
+//! is asked for as a [`RootRequest`] and run by the root's owner after the
+//! input (the FFI's input entry points, or the gate's driver).
 //!
 //! Ported so far: Today and the favourites. The other sections are present
 //! with their names and are wired section by section.
@@ -33,13 +33,21 @@ pub(crate) struct Host {
     /// A press on a drag source is held: what GPUI's armed tab drag is, and
     /// like it, it keeps the window's drag zones off until the button is up.
     armed: Cell<bool>,
-    /// Commands for the GPUI root's executor, run after the input.
-    commands: RefCell<Vec<Command>>,
+    /// What the frame's root is asked to do, run after the input.
+    requests: RefCell<Vec<RootRequest>>,
+}
+
+/// What the chrome asks of the frame's root, which owns the window's machinery.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RootRequest {
+    Command(Command),
+    /// Switch to this space, as a pick on the rail does.
+    SwitchSpace(uuid::Uuid),
 }
 
 impl Host {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
-        Rc::new(Self { state, bridge, armed: Cell::new(false), commands: RefCell::new(Vec::new()) })
+        Rc::new(Self { state, bridge, armed: Cell::new(false), requests: RefCell::new(Vec::new()) })
     }
 
     fn emit(&self, event: HostEvent) {
@@ -70,9 +78,13 @@ impl Host {
         self.armed.set(false);
     }
 
-    /// The commands asked for since the last call, in order.
-    pub(crate) fn take_commands(&self) -> Vec<Command> {
-        std::mem::take(&mut self.commands.borrow_mut())
+    fn request(&self, request: RootRequest) {
+        self.requests.borrow_mut().push(request);
+    }
+
+    /// What was asked of the frame's root since the last call, in order.
+    pub(crate) fn take_requests(&self) -> Vec<RootRequest> {
+        std::mem::take(&mut self.requests.borrow_mut())
     }
 }
 
@@ -189,13 +201,31 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
 
     let new_tab = {
         let host = host.clone();
-        action_row(cx, Glyph::Plus, "New Tab").claims(false).on_press(move |_, _| host.commands.borrow_mut().push(Command::NewTab))
+        action_row(cx, Glyph::Plus, "New Tab").claims(false).on_press(move |_, _| host.request(RootRequest::Command(Command::NewTab)))
     };
     let today: Vec<El> = model.today.iter().map(|entry| today_row(cx, entry, host)).collect();
     let today = El::from(row_list(cx, "Tabs").children(today)).role(Role::TabList).key(probe_keys::TODAY);
 
     let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
-    let spaces = space_dots(cx).spaces(model.spaces.iter().map(|space| space.name.clone())).active(active).on_add(|_| {});
+    let ids: Rc<Vec<uuid::Uuid>> = Rc::new(model.spaces.iter().map(|space| space.id).collect());
+    let spaces = {
+        let (pick, menu, add) = (host.clone(), host.clone(), host.clone());
+        let menu_ids = ids.clone();
+        space_dots(cx)
+            .spaces(model.spaces.iter().map(|space| space.name.clone()))
+            .active(active)
+            .on_pick(move |_, index| {
+                if let Some(space) = ids.get(index) {
+                    pick.request(RootRequest::SwitchSpace(*space));
+                }
+            })
+            .on_context_menu(move |_, index, _| {
+                if let Some(space) = menu_ids.get(index) {
+                    menu.emit(HostEvent::SpaceMenuRequested { space_id: space.to_string() });
+                }
+            })
+            .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)))
+    };
 
     El::from(
         sidebar(cx)
