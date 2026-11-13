@@ -40,7 +40,12 @@ uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 gpui_apple = { path = "../gpui-fork/crates/gpui_apple", optional = true }
 
+# Dev-only: a Secant-rendered surface inside the chrome view (src/secant_probe.rs).
+# Secant lives beside this repository for now. Never enabled by a product build.
+secant = { path = "../../secant", optional = true }
+
 [features]
+secant-probe = ["dep:secant"]
 render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
 
 [[example]]
@@ -58,7 +63,7 @@ objc2-core-video = { version = "=0.3.2", default-features = false, features = ["
 objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "objc2-core-foundation"] }
 # Tangent's own system alerts are real NSAlert sheets that GPUI presents in
 # its own words. Versions track gpui-fork.
-objc2 = "=0.6.4"
+objc2 = "=0.6.5"
 block2 = "=0.6.2"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSGeometry", "NSString"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSResponder", "NSText", "NSTextField", "NSView", "NSWindow"] }

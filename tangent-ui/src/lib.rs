@@ -29,6 +29,8 @@ pub mod generated;
 pub mod host_event;
 pub mod icons;
 pub mod oklch;
+#[cfg(feature = "secant-probe")]
+mod secant_probe;
 pub mod space_icon;
 pub mod squircle;
 pub mod state;
@@ -2478,6 +2480,10 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
         "tangent_gpui_destroy_window",
         || (),
         || {
+            #[cfg(feature = "secant-probe")]
+            if let Some(entry) = window_from(handle) {
+                secant_probe::remove(entry.window.ns_view());
+            }
             frame::destroy_window(handle as usize as u64);
         },
     )
@@ -2510,7 +2516,18 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
                 frame::FrameGate::Dead => false,
                 // Overlay first, then the underlay if one is attached and
                 // dirty; the return is the overlay's liveness.
-                frame::FrameGate::Draw => frame::fire_window_frame(&handle),
+                frame::FrameGate::Draw => {
+                    let alive = frame::fire_window_frame(&handle);
+                    #[cfg(feature = "secant-probe")]
+                    if alive {
+                        let (width, height) = {
+                            let state = handle.state.borrow();
+                            (state.width, state.height)
+                        };
+                        secant_probe::tick(handle.window.ns_view(), width, height, handle.window.scale_factor());
+                    }
+                    alive
+                }
             }
         },
     )
