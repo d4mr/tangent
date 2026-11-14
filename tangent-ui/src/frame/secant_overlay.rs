@@ -262,6 +262,9 @@ pub(crate) struct OverlayRoot {
 /// secant-kit's command bar panel: its key and corner radius.
 const PALETTE_PANEL: &str = "palette";
 const PALETTE_RADIUS: f32 = 10.0;
+/// secant-kit's top-bar notice pill, inside the bar: its key and radius.
+const NOTICE_PILL: &str = "notice";
+const NOTICE_RADIUS: f32 = 17.0;
 
 /// The window's drag-zone cell: this root's layout is what the zones are cut
 /// from.
@@ -280,7 +283,13 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     let mut rects: std::collections::HashMap<&str, [f32; 4]> = std::collections::HashMap::new();
     let own = probe_keys::KEYS.iter().map(|key| (*key, ui.rect_of_key(key)));
     let parts = probe_keys::KIT_PARTS.iter().map(|(parent, part, key)| (*key, ui.rect_of_key_in(parent, part)));
-    for (key, rect) in own.chain(parts) {
+    // The bar's pinned extension actions, as many as it shows: the right
+    // cluster with the zoom chip and Site settings.
+    let pinned = (0..)
+        .map(|i| ui.rect_of_key_in(probe_keys::TOP_BAR, &format!("pinned-{i}")))
+        .take_while(Option::is_some)
+        .map(|rect| (probe_keys::RIGHT_CLUSTER, rect));
+    for (key, rect) in own.chain(parts).chain(pinned) {
         let Some([x, y, w, h]) = rect else { continue };
         rects
             .entry(key)
@@ -320,7 +329,13 @@ impl OverlayRoot {
     /// never published.)
     fn publish_glass(&self) {
         if let Some((cell, bridge)) = &self.glass {
-            let panel = self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS));
+            // The frontmost glass shown: the command bar over the bar's
+            // notice, as GPUI's last-recorded probe is.
+            let panel = self
+                .ui
+                .rect_of_key(PALETTE_PANEL)
+                .map(|rect| (rect, PALETTE_RADIUS))
+                .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)));
             super::overlay_glass::publish(cell, bridge, panel);
         }
     }

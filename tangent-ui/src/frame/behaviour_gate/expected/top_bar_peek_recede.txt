@@ -1,0 +1,36 @@
+script top_bar_peek_recede
+mount
+  event {"type":"input_claims","zones":[]}
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Toolbar "Navigation"
+  names Button "Back"
+  names Button "Forward" disabled
+  names Button "Reload"
+  names Button "Copy link"
+  names Button "Site information"
+  names TextInput "Address"
+  names Button "Zoom 150%, reset"
+  names Button "Translate"
+  names Button "Site settings" collapsed
+  focus Window
+step 0: host: a Peek recedes the window
+  zones cleared
+step 1: click Button "Back"
+  took down false, up false
+  event {"type":"nav_back"}
+  focus Button "Back"
+step 2: host: the Peek leaves
+  zones present

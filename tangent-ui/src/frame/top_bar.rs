@@ -696,7 +696,9 @@ impl TopBar {
         let (text, t) = (text.clone(), at.elapsed().as_secs_f32());
         self.notice_clock
             .ensure_running(cx, |view| view.notice.is_some());
-        let rise = anim::PANEL_RISE * (1.0 - eased_out_cubic(t / TRANSIENT_IN_S));
+        // Reduce Motion: the notice appears where it rests, without rising
+        // (its fade is not motion).
+        let rise = if cx.reduce_motion() { 0.0 } else { anim::PANEL_RISE * (1.0 - eased_out_cubic(t / TRANSIENT_IN_S)) };
         Some((text, transient_turn(t, NOTICE_HOLD_S), rise))
     }
 
@@ -774,6 +776,13 @@ impl TopBar {
     #[cfg(feature = "secant-overlay")]
     pub(super) fn copied_ago(&self) -> Option<f64> {
         self.copied_at.map(|at| at.elapsed().as_secs_f64())
+    }
+
+    /// The host notice this bar shows, and seconds since it was posted, for
+    /// a chrome drawing it from this bar's one notice state machine.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn notice_ago(&self) -> Option<(String, f64)> {
+        self.notice.as_ref().map(|(text, at)| (text.clone(), at.elapsed().as_secs_f64()))
     }
 
     /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
@@ -1413,6 +1422,10 @@ impl Render for TopBar {
                                     }));
                                 if marker_interactive {
                                     chip = chip
+                                        // A press opens page info: say so to
+                                        // assistive technology too.
+                                        .role(gpui::Role::Button)
+                                        .aria_label("Site information")
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,

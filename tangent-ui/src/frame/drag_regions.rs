@@ -151,7 +151,7 @@ pub(crate) mod probe_keys {
     pub(crate) const SIDEBAR: &str = "drag-sidebar";
     /// The kit's parts: the probe-keyed element they sit in, their kit key,
     /// and the probe each is part of (several make one probe: their union).
-    pub(crate) const KIT_PARTS: [(&str, &str, &str); 8] = [
+    pub(crate) const KIT_PARTS: [(&str, &str, &str); 9] = [
         (SIDEBAR, secant_kit::chrome::SIDEBAR_BODY, SCROLL_VIEWPORT),
         (TOP_BAR, "gutter", GUTTER),
         (TOP_BAR, "toolbar", STRIP),
@@ -159,6 +159,7 @@ pub(crate) mod probe_keys {
         (TOP_BAR, "forward", NAV_CLUSTER),
         (TOP_BAR, "reload", NAV_CLUSTER),
         (TOP_BAR, "site-settings", RIGHT_CLUSTER),
+        (TOP_BAR, "zoom", RIGHT_CLUSTER),
         (URL_PILL, "copy", COPY_BUTTON),
     ];
 }

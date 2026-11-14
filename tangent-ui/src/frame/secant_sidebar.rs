@@ -56,6 +56,9 @@ pub(crate) enum RootRequest {
     PaletteActivate(usize),
     /// Escape, or a press outside the command bar.
     ClosePalette,
+    /// A pinned extension action was pressed: its popup's right edge goes at
+    /// `right` (window points).
+    RunExtensionAction { id: String, right: f32 },
 }
 
 impl Host {

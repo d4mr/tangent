@@ -2589,6 +2589,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::PaletteSubmit => self.palette.update(cx, |palette, cx| palette.submit_from_chrome(cx)),
             secant_sidebar::RootRequest::PaletteActivate(arm) => self.palette.update(cx, |palette, cx| palette.activate_from_chrome(arm, cx)),
             secant_sidebar::RootRequest::ClosePalette => self.close_palette(cx),
+            secant_sidebar::RootRequest::RunExtensionAction { id, right } => self.run_extension_action(id, Some(px(right)), cx),
         }
     }
 
@@ -2607,6 +2608,7 @@ impl BrowserFrame {
             site_menu_open: self.site_menu.is_open(),
             draft_open: self.space_draft.borrow().is_presented(),
             copied_ago: self.top_bar.read(cx).copied_ago(),
+            notice: self.top_bar.read(cx).notice_ago(),
             palette: self.palette.read(cx).projection(),
         }
     }

@@ -554,12 +554,13 @@ impl Zones {
     }
 
     /// A line when the glass shown holds none of the labelled controls:
-    /// it is not on its panel.
+    /// it is not on its panel. Like the zones, the glass is logged by what
+    /// it does, not its rect (a panel's size is the look's).
     fn glass_on_panel(&self, a11y: &A11y, log: &mut Vec<String>) {
         let Some([gx, gy, gw, gh]) = self.glass else { return };
         let holds = |[x, y, w, h]: [f32; 4]| x >= gx - 0.5 && y >= gy - 0.5 && x + w <= gx + gw + 0.5 && y + h <= gy + gh + 0.5;
         if !a11y.controls().into_iter().any(|(_, rect)| holds(rect)) {
-            log.push(format!("  glass off its panel: glass {:?}", [gx, gy, gw, gh]));
+            log.push("  glass off its panel".to_string());
         }
     }
 
@@ -989,6 +990,7 @@ pub(super) fn top_bar_scripts() -> Vec<Script> {
     use Role::{Button, TextInput};
     use Step::*;
     let s = |name, steps| Script { name, seed: page_seed, scope: "Navigation", steps };
+    let p = |name, steps| Script { name, seed: parts_seed, scope: "Navigation", steps };
     vec![
         s("top_bar_navigation", vec![
             Click(At::Named(Button, "Back")),
@@ -1004,7 +1006,50 @@ pub(super) fn top_bar_scripts() -> Vec<Script> {
             Click(At::Point("strip gap left of the address", 560.0, 26.0)),
             Click(At::Point("gutter above the strip", 800.0, 3.0)),
         ]),
+        p("top_bar_page_info", vec![Click(At::Named(Button, "Site information"))]),
+        p("top_bar_zoom", vec![Click(At::Named(Button, "Zoom 150%, reset")), Host("the zoom resets", |state| state.zoom_percent = 100)]),
+        p("top_bar_pinned", vec![RightClick(At::Named(Button, "Translate")), Click(At::Named(Button, "Translate"))]),
+        p("top_bar_surfaces", vec![
+            Host("the space empties", |state| state.empty_state = true),
+            Host("a page opens", |state| state.empty_state = false),
+            Command(crate::commands::Command::NewSpace),
+            Key("escape"),
+        ]),
+        p("top_bar_peek_recede", vec![
+            Host("a Peek recedes the window", |state| state.peek_recede = 1.0),
+            Click(At::Named(Button, "Back")),
+            Host("the Peek leaves", |state| state.peek_recede = 0.0),
+        ]),
+        p("top_bar_notice", vec![
+            Host("a profile deletion is refused", |_| {
+                BROWSER.with(|browser| {
+                    let mut browser = browser.borrow_mut();
+                    let generation = browser.profile_deletion_refused.as_ref().map_or(1, |refused| refused.generation + 1);
+                    browser.profile_deletion_refused = Some(crate::state::ProfileDeletionRefused {
+                        profile_key: "gone".into(),
+                        reason: crate::state::ProfileDeletionRefusal::NoProfileForSpaces,
+                        generation,
+                    });
+                })
+            }),
+            Click(At::Named(Button, "Reload")),
+        ]),
     ]
+}
+
+/// The page's seed with the parts a page can add to the bar: a secure
+/// page's marker, a zoom, and a pinned extension action with a badge.
+pub(super) fn parts_seed(state: &mut WindowState) {
+    page_seed(state);
+    state.security_level = crate::state::SecurityLevel::Secure;
+    state.zoom_percent = 150;
+    state.extension_actions = vec![crate::state::ExtensionAction {
+        id: "translate-extension".into(),
+        title: "Translate".into(),
+        icon_png: None,
+        badge: "3".into(),
+        pinned: true,
+    }];
 }
 
 pub(super) fn command_bar_scripts() -> Vec<Script> {
@@ -1180,16 +1225,23 @@ fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
 /// The top bar does what its logs say.
 #[gpui::test]
 fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
-    let names = ["top_bar_navigation", "top_bar_regions", "top_bar_sidebar_toggle"];
+    let names = ["top_bar_navigation", "top_bar_regions", "top_bar_sidebar_toggle", "top_bar_zoom", "top_bar_peek_recede", "top_bar_notice"];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The top bar's scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the command bar's panel glass (top_bar_address); the site menu is not ported, so no glass shows (top_bar_site_settings)"]
+#[ignore = "open: the command bar's panel glass (top_bar_address); the site menu is not ported, so no glass shows (top_bar_site_settings); the site marker sits 9 points right of GPUI's (top_bar_page_info); a right-click on a pinned action answers the release Yes (top_bar_pinned); Landing's own panel is not ported (top_bar_surfaces)"]
 fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_differences(cx, top_bar_scripts(), &["top_bar_address", "top_bar_site_settings"]);
+    let open = [
+        "top_bar_address",
+        "top_bar_site_settings",
+        "top_bar_page_info",
+        "top_bar_pinned",
+        "top_bar_surfaces",
+    ];
+    let failures = secant_differences(cx, top_bar_scripts(), &open);
     assert!(failures.is_empty(), "{failures}");
 }
 

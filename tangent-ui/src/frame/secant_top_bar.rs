@@ -7,22 +7,29 @@
 //! the site menu, the animated sidebar toggle, the copy path that confirms in
 //! the pill) is asked of it as a [`RootRequest`], as the sidebar asks.
 //!
-//! Ported so far: the window's bar (not a Peek's), its navigation, the
-//! address and copy link, the site-settings button and the inline "Show
-//! sidebar". Not yet: zoom, pinned extension actions, the site marker's
-//! page-info press, the Landing/draft strip surfaces, the host notice.
+//! Ported: the window's bar (not a Peek's), its navigation, the address
+//! and copy link, the site marker and its page-info press, the zoom chip,
+//! pinned extension actions, the site-settings button, the inline "Show
+//! sidebar", the Landing/draft strip surfaces, a Peek's recede and the host
+//! notice.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::{CARD_RADIUS, Glyph, TOOLBAR_HEIGHT, page_fill, toolbar_button, top_bar, url_pill};
+use secant_kit::chrome::{
+    CARD_RADIUS, Glyph, PEEK_RECEDE_INSET, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
+    top_bar, url_pill,
+};
 
 use super::drag_regions::probe_keys;
 use super::page_identity::SiteMarker;
 use super::secant_sidebar::{Host, RootRequest};
 use super::top_bar::{NavVerb, TopBarSource, nav_event, project_top_bar};
 use crate::commands::Command;
-use crate::state::WindowState;
+use crate::host_event::HostEvent;
+use crate::state::{Png, WindowState};
 
 /// What the frame's root alone holds that the chrome shows, read from it each
 /// tick ([`super::BrowserFrame::root_facts`]).
@@ -33,6 +40,8 @@ pub(crate) struct RootFacts {
     pub draft_open: bool,
     /// Seconds since the address was copied.
     pub copied_ago: Option<f64>,
+    /// The host notice, and seconds since it was posted.
+    pub notice: Option<(String, f64)>,
     /// The command bar, while it is open.
     pub palette: Option<super::palette::PaletteProjection>,
 }
@@ -58,9 +67,37 @@ pub(crate) struct TopBarModel {
     /// The pill's short label, and the whole URL (what copy writes).
     pub shown: String,
     pub address: String,
-    pub secure: bool,
+    pub marker: Option<KitMarker>,
+    pub marker_interactive: bool,
+    /// The page's zoom in percent; the chip shows when it is not 100.
+    pub zoom: i32,
+    pub pinned: Vec<Pinned>,
+    pub surface: StripSurface,
+    /// How far a Peek has receded the window, 0..1.
+    pub recede: f32,
     pub site_menu_open: bool,
     pub copied_ago: Option<f64>,
+    pub notice: Option<(String, f64)>,
+}
+
+/// One pinned extension action as the bar shows it.
+#[derive(Clone, Debug)]
+pub(crate) struct Pinned {
+    pub id: String,
+    pub title: String,
+    pub badge: String,
+    pub icon: Option<Png>,
+}
+
+impl PartialEq for Pinned {
+    fn eq(&self, other: &Self) -> bool {
+        let icon = match (&self.icon, &other.icon) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        icon && self.id == other.id && self.title == other.title && self.badge == other.badge
+    }
 }
 
 impl TopBarModel {
@@ -80,11 +117,29 @@ impl TopBarModel {
             url_interactive: bar.url_interactive,
             page_actions_visible: bar.page_actions_visible,
             sidebar_collapsed: bar.sidebar_collapsed,
-            secure: bar.page.marker == Some(SiteMarker::Secure),
+            marker: bar.page.marker.map(kit_marker),
+            marker_interactive: bar.marker_interactive,
+            zoom: bar.zoom,
+            pinned: bar
+                .pinned_actions
+                .into_iter()
+                .map(|action| Pinned { id: action.id, title: action.title, badge: action.badge, icon: action.icon_png })
+                .collect(),
+            // GPUI's `strip_surface_for` (the window's bar): a draft or an
+            // empty space wears the frame, not a page.
+            surface: if facts.draft_open {
+                StripSurface::Draft
+            } else if state.empty_state {
+                StripSurface::Landing
+            } else {
+                StripSurface::Page
+            },
+            recede: state.peek_recede,
             shown: if bar.page.label.is_empty() { super::page_identity::ADDRESS_PLACEHOLDER.to_string() } else { bar.page.label },
             address: bar.address,
             site_menu_open: facts.site_menu_open,
             copied_ago: facts.copied_ago.filter(|ago| *ago < COPIED_FOR),
+            notice: facts.notice.clone(),
         }
     }
 }
@@ -104,6 +159,46 @@ fn ask(host: &Rc<Host>, request: RootRequest) -> impl Fn(&mut Act) + 'static {
     move |_| host.request(request.clone())
 }
 
+fn emit(host: &Rc<Host>, event: HostEvent) -> impl Fn(&mut Act) + 'static {
+    let host = host.clone();
+    move |_| host.emit(event.clone())
+}
+
+fn kit_marker(marker: SiteMarker) -> KitMarker {
+    match marker {
+        SiteMarker::Secure => KitMarker::Secure,
+        SiteMarker::File => KitMarker::File,
+        SiteMarker::NotSecure => KitMarker::NotSecure,
+        SiteMarker::Dangerous => KitMarker::Dangerous,
+    }
+}
+
+thread_local! {
+    /// Decoded action icons, by the host's PNG: decoded once, not per draw.
+    static ICONS: RefCell<HashMap<usize, (Png, Option<Bitmap>)>> = RefCell::new(HashMap::new());
+}
+
+/// The bitmap for an action's PNG; `None` (the kit's puzzle piece) when it
+/// does not decode.
+fn icon(png: &Png) -> Option<Bitmap> {
+    ICONS.with(|icons| {
+        let mut icons = icons.borrow_mut();
+        let key = std::sync::Arc::as_ptr(png) as usize;
+        if let Some((held, bitmap)) = icons.get(&key)
+            && std::sync::Arc::ptr_eq(held, png)
+        {
+            return bitmap.clone();
+        }
+        // Icons change rarely; a stale set is dropped rather than grown.
+        if icons.len() > 64 {
+            icons.clear();
+        }
+        let bitmap = Bitmap::from_png(png.bytes()).map_err(|error| log::warn!("pinned action icon did not decode: {error}")).ok();
+        icons.insert(key, (png.clone(), bitmap.clone()));
+        bitmap
+    })
+}
+
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
@@ -120,12 +215,22 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     if model.forward {
         bar = bar.on_forward(nav(host, NavVerb::Forward));
     }
+    bar = bar.surface(model.surface).recede(model.recede);
+    if let Some((text, ago)) = &model.notice {
+        bar = bar.notice(text.clone(), Some(cx.now() - ago));
+    }
     if model.page_shown && model.reload_enabled {
         bar = bar.on_reload(nav(host, NavVerb::Reload)).on_stop(nav(host, NavVerb::Stop));
     }
     if model.page_shown {
         let at = model.copied_ago.map(|ago| cx.now() - ago);
-        let mut pill = url_pill(cx, model.shown.clone()).secure(model.secure).copied(cx, at);
+        let mut pill = url_pill(cx, model.shown.clone()).marker(model.marker).copied(cx, at);
+        if model.marker_interactive {
+            let host = host.clone();
+            pill = pill.on_page_info(move |_, [x, y, w, h]| {
+                host.emit(HostEvent::SiteSettingsRequested { page: Some(PageInfoSubject::Window), anchor: Some(AnchorRect { x, y, w, h }) });
+            });
+        }
         if model.url_interactive {
             pill = pill.on_press(ask(host, RootRequest::OpenPalette));
         }
@@ -134,22 +239,46 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         }
         bar = bar.address(El::from(pill).key(probe_keys::URL_PILL));
     }
-    if model.page_actions_visible && model.page_shown {
-        bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
+    if model.page_actions_visible {
+        if model.zoom != 100 {
+            bar = bar.zoom(model.zoom, emit(host, HostEvent::ZoomReset));
+        }
+        for action in &model.pinned {
+            let run = {
+                let (host, id) = (host.clone(), action.id.clone());
+                move |_: &mut Act, right: f32| host.request(RootRequest::RunExtensionAction { id: id.clone(), right })
+            };
+            let mut pinned = pinned_action(action.title.clone(), run)
+                .badge(action.badge.clone())
+                .on_context_menu(emit(host, HostEvent::ExtensionContextRequested { id: action.id.clone() }));
+            if let Some(bitmap) = action.icon.as_ref().and_then(icon) {
+                pinned = pinned.icon(&bitmap);
+            }
+            bar = bar.pinned(pinned);
+        }
+        if model.page_shown {
+            bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
+        }
     }
     let bar = bar.motion(cx);
     let width = model.right - model.left;
     let r = CARD_RADIUS;
-    // The strip is the page card's cap: the page's own opaque fill, its top
-    // corners rounded like the island's.
-    let cap = el()
-        .left(model.left)
-        .top(model.top)
-        .size(width, TOOLBAR_HEIGHT)
-        .radii([r, r, 0.0, 0.0])
-        .squircle()
-        .fill(page_fill(cx))
-        .decorative()
-        .pass_through();
-    stack().fill_width().fill_height().child(cap).child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
+    // The strip is the page card's cap: the page's own opaque fill (an
+    // empty space's is the frame's lightened plate; a draft has none), its
+    // top corners rounded like the island's, riding a Peek's recede as the
+    // bar's row does.
+    let cap = match model.surface {
+        StripSurface::Draft => None,
+        surface => Some(
+            el().left(model.left)
+                .top(model.top + PEEK_RECEDE_INSET * model.recede.clamp(0.0, 1.0))
+                .size(width, TOOLBAR_HEIGHT)
+                .radii([r, r, 0.0, 0.0])
+                .squircle()
+                .fill(if surface == StripSurface::Landing { page_plate(cx) } else { page_fill(cx) })
+                .decorative()
+                .pass_through(),
+        ),
+    };
+    stack().fill_width().fill_height().children(cap).child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
 }
