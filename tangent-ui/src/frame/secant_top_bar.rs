@@ -36,6 +36,8 @@ use crate::state::{Png, WindowState};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RootFacts {
     pub site_menu_open: bool,
+    /// The site menu while it is open: what it shows.
+    pub site_menu: Option<super::menus::SiteMenuProjection>,
     /// A new space's draft is presented: the bar shows no page.
     pub draft_open: bool,
     /// Seconds since the address was copied.
@@ -182,7 +184,7 @@ thread_local! {
 
 /// The bitmap for an action's PNG; `None` (the kit's puzzle piece) when it
 /// does not decode.
-fn icon(png: &Png) -> Option<Bitmap> {
+pub(super) fn icon(png: &Png) -> Option<Bitmap> {
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
         let key = std::sync::Arc::as_ptr(png) as usize;

@@ -157,17 +157,35 @@ fn security_badge(level: SecurityLevel) -> (&'static str, Option<&'static str>, 
 }
 
 /// One "this site" row: Chromium's words and the control Chromium allows.
-struct SettingRow {
-    id: SharedString,
-    glyph: &'static str,
-    /// The page is using it right now, in this ink.
-    in_use: Option<Hsla>,
-    title: String,
-    state: String,
-    control: RowControl,
+pub(crate) struct SettingRow {
+    pub(crate) id: SharedString,
+    pub(crate) kind: RowKind,
+    /// The page is using it right now, in a signal at this hue.
+    pub(crate) in_use: Option<f32>,
+    pub(crate) title: String,
+    pub(crate) state: String,
+    pub(crate) control: RowControl,
 }
 
-enum RowControl {
+/// What a row is about: its glyph's subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    Permission(PermissionKind),
+    Cookies,
+    Zoom,
+}
+
+impl RowKind {
+    fn glyph(self) -> &'static str {
+        match self {
+            RowKind::Permission(kind) => permission_glyph(kind),
+            RowKind::Cookies => crate::icons::COOKIE,
+            RowKind::Zoom => crate::icons::ZOOM_IN,
+        }
+    }
+}
+
+pub(crate) enum RowControl {
     None,
     Switch { on: bool, action: SiteControlAction },
     Zoom,
@@ -175,7 +193,7 @@ enum RowControl {
 
 /// The rows, in order: every PageInfo permission, third-party cookies when
 /// Chromium shows that control, and zoom.
-fn setting_rows(facts: Option<&SiteControls>, zoom: i32, theme: &Theme) -> Vec<SettingRow> {
+fn setting_rows(facts: Option<&SiteControls>, zoom: i32) -> Vec<SettingRow> {
     let mut rows = Vec::new();
     if let Some(facts) = facts {
         rows.extend(facts.permissions.iter().enumerate().map(|(row, permission)| {
@@ -183,8 +201,8 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, theme: &Theme) -> Vec<S
             let action = SiteControlAction::Permission { row };
             SettingRow {
                 id: format!("site-permission-{row}").into(),
-                glyph: permission_glyph(permission.kind),
-                in_use: permission.in_use.then(|| signal(theme, hue)),
+                kind: RowKind::Permission(permission.kind),
+                in_use: permission.in_use.then_some(hue),
                 title: permission.title.clone(),
                 state: permission.state.clone(),
                 control: if permission.settable { RowControl::Switch { on: permission.on, action } } else { RowControl::None },
@@ -202,14 +220,12 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, theme: &Theme) -> Vec<S
             let action = SiteControlAction::ThirdPartyCookies { blocked: allowed };
             let control = if facts.cookies_enforced { RowControl::None } else { RowControl::Switch { on: allowed, action } };
             let title = String::from("Third-Party Cookies");
-            let (id, glyph) = ("site-cookies".into(), crate::icons::COOKIE);
-            rows.push(SettingRow { id, glyph, in_use: None, title, state, control });
+            rows.push(SettingRow { id: "site-cookies".into(), kind: RowKind::Cookies, in_use: None, title, state, control });
         }
     }
     let state = if zoom == 100 { String::from("Default") } else { format!("{zoom}%") };
     let title = String::from("Zoom");
-    let (id, glyph) = ("site-zoom".into(), crate::icons::ZOOM_IN);
-    rows.push(SettingRow { id, glyph, in_use: None, title, state, control: RowControl::Zoom });
+    rows.push(SettingRow { id: "site-zoom".into(), kind: RowKind::Zoom, in_use: None, title, state, control: RowControl::Zoom });
     rows
 }
 
@@ -271,7 +287,7 @@ impl BrowserFrame {
             (state.extension_actions.clone(), facts, state.zoom_percent, strip)
         };
         let rows: Vec<Stateful<Div>> =
-            setting_rows(facts.as_ref(), zoom, theme).into_iter().map(|row| self.render_setting_row(row, cx)).collect();
+            setting_rows(facts.as_ref(), zoom).into_iter().map(|row| self.render_setting_row(row, cx)).collect();
         let site = facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty());
         let glass = components::menu_glass(theme, components::GlassWeight::Regular);
         let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
@@ -306,6 +322,8 @@ impl BrowserFrame {
         .inset_0();
         let panel = div()
             .id("site-menu")
+            .role(gpui::Role::Dialog)
+            .aria_label("Site controls")
             .absolute()
             .top(px(PANEL_TOP - BEAK_H))
             .right(px(PANEL_RIGHT))
@@ -429,16 +447,25 @@ impl BrowserFrame {
                 let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
                 control(row.id.clone(), plate, theme, cx, move |this, _, cx| this.flip(id.clone(), action, cx))
                     .role(gpui::Role::Switch)
+                    .aria_label(row.title.clone())
                     .aria_toggled(on.into())
             }
-            _ => div().id(ElementId::Name(row.id.clone())).relative().flex().items_center(),
+            _ => div()
+                .id(ElementId::Name(row.id.clone()))
+                .role(gpui::Role::Group)
+                .aria_label(row.title.clone())
+                .relative()
+                .flex()
+                .items_center(),
         };
+        let in_use = row.in_use.map(|hue| signal(theme, hue));
+        let glyph = row.kind.glyph();
         let disc_fill = components::favorite_tile_style(theme, theme.palette_bg, &[]).fill;
         let disc = div().relative().size(px(DISC)).flex_none().flex().items_center().justify_center().rounded_full();
         let disc = disc
-            .bg(row.in_use.map_or(disc_fill, |ink| ink.alpha(0.16)))
-            .child(crate::icons::icon(row.glyph, px(16.0), row.in_use.unwrap_or(theme.text_primary)))
-            .when_some(row.in_use, |disc, ink| {
+            .bg(in_use.map_or(disc_fill, |ink| ink.alpha(0.16)))
+            .child(crate::icons::icon(glyph, px(16.0), in_use.unwrap_or(theme.text_primary)))
+            .when_some(in_use, |disc, ink| {
                 let dot = div().absolute().top_0().right_0().size(px(9.0)).rounded_full();
                 disc.child(dot.bg(ink).border_1().border_color(theme.palette_bg))
             });
@@ -508,6 +535,120 @@ impl BrowserFrame {
             this.close_transient_ui(cx);
         });
         div().h(px(FOOTER_H)).flex().items_center().children(pill).child(settings.ml_auto())
+    }
+}
+
+/// What a chrome drawing the open menu shows: this opening's facts (none
+/// until Chromium's push for it lands), the rows they make (zoom's last),
+/// and the extensions with the one whose popup is pending.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SiteMenuProjection {
+    pub site: Option<String>,
+    pub security: Option<SecurityLevel>,
+    pub rows: Vec<(String, RowKind, Option<f32>, String, String, Option<bool>)>,
+    pub zoom: i32,
+    /// Each extension and whether it is pinned.
+    pub extensions: Vec<(super::secant_top_bar::Pinned, bool)>,
+    pub pending: Option<String>,
+}
+
+/// A press on a chrome's menu: each does what this menu's control does.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SitePress {
+    Command(crate::commands::Command),
+    Extension(String),
+    ExtensionMenu(String),
+    Pin(String),
+    AddExtensions,
+    Manage,
+    Toggle(String),
+    Security,
+    Settings,
+    Dismiss,
+}
+
+#[cfg(feature = "secant-overlay")]
+impl BrowserFrame {
+    pub(crate) fn site_menu_projection(&self) -> Option<SiteMenuProjection> {
+        if !self.site_menu.is_open() {
+            return None;
+        }
+        let state = self.state.borrow();
+        let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
+        let rows = setting_rows(facts.as_ref(), state.zoom_percent)
+            .into_iter()
+            .map(|row| {
+                let switch = match row.control {
+                    RowControl::Switch { on, .. } => Some(on),
+                    _ => None,
+                };
+                (row.id.to_string(), row.kind, row.in_use, row.title, row.state, switch)
+            })
+            .collect();
+        Some(SiteMenuProjection {
+            site: facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty()),
+            security: facts.as_ref().map(|facts| facts.security_level),
+            rows,
+            zoom: state.zoom_percent,
+            extensions: state
+                .extension_actions
+                .iter()
+                .map(|action| {
+                    let pinned = super::secant_top_bar::Pinned {
+                        id: action.id.clone(),
+                        title: action.title.clone(),
+                        badge: action.badge.clone(),
+                        icon: action.icon_png.clone(),
+                    };
+                    (pinned, action.pinned)
+                })
+                .collect(),
+            pending: self.extension_pending_id.clone(),
+        })
+    }
+
+    /// A press on a chrome's menu, through the paths this menu's own
+    /// controls take.
+    pub(crate) fn site_menu_from_chrome(&mut self, press: SitePress, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.site_menu.is_open() {
+            return;
+        }
+        match press {
+            SitePress::Command(command) => {
+                // A page key closes the menu first; the zoom steps keep it.
+                if !matches!(command, crate::commands::Command::ZoomIn | crate::commands::Command::ZoomOut | crate::commands::Command::ActualSize) {
+                    self.close_transient_ui(cx);
+                }
+                self.run_command(command, window, cx);
+            }
+            SitePress::Extension(id) => self.run_extension_action(id, None, cx),
+            SitePress::ExtensionMenu(id) => self.leave_site_menu(HostEvent::ExtensionContextRequested { id }, cx),
+            SitePress::Pin(id) => self.emit(HostEvent::ExtensionPinToggled { id }),
+            SitePress::AddExtensions => self.leave_site_menu(HostEvent::Navigate { target: "new_tab", input: WEB_STORE.into() }, cx),
+            SitePress::Manage => self.leave_site_menu(HostEvent::ExtensionsManage, cx),
+            SitePress::Toggle(id) => {
+                let control = {
+                    let state = self.state.borrow();
+                    let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
+                    setting_rows(facts.as_ref(), state.zoom_percent).into_iter().find(|row| row.id.as_ref() == id).and_then(|row| match row.control {
+                        RowControl::Switch { action, .. } => Some(action),
+                        _ => None,
+                    })
+                };
+                if let Some(action) = control {
+                    self.flip(id.into(), action, cx);
+                }
+            }
+            SitePress::Security => self.leave_site_menu(HostEvent::SiteSettingsRequested { page: None, anchor: None }, cx),
+            SitePress::Settings => {
+                self.site_control(SiteControlAction::SiteSettings);
+                self.close_transient_ui(cx);
+            }
+            SitePress::Dismiss => self.close_transient_ui(cx),
+        }
+        cx.notify();
     }
 }
 
@@ -650,6 +791,7 @@ fn text_button(
     let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
     let words = div().relative().text_size(theme.text.sidebar_row).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_muted);
     control(id, plate, theme, cx, activate)
+        .aria_label(label)
         .h(px(22.0))
         .px(px(ROW_BLEED))
         .child(words.group_hover(GROUP, move |s| s.text_color(bright)).child(label))

@@ -191,8 +191,9 @@ impl A11y {
     }
 
     fn controls_of(&self, ids: &[NodeId]) -> Vec<(String, [f32; 4])> {
-        const CONTROLS: [Role; 11] = [
+        const CONTROLS: [Role; 12] = [
             Role::Button,
+            Role::Switch,
             Role::Tab,
             Role::TextInput,
             Role::MultilineTextInput,
@@ -891,6 +892,12 @@ pub(super) const GPUI_FIXES: &[(&str, &str, &str)] = &[
          AutocompleteController (all providers, a search-suggest fetch) after StopPaletteAutocomplete, for a bar that is gone",
         "palette.rs: a change with the text the palette already holds is not a new query",
     ),
+    (
+        "site_menu",
+        "the site menu's panel, its rows and its text buttons (Manage, Reset) had no accessible name",
+        "menus.rs: the panel is the Site controls dialog, a row (a switch or a group) is named by its title, a text button \
+         by its words",
+    ),
 ];
 
 fn known_difference(script: &str) -> Option<&'static KnownDifference> {
@@ -1099,6 +1106,39 @@ pub(super) fn top_bar_scripts() -> Vec<Script> {
             Click(At::Point("strip gap left of the address", 560.0, 26.0)),
             Click(At::Point("gutter above the strip", 800.0, 3.0)),
         ]),
+        Script {
+            name: "site_menu",
+            seed: page_seed,
+            scope: "Site controls",
+            steps: vec![
+                Click(At::Named(Button, "Site settings")),
+                Host("Chromium pushes the page's controls", |state| {
+                    state.site_controls = Some(crate::state::SiteControls {
+                        generation: 1,
+                        site: "beta.example".into(),
+                        security_level: crate::state::SecurityLevel::Secure,
+                        cookies: crate::state::SiteCookies::Blocked,
+                        cookies_enforced: false,
+                        cookie_sites_allowed: Some(2),
+                        permissions: vec![crate::state::SitePermission {
+                            kind: crate::surfaces::PermissionKind::Camera,
+                            title: "Camera".into(),
+                            state: "Allowed".into(),
+                            on: true,
+                            settable: true,
+                            in_use: true,
+                        }],
+                    })
+                }),
+                Click(At::Named(Role::Switch, "Camera")),
+                Click(At::Named(Button, "Zoom In")),
+                Click(At::Named(Button, "Find in Page")),
+                Click(At::Named(Button, "Site settings")),
+                Click(At::Point("the page beside the menu", 600.0, 500.0)),
+                Click(At::Named(Button, "Site settings")),
+                Click(At::Named(Button, "Site Settings")),
+            ],
+        },
         p("top_bar_page_info", vec![Click(At::Named(Button, "Site information"))]),
         p("top_bar_zoom", vec![Click(At::Named(Button, "Zoom 150%, reset")), Host("the zoom resets", |state| state.zoom_percent = 100)]),
         p("top_bar_pinned", vec![RightClick(At::Named(Button, "Translate")), Click(At::Named(Button, "Translate"))]),
@@ -1544,6 +1584,8 @@ fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
         "top_bar_notice",
         "top_bar_address",
         "top_bar_pinned",
+        "top_bar_site_settings",
+        "site_menu",
     ];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
@@ -1551,9 +1593,9 @@ fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
 
 /// The top bar's scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the site menu is not wired yet, so no glass shows (top_bar_site_settings); the site marker sits 3 points right of GPUI's: the kit bar's ends are 4 points further out and its zoom chip and URL group wider (top_bar_page_info); Landing's own panel is not ported (top_bar_surfaces)"]
+#[ignore = "open: the site marker sits 3 points right of GPUI's: the kit bar's ends are 4 points further out and its zoom chip and URL group wider (top_bar_page_info); Landing's own panel is not ported (top_bar_surfaces)"]
 fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let open = ["top_bar_site_settings", "top_bar_page_info", "top_bar_surfaces"];
+    let open = ["top_bar_page_info", "top_bar_surfaces"];
     let failures = secant_differences(cx, top_bar_scripts(), &open);
     assert!(failures.is_empty(), "{failures}");
 }
@@ -1570,6 +1612,8 @@ fn the_secant_prompt_cards_match_gpui(cx: &mut TestAppContext) {
         "prompt_password_save",
         "prompt_sad_tab",
         "prompt_find",
+        "prompt_infobar",
+        "prompt_content_chip",
     ];
     let failures = secant_differences(cx, prompt_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
@@ -1577,9 +1621,9 @@ fn the_secant_prompt_cards_match_gpui(cx: &mut TestAppContext) {
 
 /// The prompt cards' scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: secant has no link role, so a link is a button (prompt_infobar, prompt_content_chip); a kit field takes the release of the press that focuses it where GPUI's leaves it (prompt_http_auth, prompt_feedback)"]
+#[ignore = "open: a kit field takes the release of the press that focuses it where GPUI's leaves it (prompt_http_auth, prompt_feedback)"]
 fn the_secant_prompt_cards_open_scripts(cx: &mut TestAppContext) {
-    let open = ["prompt_http_auth", "prompt_infobar", "prompt_content_chip", "prompt_feedback"];
+    let open = ["prompt_http_auth", "prompt_feedback"];
     let failures = secant_differences(cx, prompt_scripts(), &open);
     assert!(failures.is_empty(), "{failures}");
 }

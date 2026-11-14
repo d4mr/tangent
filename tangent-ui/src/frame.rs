@@ -100,6 +100,8 @@ pub(crate) mod secant_top_bar;
 pub(crate) mod secant_command_bar;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_surfaces;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_site_menu;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -2621,6 +2623,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::AnswerFeedback { alert, answer, answers } => {
                 self.settle_feedback(alert, answer, answers, window, cx);
             }
+            secant_sidebar::RootRequest::SiteMenu(press) => self.site_menu_from_chrome(press, window, cx),
             secant_sidebar::RootRequest::CardFieldFocused(focused) => {
                 self.card_field_focused_in_chrome(focused, cx);
             }
@@ -2640,6 +2643,7 @@ impl BrowserFrame {
     pub(crate) fn root_facts(&self, cx: &App) -> secant_top_bar::RootFacts {
         secant_top_bar::RootFacts {
             site_menu_open: self.site_menu.is_open(),
+            site_menu: self.site_menu_projection(),
             draft_open: self.space_draft.borrow().is_presented(),
             copied_ago: self.top_bar.read(cx).copied_ago(),
             notice: self.top_bar.read(cx).notice_ago(),

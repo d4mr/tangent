@@ -78,6 +78,8 @@ pub(crate) enum RootRequest {
     },
     /// Whether a card's field holds keyboard focus now.
     CardFieldFocused(bool),
+    /// A press on the site menu.
+    SiteMenu(super::menus::SitePress),
 }
 
 impl Host {

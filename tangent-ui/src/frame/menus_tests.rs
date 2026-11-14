@@ -94,8 +94,7 @@ fn a_confirmed_toggle_travels_from_where_it_was() {
 
 #[test]
 fn rows_are_chromiums_facts_with_the_cookie_line_composed_here() {
-    let theme = Theme::default();
-    let rows = setting_rows(Some(&facts(1)), 125, &theme);
+    let rows = setting_rows(Some(&facts(1)), 125);
     let lines: Vec<(&str, &str)> = rows
         .iter()
         .map(|row| (row.title.as_str(), row.state.as_str()))
@@ -116,7 +115,7 @@ fn rows_are_chromiums_facts_with_the_cookie_line_composed_here() {
         }
     ));
     // Without facts, only zoom: nothing is claimed about the page.
-    assert_eq!(setting_rows(None, 100, &theme).len(), 1);
+    assert_eq!(setting_rows(None, 100).len(), 1);
 }
 
 #[gpui::test]
