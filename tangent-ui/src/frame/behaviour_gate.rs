@@ -745,7 +745,108 @@ fn expected_path(name: &str) -> std::path::PathBuf {
 
 /// The checked-in log `script` must produce.
 pub(super) fn expected(name: &str) -> Option<Vec<String>> {
-    std::fs::read_to_string(expected_path(name)).ok().map(|text| text.lines().map(str::to_string).collect())
+    read_log(&expected_path(name))
+}
+
+fn read_log(path: &std::path::Path) -> Option<Vec<String>> {
+    std::fs::read_to_string(path).ok().map(|text| text.lines().map(str::to_string).collect())
+}
+
+// ---- known differences ---------------------------------------------------------------
+
+/// A place where GPUI is wrong and the port does the intended thing
+///: the one list of them. For each, GPUI's own
+/// log stays checked in as it is (`expected/<script>.txt`, what GPUI does),
+/// and the log the port is held to (`expected/<script>.intended.txt`) is
+/// GPUI's with `fixup` run where GPUI goes wrong. The port is compared with
+/// the intended log; [`known_differences_are_still_differences`] fails
+/// once GPUI stops differing, so a fixed entry cannot linger.
+pub(super) struct KnownDifference {
+    pub script: &'static str,
+    /// What GPUI does, and why it is a bug.
+    pub gpui_does: &'static str,
+    /// What the port does instead.
+    pub intended: &'static str,
+    /// Run on the GPUI driver right after `command` runs, to make GPUI
+    /// do the intended thing for the intended log.
+    pub after: Command,
+    pub fixup: fn(&mut dyn Driver),
+}
+
+/// Select the field's whole text, as GPUI's palette asks for on opening.
+fn select_all(driver: &mut dyn Driver) {
+    driver.key(&gpui::Keystroke::parse("cmd-a").expect("cmd-a parses"));
+}
+
+const PALETTE_SELECT_ALL: &str = "opening the command bar on the address (Cmd-L, OpenLocation) leaves the address unselected, so typing appends \
+     to it: palette.rs dispatches SelectAll before the new focus takes effect, so the action reaches the old focus (a focus-ordering bug)";
+const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs intends: typing replaces it";
+
+pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
+    KnownDifference {
+        script: "command_bar_navigate",
+        gpui_does: PALETTE_SELECT_ALL,
+        intended: PALETTE_SELECTS_ALL,
+        after: Command::OpenLocation,
+        fixup: select_all,
+    },
+    KnownDifference {
+        script: "command_bar_switch_tab",
+        gpui_does: PALETTE_SELECT_ALL,
+        intended: PALETTE_SELECTS_ALL,
+        after: Command::OpenLocation,
+        fixup: select_all,
+    },
+];
+
+fn known_difference(script: &str) -> Option<&'static KnownDifference> {
+    KNOWN_DIFFERENCES.iter().find(|known| known.script == script)
+}
+
+fn intended_path(name: &str) -> std::path::PathBuf {
+    expected_path(name).with_extension("intended.txt")
+}
+
+/// The log the port is held to: the intended one where GPUI is known to
+/// be wrong, GPUI's own everywhere else.
+pub(super) fn held_to(name: &str) -> Option<Vec<String>> {
+    match known_difference(name) {
+        Some(_) => read_log(&intended_path(name)),
+        None => expected(name),
+    }
+}
+
+/// GPUI with a known difference's fixup run where GPUI goes wrong.
+struct Intended<'a> {
+    inner: &'a mut dyn Driver,
+    known: &'static KnownDifference,
+}
+
+impl Driver for Intended<'_> {
+    fn mouse(&mut self, kind: u32, x: f32, y: f32, button: u32, bits: u32, clicks: u32) -> bool {
+        self.inner.mouse(kind, x, y, button, bits, clicks)
+    }
+    fn key(&mut self, keystroke: &gpui::Keystroke) -> bool {
+        self.inner.key(keystroke)
+    }
+    fn chrome_keyboard(&mut self, held: bool) {
+        self.inner.chrome_keyboard(held)
+    }
+    fn command(&mut self, command: Command) {
+        self.inner.command(command);
+        if command == self.known.after {
+            (self.known.fixup)(self.inner);
+        }
+    }
+    fn host(&mut self, push: fn(&mut WindowState)) {
+        self.inner.host(push)
+    }
+    fn a11y(&mut self) -> A11y {
+        self.inner.a11y()
+    }
+    fn model(&mut self) -> SidebarModel {
+        self.inner.model()
+    }
 }
 
 // ---- the sidebar's scripts -----------------------------------------------------------
@@ -940,11 +1041,28 @@ fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
             let mut driver = GpuiDriver::mount(cx, script.seed);
             run(&mut driver, &script)
         };
+        let intended = known_difference(script.name).map(|known| {
+            let mut driver = GpuiDriver::mount(cx, script.seed);
+            run(&mut Intended { inner: &mut driver, known }, &script)
+        });
         if bless {
             let path = expected_path(script.name);
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("the expected directory");
             std::fs::write(&path, log.join("\n") + "\n").expect("the expected log writes");
+            if let Some(intended) = &intended {
+                std::fs::write(intended_path(script.name), intended.join("\n") + "\n").expect("the intended log writes");
+            }
             continue;
+        }
+        if let Some(intended) = &intended {
+            match read_log(&intended_path(script.name)) {
+                None => failures.push_str(&format!("{}: no intended log (TANGENT_BEHAVIOUR_BLESS=1)\n", script.name)),
+                Some(want) => {
+                    if let Some(report) = diff(&want, intended) {
+                        failures.push_str(&format!("{} (intended):\n{report}", script.name));
+                    }
+                }
+            }
         }
         match expected(script.name) {
             None => failures.push_str(&format!("{}: no expected log (TANGENT_BEHAVIOUR_BLESS=1)\n", script.name)),
@@ -1024,7 +1142,7 @@ fn secant_differences(cx: &mut TestAppContext, scripts: Vec<Script>, names: &[&s
     let mut failures = String::new();
     for script in scripts.into_iter().filter(|script| names.contains(&script.name)) {
         let log = run(&mut SecantDriver::mount_product(cx, script.seed), &script);
-        let want = expected(script.name).expect("an expected log");
+        let want = held_to(script.name).expect("an expected log");
         if let Some(report) = diff(&want, &log) {
             failures.push_str(&format!("{}:\n{report}", script.name));
         }
@@ -1151,3 +1269,14 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
     }
 }
 
+
+/// Each known difference is still one: GPUI's own log and the intended
+/// log differ. When GPUI is fixed this fails; drop the entry then.
+#[test]
+fn known_differences_are_still_differences() {
+    for known in KNOWN_DIFFERENCES {
+        let gpui = expected(known.script).expect("GPUI's log");
+        let intended = held_to(known.script).expect("the intended log");
+        assert!(gpui != intended, "{}: GPUI now does the intended thing ({}); remove its known difference", known.script, known.intended);
+    }
+}
