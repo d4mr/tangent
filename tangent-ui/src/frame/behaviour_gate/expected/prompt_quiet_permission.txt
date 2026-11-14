@@ -1,0 +1,37 @@
+script prompt_quiet_permission
+mount
+  claims 1
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Group "Page prompts"
+  names Button "meet.example asked to use your camera" collapsed
+  focus Window
+step 0: click Button "meet.example asked to use your camera"
+  took down true, up false
+  names - Button "meet.example asked to use your camera" collapsed
+  names + Dialog "meet.example wants to"
+  names + Button "Allow"
+  names + Button "Don't allow"
+  names + Button "Allow this time"
+  names + Button "Dismiss"
+step 1: click Button "Don't allow"
+  took down true, up false
+step 2: wait 600 ms
+step 3: click Button "Don't allow"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"deny"}
+step 4: click Button "Dismiss"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"dismiss"}

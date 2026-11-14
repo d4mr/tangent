@@ -47,6 +47,8 @@ use crate::surfaces::{
     SurfaceFacts, SurfaceId,
 };
 
+/// What assistive technology calls the layer while it shows any card.
+pub(super) const PROMPTS_LABEL: &str = "Page prompts";
 /// Card width (logical px); narrower pages shrink it to fit.
 const CARD_W: f32 = 320.0;
 /// Inset from the page edges.
@@ -190,7 +192,7 @@ impl FeedbackFields {
 }
 
 #[derive(Default)]
-pub(super) struct SurfacesUi {
+pub(crate) struct SurfacesUi {
     /// When each displayed card first rendered (an app card also when its
     /// buttons changed). Pruned to the live set every render, so a card
     /// that leaves and returns re-arms.
@@ -223,9 +225,75 @@ pub(super) struct SurfacesUi {
     /// The control the keyboard is on, while the cards hold it through the
     /// "focus inactive dialog" command.
     key_cursor: Option<KeyCursor>,
+    /// The Secant overlay draws the cards (its switch): the claims are the
+    /// shown cards', published by [`publish_claims`], and GPUI's unseen
+    /// probes claim nothing.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) secant: bool,
+}
+
+/// What the cards' presentation holds that a chrome drawing them shows:
+/// the quiet cards the user opened and each chooser's selection. The
+/// arming clock stays here: a drawn card's answers come back through
+/// [`BrowserFrame::answer_surface`], which holds them until armed.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PromptFacts {
+    pub expanded: Vec<SurfaceId>,
+    pub selected: Vec<(SurfaceId, Vec<u64>)>,
+}
+
+#[cfg(feature = "secant-overlay")]
+impl PromptFacts {
+    pub(crate) fn expanded(&self, id: SurfaceId) -> bool {
+        self.expanded.contains(&id)
+    }
+
+    pub(crate) fn selection(&self, id: SurfaceId) -> &[u64] {
+        self.selected.iter().find(|(card, _)| *card == id).map_or(&[], |(_, keys)| keys.as_slice())
+    }
+}
+
+/// Publish the cards the chrome shows as the window's input claims, on change.
+#[cfg(feature = "secant-overlay")]
+pub(crate) fn publish_claims(cell: &Rc<RefCell<SurfacesUi>>, bridge: &HostBridge, rects: Vec<[f32; 4]>) {
+    let zones: Vec<DragZone> = rects.into_iter().map(|[x, y, w, h]| DragZone { x, y, w, h }).collect();
+    let changed = {
+        let Ok(mut ui) = cell.try_borrow_mut() else { return };
+        if ui.last_sent.as_ref() == Some(&zones) {
+            false
+        } else {
+            ui.last_sent = Some(zones.clone());
+            true
+        }
+    };
+    if changed {
+        bridge.emit(HostEvent::InputClaims { zones });
+    }
 }
 
 impl SurfacesUi {
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn prompt_facts(&self) -> PromptFacts {
+        let mut expanded: Vec<SurfaceId> = self.expanded.iter().copied().collect();
+        expanded.sort_by_key(|id| id.0);
+        let mut selected: Vec<(SurfaceId, Vec<u64>)> = self.selected.iter().map(|(id, keys)| (*id, keys.clone())).collect();
+        selected.sort_by_key(|(id, _)| id.0);
+        PromptFacts { expanded, selected }
+    }
+
+    /// Opens a quiet card.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn expand_from_chrome(&mut self, id: SurfaceId) {
+        self.expand(id);
+    }
+
+    /// A press on a chooser's option.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn toggle_from_chrome(&mut self, id: SurfaceId, key: u64, multiple: bool) {
+        self.toggle_option(id, key, multiple);
+    }
+
     /// Whether a card's text field has focus (its keys are its own).
     fn field_focused(&self, window: &Window, cx: &App) -> bool {
         self.auth_fields.values().any(|f| f.focused(window, cx))
@@ -419,7 +487,7 @@ fn permission_copy(kind: PermissionKind) -> Option<(&'static str, &'static str)>
     })
 }
 
-fn request_line(request: &PermissionRequest) -> (&'static str, String) {
+pub(super) fn request_line(request: &PermissionRequest) -> (&'static str, String) {
     match permission_copy(request.kind) {
         Some((icon, label)) => (icon, label.to_string()),
         None if request.chromium_name.is_empty() => {
@@ -437,7 +505,7 @@ fn escape_answer(stops: &[KeyStop]) -> Option<SurfaceAction> {
         .find(|&action| stops.contains(&KeyStop::Answer(action, Vec::new())))
 }
 
-fn action_label(action: SurfaceAction) -> &'static str {
+pub(super) fn action_label(action: SurfaceAction) -> &'static str {
     match action {
         SurfaceAction::Allow => "Allow",
         SurfaceAction::AllowOnce => "Allow this time",
@@ -458,7 +526,7 @@ fn action_label(action: SurfaceAction) -> &'static str {
 }
 
 /// What the chooser's primary button sends, or `None` while it is disabled.
-fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceAction, Vec<u64>)> {
+pub(super) fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceAction, Vec<u64>)> {
     if !selected.is_empty() && chooser.can_choose() {
         Some((SurfaceAction::Choose, selected.to_vec()))
     } else if chooser.ok_without_choice {
@@ -641,7 +709,7 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
 /// beside any docked DevTools), the leading pane's cards hugging its leading
 /// edge and the trailing pane's its trailing edge; a single page holds both.
 /// A Peek's surfaces are the Peek card's (`render_peek_find_row`).
-fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 2]) -> (f32, f32, f32) {
+pub(super) fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 2]) -> (f32, f32, f32) {
     let page = if pane == Pane::Trailing && panes[1].page_w > 0 { panes[1] } else { panes[0] };
     let card_w = CARD_W.min(page.page_w as f32 - 2.0 * CARD_INSET).max(0.0);
     let left = if pane == Pane::Trailing {
@@ -674,6 +742,11 @@ fn claims_assembler(cell: Rc<RefCell<SurfacesUi>>, bridge: HostBridge) -> impl I
         move |_bounds, _prepaint, _window, _cx| {
             let changed = {
                 let mut ui = cell.borrow_mut();
+                #[cfg(feature = "secant-overlay")]
+                if ui.secant {
+                    ui.painted.clear();
+                    return;
+                }
                 let zones: Vec<DragZone> = std::mem::take(&mut ui.painted)
                     .into_iter()
                     .map(|b| DragZone {
@@ -738,7 +811,7 @@ impl BrowserFrame {
             self.sync_surface_keyboard(window, cx);
         }
 
-        let mut layer = div().absolute().inset_0();
+        let mut layer = div().id("page-prompts").absolute().inset_0();
         for pane in [Pane::Leading, Pane::Trailing] {
             let (left, top, card_w) = card_column(pane, &panes);
             let mut cards: Vec<gpui::AnyElement> = Vec::new();
@@ -777,6 +850,11 @@ impl BrowserFrame {
                     .gap(theme.space.sm)
                     .children(cards),
             );
+        }
+        // One group for assistive technology while any card shows: the
+        // page's prompts, each a dialog named by its heading.
+        if !surfaces.is_empty() || !app_cards.is_empty() {
+            layer = layer.role(gpui::Role::Group).aria_label(PROMPTS_LABEL);
         }
         layer.child(claims_assembler(self.surfaces_ui.clone(), self.bridge.clone()))
     }
@@ -820,12 +898,14 @@ impl BrowserFrame {
         }
     }
 
-    fn surface_card_shell(&self, id: SurfaceId, name: &str) -> Stateful<Div> {
-        self.card_shell(ElementId::Name(format!("surface-{name}-{}", id.0).into()))
+    fn surface_card_shell(&self, id: SurfaceId, name: &str, label: impl Into<SharedString>) -> Stateful<Div> {
+        self.card_shell(ElementId::Name(format!("surface-{name}-{}", id.0).into()), label)
     }
 
     /// Every card's frame, a surface's or an app card's.
-    fn card_shell(&self, id: ElementId) -> Stateful<Div> {
+    /// A non-modal dialog named `label` (its heading) to assistive
+    /// technology.
+    fn card_shell(&self, id: ElementId, label: impl Into<SharedString>) -> Stateful<Div> {
         let theme = &self.theme;
         // Opaque: the card sits on the native page and stays while menus
         // come and go. The window has one native glass rect, which the
@@ -842,6 +922,8 @@ impl BrowserFrame {
             .text_size(px(TEXT))
             .text_color(theme.text_primary)
             .child(card_probe(self.surfaces_ui.clone()))
+            .role(gpui::Role::Dialog)
+            .aria_label(label)
     }
 
     /// An accent text link answering `action` with `choices`; its element id
@@ -857,6 +939,8 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         self.key_ring(id, &KeyStop::Answer(action, choices.clone()), div())
             .id(ElementId::Name(format!("surface-{}-{name}", id.0).into()))
+            .role(gpui::Role::Link)
+            .aria_label(text.clone())
             .text_color(self.theme.accent)
             .cursor_pointer()
             .child(text)
@@ -871,7 +955,7 @@ impl BrowserFrame {
 
     /// An answer from a card. Dropped (silently: the user just clicks again)
     /// until the card is armed and the window is active.
-    fn answer_surface(
+    pub(super) fn answer_surface(
         &mut self,
         id: SurfaceId,
         action: SurfaceAction,
@@ -936,7 +1020,7 @@ impl BrowserFrame {
         let theme = &self.theme;
         // The origin leads and wraps whole: Chromium formatted it for
         // security display, and the registrable domain is at its end.
-        let card = self.surface_card_shell(id, "permission").child(
+        let card = self.surface_card_shell(id, "permission", format!("{} wants to", prompt.origin)).child(
             div()
                 .pr(theme.space.xl)
                 .flex()
@@ -987,15 +1071,15 @@ impl BrowserFrame {
             } else {
                 Look::Quiet
             };
-            let answer = self.surface_answer(id, action, look, cx).child(label);
+            let answer = self.surface_answer(id, action, look, label.clone(), cx).child(label);
             if look == Look::Quiet { quiet.push(answer) } else { pair.push(answer) }
         }
         answer_stack(&self.theme, pair, quiet)
     }
 
     /// One answer in `look`; the caller adds its label.
-    fn surface_answer(&self, id: SurfaceId, action: SurfaceAction, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
-        let element = look.element(ElementId::Name(format!("surface-{}-{action:?}", id.0).into()), &self.theme);
+    fn surface_answer(&self, id: SurfaceId, action: SurfaceAction, look: Look, label: SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+        let element = look.element(ElementId::Name(format!("surface-{}-{action:?}", id.0).into()), &self.theme, label);
         self.key_ring(id, &KeyStop::Answer(action, Vec::new()), element).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -1020,7 +1104,7 @@ impl BrowserFrame {
             } else {
                 Look::Quiet
             };
-            let element = self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), look.element(button_id, theme));
+            let element = self.key_ring(id, &KeyStop::Answer(SurfaceAction::Choose, vec![key]), look.element(button_id, theme, button.label.clone()));
             let column = if look == Look::Quiet { &mut quiet } else { &mut pair };
             column.push(element.child(button.label.clone()).on_mouse_down(
                 MouseButton::Left,
@@ -1048,7 +1132,9 @@ impl BrowserFrame {
                     ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
                     crate::icons::X,
                     theme.text_muted,
-                ),
+                )
+                .role(gpui::Role::Button)
+                .aria_label("Dismiss"),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -1076,7 +1162,7 @@ impl BrowserFrame {
                 .into_any_element(),
         };
         let mut card = self
-            .surface_card_shell(id, "extension-install")
+            .surface_card_shell(id, "extension-install", prompt.title.clone())
             .child(icon_title(theme, icon, prompt.title.clone()).pr(theme.space.xl));
         if !prompt.permissions.is_empty() {
             card = card.child(small_muted(theme, "It can:"));
@@ -1116,7 +1202,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let selected: Vec<u64> = self.surfaces_ui.borrow().selection(id).to_vec();
-        let mut card = self.surface_card_shell(id, "device-chooser").child(
+        let mut card = self.surface_card_shell(id, "device-chooser", chooser.title.clone()).child(
             div()
                 .pr(theme.space.xl)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1177,7 +1263,10 @@ impl BrowserFrame {
             ElementId::Name(format!("surface-{}-choose", id.0).into()),
             theme,
             answer.is_some(),
-        );
+        )
+        .role(gpui::Role::Button)
+        .aria_label(chooser.ok_label.clone())
+        .aria_disabled(answer.is_none());
         let primary = match &answer {
             Some((action, choices)) => {
                 self.key_ring(id, &KeyStop::Answer(*action, choices.clone()), primary)
@@ -1194,11 +1283,13 @@ impl BrowserFrame {
                 }
             }),
         );
-        let cancel = self.surface_answer(id, SurfaceAction::Deny, Look::Ghost, cx).child(chooser.cancel_label.clone());
+        let cancel = self
+            .surface_answer(id, SurfaceAction::Deny, Look::Ghost, chooser.cancel_label.clone().into(), cx)
+            .child(chooser.cancel_label.clone());
         let mut quiet = Vec::new();
         if chooser.rescan {
             let rescan = self
-                .surface_answer(id, SurfaceAction::Rescan, Look::Quiet, cx)
+                .surface_answer(id, SurfaceAction::Rescan, Look::Quiet, action_label(SurfaceAction::Rescan).into(), cx)
                 .child(crate::icons::icon(crate::icons::ROTATE_CW, px(ICON), theme.text_muted))
                 .child(action_label(SurfaceAction::Rescan));
             // Off while a scan runs; the host would refuse it then.
@@ -1230,6 +1321,10 @@ impl BrowserFrame {
         let hover = if selected { rest } else { choosable.then_some(theme.surface_hover) };
         let mut row = div()
             .id(ElementId::Name(format!("surface-{}-option-{key}", id.0).into()))
+            .role(gpui::Role::ListItem)
+            .aria_label(option.label.clone())
+            .aria_selected(selected)
+            .aria_disabled(!choosable)
             .group(GROUP)
             .relative()
             .h(px(OPTION_H))
@@ -1355,7 +1450,7 @@ impl BrowserFrame {
     /// The arrows are off while there is nothing to step through (no text,
     /// or a final result of no matches), as on the stock bar.
     fn render_find_card(&self, id: SurfaceId, find: &Find, cx: &mut Context<Self>) -> Stateful<Div> {
-        let card = self.surface_card_shell(id, "find");
+        let card = self.surface_card_shell(id, "find", "Find in page");
         match self.find_controls(id, find, cx) {
             Some(controls) => card.child(controls),
             None => card,
@@ -1402,7 +1497,10 @@ impl BrowserFrame {
                 ElementId::Name(format!("surface-{}-{action:?}", id.0).into()),
                 icon,
                 theme.text_muted,
-            );
+            )
+            .role(gpui::Role::Button)
+            .aria_label(action_label(action))
+            .aria_disabled(!can_step);
             if can_step {
                 button.on_mouse_down(
                     MouseButton::Left,
@@ -1437,6 +1535,8 @@ impl BrowserFrame {
                         crate::icons::X,
                         theme.text_muted,
                     )
+                    .role(gpui::Role::Button)
+                    .aria_label("Close find")
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
@@ -1649,9 +1749,10 @@ impl BrowserFrame {
         // is the name, and the line below says when it is not private.
         let host = auth.origin.split_once("://").map_or(auth.origin.as_str(), |(_, host)| host);
         let proxy = if auth.proxy { "the proxy " } else { "" };
-        let mut card = self.surface_card_shell(id, "http-auth").child(
-            div().pr(theme.space.xl).font_weight(gpui::FontWeight::SEMIBOLD).child(format!("Sign in to {proxy}{host}")),
-        );
+        let title = format!("Sign in to {proxy}{host}");
+        let mut card = self
+            .surface_card_shell(id, "http-auth", title.clone())
+            .child(div().pr(theme.space.xl).font_weight(gpui::FontWeight::SEMIBOLD).child(title));
         if auth.not_private {
             card = card.child(
                 div()
@@ -1676,7 +1777,9 @@ impl BrowserFrame {
                         ElementId::Name(format!("surface-{}-saved-{key}", id.0).into()),
                         theme,
                         true,
-                    ),
+                    )
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Sign in as {}", saved.username)),
                 )
                 .child(format!("Sign in as {}", saved.username))
                 .on_mouse_down(
@@ -1695,7 +1798,7 @@ impl BrowserFrame {
         }
         let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
         // With a saved credential, its button is the primary answer.
-        let sign_in = if saved.is_some() { Look::Ghost } else { Look::Filled }.element(sign_in_id, theme);
+        let sign_in = if saved.is_some() { Look::Ghost } else { Look::Filled }.element(sign_in_id, theme, action_label(SurfaceAction::SignIn));
         let sign_in = self.key_ring(id, &KeyStop::SignIn, sign_in);
         let sign_in = sign_in.child(action_label(SurfaceAction::SignIn)).on_mouse_down(
             MouseButton::Left,
@@ -1704,7 +1807,7 @@ impl BrowserFrame {
                 this.submit_credentials(id, window, cx);
             }),
         );
-        let cancel = self.surface_answer(id, SurfaceAction::Deny, Look::Ghost, cx).child("Cancel");
+        let cancel = self.surface_answer(id, SurfaceAction::Deny, Look::Ghost, "Cancel".into(), cx).child("Cancel");
         card.child(answer_stack(theme, vec![sign_in, cancel], Vec::new())).child(self.surface_dismiss(id, cx))
     }
 
@@ -1719,7 +1822,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let mut card = self
-            .surface_card_shell(id, "download-warning")
+            .surface_card_shell(id, "download-warning", warning.file_name.clone())
             .child(icon_title(
                 theme,
                 crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary),
@@ -1744,7 +1847,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let mut card = self
-            .surface_card_shell(id, "password-save")
+            .surface_card_shell(id, "password-save", prompt.title.clone())
             .child(
                 icon_title(
                     theme,
@@ -1791,7 +1894,7 @@ impl BrowserFrame {
             (SurfaceAction::Allow, sad.button_label.clone().into()),
             (SurfaceAction::FollowLink, sad.link.clone().into()),
         ];
-        self.surface_card_shell(id, "sad-tab").child(text).child(self.surface_buttons(id, answers, cx))
+        self.surface_card_shell(id, "sad-tab", sad.message.clone()).child(text).child(self.surface_buttons(id, answers, cx))
     }
 
     /// A content-setting chip (blocked pop-ups): one line in Chromium's words
@@ -1805,20 +1908,24 @@ impl BrowserFrame {
             None => (SurfaceAction::Open, crate::icons::CHEVRON_RIGHT),
             Some(_) => (SurfaceAction::Close, crate::icons::CHEVRON_DOWN),
         };
+        // Open, the bubble's title is the header: one name, said once.
+        let heading = match &chip.bubble {
+            Some(bubble) => bubble.title.trim_end_matches(':').to_string(),
+            None => chip.tooltip.clone(),
+        };
         let header = self
             .key_ring(id, &KeyStop::Answer(toggle, Vec::new()), div())
             .id(ElementId::Name(format!("surface-{}-chip", id.0).into()))
+            .role(gpui::Role::Button)
+            .aria_label(heading.clone())
+            .aria_expanded(chip.bubble.is_some())
             .flex()
             .items_center()
             .gap(theme.space.sm)
             .cursor_pointer()
             .text_color(theme.text_secondary)
             .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
-            // Open, the bubble's title is the header: one name, said once.
-            .child(div().flex_1().min_w_0().child(match &chip.bubble {
-                Some(bubble) => bubble.title.trim_end_matches(':').to_string(),
-                None => chip.tooltip.clone(),
-            }))
+            .child(div().flex_1().min_w_0().child(heading.clone()))
             .child(crate::icons::icon(chevron, px(ICON), theme.text_muted))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1827,7 +1934,7 @@ impl BrowserFrame {
                     this.answer_surface(id, toggle, Vec::new(), window);
                 }),
             );
-        let card = self.surface_card_shell(id, "content-chip").child(header);
+        let card = self.surface_card_shell(id, "content-chip", heading).child(header);
         let Some(bubble) = &chip.bubble else {
             return card;
         };
@@ -1866,6 +1973,9 @@ impl BrowserFrame {
                 card = card.child(if choice.modifiable {
                     self.key_ring(id, &KeyStop::Answer(action, Vec::new()), row)
                         .id(ElementId::Name(format!("surface-{}-{action:?}", id.0).into()))
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(label.clone())
+                        .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1896,7 +2006,7 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = &self.theme;
-        let mut card = self.surface_card_shell(id, "infobar");
+        let mut card = self.surface_card_shell(id, "infobar", infobar.title.clone().unwrap_or_else(|| infobar.message.clone()));
         let mut text = div()
             .when(infobar.closeable, |text| text.pr(theme.space.xl))
             .flex()
@@ -1975,15 +2085,18 @@ impl BrowserFrame {
         let theme = &self.theme;
         let alert = card.alert;
         let heading = |text: String| div().pr(theme.space.xl).font_weight(gpui::FontWeight::SEMIBOLD).child(text);
-        let shell = self.card_shell(ElementId::Name(format!("app-feedback-{}", card.alert).into()));
+        let id = ElementId::Name(format!("app-feedback-{}", card.alert).into());
         if let AlertPhase::Saved(path) = &card.phase {
-            return shell
+            return self
+                .card_shell(id, "Report saved")
                 .child(heading("Report saved".into()))
                 .child(small_muted(theme, format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
                 .child(self.feedback_button(alert, FeedbackAnswer::Done, true, cx));
         }
-        let mut form = shell
-            .child(heading(format!("Send feedback about {}", card.extension_name)))
+        let title = format!("Send feedback about {}", card.extension_name);
+        let mut form = self
+            .card_shell(id, title.clone())
+            .child(heading(title))
             .child(small_muted(theme, "Tell us what you needed, so we know what to support next."));
         let fields = self
             .surfaces_ui
@@ -2058,7 +2171,7 @@ impl BrowserFrame {
         let theme = &self.theme;
         let id = ElementId::Name(format!("app-feedback-{alert}-{answer:?}").into());
         let look = if primary { Look::Filled } else { Look::Ghost };
-        self.key_ring(CardId::Feedback(alert), &KeyStop::Feedback(answer), look.element(id, theme))
+        self.key_ring(CardId::Feedback(alert), &KeyStop::Feedback(answer), look.element(id, theme, answer.label()))
             .child(answer.label())
             .on_mouse_down(
                 MouseButton::Left,
@@ -2119,7 +2232,11 @@ impl BrowserFrame {
             .first()
             .map(request_line)
             .unwrap_or((crate::icons::SHIELD, String::from("Use a permission")));
-        self.key_ring(id, &KeyStop::Expand, self.surface_card_shell(id, "quiet-permission"))
+        let line = format!("{} asked to {}", prompt.origin, label.to_lowercase());
+        self.key_ring(id, &KeyStop::Expand, self.surface_card_shell(id, "quiet-permission", line.clone()))
+            // The whole card is the button that opens it.
+            .role(gpui::Role::Button)
+            .aria_expanded(false)
             .cursor_pointer()
             .child(
                 div()
@@ -2130,7 +2247,7 @@ impl BrowserFrame {
                     .child(crate::icons::icon(glyph, px(ICON), theme.text_secondary))
                     // min_w_0 lets a long origin wrap instead of shoving the
                     // chevron through the card's edge.
-                    .child(div().flex_1().min_w_0().child(format!("{} asked to {}", prompt.origin, label.to_lowercase())))
+                    .child(div().flex_1().min_w_0().child(line))
                     .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, px(ICON), theme.text_muted).flex_none()),
             )
             .on_mouse_down(
@@ -2154,8 +2271,8 @@ enum Look {
 }
 
 impl Look {
-    fn element(self, id: ElementId, theme: &Theme) -> Stateful<Div> {
-        match self {
+    fn element(self, id: ElementId, theme: &Theme, label: impl Into<SharedString>) -> Stateful<Div> {
+        let element = match self {
             Look::Filled => components::primary_button(id, theme, true),
             Look::Ghost => components::secondary_button(id, theme, true),
             Look::Quiet => div()
@@ -2167,7 +2284,8 @@ impl Look {
                 .text_color(theme.text_secondary)
                 .hover(|style| style.text_color(theme.text_primary))
                 .cursor_pointer(),
-        }
+        };
+        element.role(gpui::Role::Button).aria_label(label)
     }
 }
 

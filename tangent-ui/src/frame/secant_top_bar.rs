@@ -42,6 +42,8 @@ pub(crate) struct RootFacts {
     pub copied_ago: Option<f64>,
     /// The host notice, and seconds since it was posted.
     pub notice: Option<(String, f64)>,
+    /// The prompt cards' presentation (opened quiet cards, chooser picks).
+    pub prompts: super::surfaces::PromptFacts,
     /// The command bar, while it is open.
     pub palette: Option<super::palette::PaletteProjection>,
 }

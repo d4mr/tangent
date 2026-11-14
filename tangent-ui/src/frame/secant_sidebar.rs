@@ -59,6 +59,12 @@ pub(crate) enum RootRequest {
     /// A pinned extension action was pressed: its popup's right edge goes at
     /// `right` (window points).
     RunExtensionAction { id: String, right: f32 },
+    /// A prompt card's answer: held by the root until the card is armed.
+    AnswerSurface { id: crate::surfaces::SurfaceId, action: crate::surfaces::SurfaceAction, choices: Vec<u64> },
+    /// A quiet prompt card was pressed: it opens into the full card.
+    ExpandSurface(crate::surfaces::SurfaceId),
+    /// A chooser's option was pressed.
+    ToggleSurfaceOption { id: crate::surfaces::SurfaceId, key: u64, multiple: bool },
 }
 
 impl Host {

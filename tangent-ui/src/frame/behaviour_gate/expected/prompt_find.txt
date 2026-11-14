@@ -1,0 +1,54 @@
+script prompt_find
+mount
+  claims 1
+  zones present
+  event {"type":"keyboard_claim_changed","claimed":true}
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Group "Page prompts"
+  names Dialog "Find in page"
+  names TextInput "Find in page"
+  names Button "Previous match" disabled
+  names Button "Next match" disabled
+  names Button "Close find"
+  focus TextInput "Find in page"
+step 0: key a
+  took key true
+  event {"type":"surface_action","id":"7","action":"find","query":"a"}
+  names - Button "Previous match" disabled
+  names - Button "Next match" disabled
+  names + Button "Previous match"
+  names + Button "Next match"
+step 1: key b
+  took key true
+  event {"type":"surface_action","id":"7","action":"find","query":"ab"}
+step 2: host: Chromium finds three
+step 3: key enter
+  took key true
+  event {"type":"surface_action","id":"7","action":"find_next"}
+  event {"type":"surface_action","id":"7","action":"find","query":"ab"}
+step 4: click Button "Next match"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"find_next"}
+step 5: click Button "Previous match"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"find_previous"}
+step 6: key escape
+  took key false
+  event {"type":"surface_action","id":"7","action":"dismiss"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  focus Window
+step 7: click Button "Close find"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"dismiss"}

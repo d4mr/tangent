@@ -1,0 +1,47 @@
+script prompt_device_chooser
+mount
+  claims 1
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Group "Page prompts"
+  names Dialog "beta.example wants to connect"
+  names ListItem "Keyboard K1"
+  names ListItem "Mouse M2"
+  names Button "Connect" disabled
+  names Button "Cancel"
+  names Button "Search again"
+  names Button "Dismiss"
+  focus Window
+step 0: wait 600 ms
+step 1: click Button "Connect"
+  took down true, up false
+step 2: click ListItem "Keyboard K1"
+  took down true, up false
+  names - ListItem "Keyboard K1"
+  names - Button "Connect" disabled
+  names + ListItem "Keyboard K1" selected
+  names + Button "Connect"
+step 3: click ListItem "Mouse M2"
+  took down true, up false
+  names - ListItem "Keyboard K1" selected
+  names - ListItem "Mouse M2"
+  names + ListItem "Keyboard K1"
+  names + ListItem "Mouse M2" selected
+step 4: click Button "Search again"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"rescan"}
+step 5: click Button "Connect"
+  took down true, up false
+  event {"type":"surface_action","id":"7","action":"choose","choices":["12"]}

@@ -56,6 +56,8 @@ pub(crate) struct OverlayPaint {
     pub sidebar: Option<SidebarModel>,
     /// The window's top bar.
     pub top_bar: Option<TopBarModel>,
+    /// The prompt cards over the page.
+    pub prompts: Option<super::secant_surfaces::PromptsModel>,
     /// The command bar, while it is open.
     pub command_bar: Option<PaletteProjection>,
     /// The window's width in points (the command bar sizes from it).
@@ -102,7 +104,8 @@ impl OverlayPaint {
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
         let agent = AgentOverlayPaint::capture(state, theme);
-        Self { sidebar, top_bar, command_bar, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
+        let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
+        Self { sidebar, top_bar, prompts, command_bar, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
     }
 }
 
@@ -155,6 +158,11 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         }
         if let Some(model) = &overlay.sidebar {
             root = root.child(secant_sidebar::element(cx, model, host));
+        }
+        // The cards over the page, under the Peek scrim and the command
+        // bar, as GPUI's layer sits.
+        if let Some(model) = &overlay.prompts {
+            root = root.child(super::secant_surfaces::element(cx, model, host));
         }
     }
     if let Some(scrim) = &overlay.scrim {
@@ -257,6 +265,13 @@ pub(crate) struct OverlayRoot {
     focused_opening: Option<u64>,
     /// Where the shown panel's glass goes, once this root is the overlay.
     glass: Option<(super::overlay_glass::OverlayGlass, HostBridge)>,
+    /// Where the shown prompt cards' input claims go, once this root is
+    /// the overlay, and the cards the paint shows.
+    claims: Option<(Rc<RefCell<super::surfaces::SurfacesUi>>, HostBridge)>,
+    prompt_cards: Vec<crate::surfaces::SurfaceId>,
+    /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
+    /// Tab walks its controls and Escape gives the keyboard back.
+    chrome_keyboard: bool,
 }
 
 /// secant-kit's command bar panel: its key and corner radius.
@@ -305,7 +320,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), chrome_keyboard: false }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -322,6 +337,21 @@ impl OverlayRoot {
     pub(crate) fn take_over_glass(&mut self, cell: super::overlay_glass::OverlayGlass, bridge: HostBridge) {
         self.glass = Some((cell, bridge));
         self.publish_glass();
+    }
+
+    /// Take the prompt cards' input claims: from now on they are the shown
+    /// cards' rects.
+    pub(crate) fn take_over_claims(&mut self, cell: Rc<RefCell<super::surfaces::SurfacesUi>>, bridge: HostBridge) {
+        // Published once laid out: before that this root shows no card.
+        self.claims = Some((cell, bridge));
+    }
+
+    /// Each shown card's rect, as the window's input claims.
+    fn publish_claims(&self) {
+        if let Some((cell, bridge)) = &self.claims {
+            let rects = self.prompt_cards.iter().filter_map(|id| self.ui.rect_of_key(&super::secant_surfaces::card_key(*id))).collect();
+            super::surfaces::publish_claims(cell, bridge, rects);
+        }
     }
 
     /// The frontmost glass panel shown: the command bar's. (The site menu
@@ -387,6 +417,7 @@ impl OverlayRoot {
             zones.geometry = keyed_geometry(&self.ui);
         }
         self.publish_glass();
+        self.publish_claims();
         // A command bar opening takes the keyboard, its text selected.
         if self.opening != self.focused_opening {
             self.focused_opening = match self.opening {
@@ -400,7 +431,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), chrome_keyboard: false }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -414,6 +445,7 @@ impl OverlayRoot {
             self.theme = Some(theme);
         }
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
+        self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.ids()).unwrap_or_default();
         self.ui.provide(paint_spec);
     }
 
@@ -436,6 +468,19 @@ impl OverlayRoot {
         self.ui.frame(width, height, 0.0);
         self.laid_out();
         handled
+    }
+
+    /// The host's keyboard focus moved onto (`held`) or off the chrome, as
+    /// GPUI's root takes it: onto it, the first control takes the keyboard
+    /// unless one has it; off it, the control lets it go.
+    pub(crate) fn set_chrome_keyboard(&mut self, held: bool) -> bool {
+        self.chrome_keyboard = held;
+        if held && !self.ui.has_focus() {
+            self.ui.focus_first();
+        } else if !held && self.ui.has_focus() {
+            self.ui.blur();
+        }
+        self.settle(true)
     }
 
     /// The window's size in points, which input frames lay out at.
@@ -466,6 +511,13 @@ impl OverlayRoot {
         let handled = if !is_down {
             self.ui.input(Input::KeyUp { key, modifiers }).yes()
         } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
+            true
+        } else if self.chrome_keyboard && key == Key::Escape && modifiers == Modifiers::NONE {
+            // The keyboard goes back to the page.
+            self.ui.blur();
+            if let Some(host) = &self.sidebar {
+                host.emit(crate::host_event::HostEvent::ChromeFocusReleased);
+            }
             true
         } else {
             match key_char {
@@ -603,6 +655,7 @@ mod tests {
         OverlayPaint {
             sidebar: None,
             top_bar: None,
+            prompts: None,
             command_bar: None,
             width: s.width as f32,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),

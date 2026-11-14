@@ -1,6 +1,5 @@
 script today_drag_to_saved
 mount
-  event {"type":"input_claims","zones":[]}
   zones present
   model sidebar width 200
   model space 00000000-0000-0000-0000-000000005ace "Work" active

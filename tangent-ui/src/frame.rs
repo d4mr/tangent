@@ -98,6 +98,8 @@ pub(crate) mod secant_sidebar;
 pub(crate) mod secant_top_bar;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_command_bar;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_surfaces;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -903,6 +905,11 @@ fn tick_secant_overlay(entry: &WindowEntry) {
                     Some(cell) => overlay.root().take_over_glass(cell, HostBridge::for_window(entry.state.clone())),
                     None => log::error!("the Secant overlay could not take the panel glass over; GPUI keeps it"),
                 }
+                // And the prompt cards' input claims: the shown cards'.
+                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.surfaces_ui.clone()).ok()).flatten() {
+                    Some(cell) => overlay.root().take_over_claims(cell, HostBridge::for_window(entry.state.clone())),
+                    None => log::error!("the Secant overlay could not take the input claims over; GPUI keeps them"),
+                }
                 overlay.root().attach_sidebar(entry.state.clone(), HostBridge::for_window(entry.state.clone()));
                 SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
             }
@@ -1086,6 +1093,12 @@ pub(crate) fn pointer_left_chrome(state: &RefCell<WindowState>) -> bool {
 /// The host's keyboard focus moved onto or off a window's chrome
 /// ([`BrowserFrame::set_chrome_keyboard`]).
 pub fn set_chrome_keyboard(entry: &WindowEntry, held: bool) {
+    // The Secant overlay's controls are the ones shown: they take it too.
+    #[cfg(feature = "secant-overlay")]
+    if let Some(overlay) = entry.secant_overlay() {
+        secant_overlay::dispatch(&overlay, |overlay| overlay.root().set_chrome_keyboard(held));
+        run_overlay_requests(entry, &overlay);
+    }
     let handle = entry.gpui_window;
     update_app_later(move |cx| {
         handle
@@ -2590,6 +2603,15 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::PaletteActivate(arm) => self.palette.update(cx, |palette, cx| palette.activate_from_chrome(arm, cx)),
             secant_sidebar::RootRequest::ClosePalette => self.close_palette(cx),
             secant_sidebar::RootRequest::RunExtensionAction { id, right } => self.run_extension_action(id, Some(px(right)), cx),
+            secant_sidebar::RootRequest::AnswerSurface { id, action, choices } => self.answer_surface(id, action, choices, window),
+            secant_sidebar::RootRequest::ExpandSurface(id) => {
+                self.surfaces_ui.borrow_mut().expand_from_chrome(id);
+                cx.notify();
+            }
+            secant_sidebar::RootRequest::ToggleSurfaceOption { id, key, multiple } => {
+                self.surfaces_ui.borrow_mut().toggle_from_chrome(id, key, multiple);
+                cx.notify();
+            }
         }
     }
 
@@ -2609,6 +2631,7 @@ impl BrowserFrame {
             draft_open: self.space_draft.borrow().is_presented(),
             copied_ago: self.top_bar.read(cx).copied_ago(),
             notice: self.top_bar.read(cx).notice_ago(),
+            prompts: self.surfaces_ui.borrow().prompt_facts(),
             palette: self.palette.read(cx).projection(),
         }
     }
