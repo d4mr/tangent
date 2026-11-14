@@ -64,8 +64,11 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
             Some(index) if act.by_pointer() => pick.request(RootRequest::PaletteActivate(index + 1)),
             _ => pick.request(RootRequest::PaletteSubmit),
         })
-        .on_dismiss(move |_| dismiss.request(RootRequest::ClosePalette))
-        .motion(cx);
+        .on_dismiss(move |_| dismiss.request(RootRequest::ClosePalette));
+    // No `.motion(cx)`: it reads Secant's clock, which this overlay never
+    // advances (time arrives as facts), so the bar stayed on its first
+    // arrival frame: transparent, 6 points low. The arrival waits for a kit
+    // entry that takes GPUI's palette presence as a fact.
     let close = host.clone();
     let scrim = el()
         .fill_width()

@@ -1525,38 +1525,35 @@ fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
         "saved_rows",
         "folder",
         "keyboard_walk",
+        "today_mute_context",
+        "spaces",
     ];
     let failures = secant_sidebar_differences(cx, &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The scripts still open, for the report.
-#[gpui::test]
-#[ignore = "open: since kit 4d11baf a right-click on a Today tab or a space answers Yes where GPUI's answers No (today_mute_context, spaces)"]
-fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["today_mute_context", "spaces"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The top bar does what its logs say.
 #[gpui::test]
 fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
-    let names = ["top_bar_navigation", "top_bar_regions", "top_bar_sidebar_toggle", "top_bar_zoom", "top_bar_peek_recede", "top_bar_notice"];
+    let names = [
+        "top_bar_navigation",
+        "top_bar_regions",
+        "top_bar_sidebar_toggle",
+        "top_bar_zoom",
+        "top_bar_peek_recede",
+        "top_bar_notice",
+        "top_bar_address",
+        "top_bar_pinned",
+    ];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The top bar's scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the command bar's panel glass (top_bar_address); the site menu is not ported, so no glass shows (top_bar_site_settings); the site marker sits 9 points right of GPUI's (top_bar_page_info); a right-click on a pinned action answers the release Yes (top_bar_pinned); Landing's own panel is not ported (top_bar_surfaces)"]
+#[ignore = "open: the site menu is not wired yet, so no glass shows (top_bar_site_settings); the site marker sits 3 points right of GPUI's: the kit bar's ends are 4 points further out and its zoom chip and URL group wider (top_bar_page_info); Landing's own panel is not ported (top_bar_surfaces)"]
 fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let open = [
-        "top_bar_address",
-        "top_bar_site_settings",
-        "top_bar_page_info",
-        "top_bar_pinned",
-        "top_bar_surfaces",
-    ];
+    let open = ["top_bar_site_settings", "top_bar_page_info", "top_bar_surfaces"];
     let failures = secant_differences(cx, top_bar_scripts(), &open);
     assert!(failures.is_empty(), "{failures}");
 }
@@ -1590,15 +1587,7 @@ fn the_secant_prompt_cards_open_scripts(cx: &mut TestAppContext) {
 /// The command bar does what its logs say.
 #[gpui::test]
 fn the_secant_command_bar_matches_gpui(cx: &mut TestAppContext) {
-    let failures = secant_differences(cx, command_bar_scripts(), &["command_bar_command"]);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The command bar's scripts on the Secant command bar, for the report.
-#[gpui::test]
-#[ignore = "open: the field overflows its panel (glass check: navigate, switch_tab, dismiss); a row press answers down No where GPUI's takes it (click_row)"]
-fn the_secant_command_bar_open_scripts(cx: &mut TestAppContext) {
-    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_dismiss"];
+    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_command", "command_bar_dismiss"];
     let failures = secant_differences(cx, command_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
