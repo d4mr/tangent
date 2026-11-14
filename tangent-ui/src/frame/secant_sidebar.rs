@@ -23,7 +23,8 @@ use super::HostBridge;
 use super::drag_regions::probe_keys;
 use super::sidebar_model::{Entry, EntryId, SidebarModel};
 use crate::commands::Command;
-use crate::host_event::HostEvent;
+use super::drag::today_reorder_anchor;
+use crate::host_event::{HapticPattern, HostEvent};
 use crate::state::{SavedKey, SavedTarget, WindowState};
 
 /// What the chrome's presses (the sidebar's, the top bar's) act through:
@@ -68,6 +69,18 @@ impl Host {
         let state = self.state.borrow();
         let space = state.active_space_id?;
         state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
+    }
+
+    /// A Today row dropped at insertion `slot` of the Today list: the
+    /// reorder GPUI's drop asks for ([`today_reorder_anchor`]), nothing when
+    /// it lands where it was.
+    fn today_dropped(&self, dragged: &EntryId, today: &[crate::state::TabKey], slot: usize) {
+        let EntryId::Live(key) = dragged else { return };
+        let Some(cur) = today.iter().position(|row| row == key) else { return };
+        if let Some(before_tab_id) = today_reorder_anchor(today, cur, slot) {
+            self.emit(HostEvent::TabReordered { target: key.clone(), before_tab_id });
+            self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+        }
     }
 
     pub(super) fn request(&self, request: RootRequest) {
@@ -172,7 +185,9 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
     let grid = favorites(cx).width(inner).tiles(tiles);
 
-    // Saved: rows, and folders holding the rows under them.
+    // Saved: rows, and folders holding the rows under them. (Drops wait on
+    // a row list whose label assistive technology is not given: GPUI's
+    // Saved rows sit in no named group.)
     let mut saved: Vec<El> = Vec::new();
     let mut rows = model.saved.iter().peekable();
     while let Some(row) = rows.next() {
@@ -193,7 +208,13 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
         action_row(cx, Glyph::Plus, "New Tab").claims(false).on_press(move |_, _| host.request(RootRequest::Command(Command::NewTab)))
     };
     let today: Vec<El> = model.today.iter().map(|entry| today_row(cx, entry, host)).collect();
-    let today = El::from(row_list(cx, "Tabs").children(today)).role(Role::TabList).key(probe_keys::TODAY);
+    let keys: Vec<crate::state::TabKey> =
+        model.today.iter().filter_map(|entry| if let EntryId::Live(key) = &entry.id { Some(key.clone()) } else { None }).collect();
+    let today = {
+        let drop = host.clone();
+        row_list(cx, "Tabs").children(today).on_drop::<EntryId>(move |_, dragged, slot| drop.today_dropped(&dragged, &keys, slot))
+    };
+    let today = El::from(today).role(Role::TabList).key(probe_keys::TODAY);
 
     let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
     let ids: Rc<Vec<uuid::Uuid>> = Rc::new(model.spaces.iter().map(|space| space.id).collect());

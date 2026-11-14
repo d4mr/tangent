@@ -987,7 +987,7 @@ fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "open: a demoting cmd-press on a favourite still arms its drag (zones clear), and the command bar (new_tab)"]
 fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites"]);
+    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites", "today_drag_reorder", "today_drag_to_saved"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
