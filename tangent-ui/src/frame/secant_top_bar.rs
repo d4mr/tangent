@@ -48,6 +48,8 @@ pub(crate) struct RootFacts {
     pub prompts: super::surfaces::PromptFacts,
     /// The command bar, while it is open.
     pub palette: Option<super::palette::PaletteProjection>,
+    /// Landing, while it shows.
+    pub landing: Option<super::landing::LandingProjection>,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).

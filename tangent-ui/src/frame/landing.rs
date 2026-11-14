@@ -24,6 +24,10 @@ pub(super) struct LandingInputView {
     release_focus: FocusHandle,
     input: String,
     focused: bool,
+    /// How many fresh fields Cmd+T asked for: a chrome drawing the field
+    /// focuses its own afresh on each.
+    #[cfg_attr(not(feature = "secant-overlay"), allow(dead_code))]
+    fresh: u64,
     input_state: Entity<InputState>,
     _input_subscription: gpui::Subscription,
 }
@@ -70,6 +74,7 @@ impl LandingInputView {
             release_focus,
             input: String::new(),
             focused: false,
+            fresh: 0,
             input_state,
             _input_subscription: input_subscription,
         }
@@ -82,6 +87,7 @@ impl LandingInputView {
     /// Cmd+T while Landing is visible focuses a fresh inline new-tab field.
     pub(super) fn focus_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.clear();
+        self.fresh += 1;
         self.input_state.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
@@ -115,6 +121,31 @@ impl LandingInputView {
             input: self.input.clone(),
         });
         self.release_focus(window, cx);
+    }
+}
+
+/// The field as a chrome drawing it (the Secant overlay) reads and works it:
+/// this view stays the authority on its focus (the keyboard claim) and on
+/// what a submit does.
+#[cfg(feature = "secant-overlay")]
+impl LandingInputView {
+    pub(super) fn fresh(&self) -> u64 {
+        self.fresh
+    }
+
+    /// The chrome's field took or let go the keyboard.
+    pub(super) fn focused_in_chrome(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.focused != focused {
+            self.focused = focused;
+            cx.emit(LandingInputEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Enter in the chrome's field, with what it holds.
+    pub(super) fn submit_from_chrome(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input = input;
+        self.submit(window, cx);
     }
 }
 
@@ -278,21 +309,58 @@ impl BrowserFrame {
     /// Arrival: the greeting, then the field 30 ms later, each rising 8 pt
     /// and fading in on the house ease-out, home inside the frame's 400 ms
     /// landing clock.
+    /// The greeting's and the field's arrivals, each `0..=1` eased.
+    fn landing_arrivals(&self) -> (f32, f32) {
+        let elapsed_ms = self.landing_clock.elapsed_ms().unwrap_or(f32::INFINITY);
+        let arrival = |delay_ms: f32| {
+            eased_out_cubic(((elapsed_ms - delay_ms) / LANDING_ARRIVAL_MS).clamp(0.0, 1.0))
+        };
+        (arrival(0.0), arrival(LANDING_STAGGER_MS))
+    }
+
+    /// Landing as a chrome draws it, while it shows (the space empty, no
+    /// draft): what `render_landing` shows and the field's state.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn landing_projection(&self, cx: &App) -> Option<LandingProjection> {
+        let (empty, hour) = {
+            let state = self.state.borrow();
+            (state.empty_state, state.local_hour)
+        };
+        if !empty || self.space_draft.borrow().is_presented() {
+            return None;
+        }
+        let (greeting, field) = self.landing_arrivals();
+        let input = self.landing_input.read(cx);
+        Some(LandingProjection {
+            greeting: greeting_for_hour(hour),
+            arrival: [greeting, field],
+            fresh: input.fresh(),
+            focused: input.is_focused(),
+        })
+    }
+
+    /// The chrome's Landing field took or let go the keyboard.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn landing_focused_in_chrome(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.landing_input.update(cx, |input, cx| input.focused_in_chrome(focused, cx));
+    }
+
+    /// Enter in the chrome's Landing field.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn landing_submit_from_chrome(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.landing_input.update(cx, |landing, cx| landing.submit_from_chrome(input, window, cx));
+    }
+
     pub(super) fn render_landing(&self, sidebar_width: gpui::Pixels) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
         let radius = theme.metrics.island_radius;
-
-        let elapsed_ms = self.landing_clock.elapsed_ms().unwrap_or(f32::INFINITY);
-        let arrival = |delay_ms: f32| {
-            eased_out_cubic(((elapsed_ms - delay_ms) / LANDING_ARRIVAL_MS).clamp(0.0, 1.0))
-        };
         let rise = theme.space.md;
+        let (greeting_t, field_t) = self.landing_arrivals();
 
         // Offsets are relative positioning, never margins: an arriving
         // stratum moves alone, without shoving the one below it.
-        let greeting_t = arrival(0.0);
         let greeting = div()
             .relative()
             .top(rise * (1.0 - greeting_t))
@@ -303,7 +371,6 @@ impl BrowserFrame {
             .text_color(theme.text_primary)
             .child(greeting_for_hour(self.state.borrow().local_hour));
 
-        let field_t = arrival(LANDING_STAGGER_MS);
         let field = div()
             .mt(theme.space.xl * 2.0)
             .relative()
@@ -332,6 +399,19 @@ impl BrowserFrame {
             .child(field)
             .child(div().flex_grow(3.0))
     }
+}
+
+/// Landing as a chrome draws it ([`BrowserFrame::landing_projection`]).
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LandingProjection {
+    pub greeting: &'static str,
+    /// The greeting's and the field's arrivals, eased `0..=1`.
+    pub arrival: [f32; 2],
+    /// How many fresh fields Cmd+T asked for.
+    pub fresh: u64,
+    /// The field holds the keyboard.
+    pub focused: bool,
 }
 
 /// One stratum's arrival: rise and fade, ms.

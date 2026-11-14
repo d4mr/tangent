@@ -1248,6 +1248,12 @@ pub(super) fn top_bar_scripts() -> Vec<Script> {
         p("top_bar_pinned", vec![RightClick(At::Named(Button, "Translate")), Click(At::Named(Button, "Translate"))]),
         p("top_bar_surfaces", vec![
             Host("the space empties", |state| state.empty_state = true),
+            // Landing's field: Cmd+T focuses it fresh, typing fills it, and
+            // Enter opens the tab and lets the keyboard go.
+            Command(crate::commands::Command::NewTab),
+            Key("g"),
+            Key("o"),
+            Key("enter"),
             Host("a page opens", |state| state.empty_state = false),
             Command(crate::commands::Command::NewSpace),
             Key("escape"),
@@ -1691,17 +1697,9 @@ fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
         "top_bar_site_settings",
         "site_menu",
         "top_bar_page_info",
+        "top_bar_surfaces",
     ];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The top bar's scripts still open, for the report.
-#[gpui::test]
-#[ignore = "open: Landing's own panel is not ported (top_bar_surfaces)"]
-fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let open = ["top_bar_surfaces"];
-    let failures = secant_differences(cx, top_bar_scripts(), &open);
     assert!(failures.is_empty(), "{failures}");
 }
 
@@ -1799,6 +1797,23 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
             image.write_png(&path).unwrap();
             println!("{}", path.display());
         }
+        // Landing: the menu closes and the space empties.
+        let frame = frame_of(driver.cx);
+        frame.update_in(driver.cx, |frame, window, cx| frame.run_root_request(RootRequest::ToggleSiteMenu, window, cx));
+        driver.state.borrow_mut().empty_state = true;
+        driver.settle();
+        let (width, height) = driver.size;
+        let image = {
+            let mut root = driver.root.borrow_mut();
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                root.ui().frame_at(width, height, super::host_now());
+            }
+            headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
+        };
+        let path = dir.join(format!("secant_landing_{slug}.png"));
+        image.write_png(&path).unwrap();
+        println!("{}", path.display());
     }
 }
 

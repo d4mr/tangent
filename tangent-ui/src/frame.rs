@@ -102,6 +102,8 @@ pub(crate) mod secant_command_bar;
 pub(crate) mod secant_surfaces;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_site_menu;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_landing;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -2641,6 +2643,8 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::CardFieldFocused(focused) => {
                 self.card_field_focused_in_chrome(focused, cx);
             }
+            secant_sidebar::RootRequest::LandingFocused(focused) => self.landing_focused_in_chrome(focused, cx),
+            secant_sidebar::RootRequest::LandingSubmit(input) => self.landing_submit_from_chrome(input, window, cx),
         }
     }
 
@@ -2663,6 +2667,7 @@ impl BrowserFrame {
             notice: self.top_bar.read(cx).notice_ago(),
             prompts: self.surfaces_ui.borrow().prompt_facts(),
             palette: self.palette.read(cx).projection(),
+            landing: self.landing_projection(cx),
         }
     }
 

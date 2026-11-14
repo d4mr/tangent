@@ -32,13 +32,25 @@ step 0: host: the space empties
   names - Button "Site information"
   names - TextInput "Address"
   names - Button "Site settings" collapsed
-step 1: host: a page opens
+step 1: command NewTab
+  event {"type":"keyboard_claim_changed","claimed":true}
+  focus TextInput "Search or enter address"
+step 2: key g
+  took key true
+step 3: key o
+  took key true
+step 4: key enter
+  took key true
+  event {"type":"navigate","target":"new_tab","input":"go"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  focus Window
+step 5: host: a page opens
   glass hidden
   names + Button "Reload"
   names + Button "Copy link"
   names + Button "Site information"
   names + TextInput "Address"
   names + Button "Site settings" collapsed
-step 2: command NewSpace
-step 3: key escape
+step 6: command NewSpace
+step 7: key escape
   took key false

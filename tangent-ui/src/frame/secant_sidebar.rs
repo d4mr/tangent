@@ -80,6 +80,10 @@ pub(crate) enum RootRequest {
     CardFieldFocused(bool),
     /// A press on the site menu.
     SiteMenu(super::menus::SitePress),
+    /// Whether Landing's field holds keyboard focus now.
+    LandingFocused(bool),
+    /// Enter in Landing's field, with what it holds.
+    LandingSubmit(String),
 }
 
 impl Host {
