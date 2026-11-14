@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: command OpenLocation
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   focus TextInput "Search or enter address"
@@ -89,10 +89,11 @@ step 5: key enter
   took key true
   event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   event {"type":"palette_closed"}
-  event {"type":"palette_query","input":"https://beta.example/docs/pagegam","generation":4}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
+  names - List "Results"
+  names - ListItem "Gamma" selected
   focus Window

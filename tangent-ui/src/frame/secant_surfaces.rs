@@ -11,29 +11,45 @@
 //! root's `answer_surface` holds an early answer. Every press acts as the
 //! button goes down.
 //!
-//! Ported: permission (and its quiet line), extension install, device
-//! chooser, download warning, infobar, password save, sad tab and the
-//! content chip. Not yet: the HTTP auth and find cards (their text fields
-//! and keyboard claim) and the extension-refusal feedback card; while the
-//! switch is on those are not drawn.
+//! All twelve kinds, and Tangent's own extension-refusal feedback card
+//! above the leading column's. A card's text fields are kit fields whose
+//! text is this root's until it is sent (credentials on Sign in, a find
+//! query on each edit, the answers on Save Report). While one of them has
+//! focus the cards hold the keyboard: the root says so
+//! ([`RootRequest::CardFieldFocused`]) and GPUI's claim follows, as its own
+//! fields' focus makes it.
 
 use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::{Glyph, toolbar_button};
-use secant_kit::{Variant, button, card, list_row};
+use secant_kit::{Variant, button, card, list_row, text_field};
 
 use super::secant_sidebar::{Host, RootRequest};
-use super::surfaces::{PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
+use super::surfaces::{FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
+use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::state::WindowState;
 use crate::surfaces::{
-    ChooserAdapter, ContentChip, DeviceChooser, DownloadWarning, ExtensionInstall, InfoBar, Pane, PasswordSave, PermissionPrompt,
-    SadTab, Surface, SurfaceAction, SurfaceButton, SurfaceFacts, SurfaceId,
+    ChooserAdapter, ContentChip, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall, Find, HttpAuth, InfoBar, Pane,
+    PasswordSave, PermissionPrompt, SadTab, Surface, SurfaceAction, SurfaceButton, SurfaceFacts, SurfaceId,
 };
 
 /// The key of a card's shell: its rect is the card's input claim.
 pub(crate) fn card_key(id: SurfaceId) -> String {
     format!("prompt-card-{}", id.0)
+}
+
+/// The key of a feedback card's shell.
+fn feedback_key(alert: AlertId) -> String {
+    format!("prompt-feedback-{alert}")
+}
+
+/// Every card field's key starts so: one focused holds the keyboard.
+pub(crate) const FIELD_PREFIX: &str = "prompt-field-";
+
+/// The key of a find card's field, which Chromium's focus requests focus.
+pub(crate) fn find_field_key(id: SurfaceId) -> String {
+    format!("{FIELD_PREFIX}find-{}", id.0)
 }
 
 /// Everything the cards show for one window.
@@ -43,6 +59,9 @@ pub(crate) struct PromptsModel {
     /// cards in the host's order.
     pub columns: Vec<((f32, f32, f32), Vec<Surface>)>,
     pub facts: PromptFacts,
+    /// The first column is the leading pane's, which carries the feedback
+    /// cards above its own.
+    leading_first: bool,
 }
 
 impl PromptsModel {
@@ -51,23 +70,40 @@ impl PromptsModel {
         let columns = [Pane::Leading, Pane::Trailing]
             .into_iter()
             .filter_map(|pane| {
-                let cards: Vec<Surface> = state.surfaces.iter().filter(|s| s.pane == pane && ported(&s.facts)).cloned().collect();
+                let cards: Vec<Surface> = state.surfaces.iter().filter(|s| s.pane == pane).cloned().collect();
                 let column = card_column(pane, &panes);
-                (!cards.is_empty() && column.2 > 0.0).then_some((column, cards))
+                let feedback = pane == Pane::Leading && !facts.feedback.is_empty();
+                ((!cards.is_empty() || feedback) && column.2 > 0.0).then_some((pane, column, cards))
             })
-            .collect();
-        Self { columns, facts: facts.clone() }
+            .collect::<Vec<_>>();
+        let leading_first = columns.first().is_some_and(|(pane, _, _)| *pane == Pane::Leading);
+        let columns = columns.into_iter().map(|(_, column, cards)| (column, cards)).collect();
+        Self { columns, facts: facts.clone(), leading_first }
     }
 
-    /// The cards shown, whose rects are the window's input claims.
-    pub(crate) fn ids(&self) -> Vec<SurfaceId> {
-        self.columns.iter().flat_map(|(_, cards)| cards.iter().map(|card| card.id)).collect()
+    /// Whether the leading column carries the feedback cards.
+    fn feedback_shown(&self) -> bool {
+        !self.facts.feedback.is_empty() && self.leading_first
     }
-}
 
-/// The kinds drawn so far.
-fn ported(facts: &SurfaceFacts) -> bool {
-    !matches!(facts, SurfaceFacts::HttpAuth(_) | SurfaceFacts::Find(_))
+    /// The keys of the cards shown, whose rects are the window's input
+    /// claims.
+    pub(crate) fn keys(&self) -> Vec<String> {
+        let feedback = self.facts.feedback.iter().filter(|_| self.feedback_shown()).map(|card| feedback_key(card.alert));
+        feedback.chain(self.columns.iter().flat_map(|(_, cards)| cards.iter().map(|card| card_key(card.id)))).collect()
+    }
+
+    /// Each find card's focus requests so far.
+    pub(crate) fn find_focus(&self) -> Vec<(SurfaceId, u64)> {
+        self.columns
+            .iter()
+            .flat_map(|(_, cards)| cards.iter())
+            .filter_map(|card| match &card.facts {
+                SurfaceFacts::Find(find) => Some((card.id, find.focus_serial)),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 fn ask(host: &Rc<Host>, request: RootRequest) -> impl Fn(&mut Act) + 'static {
@@ -408,6 +444,132 @@ fn infobar_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, infobar: &InfoBar) 
     card
 }
 
+/// A card's single-line field: Escape gives the keyboard back to the page
+/// without taking the key.
+fn card_field(cx: &mut Cx, value: State<String>, key: String, label: &str) -> El {
+    El::from(text_field(cx, value).placeholder(label).label(label).key(key)).shortcut_through("escape", |act| act.blur())
+}
+
+/// An HTTP auth challenge: who asks, the saved credential's button, fields
+/// for another, Sign in and Cancel.
+fn auth_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, auth: &HttpAuth) -> El {
+    let host_name = auth.origin.split_once("://").map_or(auth.origin.as_str(), |(_, host)| host);
+    let proxy = if auth.proxy { "the proxy " } else { "" };
+    let title = format!("Sign in to {proxy}{host_name}");
+    let mut card = shell(cx, id, &title).child(heading(cx, host, id, &title, true));
+    if auth.not_private {
+        card = card.child(quiet_line("Your connection to this site isn't private"));
+    }
+    if let Some(saved) = &auth.saved {
+        let label = format!("Sign in as {}", saved.username);
+        let b = button(cx, label).variant(Variant::Primary);
+        card = card.child(El::from(b).fill_width().on_press_down(answer(host, id, SurfaceAction::Choose, vec![saved.key])));
+    }
+    let username = cx.state(&format!("auth-username-{}", id.0), String::new);
+    let password = cx.state(&format!("auth-password-{}", id.0), String::new);
+    // Enter in either field and the Sign in button send what they hold.
+    let sign_in = || {
+        let host = host.clone();
+        move |act: &mut Act| {
+            let credentials = Credentials { username: username.get(act), password: password.get(act) };
+            host.request(RootRequest::SignIn { id, credentials });
+        }
+    };
+    card = card
+        .child(card_field(cx, username, format!("{FIELD_PREFIX}auth-{}-username", id.0), "Username").on_submit(sign_in()))
+        .child(card_field(cx, password, format!("{FIELD_PREFIX}auth-{}-password", id.0), "Password").secure().on_submit(sign_in()));
+    // With a saved credential, its button is the primary answer.
+    let look = if auth.saved.is_some() { Look::Ghost } else { Look::Filled };
+    let sign_in_button = look_button(cx, action_label(SurfaceAction::SignIn), look, sign_in());
+    let cancel = look_button(cx, "Cancel", Look::Ghost, answer(host, id, SurfaceAction::Deny, Vec::new()));
+    card.child(answer_stack(vec![sign_in_button, cancel], Vec::new()))
+}
+
+/// Chromium's find bar: the field, the match count, the steps and the X. The
+/// field takes Chromium's text when the card appears or Chromium replaces it;
+/// what the user types is theirs.
+fn find_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
+    let query = cx.state(&format!("find-query-{}-{}", id.0, find.text_serial), || find.text.clone());
+    let has_text = !query.get(cx).is_empty();
+    let can_step = has_text && !find.no_match();
+    let send = |action: SurfaceAction| {
+        let host = host.clone();
+        move |_: &mut Act| host.request(RootRequest::Find { id, action, query: None })
+    };
+    let edit = host.clone();
+    let field = El::from(text_field(cx, query).placeholder("Find in page").label("Find in page").key(find_field_key(id)))
+        .grow()
+        .on_edit(move |_, text| edit.request(RootRequest::Find { id, action: SurfaceAction::Find, query: Some(text.to_owned()) }))
+        .on_submit(send(SurfaceAction::FindNext))
+        .shortcut("shift-enter", send(SurfaceAction::FindPrevious))
+        .shortcut_through("escape", {
+            let dismiss = send(SurfaceAction::Dismiss);
+            move |act| {
+                dismiss(act);
+                act.blur();
+            }
+        });
+    let mut controls = row().gap(4.0).fill_width().align(Align::Center).child(field);
+    if let Some(result) = find.result.filter(|_| has_text) {
+        controls = controls.child(text(format!("{}/{}", result.active, result.matches)).font_size(12.0).ink(Ink::Quiet));
+    }
+    for (action, glyph) in [(SurfaceAction::FindPrevious, Glyph::ChevronUp), (SurfaceAction::FindNext, Glyph::ChevronDown)] {
+        let step = El::from(toolbar_button(cx, glyph, action_label(action)).enabled(can_step).key(format!("find-{action:?}")));
+        controls = controls.child(if can_step { step.on_press_down(send(action)) } else { step });
+    }
+    controls = controls.child(El::from(toolbar_button(cx, Glyph::Close, "Close find").key("find-close")).on_press_down(send(SurfaceAction::Dismiss)));
+    shell(cx, id, "Find in page").child(controls)
+}
+
+/// An extension refusal's feedback form, or its saved note. Its answers go to
+/// Rust state through the root.
+fn feedback_card(cx: &mut Cx, host: &Rc<Host>, feedback: &FeedbackCard) -> El {
+    let alert = feedback.alert;
+    let shell = |cx: &mut Cx, label: &str| card(cx).key(feedback_key(alert)).fill_width().role(Role::Dialog).label(label.to_string());
+    let press = |answer: FeedbackAnswer, answers: Option<(State<String>, State<String>)>| {
+        let host = host.clone();
+        move |act: &mut Act| {
+            let answers = answers.map(|(trying, expected)| (trying.get(act), expected.get(act)));
+            host.request(RootRequest::AnswerFeedback { alert, answer, answers });
+        }
+    };
+    if let AlertPhase::Saved(path) = &feedback.phase {
+        let done = look_button(cx, FeedbackAnswer::Done.label(), Look::Filled, press(FeedbackAnswer::Done, None));
+        return shell(cx, "Report saved")
+            .child(text("Report saved").weight(600.0).wrap())
+            .child(quiet_line(format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
+            .child(answer_stack(vec![done], Vec::new()));
+    }
+    let title = format!("Send feedback about {}", feedback.extension_name);
+    let mut form = shell(cx, &title).child(text(title.clone()).weight(600.0).wrap()).child(quiet_line("Tell us what you needed, so we know what to support next."));
+    let trying = cx.state(&format!("feedback-trying-{alert}"), String::new);
+    let expected = cx.state(&format!("feedback-expected-{alert}"), String::new);
+    for (index, (label, value)) in [("What were you trying to do?", trying), ("What did you expect to happen?", expected)].into_iter().enumerate() {
+        // Core's field, not the kit's one-line text field (its height
+        // would win over the lines it grows by): GPUI's auto-growing area.
+        let field = field(value)
+            .lines(2, 5)
+            .fill_width()
+            .padding_xy(8.0, 4.0)
+            .radius(6.0)
+            .fill(Tok::Sunken)
+            .label(label)
+            .key(format!("{FIELD_PREFIX}feedback-{alert}-{index}"))
+            .shortcut_through("escape", |act| act.blur());
+        form = form.child(column().gap(4.0).fill_width().child(secondary(label)).child(field));
+    }
+    form = form.child(quiet_line("Saved on this Mac with your answers; nothing is sent:")).child(
+        text(feedback.context.clone()).font_size(12.0).ink(Ink::Quiet).wrap().padding(8.0).radius(6.0).fill(Tok::Sunken).fill_width(),
+    );
+    if let AlertPhase::SaveFailed(error) = &feedback.phase {
+        form = form.child(secondary(error.clone()));
+    }
+    let answers = Some((trying, expected));
+    let save = look_button(cx, FeedbackAnswer::Save.label(), Look::Filled, press(FeedbackAnswer::Save, answers));
+    let cancel = look_button(cx, FeedbackAnswer::Cancel.label(), Look::Ghost, press(FeedbackAnswer::Cancel, answers));
+    form.child(answer_stack(vec![save, cancel], Vec::new()))
+}
+
 fn card_element(cx: &mut Cx, host: &Rc<Host>, surface: &Surface, facts: &PromptFacts) -> El {
     let id = surface.id;
     match &surface.facts {
@@ -420,8 +582,8 @@ fn card_element(cx: &mut Cx, host: &Rc<Host>, surface: &Surface, facts: &PromptF
         SurfaceFacts::PasswordSave(prompt) => password_card(cx, host, id, prompt),
         SurfaceFacts::SadTab(sad) => sad_tab_card(cx, host, id, sad),
         SurfaceFacts::ContentChip(chip) => chip_card(cx, host, id, chip),
-        // Not ported: never captured ([`ported`]).
-        SurfaceFacts::HttpAuth(_) | SurfaceFacts::Find(_) => el(),
+        SurfaceFacts::HttpAuth(auth) => auth_card(cx, host, id, auth),
+        SurfaceFacts::Find(find) => find_card(cx, host, id, find),
     }
 }
 
@@ -433,13 +595,12 @@ pub(crate) fn element(cx: &mut Cx, model: &PromptsModel, host: &Rc<Host>) -> El 
         return layer;
     }
     layer = layer.role(Role::Group).label(PROMPTS_LABEL);
-    for ((left, top, width), cards) in &model.columns {
-        let column = column()
-            .left(*left)
-            .top(*top)
-            .width(*width)
-            .gap(8.0)
-            .children(cards.iter().map(|surface| card_element(cx, host, surface, &model.facts)));
+    for (index, ((left, top, width), cards)) in model.columns.iter().enumerate() {
+        let mut column = column().left(*left).top(*top).width(*width).gap(8.0);
+        if index == 0 && model.feedback_shown() {
+            column = column.children(model.facts.feedback.iter().map(|card| feedback_card(cx, host, card)));
+        }
+        column = column.children(cards.iter().map(|surface| card_element(cx, host, surface, &model.facts)));
         layer = layer.child(column);
     }
     layer

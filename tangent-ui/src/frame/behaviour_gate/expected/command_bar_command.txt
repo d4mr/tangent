@@ -95,7 +95,6 @@ step 8: key up
 step 9: key enter
   took key true
   event {"type":"palette_closed"}
-  event {"type":"palette_query","input":"toggle","generation":7}
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
   glass hidden

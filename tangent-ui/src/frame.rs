@@ -2612,6 +2612,18 @@ impl BrowserFrame {
                 self.surfaces_ui.borrow_mut().toggle_from_chrome(id, key, multiple);
                 cx.notify();
             }
+            secant_sidebar::RootRequest::SignIn { id, credentials } => {
+                self.sign_in_from_chrome(id, credentials, window);
+            }
+            secant_sidebar::RootRequest::Find { id, action, query } => {
+                self.find_from_chrome(id, action, query, window);
+            }
+            secant_sidebar::RootRequest::AnswerFeedback { alert, answer, answers } => {
+                self.settle_feedback(alert, answer, answers, window, cx);
+            }
+            secant_sidebar::RootRequest::CardFieldFocused(focused) => {
+                self.card_field_focused_in_chrome(focused, cx);
+            }
         }
     }
 

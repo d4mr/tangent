@@ -191,10 +191,11 @@ impl A11y {
     }
 
     fn controls_of(&self, ids: &[NodeId]) -> Vec<(String, [f32; 4])> {
-        const CONTROLS: [Role; 10] = [
+        const CONTROLS: [Role; 11] = [
             Role::Button,
             Role::Tab,
             Role::TextInput,
+            Role::MultilineTextInput,
             Role::PasswordInput,
             Role::ListItem,
             Role::CheckBox,
@@ -861,6 +862,37 @@ pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
     },
 ];
 
+/// Where GPUI was wrong and was fixed in GPUI (secant-port), so both
+/// sides now do the intended thing and the logs carry no difference: the
+/// record of them, `(scripts, what GPUI did, the fix)`. Not copied by the
+/// port; nothing here is checked.
+pub(super) const GPUI_FIXES: &[(&str, &str, &str)] = &[
+    (
+        "prompt_http_auth",
+        "Tab in the HTTP auth card's username field did nothing: the single-line input passes its Tab binding on and nothing took it",
+        "surfaces.rs: the username field's IndentInline (Tab) focuses the password field, the password field's OutdentInline \
+         (Shift-Tab) the username",
+    ),
+    (
+        "prompt_feedback",
+        "the feedback card's two text areas had no accessible name",
+        "surfaces.rs: each is named by its visible label (What were you trying to do? / What did you expect to happen?)",
+    ),
+    (
+        "prompt_find",
+        "Enter in the find field sent find_next and then find with the unchanged text (the input reports a change on Enter); \
+         Chromium's FindTabHelper reads a repeated find (find_match, same text, no new session) as one more find-next, so \
+         Enter advanced the match twice",
+        "surfaces.rs: the find field sends a query only when it differs from the one Chromium holds (FindField::changes_query)",
+    ),
+    (
+        "command_bar_navigate, command_bar_switch_tab, command_bar_command",
+        "Enter in the command bar sent palette_query with the unchanged text after palette_closed: the host restarted its \
+         AutocompleteController (all providers, a search-suggest fetch) after StopPaletteAutocomplete, for a bar that is gone",
+        "palette.rs: a change with the text the palette already holds is not a new query",
+    ),
+];
+
 fn known_difference(script: &str) -> Option<&'static KnownDifference> {
     KNOWN_DIFFERENCES.iter().find(|known| known.script == script)
 }
@@ -1168,7 +1200,7 @@ fn find(focus_serial: u64, result: Option<crate::surfaces::FindResult>) -> crate
 const ARMED: u64 = 600;
 
 pub(super) fn prompt_scripts() -> Vec<Script> {
-    use Role::{Button, Link, ListItem, PasswordInput, RadioButton, TextInput};
+    use Role::{Button, Link, ListItem, MultilineTextInput, RadioButton, TextInput};
     use Step::*;
     let s = |name, seed, steps| Script { name, seed, scope: super::surfaces::PROMPTS_LABEL, steps };
     vec![
@@ -1236,7 +1268,7 @@ pub(super) fn prompt_scripts() -> Vec<Script> {
             Click(At::Named(TextInput, "Username")),
             Key("b"),
             Key("o"),
-            Click(At::Named(PasswordInput, "Password")),
+            Key("tab"),
             Key("p"),
             Key("enter"),
             Click(At::Named(Button, "Sign in as ada")),
@@ -1323,6 +1355,11 @@ pub(super) fn prompt_scripts() -> Vec<Script> {
         }, vec![
             Click(At::Named(Button, "Cancel")),
             Wait(ARMED),
+            Click(At::Named(MultilineTextInput, "What were you trying to do?")),
+            Key("o"),
+            Key("k"),
+            Click(At::Named(MultilineTextInput, "What did you expect to happen?")),
+            Key("n"),
             Click(At::Named(Button, "Cancel")),
         ]),
     ]
@@ -1535,6 +1572,7 @@ fn the_secant_prompt_cards_match_gpui(cx: &mut TestAppContext) {
         "prompt_download_warning",
         "prompt_password_save",
         "prompt_sad_tab",
+        "prompt_find",
     ];
     let failures = secant_differences(cx, prompt_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
@@ -1542,18 +1580,25 @@ fn the_secant_prompt_cards_match_gpui(cx: &mut TestAppContext) {
 
 /// The prompt cards' scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: secant has no link role, so a link is a button (prompt_infobar, prompt_content_chip); the auth, find and feedback cards are not ported yet (prompt_http_auth, prompt_find, prompt_feedback)"]
+#[ignore = "open: secant has no link role, so a link is a button (prompt_infobar, prompt_content_chip); a kit field takes the release of the press that focuses it where GPUI's leaves it (prompt_http_auth, prompt_feedback)"]
 fn the_secant_prompt_cards_open_scripts(cx: &mut TestAppContext) {
-    let open = ["prompt_http_auth", "prompt_infobar", "prompt_find", "prompt_content_chip", "prompt_feedback"];
+    let open = ["prompt_http_auth", "prompt_infobar", "prompt_content_chip", "prompt_feedback"];
     let failures = secant_differences(cx, prompt_scripts(), &open);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The command bar does what its logs say.
+#[gpui::test]
+fn the_secant_command_bar_matches_gpui(cx: &mut TestAppContext) {
+    let failures = secant_differences(cx, command_bar_scripts(), &["command_bar_command"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The command bar's scripts on the Secant command bar, for the report.
 #[gpui::test]
-#[ignore = "open: the field opens with its text selected where GPUI appends; the field overflows its panel (glass check); Up/Down and a row press answer Yes where GPUI answers No; the results run past the window where GPUI scrolls them"]
+#[ignore = "open: the field overflows its panel (glass check: navigate, switch_tab, dismiss); a row press answers down No where GPUI's takes it (click_row)"]
 fn the_secant_command_bar_open_scripts(cx: &mut TestAppContext) {
-    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_command", "command_bar_dismiss"];
+    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_dismiss"];
     let failures = secant_differences(cx, command_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
@@ -1625,6 +1670,21 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
     }
 }
 
+
+/// Each GPUI fix names scripts the gate runs, whose expected logs hold it.
+#[test]
+fn gpui_fixes_name_scripts_the_gate_runs() {
+    let scripts: Vec<&str> = [sidebar_scripts(), top_bar_scripts(), prompt_scripts(), command_bar_scripts()]
+        .iter()
+        .flatten()
+        .map(|script| script.name)
+        .collect();
+    for (names, _, _) in GPUI_FIXES {
+        for name in names.split(", ") {
+            assert!(scripts.contains(&name), "GPUI_FIXES names {name}, which no script is");
+        }
+    }
+}
 
 /// Each known difference is still one: GPUI's own log and the intended
 /// log differ. When GPUI is fixed this fails; drop the entry then.

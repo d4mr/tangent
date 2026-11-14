@@ -65,6 +65,19 @@ pub(crate) enum RootRequest {
     ExpandSurface(crate::surfaces::SurfaceId),
     /// A chooser's option was pressed.
     ToggleSurfaceOption { id: crate::surfaces::SurfaceId, key: u64, multiple: bool },
+    /// An auth card's Sign in, or Enter in one of its fields.
+    SignIn { id: crate::surfaces::SurfaceId, credentials: crate::surfaces::Credentials },
+    /// A find card's query, step or dismissal (`query` exactly for
+    /// [`crate::surfaces::SurfaceAction::Find`]).
+    Find { id: crate::surfaces::SurfaceId, action: crate::surfaces::SurfaceAction, query: Option<String> },
+    /// A feedback card's button, with the two answers when it has fields.
+    AnswerFeedback {
+        alert: crate::extension_refusals::AlertId,
+        answer: super::surfaces::FeedbackAnswer,
+        answers: Option<(String, String)>,
+    },
+    /// Whether a card's field holds keyboard focus now.
+    CardFieldFocused(bool),
 }
 
 impl Host {

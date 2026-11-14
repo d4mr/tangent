@@ -37,7 +37,6 @@ step 2: host: Chromium finds three
 step 3: key enter
   took key true
   event {"type":"surface_action","id":"7","action":"find_next"}
-  event {"type":"surface_action","id":"7","action":"find","query":"ab"}
 step 4: click Button "Next match"
   took down true, up false
   event {"type":"surface_action","id":"7","action":"find_next"}

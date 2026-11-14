@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Div, Focusable, Pixels, SharedString, Stateful, Subscription};
-use gpui_component::input::{Input, Textarea, TextareaState};
+use gpui_component::input::{IndentInline, Input, OutdentInline, Textarea, TextareaState};
 
 use super::*;
 use crate::extension_refusals::{AlertId, AlertPhase};
@@ -111,7 +111,22 @@ impl FindSeen {
 pub(super) struct FindField {
     input: Entity<InputState>,
     seen: FindSeen,
+    /// The query Chromium holds: the last one sent, or the text taken from
+    /// it. The input reports a change on Enter with the text unchanged, and
+    /// Chromium reads a repeated query as one more find-next.
+    query: String,
     _subscription: Subscription,
+}
+
+impl FindField {
+    /// Whether `query` is news to Chromium; it becomes what Chromium holds.
+    fn changes_query(&mut self, query: &str) -> bool {
+        let news = self.query != query;
+        if news {
+            self.query = query.to_owned();
+        }
+        news
+    }
 }
 
 impl FindField {
@@ -138,12 +153,12 @@ impl From<SurfaceId> for CardId {
 /// One feedback card as this window shows it, projected every render from
 /// the alerts the window holds and the refusal model's phase for each.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FeedbackCard {
-    alert: AlertId,
-    extension_name: String,
+pub(crate) struct FeedbackCard {
+    pub(crate) alert: AlertId,
+    pub(crate) extension_name: String,
     /// What is saved besides the two answers, read-only.
-    context: String,
-    phase: AlertPhase,
+    pub(crate) context: String,
+    pub(crate) phase: AlertPhase,
 }
 
 impl FeedbackCard {
@@ -152,21 +167,21 @@ impl FeedbackCard {
     }
 
     /// The form is up: the answer fields, [Save Report] and [Cancel].
-    fn asking(&self) -> bool {
+    pub(crate) fn asking(&self) -> bool {
         matches!(self.phase, AlertPhase::Form | AlertPhase::SaveFailed(_))
     }
 }
 
 /// A feedback card's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FeedbackAnswer {
+pub(crate) enum FeedbackAnswer {
     Save,
     Cancel,
     Done,
 }
 
 impl FeedbackAnswer {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Save => "Save Report",
             Self::Cancel => "Cancel",
@@ -233,7 +248,8 @@ pub(crate) struct SurfacesUi {
 }
 
 /// What the cards' presentation holds that a chrome drawing them shows:
-/// the quiet cards the user opened and each chooser's selection. The
+/// the quiet cards the user opened, each chooser's selection and the
+/// window's feedback cards (Tangent's own, above the leading column's). The
 /// arming clock stays here: a drawn card's answers come back through
 /// [`BrowserFrame::answer_surface`], which holds them until armed.
 #[cfg(feature = "secant-overlay")]
@@ -241,6 +257,7 @@ pub(crate) struct SurfacesUi {
 pub(crate) struct PromptFacts {
     pub expanded: Vec<SurfaceId>,
     pub selected: Vec<(SurfaceId, Vec<u64>)>,
+    pub feedback: Vec<FeedbackCard>,
 }
 
 #[cfg(feature = "secant-overlay")]
@@ -279,7 +296,7 @@ impl SurfacesUi {
         expanded.sort_by_key(|id| id.0);
         let mut selected: Vec<(SurfaceId, Vec<u64>)> = self.selected.iter().map(|(id, keys)| (*id, keys.clone())).collect();
         selected.sort_by_key(|(id, _)| id.0);
-        PromptFacts { expanded, selected }
+        PromptFacts { expanded, selected, feedback: self.app_cards.clone() }
     }
 
     /// Opens a quiet card.
@@ -1399,6 +1416,15 @@ impl BrowserFrame {
                 // emits nothing, so it is never echoed back.
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
+                    let news = this
+                        .surfaces_ui
+                        .borrow_mut()
+                        .find_fields
+                        .get_mut(&id)
+                        .is_some_and(|field| field.changes_query(&query));
+                    if !news {
+                        return;
+                    }
                     this.answer_find(id, SurfaceAction::Find, Some(query), window);
                     cx.notify();
                 }
@@ -1409,7 +1435,7 @@ impl BrowserFrame {
                 }
             },
         );
-        FindField { input, seen: FindSeen::default(), _subscription: subscription }
+        FindField { input, seen: FindSeen::default(), query: String::new(), _subscription: subscription }
     }
 
     /// Brings a find card's field in line with Chromium: creates it on first
@@ -1424,7 +1450,11 @@ impl BrowserFrame {
         let (input, sync) = {
             let mut ui = self.surfaces_ui.borrow_mut();
             let field = ui.find_fields.get_mut(&id).expect("inserted above");
-            (field.input.clone(), field.seen.follow(find))
+            let sync = field.seen.follow(find);
+            if let Some(text) = &sync.text {
+                field.query = text.clone();
+            }
+            (field.input.clone(), sync)
         };
         if sync == (FindSync { text: None, focus: false }) {
             return;
@@ -1714,6 +1744,30 @@ impl BrowserFrame {
         });
     }
 
+    /// Credentials typed into a chrome's auth card: answered as this card's
+    /// Sign in is (held until armed).
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn sign_in_from_chrome(&mut self, id: SurfaceId, credentials: Credentials, window: &Window) {
+        self.send_surface_answer(id, SurfaceAction::SignIn, Vec::new(), Some(credentials), window);
+    }
+
+    /// A chrome's find card: a query, the next or previous match, or its
+    /// dismissal, sent as this card's field and buttons send them.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn find_from_chrome(&mut self, id: SurfaceId, action: SurfaceAction, query: Option<String>, window: &Window) {
+        self.answer_find(id, action, query, window);
+    }
+
+    /// Whether a chrome's card field holds the keyboard: the cards' claim,
+    /// as a focused field of these cards makes it.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn card_field_focused_in_chrome(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.surfaces_ui.borrow().keys_claimed != focused {
+            self.surfaces_ui.borrow_mut().keys_claimed = focused;
+            cx.notify();
+        }
+    }
+
     fn submit_credentials(&mut self, id: SurfaceId, window: &mut Window, cx: &mut Context<Self>) {
         let credentials = {
             let ui = self.surfaces_ui.borrow();
@@ -1792,9 +1846,20 @@ impl BrowserFrame {
             );
         }
         if let Some((username, password)) = fields {
+            // Tab walks username → password and Shift-Tab back, as a sign-in
+            // form does. A single-line field passes its Tab binding on.
+            let to = |input: &Entity<InputState>| {
+                let input = input.clone();
+                move |window: &mut Window, cx: &mut App| input.update(cx, |state, cx| state.focus(window, cx))
+            };
+            let (to_password, to_username) = (to(&password), to(&username));
+            let username_field = card_field(theme, &username)
+                .on_action(move |_: &IndentInline, window, cx| to_password(window, cx));
+            let password_field = card_field(theme, &password)
+                .on_action(move |_: &OutdentInline, window, cx| to_username(window, cx));
             card = card
-                .child(self.key_ring(id, &KeyStop::AuthField(0), card_field(theme, &username)))
-                .child(self.key_ring(id, &KeyStop::AuthField(1), card_field(theme, &password)));
+                .child(self.key_ring(id, &KeyStop::AuthField(0), username_field))
+                .child(self.key_ring(id, &KeyStop::AuthField(1), password_field));
         }
         let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
         // With a saved credential, its button is the primary answer.
@@ -2123,7 +2188,13 @@ impl BrowserFrame {
                                 // A click in the field focuses it; it must
                                 // not reach the root's outside-click release.
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(Textarea::new(&input).appearance(false).bordered(false).w_full()),
+                                .child(
+                                    Textarea::new(&input)
+                                        .aria_label(label)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .w_full(),
+                                ),
                         ),
                     )
             };
@@ -2192,15 +2263,30 @@ impl BrowserFrame {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let answers = self.surfaces_ui.borrow().feedback_fields.get(&alert).map(|f| {
+            (f.trying.read(cx).value().to_string(), f.expected.read(cx).value().to_string())
+        });
+        self.settle_feedback(alert, answer, answers, window, cx);
+    }
+
+    /// [`Self::answer_feedback`] with the two answers in hand (`None` when
+    /// the form has no fields): the one path a feedback answer takes, from
+    /// these cards or from a chrome drawing them.
+    pub(super) fn settle_feedback(
+        &mut self,
+        alert: AlertId,
+        answer: FeedbackAnswer,
+        answers: Option<(String, String)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = CardId::Feedback(alert);
         if !window.is_window_active() || !self.surfaces_ui.borrow().armed(key, Instant::now()) {
             return;
         }
         match answer {
             FeedbackAnswer::Save => {
-                let Some((trying, expected)) = self.surfaces_ui.borrow().feedback_fields.get(&alert).map(|f| {
-                    (f.trying.read(cx).value().to_string(), f.expected.read(cx).value().to_string())
-                }) else {
+                let Some((trying, expected)) = answers else {
                     return;
                 };
                 let now_ms = std::time::SystemTime::now()

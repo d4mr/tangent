@@ -168,9 +168,14 @@ impl PaletteView {
         let input_subscription = cx.subscribe(
             &palette_input,
             |this: &mut PaletteView, input, event, cx| match event {
+                // The input reports a change on Enter with the text
+                // unchanged; only an edit is a new query (a repeat would
+                // restart the host's autocomplete after the bar closed).
                 InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
-                    this.input_changed(value, cx);
+                    if value != this.input {
+                        this.input_changed(value, cx);
+                    }
                 }
                 InputEvent::PressEnter { .. } => this.submit(cx),
                 InputEvent::Focus | InputEvent::Blur => {}

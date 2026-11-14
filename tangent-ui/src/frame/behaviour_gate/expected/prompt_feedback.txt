@@ -17,16 +17,35 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Group "Page prompts"
   names Dialog "Send feedback about Tab Saver"
+  names MultilineTextInput "What were you trying to do?"
+  names MultilineTextInput "What did you expect to happen?"
   names Button "Save Report"
   names Button "Cancel"
   focus Window
 step 0: click Button "Cancel"
   took down true, up false
 step 1: wait 600 ms
-step 2: click Button "Cancel"
+step 2: click MultilineTextInput "What were you trying to do?"
+  took down true, up false
+  event {"type":"keyboard_claim_changed","claimed":true}
+  focus MultilineTextInput "What were you trying to do?"
+step 3: key o
+  took key true
+step 4: key k
+  took key true
+step 5: click MultilineTextInput "What did you expect to happen?"
+  took down true, up false
+  focus MultilineTextInput "What did you expect to happen?"
+step 6: key n
+  took key true
+step 7: click Button "Cancel"
   took down true, up false
   claims 0
+  event {"type":"keyboard_claim_changed","claimed":false}
   names - Group "Page prompts"
   names - Dialog "Send feedback about Tab Saver"
+  names - MultilineTextInput "What were you trying to do?"
+  names - MultilineTextInput "What did you expect to happen?"
   names - Button "Save Report"
   names - Button "Cancel"
+  focus Window

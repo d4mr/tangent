@@ -268,7 +268,13 @@ pub(crate) struct OverlayRoot {
     /// Where the shown prompt cards' input claims go, once this root is
     /// the overlay, and the cards the paint shows.
     claims: Option<(Rc<RefCell<super::surfaces::SurfacesUi>>, HostBridge)>,
-    prompt_cards: Vec<crate::surfaces::SurfaceId>,
+    prompt_cards: Vec<String>,
+    /// Each find card's focus requests (Chromium's), and the count its
+    /// field has taken focus for.
+    find_focus: Vec<(crate::surfaces::SurfaceId, u64)>,
+    find_focused: Vec<(crate::surfaces::SurfaceId, u64)>,
+    /// A card's field held keyboard focus at the last frame.
+    card_field_focused: bool,
     /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
     /// Tab walks its controls and Escape gives the keyboard back.
     chrome_keyboard: bool,
@@ -320,7 +326,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), chrome_keyboard: false }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, chrome_keyboard: false }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -349,7 +355,7 @@ impl OverlayRoot {
     /// Each shown card's rect, as the window's input claims.
     fn publish_claims(&self) {
         if let Some((cell, bridge)) = &self.claims {
-            let rects = self.prompt_cards.iter().filter_map(|id| self.ui.rect_of_key(&super::secant_surfaces::card_key(*id))).collect();
+            let rects = self.prompt_cards.iter().filter_map(|key| self.ui.rect_of_key(key)).collect();
             super::surfaces::publish_claims(cell, bridge, rects);
         }
     }
@@ -425,13 +431,36 @@ impl OverlayRoot {
                 opening => opening,
             };
         }
+        self.follow_find_focus();
+        // A card's field focused holds the keyboard, as GPUI's cards'
+        // fields' focus makes their claim.
+        let on_field = self.ui.focused_key().is_some_and(|key| key.starts_with(super::secant_surfaces::FIELD_PREFIX));
+        if on_field != self.card_field_focused {
+            self.card_field_focused = on_field;
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::CardFieldFocused(on_field));
+            }
+        }
+    }
+
+    /// A find card's field takes focus, its text selected, each time Chromium
+    /// asks again (Cmd+F on an open bar).
+    fn follow_find_focus(&mut self) {
+        self.find_focused.retain(|(id, _)| self.find_focus.iter().any(|(live, _)| live == id));
+        for (id, serial) in self.find_focus.clone() {
+            let seen = self.find_focused.iter().find(|(card, _)| *card == id).map_or(0, |(_, seen)| *seen);
+            if serial > seen && self.ui.focus_key(&super::secant_surfaces::find_field_key(id)) {
+                self.find_focused.retain(|(card, _)| *card != id);
+                self.find_focused.push((id, serial));
+            }
+        }
     }
 
     /// A root drawing `tree` instead of the product surfaces (input tests).
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), chrome_keyboard: false }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, chrome_keyboard: false }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -445,7 +474,8 @@ impl OverlayRoot {
             self.theme = Some(theme);
         }
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
-        self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.ids()).unwrap_or_default();
+        self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.keys()).unwrap_or_default();
+        self.find_focus = paint_spec.prompts.as_ref().map(|prompts| prompts.find_focus()).unwrap_or_default();
         self.ui.provide(paint_spec);
     }
 
