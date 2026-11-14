@@ -3727,6 +3727,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
 ]
@@ -5081,11 +5082,17 @@ name = "secant"
 version = "0.0.1"
 dependencies = [
  "accesskit",
+ "block2 0.6.2",
  "bytemuck",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "parley",
  "png 0.18.1",
  "pollster 0.4.0",
  "serde_json",
+ "skrifa 0.49.0",
  "swash",
  "taffy",
  "wgpu 29.0.4",

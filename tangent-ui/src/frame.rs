@@ -94,6 +94,8 @@ pub(crate) mod secant_overlay;
 pub(crate) mod sidebar_model;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_sidebar;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_top_bar;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -907,10 +909,13 @@ fn tick_secant_overlay(entry: &WindowEntry) {
     let Some(overlay) = entry.secant_overlay() else {
         return;
     };
+    // What only the GPUI root holds, read before any borrow of the state.
+    let gpui_window = entry.gpui_window;
+    let facts = with_app(|cx| gpui_window.read(cx).map(|frame| frame.root_facts(cx)).ok()).flatten().unwrap_or_default();
     let paint_spec = {
         let state = entry.state.borrow();
         let theme = entry.theme_shared.borrow();
-        secant_overlay::OverlayPaint::capture(&state, &theme)
+        secant_overlay::OverlayPaint::capture(&state, &theme, &facts)
     };
     // A re-entrant tick (nested run loop) skips rather than double-borrows;
     // the paint is still dirty on the next one.
@@ -1889,12 +1894,7 @@ impl BrowserFrame {
             // The site-menu overlay stays root-owned
             // (menus.rs); flip it here and mirror the new
             // state back so the button renders held.
-            top_bar::TopBarEvent::ToggleSiteMenu => {
-                self.toggle_site_menu(cx);
-                let held = self.site_menu.is_open();
-                self.top_bar
-                    .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
-            }
+            top_bar::TopBarEvent::ToggleSiteMenu => self.toggle_site_menu_held(cx),
             // The collapsed strip's inline expand button:
             // same animated path as the chrome button.
             top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
@@ -2568,17 +2568,39 @@ impl BrowserFrame {
         self.bridge.emit(event);
     }
 
-    /// Run one command from the command table, the one executor the
-    /// palette, the menu bar and every accelerator reach. The table says
-    /// where a command runs; this only carries it out.
-    /// One thing the Secant chrome asked of this root.
+    /// One thing the Secant chrome asked of this root: the same paths the
+    /// GPUI chrome's events take ([`Self::on_top_bar_event`]).
     #[cfg(feature = "secant-overlay")]
     pub(crate) fn run_root_request(&mut self, request: secant_sidebar::RootRequest, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command, window, cx),
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space, Some(cx)),
+            secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate, window, cx),
+            secant_sidebar::RootRequest::ToggleSiteMenu => self.toggle_site_menu_held(cx),
         }
     }
+
+    /// The site-menu button: flip the root-owned overlay and mirror the new
+    /// state back so the button renders held.
+    fn toggle_site_menu_held(&mut self, cx: &mut Context<Self>) {
+        self.toggle_site_menu(cx);
+        let held = self.site_menu.is_open();
+        self.top_bar.update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
+    }
+
+    /// The facts the Secant chrome shows that only this root holds.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn root_facts(&self, cx: &App) -> secant_top_bar::RootFacts {
+        secant_top_bar::RootFacts {
+            site_menu_open: self.site_menu.is_open(),
+            draft_open: self.space_draft.borrow().is_presented(),
+            copied_ago: self.top_bar.read(cx).copied_ago(),
+        }
+    }
+
+    /// Run one command from the command table, the one executor the
+    /// palette, the menu bar and every accelerator reach. The table says
+    /// where a command runs; this only carries it out.
 
     pub fn run_command(
         &mut self,

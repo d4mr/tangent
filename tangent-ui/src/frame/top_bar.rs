@@ -163,32 +163,32 @@ pub(super) struct TopBar {
     source: TopBarSource,
 }
 
-struct TopBarProjection {
+pub(super) struct TopBarProjection {
     /// The pill's label and security marker for the page this bar names.
-    page: PageIdentity,
+    pub(super) page: PageIdentity,
     /// Whether clicking the marker opens page info. Only the window bar's:
     /// a Peek's bar offers no verbs on the page behind it, and its page info
     /// would need the Peek's identity on the request.
-    marker_interactive: bool,
+    pub(super) marker_interactive: bool,
     /// The whole URL, for assistive technology; the pill shows the trimmed
     /// `page.label`.
-    address: String,
-    can_go_back: bool,
-    can_go_forward: bool,
-    zoom: i32,
-    active_is_loading: bool,
-    loading_generation: u64,
-    reload_generation: u64,
-    sidebar_collapsed: bool,
-    pinned_actions: Vec<crate::state::ExtensionAction>,
-    page_actions_visible: bool,
+    pub(super) address: String,
+    pub(super) can_go_back: bool,
+    pub(super) can_go_forward: bool,
+    pub(super) zoom: i32,
+    pub(super) active_is_loading: bool,
+    pub(super) loading_generation: u64,
+    pub(super) reload_generation: u64,
+    pub(super) sidebar_collapsed: bool,
+    pub(super) pinned_actions: Vec<crate::state::ExtensionAction>,
+    pub(super) page_actions_visible: bool,
     /// Whether there is a page to name and act on. Not on an empty space:
     /// Landing's own field is the one place to type there (the bar saying
     /// "Search or enter address" above it said it twice), and reload and the
     /// site menu would act on nothing.
-    page_shown: bool,
-    url_interactive: bool,
-    reload_enabled: bool,
+    pub(super) page_shown: bool,
+    pub(super) url_interactive: bool,
+    pub(super) reload_enabled: bool,
 }
 
 impl TopBarProjection {
@@ -371,7 +371,7 @@ fn reload_tail_angle(from: f32, elapsed_s: f32) -> f32 {
 /// Produce only the chrome facts that the currently presented viewport may
 /// expose. While a draft is open none of the committed page's URL, history,
 /// load/reload, zoom, extension, or collapse state crosses this seam.
-fn project_top_bar(
+pub(super) fn project_top_bar(
     state: &WindowState,
     draft_open: bool,
     source: TopBarSource,
@@ -477,7 +477,7 @@ fn host_epochs_for(source: TopBarSource, loading: u64, reload: u64) -> (u64, u64
 /// button sends what it shows, and the host never re-decides between
 /// reloading and stopping from a loading state the button did not see.
 #[derive(Clone, Copy)]
-enum NavVerb {
+pub(super) enum NavVerb {
     Back,
     Forward,
     Reload,
@@ -499,51 +499,9 @@ impl TopBar {
             TopBarSource::Window => None,
             TopBarSource::Peek => self.state.borrow().peek.clone(),
         };
-        let event = match (self.source, peek) {
-            (TopBarSource::Window, _) => match verb {
-                NavVerb::Back => HostEvent::NavBack,
-                NavVerb::Forward => HostEvent::NavForward,
-                NavVerb::Reload => HostEvent::NavReload,
-                NavVerb::Stop => HostEvent::NavStop,
-            },
-            // A Peek bar with no attached Peek has nothing to command. It can
-            // render for a frame during teardown; it must not fall back to the
-            // window's verbs.
-            (TopBarSource::Peek, None) => return,
-            (TopBarSource::Peek, Some(peek)) => {
-                let generation = peek.generation;
-                let profile_key = peek.anchor.profile_key().to_string();
-                let anchor_tab_id = peek.anchor.uuid().to_string();
-                let peek_tab_id = peek.peek_tab_id.to_string();
-                match verb {
-                    NavVerb::Back => HostEvent::PeekNavBack {
-                        generation,
-                        profile_key,
-                        anchor_tab_id,
-                        peek_tab_id,
-                    },
-                    NavVerb::Forward => HostEvent::PeekNavForward {
-                        generation,
-                        profile_key,
-                        anchor_tab_id,
-                        peek_tab_id,
-                    },
-                    NavVerb::Reload => HostEvent::PeekNavReload {
-                        generation,
-                        profile_key,
-                        anchor_tab_id,
-                        peek_tab_id,
-                    },
-                    NavVerb::Stop => HostEvent::PeekNavStop {
-                        generation,
-                        profile_key,
-                        anchor_tab_id,
-                        peek_tab_id,
-                    },
-                }
-            }
-        };
-        self.bridge.emit(event);
+        if let Some(event) = nav_event(self.source, peek.as_ref(), verb) {
+            self.bridge.emit(event);
+        }
     }
 
     pub(super) fn new(
@@ -811,6 +769,13 @@ impl TopBar {
         cx.notify();
     }
 
+    /// Seconds since the address was last copied, for a chrome drawing the
+    /// pill's "Copied" from this bar's one copy path.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn copied_ago(&self) -> Option<f64> {
+        self.copied_at.map(|at| at.elapsed().as_secs_f64())
+    }
+
     /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
     /// a drag that leaves it): hand the wound angle to the tail.
     fn end_reload_press(&mut self, cx: &mut Context<Self>) {
@@ -819,6 +784,38 @@ impl TopBar {
             cx.notify();
         }
     }
+}
+
+/// What a nav verb from `source`'s bar tells the host; `None` for a Peek bar
+/// with no attached Peek. The window's verbs act on whatever the viewport
+/// displays and need no target; a Peek's carry its complete identity and
+/// generation, so a stale one is rejected rather than applied to whatever is
+/// displayed now.
+pub(super) fn nav_event(source: TopBarSource, peek: Option<&crate::state::PeekSnapshot>, verb: NavVerb) -> Option<HostEvent> {
+    Some(match (source, peek) {
+        (TopBarSource::Window, _) => match verb {
+            NavVerb::Back => HostEvent::NavBack,
+            NavVerb::Forward => HostEvent::NavForward,
+            NavVerb::Reload => HostEvent::NavReload,
+            NavVerb::Stop => HostEvent::NavStop,
+        },
+        // A Peek bar with no attached Peek has nothing to command. It can
+        // render for a frame during teardown; it must not fall back to the
+        // window's verbs.
+        (TopBarSource::Peek, None) => return None,
+        (TopBarSource::Peek, Some(peek)) => {
+            let generation = peek.generation;
+            let profile_key = peek.anchor.profile_key().to_string();
+            let anchor_tab_id = peek.anchor.uuid().to_string();
+            let peek_tab_id = peek.peek_tab_id.to_string();
+            match verb {
+                NavVerb::Back => HostEvent::PeekNavBack { generation, profile_key, anchor_tab_id, peek_tab_id },
+                NavVerb::Forward => HostEvent::PeekNavForward { generation, profile_key, anchor_tab_id, peek_tab_id },
+                NavVerb::Reload => HostEvent::PeekNavReload { generation, profile_key, anchor_tab_id, peek_tab_id },
+                NavVerb::Stop => HostEvent::PeekNavStop { generation, profile_key, anchor_tab_id, peek_tab_id },
+            }
+        }
+    })
 }
 
 /// A strip control's hover plate. A press on it is an impulse that springs

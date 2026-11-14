@@ -33,8 +33,9 @@ use secant::Rounding;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::secant_host::{HostLayer, Schedule, Tick, paint};
-use super::drag_regions::{self, ChromeGeometry, DragRegionUi, GeometrySource};
+use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
 use super::secant_sidebar::{self, SidebarHost};
+use super::secant_top_bar::{self, RootFacts, TopBarModel};
 use super::sidebar_model::SidebarModel;
 use super::{DispatchGuard, HostBridge, StripScrim};
 use crate::state::WindowState;
@@ -51,13 +52,15 @@ pub(crate) fn requested() -> bool {
 pub(crate) struct OverlayPaint {
     /// The sidebar.
     pub sidebar: Option<SidebarModel>,
+    /// The window's top bar.
+    pub top_bar: Option<TopBarModel>,
     pub scrim: Option<StripScrim>,
     pub agent: AgentOverlayPaint,
 }
 
 impl OverlayPaint {
     /// The capture for one tick. HTML5 fullscreen paints no chrome.
-    pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Self {
+    pub(crate) fn capture(state: &WindowState, theme: &Theme, facts: &RootFacts) -> Self {
         let scrim = if state.fullscreen {
             None
         } else {
@@ -65,8 +68,13 @@ impl OverlayPaint {
         };
         // The drag in progress is the GPUI root's (its DragUi); the Secant
         // sidebar's own drags are Secant's, so none comes from there.
-        let sidebar = (!state.fullscreen).then(|| SidebarModel::capture(state, None));
-        Self { sidebar, scrim, agent: AgentOverlayPaint::capture(state, theme) }
+        // Put away (collapsed, or auto-hidden and not peeked), the sidebar
+        // is not drawn, as GPUI's is not.
+        let sidebar = (!state.fullscreen)
+            .then(|| SidebarModel::capture(state, None))
+            .filter(|model| !(model.presence.collapsed || (model.presence.autohide && !model.presence.peek)));
+        let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
+        Self { sidebar, top_bar, scrim, agent: AgentOverlayPaint::capture(state, theme) }
     }
 }
 
@@ -110,8 +118,14 @@ pub(crate) fn agent_element(agent: &AgentOverlayPaint) -> El {
 /// The root: every surface, in z-order.
 pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let mut root = stack().fill_width().fill_height();
-    if let (Some(model), SidebarHost(Some(host))) = (&overlay.sidebar, &*cx.read::<SidebarHost>()) {
-        root = root.child(secant_sidebar::element(cx, model, host));
+    let host = cx.read::<SidebarHost>().0.clone();
+    if let Some(host) = &host {
+        if let Some(model) = &overlay.sidebar {
+            root = root.child(secant_sidebar::element(cx, model, host));
+        }
+        if let Some(model) = &overlay.top_bar {
+            root = root.child(secant_top_bar::element(cx, model, host));
+        }
     }
     if let Some(scrim) = &overlay.scrim {
         root = root.child(scrim_element(scrim));
@@ -212,25 +226,23 @@ struct ChromeZones {
     geometry: ChromeGeometry,
 }
 
-/// The rect of every element keyed with a [`drag_regions::probe_keys`] key,
-/// by key. (Interim: read from the tree's JSON until core has a by-key
-/// lookup.)
+/// The rect of every element keyed with a [`drag_regions::probe_keys`] key
+/// and of the kit parts [`probe_keys::KIT_PARTS`] names, by probe key; the
+/// parts of one probe make their union.
 fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
-    let tree = ui.tree_json();
-    let rects: std::collections::HashMap<&str, [f32; 4]> = tree["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| {
-            let key = node["path"].as_str()?.rsplit('/').next()?;
-            if !key.starts_with("drag-") {
-                return None;
-            }
-            let rect = node["rect"].as_array()?;
-            let at = |i: usize| rect.get(i).and_then(|v| v.as_f64()).map(|v| v as f32);
-            Some((key, [at(0)?, at(1)?, at(2)?, at(3)?]))
-        })
-        .collect();
+    let mut rects: std::collections::HashMap<&str, [f32; 4]> = std::collections::HashMap::new();
+    let found = probe_keys::KEYS.iter().map(|key| (*key, *key)).chain(probe_keys::KIT_PARTS.iter().copied());
+    for (part, key) in found {
+        let Some([x, y, w, h]) = ui.rect_of_key(part) else { continue };
+        rects
+            .entry(key)
+            .and_modify(|[ux, uy, uw, uh]| {
+                let (x1, y1) = ((*ux + *uw).max(x + w), (*uy + *uh).max(y + h));
+                (*ux, *uy) = (ux.min(x), uy.min(y));
+                (*uw, *uh) = (x1 - *ux, y1 - *uy);
+            })
+            .or_insert([x, y, w, h]);
+    }
     ChromeGeometry::read(|key| rects.get(key).copied())
 }
 
@@ -273,7 +285,7 @@ impl OverlayRoot {
             let mut layout = drag_regions::layout_from(&cell, &zones.geometry, fullscreen);
             // A press held on a drag source may become a drag: no zones until
             // it is up.
-            layout.enabled &= !self.sidebar.as_ref().is_some_and(|host| host.armed());
+            layout.enabled &= !self.ui.press_on_drag_source();
             drag_regions::compute_drag_zones(&layout)
         };
         drag_regions::push_drag_zones(&zones.cell, &zones.bridge, computed);
@@ -333,13 +345,7 @@ impl OverlayRoot {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
         let handled = mouse_input(kind, x, y, button, bits, clicks, dx, dy).is_some_and(|input| self.ui.input(input).yes());
-        let handled = self.settle(handled);
-        if kind == 1 && button == 0
-            && let Some(host) = &self.sidebar
-        {
-            host.released();
-        }
-        handled
+        self.settle(handled)
     }
 
     /// One host key event; whether a surface took it. An unclaimed printable
@@ -488,6 +494,7 @@ mod tests {
         let theme = Theme::default_dark();
         OverlayPaint {
             sidebar: None,
+            top_bar: None,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
         }
@@ -608,16 +615,22 @@ mod tests {
     #[test]
     fn the_overlay_paint_follows_the_window() {
         let theme = Theme::default_dark();
+        let facts = RootFacts::default();
         let mut s = state();
-        let rest = OverlayPaint::capture(&s, &theme);
+        let rest = OverlayPaint::capture(&s, &theme, &facts);
         assert_eq!((rest.scrim, rest.agent), (None, AgentOverlayPaint::default()), "nothing receded, no tab driven");
         assert_eq!(rest.sidebar, Some(SidebarModel::capture(&s, None)), "the sidebar shows the window's facts");
+        assert_eq!(rest.top_bar, Some(TopBarModel::capture(&s, &facts)), "the top bar shows the window's facts");
         s.peek_recede = 0.25;
-        let receded = OverlayPaint::capture(&s, &theme);
+        let receded = OverlayPaint::capture(&s, &theme, &facts);
         assert!(receded.scrim.is_some_and(|scrim| scrim.color.a > 0.0));
+        s.sidebar_collapsed = true;
+        let collapsed = OverlayPaint::capture(&s, &theme, &facts);
+        assert_eq!(collapsed.sidebar, None, "a collapsed sidebar is not drawn");
+        assert!(collapsed.top_bar.is_some_and(|bar| bar.sidebar_collapsed), "the bar offers to show it");
         s.fullscreen = true;
-        let fullscreen = OverlayPaint::capture(&s, &theme);
-        assert_eq!((fullscreen.scrim, fullscreen.sidebar), (None, None), "fullscreen paints no chrome");
+        let fullscreen = OverlayPaint::capture(&s, &theme, &facts);
+        assert_eq!((fullscreen.scrim, fullscreen.sidebar, fullscreen.top_bar), (None, None, None), "fullscreen paints no chrome");
     }
 
     thread_local! {

@@ -12,12 +12,12 @@
 //! Ported so far: Today and the favourites. The other sections are present
 //! with their names and are wired section by section.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::{Audio, PressOn, RowEnd, action_row, favorite, favorites, folder_row, row_list, sidebar, space_dots, tab_row};
-use secant_kit::chrome::Glyph;
+use secant_kit::chrome::{Audio, PressOn, RowEnd, action_row, favorite, favorites, folder_row, row_list, sidebar, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{Glyph, toolbar_button};
 
 use super::HostBridge;
 use super::drag_regions::probe_keys;
@@ -26,13 +26,11 @@ use crate::commands::Command;
 use crate::host_event::HostEvent;
 use crate::state::{SavedKey, SavedTarget, WindowState};
 
-/// What the sidebar's presses act through: one per window.
+/// What the chrome's presses (the sidebar's, the top bar's) act through:
+/// one per window.
 pub(crate) struct Host {
     state: Rc<RefCell<WindowState>>,
     bridge: HostBridge,
-    /// A press on a drag source is held: what GPUI's armed tab drag is, and
-    /// like it, it keeps the window's drag zones off until the button is up.
-    armed: Cell<bool>,
     /// What the frame's root is asked to do, run after the input.
     requests: RefCell<Vec<RootRequest>>,
 }
@@ -43,14 +41,18 @@ pub(crate) enum RootRequest {
     Command(Command),
     /// Switch to this space, as a pick on the rail does.
     SwitchSpace(uuid::Uuid),
+    /// The address was pressed: the command bar opens on it.
+    OpenPalette,
+    /// The site-settings button: the root's site menu opens or closes.
+    ToggleSiteMenu,
 }
 
 impl Host {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
-        Rc::new(Self { state, bridge, armed: Cell::new(false), requests: RefCell::new(Vec::new()) })
+        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()) })
     }
 
-    fn emit(&self, event: HostEvent) {
+    pub(super) fn emit(&self, event: HostEvent) {
         self.bridge.emit(event);
     }
 
@@ -68,17 +70,7 @@ impl Host {
         state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
     }
 
-    /// Whether a press on a drag source is held.
-    pub(crate) fn armed(&self) -> bool {
-        self.armed.get()
-    }
-
-    /// The primary button came up: no press is held.
-    pub(crate) fn released(&self) {
-        self.armed.set(false);
-    }
-
-    fn request(&self, request: RootRequest) {
+    pub(super) fn request(&self, request: RootRequest) {
         self.requests.borrow_mut().push(request);
     }
 
@@ -126,10 +118,7 @@ fn today_row(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> El {
         .press_on(PressOn::Down)
         .claims(false)
         .drag(entry.id.clone())
-        .on_press(move |_, _| {
-            select.armed.set(true);
-            select.emit(HostEvent::TabSelected { target: target.clone() });
-        })
+        .on_press(move |_, _| select.emit(HostEvent::TabSelected { target: target.clone() }))
         .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
         .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
         .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
@@ -211,9 +200,13 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
     let spaces = {
         let (pick, menu, add) = (host.clone(), host.clone(), host.clone());
         let menu_ids = ids.clone();
-        space_dots(cx)
-            .spaces(model.spaces.iter().map(|space| space.name.clone()))
-            .active(active)
+        let seed = cx.theme().seed();
+        let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active);
+        for space in &model.spaces {
+            let icon = if space.icon.is_empty() { SpaceIcon::Glyph(Glyph::Globe) } else { SpaceIcon::Emoji(space.icon.clone()) };
+            rail = rail.space(space.name.clone(), icon, seed);
+        }
+        rail
             .on_pick(move |_, index| {
                 if let Some(space) = ids.get(index) {
                     pick.request(RootRequest::SwitchSpace(*space));
@@ -225,16 +218,26 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
                 }
             })
             .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)))
+            .build(cx)
+    };
+
+    // The window's toggle, in the traffic-light row: outside the sidebar's
+    // navigation, and no Tab stop: ⌘S is its key.
+    let toggle = {
+        let host = host.clone();
+        El::from(toolbar_button(cx, Glyph::Sidebar, "Hide sidebar").on_press(move |_| host.request(RootRequest::Command(Command::ToggleSidebar))))
+            .key(probe_keys::TOGGLE_BUTTON)
     };
 
     El::from(
         sidebar(cx)
             .width(width)
+            .control(toggle)
             .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
             .child(grid)
             .children(saved)
             .child(new_tab)
             .child(today)
-            .footer(El::from(spaces).key(probe_keys::SIDEBAR_FOOTER)),
+            .footer(spaces.key(probe_keys::SIDEBAR_FOOTER)),
     )
 }

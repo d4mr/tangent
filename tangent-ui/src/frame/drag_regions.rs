@@ -140,6 +140,28 @@ pub(crate) mod probe_keys {
     pub(crate) const SIDEBAR_FOOTER: &str = "drag-sidebar-footer";
     /// Its bottom edge is the Today list's.
     pub(crate) const TODAY: &str = "drag-today";
+    /// Every probe key.
+    pub(crate) const KEYS: [&str; 12] = [
+        NAV_CLUSTER, URL_PILL, COPY_BUTTON, RIGHT_CLUSTER, STRIP, GUTTER, TOGGLE_BUTTON, SIDEBAR_CONTENT, SCROLL_VIEWPORT, SIDEBAR_FOOTER, TODAY, TOP_BAR,
+    ];
+    /// Secant's top bar (secant-kit `top_bar`), whose own parts are keyed
+    /// by the kit: [`KIT_PARTS`] names them.
+    pub(crate) const TOP_BAR: &str = "drag-top-bar";
+    /// The kit's parts, by their kit key, and the probe each is part of
+    /// (several make one probe: their union). A kit key names the first
+    /// element keyed so; these are the top bar's own and appear nowhere
+    /// else in the overlay.
+    pub(crate) const KIT_PARTS: [(&str, &str); 9] = [
+        (secant_kit::chrome::SIDEBAR_BODY, SCROLL_VIEWPORT),
+        ("gutter", GUTTER),
+        ("toolbar", STRIP),
+        ("back", NAV_CLUSTER),
+        ("forward", NAV_CLUSTER),
+        ("reload", NAV_CLUSTER),
+        ("stop", NAV_CLUSTER),
+        ("copy", COPY_BUTTON),
+        ("site-settings", RIGHT_CLUSTER),
+    ];
 }
 
 /// The chrome geometry a Secant root reports: the rects of the elements

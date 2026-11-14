@@ -35,6 +35,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use uuid::Uuid;
 
 use super::secant_overlay::{self, OverlayPaint, OverlayRoot};
+use super::secant_top_bar::RootFacts;
 use super::sidebar_model::SidebarModel;
 use super::test_window::{self, SPACE, take_events};
 use super::*;
@@ -340,8 +341,9 @@ pub(super) struct SecantDriver<'a> {
     state: Rc<RefCell<WindowState>>,
     root: Rc<RefCell<OverlayRoot>>,
     size: (f32, f32),
-    /// What the root shows, from the window's state.
-    paint: fn(&WindowState) -> OverlayPaint,
+    /// What the root shows, from the window's state and the GPUI root's
+    /// own facts.
+    paint: fn(&WindowState, &RootFacts) -> OverlayPaint,
 }
 
 impl<'a> SecantDriver<'a> {
@@ -355,7 +357,7 @@ impl<'a> SecantDriver<'a> {
         let (cx, state) = mount(cx, seed);
         let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
         let root = OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()));
-        Self::attach(cx, state, root, |_| OverlayPaint::default())
+        Self::attach(cx, state, root, |_, _| OverlayPaint::default())
     }
 
     /// The product's root, showing the surfaces ported so far.
@@ -363,7 +365,7 @@ impl<'a> SecantDriver<'a> {
         let (cx, state) = mount(cx, seed);
         let mut root = OverlayRoot::new(1.0);
         root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
-        Self::attach(cx, state, root, |state| OverlayPaint { sidebar: Some(SidebarModel::capture(state, None)), ..OverlayPaint::default() })
+        Self::attach(cx, state, root, |state, facts| OverlayPaint::capture(state, &crate::theme::Theme::default_dark(), facts))
     }
 
     /// As the overlay does when it attaches: the GPUI root's own mount
@@ -373,7 +375,7 @@ impl<'a> SecantDriver<'a> {
         cx: &'a mut VisualTestContext,
         state: Rc<RefCell<WindowState>>,
         root: OverlayRoot,
-        paint: fn(&WindowState) -> OverlayPaint,
+        paint: fn(&WindowState, &RootFacts) -> OverlayPaint,
     ) -> Self {
         let size = {
             let state = state.borrow();
@@ -402,9 +404,10 @@ impl<'a> SecantDriver<'a> {
             test_window::tick(self.cx);
         }
         let (width, height) = self.size;
+        let facts = self.cx.update(|_, cx| frame.read(cx).root_facts(cx));
         let (fullscreen, paint) = {
             let state = self.state.borrow();
-            (state.fullscreen, (self.paint)(&state))
+            (state.fullscreen, (self.paint)(&state, &facts))
         };
         let _guard = DispatchGuard::enter();
         let mut root = self.root.borrow_mut();
@@ -956,8 +959,14 @@ fn the_gate_fails_a_wrong_secant_surface(cx: &mut TestAppContext) {
 /// Run `names` of the sidebar's scripts against their expected logs; every
 /// difference, by script.
 fn secant_sidebar_differences(cx: &mut TestAppContext, names: &[&str]) -> String {
+    secant_differences(cx, sidebar_scripts(), names)
+}
+
+/// Run `names` of `scripts` on the product's root against their expected logs;
+/// every difference, by script.
+fn secant_differences(cx: &mut TestAppContext, scripts: Vec<Script>, names: &[&str]) -> String {
     let mut failures = String::new();
-    for script in sidebar_scripts().into_iter().filter(|script| names.contains(&script.name)) {
+    for script in scripts.into_iter().filter(|script| names.contains(&script.name)) {
         let log = run(&mut SecantDriver::mount_product(cx, script.seed), &script);
         let want = expected(script.name).expect("an expected log");
         if let Some(report) = diff(&want, &log) {
@@ -970,14 +979,23 @@ fn secant_sidebar_differences(cx: &mut TestAppContext, names: &[&str]) -> String
 /// The sidebar does what its logs say.
 #[gpui::test]
 fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context"]);
+    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context", "spaces"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the favourites' and rail's drag arming and press-focus of the sidebar, the rail's press answer, and the command bar (new_tab)"]
+#[ignore = "open: a demoting cmd-press on a favourite still arms its drag (zones clear), and the command bar (new_tab)"]
 fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites", "spaces"]);
+    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites"]);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The top bar's scripts on the Secant top bar, for the report.
+#[gpui::test]
+#[ignore = "open: the kit bar's press answers (its buttons and bare strip take presses GPUI's do not), focus across Reload/Stop, the Copied status name, and the command bar"]
+fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
+    let names = ["top_bar_navigation", "top_bar_address", "top_bar_site_settings", "top_bar_sidebar_toggle", "top_bar_regions"];
+    let failures = secant_differences(cx, top_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
