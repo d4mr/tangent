@@ -141,26 +141,25 @@ pub(crate) mod probe_keys {
     /// Its bottom edge is the Today list's.
     pub(crate) const TODAY: &str = "drag-today";
     /// Every probe key.
-    pub(crate) const KEYS: [&str; 12] = [
+    pub(crate) const KEYS: [&str; 13] = [
         NAV_CLUSTER, URL_PILL, COPY_BUTTON, RIGHT_CLUSTER, STRIP, GUTTER, TOGGLE_BUTTON, SIDEBAR_CONTENT, SCROLL_VIEWPORT, SIDEBAR_FOOTER, TODAY, TOP_BAR,
+        SIDEBAR,
     ];
-    /// Secant's top bar (secant-kit `top_bar`), whose own parts are keyed
-    /// by the kit: [`KIT_PARTS`] names them.
+    /// Secant's top bar (secant-kit `top_bar`) and sidebar (`sidebar`),
+    /// whose own parts are keyed by the kit: [`KIT_PARTS`] names them.
     pub(crate) const TOP_BAR: &str = "drag-top-bar";
-    /// The kit's parts, by their kit key, and the probe each is part of
-    /// (several make one probe: their union). A kit key names the first
-    /// element keyed so; these are the top bar's own and appear nowhere
-    /// else in the overlay.
-    pub(crate) const KIT_PARTS: [(&str, &str); 9] = [
-        (secant_kit::chrome::SIDEBAR_BODY, SCROLL_VIEWPORT),
-        ("gutter", GUTTER),
-        ("toolbar", STRIP),
-        ("back", NAV_CLUSTER),
-        ("forward", NAV_CLUSTER),
-        ("reload", NAV_CLUSTER),
-        ("stop", NAV_CLUSTER),
-        ("copy", COPY_BUTTON),
-        ("site-settings", RIGHT_CLUSTER),
+    pub(crate) const SIDEBAR: &str = "drag-sidebar";
+    /// The kit's parts: the probe-keyed element they sit in, their kit key,
+    /// and the probe each is part of (several make one probe: their union).
+    pub(crate) const KIT_PARTS: [(&str, &str, &str); 8] = [
+        (SIDEBAR, secant_kit::chrome::SIDEBAR_BODY, SCROLL_VIEWPORT),
+        (TOP_BAR, "gutter", GUTTER),
+        (TOP_BAR, "toolbar", STRIP),
+        (TOP_BAR, "back", NAV_CLUSTER),
+        (TOP_BAR, "forward", NAV_CLUSTER),
+        (TOP_BAR, "reload", NAV_CLUSTER),
+        (TOP_BAR, "site-settings", RIGHT_CLUSTER),
+        (URL_PILL, "copy", COPY_BUTTON),
     ];
 }
 

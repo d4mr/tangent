@@ -68,11 +68,16 @@ impl OverlayPaint {
         };
         // The drag in progress is the GPUI root's (its DragUi); the Secant
         // sidebar's own drags are Secant's, so none comes from there.
-        // Put away (collapsed, or auto-hidden and not peeked), the sidebar
-        // is not drawn, as GPUI's is not.
-        let sidebar = (!state.fullscreen)
-            .then(|| SidebarModel::capture(state, None))
-            .filter(|model| !(model.presence.collapsed || (model.presence.autohide && !model.presence.peek)));
+        // Put away, the sidebar is not drawn, as GPUI's is not (the
+        // Library and a space draft, which override this there, are not
+        // ported yet).
+        let put_away = super::sidebar_put_away(
+            state.sidebar_collapsed,
+            state.sidebar_transition_width.is_some(),
+            state.sidebar_autohide,
+            state.sidebar_peek,
+        );
+        let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state, None));
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
         Self { sidebar, top_bar, scrim, agent: AgentOverlayPaint::capture(state, theme) }
     }
@@ -227,13 +232,15 @@ struct ChromeZones {
 }
 
 /// The rect of every element keyed with a [`drag_regions::probe_keys`] key
-/// and of the kit parts [`probe_keys::KIT_PARTS`] names, by probe key; the
+/// and of the kit parts [`probe_keys::KIT_PARTS`] names (each looked up
+/// inside its own probe-keyed element), by probe key; the
 /// parts of one probe make their union.
 fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     let mut rects: std::collections::HashMap<&str, [f32; 4]> = std::collections::HashMap::new();
-    let found = probe_keys::KEYS.iter().map(|key| (*key, *key)).chain(probe_keys::KIT_PARTS.iter().copied());
-    for (part, key) in found {
-        let Some([x, y, w, h]) = ui.rect_of_key(part) else { continue };
+    let own = probe_keys::KEYS.iter().map(|key| (*key, ui.rect_of_key(key)));
+    let parts = probe_keys::KIT_PARTS.iter().map(|(parent, part, key)| (*key, ui.rect_of_key_in(parent, part)));
+    for (key, rect) in own.chain(parts) {
+        let Some([x, y, w, h]) = rect else { continue };
         rects
             .entry(key)
             .and_modify(|[ux, uy, uw, uh]| {

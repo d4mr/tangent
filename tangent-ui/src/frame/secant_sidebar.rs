@@ -261,4 +261,5 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
             .child(today)
             .footer(spaces.key(probe_keys::SIDEBAR_FOOTER)),
     )
+    .key(probe_keys::SIDEBAR)
 }

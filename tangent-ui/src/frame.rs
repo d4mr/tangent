@@ -4925,7 +4925,7 @@ impl Render for BrowserFrame {
         // library width even though the sidebar proper is put away.
         let sidebar_hidden = fullscreen
             || (!library_open
-                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
+                && sidebar_put_away(collapsed_flag, sidebar_animating, sidebar_autohide, sidebar_peek));
 
         let layout = SidebarLayout {
             width: sidebar_width,
@@ -5105,6 +5105,12 @@ pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> gpui
         // boundary.
         PageCardSurface::Glass => theme.page_plate(),
     }
+}
+
+/// Whether the sidebar is put away: collapsed once its width ease is done, or
+/// auto-hidden and not peeked.
+pub(crate) fn sidebar_put_away(collapsed: bool, animating: bool, autohide: bool, peek: bool) -> bool {
+    (collapsed && !animating) || (autohide && !peek)
 }
 
 fn format_url(url: &str) -> String {

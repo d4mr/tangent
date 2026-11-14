@@ -979,23 +979,30 @@ fn secant_differences(cx: &mut TestAppContext, scripts: Vec<Script>, names: &[&s
 /// The sidebar does what its logs say.
 #[gpui::test]
 fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context", "spaces"]);
+    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context", "spaces", "favorites"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: a demoting cmd-press on a favourite still arms its drag (zones clear), and the command bar (new_tab)"]
+#[ignore = "open: the command bar (new_tab), and the drags' haptics, press answers and centre slot"]
 fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["new_tab", "favorites", "today_drag_reorder", "today_drag_to_saved"]);
+    let failures = secant_sidebar_differences(cx, &["new_tab", "today_drag_reorder", "today_drag_to_saved"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
-/// The top bar's scripts on the Secant top bar, for the report.
+/// The top bar does what its logs say.
 #[gpui::test]
-#[ignore = "open: the kit bar's press answers (its buttons and bare strip take presses GPUI's do not), focus across Reload/Stop, the Copied status name, and the command bar"]
-fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let names = ["top_bar_navigation", "top_bar_address", "top_bar_site_settings", "top_bar_sidebar_toggle", "top_bar_regions"];
+fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["top_bar_navigation", "top_bar_site_settings", "top_bar_regions"];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The top bar's scripts still open, for the report.
+#[gpui::test]
+#[ignore = "open: the command bar (top_bar_address); the sidebar toggle is a focus stop where GPUI's press focuses the sidebar (top_bar_sidebar_toggle)"]
+fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
+    let failures = secant_differences(cx, top_bar_scripts(), &["top_bar_address", "top_bar_sidebar_toggle"]);
     assert!(failures.is_empty(), "{failures}");
 }
