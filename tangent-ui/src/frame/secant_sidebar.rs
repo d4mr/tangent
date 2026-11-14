@@ -37,7 +37,7 @@ pub(crate) struct Host {
 }
 
 /// What the chrome asks of the frame's root, which owns the window's machinery.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RootRequest {
     Command(Command),
     /// Switch to this space, as a pick on the rail does.
@@ -46,6 +46,16 @@ pub(crate) enum RootRequest {
     OpenPalette,
     /// The site-settings button: the root's site menu opens or closes.
     ToggleSiteMenu,
+    /// The command bar's query is now this.
+    PaletteInput(String),
+    /// The command bar armed this row (1-based).
+    PaletteArm(usize),
+    /// Enter in the command bar.
+    PaletteSubmit,
+    /// The command bar's row (1-based) was pressed.
+    PaletteActivate(usize),
+    /// Escape, or a press outside the command bar.
+    ClosePalette,
 }
 
 impl Host {

@@ -75,6 +75,9 @@ pub(super) struct PaletteView {
     /// reimplemented by Tangent's chrome.
     palette_input: Entity<InputState>,
     _input_subscription: gpui::Subscription,
+    /// How many times the palette has opened: a chrome drawing it starts
+    /// its editing afresh on each opening.
+    opened: u64,
 }
 
 /// How many result rows show before the list scrolls; the half row past
@@ -167,19 +170,7 @@ impl PaletteView {
             |this: &mut PaletteView, input, event, cx| match event {
                 InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
-                    this.input = value.clone();
-                    this.selection = 0;
-                    this.results_scroll.set_offset(gpui::Point::default());
-                    // Drive host omnibox autocomplete: the host runs its
-                    // AutocompleteController and pushes back suggestions
-                    // (WindowState.palette_suggestions).
-                    let generation = this.state.borrow_mut().next_palette_query();
-                    this.bridge.emit(HostEvent::PaletteQuery {
-                        input: value,
-                        generation,
-                    });
-                    cx.emit(PaletteEvent::Changed);
-                    cx.notify();
+                    this.input_changed(value, cx);
                 }
                 InputEvent::PressEnter { .. } => this.submit(cx),
                 InputEvent::Focus | InputEvent::Blur => {}
@@ -197,7 +188,23 @@ impl PaletteView {
             presence: anim::Presence::default(),
             palette_input,
             _input_subscription: input_subscription,
+            opened: 0,
         }
+    }
+
+    /// The query is now `value`: the one path every edit takes, from this
+    /// view's input or from a chrome that edits it.
+    fn input_changed(&mut self, value: String, cx: &mut Context<Self>) {
+        self.input = value.clone();
+        self.selection = 0;
+        self.results_scroll.set_offset(gpui::Point::default());
+        // Drive host omnibox autocomplete: the host runs its
+        // AutocompleteController and pushes back suggestions
+        // (WindowState.palette_suggestions).
+        let generation = self.state.borrow_mut().next_palette_query();
+        self.bridge.emit(HostEvent::PaletteQuery { input: value, generation });
+        cx.emit(PaletteEvent::Changed);
+        cx.notify();
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -210,6 +217,7 @@ impl PaletteView {
 
     pub(super) fn open(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
+        self.opened += 1;
         self.selection = 0;
         self.results_scroll.set_offset(gpui::Point::default());
         self.input = if mode == PaletteMode::Navigate {
@@ -637,6 +645,113 @@ impl PaletteView {
             components::PanelAnchor::Below,
         ));
         overlay
+    }
+}
+
+/// What a palette row is, for a chrome drawing it.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteRowKind {
+    Tab,
+    Search,
+    History,
+    Url,
+    Command,
+}
+
+/// One palette row as a chrome draws it.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PaletteRowFact {
+    pub kind: PaletteRowKind,
+    pub title: String,
+    pub detail: Option<String>,
+    pub shortcut: Option<String>,
+}
+
+/// The open palette, as a chrome draws it: the rows in arming order and
+/// the armed one (1-based, 0 for none), as this view renders them.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PaletteProjection {
+    pub opened: u64,
+    pub mode: PaletteMode,
+    pub input: String,
+    pub rows: Vec<PaletteRowFact>,
+    pub armed: usize,
+}
+
+/// A chrome drawing this palette (the Secant overlay) reads it here and
+/// acts through the same paths this view's own input and rows take.
+#[cfg(feature = "secant-overlay")]
+impl PaletteView {
+    pub(super) fn projection(&self) -> Option<PaletteProjection> {
+        if !self.is_open() {
+            return None;
+        }
+        let input = self.input.clone();
+        let (spaces, active_space) = {
+            let state = self.state.borrow();
+            (state.presented_spaces(), state.active_space_id)
+        };
+        let mut rows: Vec<PaletteRowFact> = self
+            .palette_tab_suggestions(&input)
+            .into_iter()
+            .map(|tab| PaletteRowFact {
+                kind: PaletteRowKind::Tab,
+                detail: spaces.iter().find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id).map(|space| space.name.clone()),
+                title: tab.title,
+                shortcut: None,
+            })
+            .collect();
+        rows.extend(self.state.borrow().palette_suggestions.iter().map(|sug| {
+            use crate::state::PaletteSuggestionKind::*;
+            let (kind, detail) = match sug.kind {
+                Search => (PaletteRowKind::Search, None),
+                History => (PaletteRowKind::History, Some(format_url(&sug.url))),
+                Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
+            };
+            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None }
+        }));
+        rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
+            let row = crate::commands::row(command);
+            PaletteRowFact {
+                kind: PaletteRowKind::Command,
+                title: row.label_str().to_string(),
+                detail: None,
+                shortcut: row.key.map(crate::commands::Key::glyphs),
+            }
+        }));
+        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed() })
+    }
+
+    /// The chrome's query is now `value`.
+    pub(super) fn input_from_chrome(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.is_open() && value != self.input {
+            self.input_changed(value, cx);
+        }
+    }
+
+    /// The chrome armed row `arm` (1-based), as the pointer or ↑↓ do here.
+    pub(super) fn arm_from_chrome(&mut self, arm: usize, cx: &mut Context<Self>) {
+        if self.is_open() && self.selection != arm {
+            self.selection = arm;
+            cx.notify();
+        }
+    }
+
+    /// Enter in the chrome's field.
+    pub(super) fn submit_from_chrome(&mut self, cx: &mut Context<Self>) {
+        if self.is_open() {
+            self.submit(cx);
+        }
+    }
+
+    /// The chrome's row `arm` (1-based) was pressed.
+    pub(super) fn activate_from_chrome(&mut self, arm: usize, cx: &mut Context<Self>) {
+        if self.is_open() && arm > 0 {
+            self.activate(arm, cx);
+        }
     }
 }
 

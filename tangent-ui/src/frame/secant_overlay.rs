@@ -35,6 +35,8 @@ use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::secant_host::{HostLayer, Schedule, Tick, paint};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
 use super::secant_sidebar::{self, SidebarHost};
+use super::palette::PaletteProjection;
+use super::secant_command_bar;
 use super::secant_top_bar::{self, RootFacts, TopBarModel};
 use super::sidebar_model::SidebarModel;
 use super::{DispatchGuard, HostBridge, StripScrim};
@@ -54,6 +56,10 @@ pub(crate) struct OverlayPaint {
     pub sidebar: Option<SidebarModel>,
     /// The window's top bar.
     pub top_bar: Option<TopBarModel>,
+    /// The command bar, while it is open.
+    pub command_bar: Option<PaletteProjection>,
+    /// The window's width in points (the command bar sizes from it).
+    pub width: f32,
     pub scrim: Option<StripScrim>,
     pub agent: AgentOverlayPaint,
 }
@@ -79,7 +85,8 @@ impl OverlayPaint {
         );
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state, None));
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
-        Self { sidebar, top_bar, scrim, agent: AgentOverlayPaint::capture(state, theme) }
+        let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
+        Self { sidebar, top_bar, command_bar, width: state.width as f32, scrim, agent: AgentOverlayPaint::capture(state, theme) }
     }
 }
 
@@ -135,7 +142,11 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let Some(scrim) = &overlay.scrim {
         root = root.child(scrim_element(scrim));
     }
-    root.child(agent_element(&overlay.agent))
+    root = root.child(agent_element(&overlay.agent));
+    if let (Some(palette), Some(host)) = (&overlay.command_bar, &host) {
+        root = root.child(secant_command_bar::element(cx, palette, host, overlay.width));
+    }
+    root
 }
 
 pub(crate) fn new_ui(scale: f32) -> Ui {
@@ -502,6 +513,8 @@ mod tests {
         OverlayPaint {
             sidebar: None,
             top_bar: None,
+            command_bar: None,
+            width: s.width as f32,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
         }

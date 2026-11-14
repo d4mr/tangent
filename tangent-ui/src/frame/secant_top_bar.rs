@@ -33,6 +33,8 @@ pub(crate) struct RootFacts {
     pub draft_open: bool,
     /// Seconds since the address was copied.
     pub copied_ago: Option<f64>,
+    /// The command bar, while it is open.
+    pub palette: Option<super::palette::PaletteProjection>,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).
@@ -99,7 +101,7 @@ fn nav(host: &Rc<Host>, verb: NavVerb) -> impl Fn(&mut Act) + 'static {
 
 fn ask(host: &Rc<Host>, request: RootRequest) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
-    move |_| host.request(request)
+    move |_| host.request(request.clone())
 }
 
 /// The bar for `model`, its presses acting through `host`: the gutter and

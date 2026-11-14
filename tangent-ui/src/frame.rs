@@ -96,6 +96,8 @@ pub(crate) mod sidebar_model;
 pub(crate) mod secant_sidebar;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_top_bar;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_command_bar;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -2577,6 +2579,11 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space, Some(cx)),
             secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate, window, cx),
             secant_sidebar::RootRequest::ToggleSiteMenu => self.toggle_site_menu_held(cx),
+            secant_sidebar::RootRequest::PaletteInput(value) => self.palette.update(cx, |palette, cx| palette.input_from_chrome(value, cx)),
+            secant_sidebar::RootRequest::PaletteArm(arm) => self.palette.update(cx, |palette, cx| palette.arm_from_chrome(arm, cx)),
+            secant_sidebar::RootRequest::PaletteSubmit => self.palette.update(cx, |palette, cx| palette.submit_from_chrome(cx)),
+            secant_sidebar::RootRequest::PaletteActivate(arm) => self.palette.update(cx, |palette, cx| palette.activate_from_chrome(arm, cx)),
+            secant_sidebar::RootRequest::ClosePalette => self.close_palette(cx),
         }
     }
 
@@ -2595,6 +2602,7 @@ impl BrowserFrame {
             site_menu_open: self.site_menu.is_open(),
             draft_open: self.space_draft.borrow().is_presented(),
             copied_ago: self.top_bar.read(cx).copied_ago(),
+            palette: self.palette.read(cx).projection(),
         }
     }
 

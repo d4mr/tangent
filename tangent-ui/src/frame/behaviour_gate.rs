@@ -1006,3 +1006,12 @@ fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
     let failures = secant_differences(cx, top_bar_scripts(), &["top_bar_address", "top_bar_sidebar_toggle"]);
     assert!(failures.is_empty(), "{failures}");
 }
+
+/// The command bar's scripts on the Secant command bar, for the report.
+#[gpui::test]
+#[ignore = "open: the command bar's focus on opening, and its names and keys against GPUI's palette"]
+fn the_secant_command_bar_open_scripts(cx: &mut TestAppContext) {
+    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_command", "command_bar_dismiss"];
+    let failures = secant_differences(cx, command_bar_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
