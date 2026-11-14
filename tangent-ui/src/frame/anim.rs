@@ -134,6 +134,20 @@ impl Presence {
         self.from + (target - self.from) * eased_out_cubic(self.clock.progress(span))
     }
 
+    /// How far the current entry or exit has run, `0..=1`, linear (what an
+    /// embedder that eases on its own reads): 1 once open, 0 once closed.
+    /// Under Reduce Motion it is already there.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn progress(&self) -> f32 {
+        let target = if self.open { 1.0 } else { 0.0 };
+        let full = if self.open { PANEL_ENTER_MS } else { PANEL_EXIT_MS };
+        let span = (target - self.from).abs() * full;
+        if span <= 0.0 {
+            return target;
+        }
+        self.from + (target - self.from) * self.clock.progress(span)
+    }
+
     /// Whether to render at all: open, or still visibly leaving.
     pub(crate) fn is_mounted(&self) -> bool {
         self.open || self.visibility() > 0.0

@@ -65,8 +65,8 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
             _ => pick.request(RootRequest::PaletteSubmit),
         })
         .on_dismiss(move |_| dismiss.request(RootRequest::ClosePalette))
-        // The arrival, on the Secant clock the host ticks.
-        .motion(cx);
+        // The arrival is the palette's own: one authority.
+        .arrival(palette.arrival);
     let close = host.clone();
     let scrim = el()
         .fill_width()

@@ -297,9 +297,6 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
                     .key(row_key(&row.entry.id))
                     .press_on(PressOn::Down)
                     .claims(false)
-                    // GPUI's folder takes a right-click's down, not its
-                    // release (the kit's press-on-down default is Through).
-                    .menu_press(MenuPress::TakenDown)
                     .on_toggle(move |_| {
                         if let EntryId::Saved(key) = &toggle_id {
                             let mut state = toggle.state.borrow_mut();

@@ -27,4 +27,9 @@ mount
   focus Window
 step 0: click Button "Site information"
   took down true, up false
-  event {"type":"site_settings_requested","page":"window","anchor":{"x":749.0,"y":17.0,"w":18.0,"h":18.0}}
+  event {"type":"transient_ui_opened"}
+  event {"type":"site_controls_opened","generation":1}
+  glass shown
+  zones cleared
+  names - Button "Site settings" collapsed
+  names + Button "Site settings" expanded

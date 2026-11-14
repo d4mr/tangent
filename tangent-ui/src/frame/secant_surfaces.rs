@@ -203,13 +203,13 @@ fn secondary(words: impl Into<String>) -> El {
 }
 
 fn link(host: &Rc<Host>, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, words: &str) -> El {
-    // The role on a box around the words: a text leaf reads as its text.
-    row()
+    // Named by its own words.
+    text(words.to_string())
+        .ink(Ink::Accent)
+        .wrap()
         .role(Role::Link)
-        .label(words.to_string())
         .cursor(Cursor::Pointer)
         .on_press_down(answer(host, id, action, choices))
-        .child(text(words.to_string()).ink(Ink::Accent).wrap())
 }
 
 /// A card's shell: a dialog named by its heading.

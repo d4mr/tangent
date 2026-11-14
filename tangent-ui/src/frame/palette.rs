@@ -684,6 +684,8 @@ pub(crate) struct PaletteProjection {
     pub input: String,
     pub rows: Vec<PaletteRowFact>,
     pub armed: usize,
+    /// The panel's entry, linear `0..=1`: this view's presence (its bloom).
+    pub arrival: f32,
 }
 
 /// A chrome drawing this palette (the Secant overlay) reads it here and
@@ -727,7 +729,7 @@ impl PaletteView {
                 shortcut: row.key.map(crate::commands::Key::glyphs),
             }
         }));
-        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed() })
+        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })
     }
 
     /// The chrome's query is now `value`.

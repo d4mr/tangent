@@ -136,8 +136,8 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
         })
         .on_security(move |_| sec(SitePress::Security))
         .on_settings(move |_| settings(SitePress::Settings))
-        // The arrival, on the Secant clock the host ticks.
-        .motion(cx);
+        // The arrival is the menu's own: one authority.
+        .arrival(model.menu.arrival);
     // The dismiss backdrop: a press either way closes the menu and the keyboard
     // focus goes back to the window, and the press is still the page's (it does
     // not claim it).

@@ -551,6 +551,8 @@ pub(crate) struct SiteMenuProjection {
     /// Each extension and whether it is pinned.
     pub extensions: Vec<(super::secant_top_bar::Pinned, bool)>,
     pub pending: Option<String>,
+    /// The menu's entry, linear `0..=1`: its presence.
+    pub arrival: f32,
 }
 
 /// A press on a chrome's menu: each does what this menu's control does.
@@ -606,6 +608,7 @@ impl BrowserFrame {
                 })
                 .collect(),
             pending: self.extension_pending_id.clone(),
+            arrival: self.site_menu.presence.progress(),
         })
     }
 
