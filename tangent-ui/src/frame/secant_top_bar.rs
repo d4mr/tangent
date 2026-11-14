@@ -50,6 +50,8 @@ pub(crate) struct RootFacts {
     pub palette: Option<super::palette::PaletteProjection>,
     /// Landing, while it shows.
     pub landing: Option<super::landing::LandingProjection>,
+    /// A new space's draft, while it is presented.
+    pub draft: Option<super::space_ftux::DraftProjection>,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).

@@ -1,0 +1,65 @@
+script space_create
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command NewSpace
+  event {"type":"palette_closed"}
+  zones cleared
+  event {"type":"space_draft_opened","generation":1}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  names + Dialog "Create a Space"
+  names + Button "Choose Icon"
+  names + TextInput "Space name…"
+  names + Button "Profile" collapsed
+  names + Button "About Profiles"
+  names + Button "Choose a Theme"
+  names + Button "Create Space" disabled
+  names + Button "Cancel"
+  focus TextInput "Space name…"
+step 1: key T
+  took key true
+  names - Button "Create Space" disabled
+  names + Button "Create Space"
+step 2: key r
+  took key true
+step 3: key i
+  took key true
+step 4: key p
+  took key true
+step 5: click Button "Profile"
+  took down false, up false
+  glass shown
+  names - Button "Profile" collapsed
+  names + Button "Profile" expanded
+  focus Navigation "Sidebar"
+step 6: click MenuItem "Work"
+  took down true, up false
+  glass hidden
+  names - Button "Profile" expanded
+  names + Button "Profile" collapsed
+step 7: click Button "Create Space"
+  took down false, up false
+  event {"type":"space_create_submitted","generation":1,"name":"Trip","icon":"phosphor:house","profile_key":"work","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.35}
+  names - Button "Choose Icon"
+  names - Button "Profile" collapsed
+  names - Button "Choose a Theme"
+  names - Button "Create Space"
+  names - Button "Cancel"
+  names + Button "Choose Icon" disabled
+  names + Button "Profile" collapsed disabled
+  names + Button "Choose a Theme" disabled
+  names + Button "Creating…" disabled
+  names + Button "Cancel" disabled

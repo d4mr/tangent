@@ -65,6 +65,8 @@ pub(crate) struct OverlayPaint {
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
     /// Landing, while the space is empty.
     pub landing: Option<super::secant_landing::LandingModel>,
+    /// A new space's draft, while it is presented (in the sidebar's sheet).
+    pub draft: Option<super::secant_space_draft::DraftModel>,
     /// The window's width in points (the command bar sizes from it).
     pub width: f32,
     pub scrim: Option<StripScrim>,
@@ -96,10 +98,11 @@ impl OverlayPaint {
         };
         // The drag in progress is the GPUI root's (its DragUi); the Secant
         // sidebar's own drags are Secant's, so none comes from there.
-        // Put away, the sidebar is not drawn, as GPUI's is not (the
-        // Library and a space draft, which override this there, are not
-        // ported yet).
-        let put_away = super::sidebar_put_away(
+        // Put away, the sidebar is not drawn, as GPUI's is not; a space
+        // draft overrides that, as there (the Library, which does too, is
+        // not ported yet).
+        let draft = facts.draft.clone().map(|draft| super::secant_space_draft::DraftModel::capture(draft, theme));
+        let put_away = draft.is_none() && super::sidebar_put_away(
             state.sidebar_collapsed,
             state.sidebar_transition_width.is_some(),
             state.sidebar_autohide,
@@ -119,7 +122,7 @@ impl OverlayPaint {
             .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into()));
         let agent = AgentOverlayPaint::capture(state, theme);
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
     }
 }
 
@@ -171,7 +174,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             root = root.child(secant_top_bar::element(cx, model, host));
         }
         if let Some(model) = &overlay.sidebar {
-            root = root.child(secant_sidebar::element(cx, model, host));
+            root = root.child(secant_sidebar::element(cx, model, host, overlay.draft.as_ref()));
         }
         // The cards over the page, under the Peek scrim and the command
         // bar, as GPUI's layer sits.
@@ -190,8 +193,21 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(menu), Some(host)) = (&overlay.site_menu, &host) {
         root = root.child(super::secant_site_menu::element(cx, menu, host));
     }
+    if let (Some(draft), Some(host)) = (&overlay.draft, &host)
+        && let Some(menu) = super::secant_space_draft::menu_layer(cx, draft, host)
+    {
+        root = root.child(menu);
+    }
     if let (Some(palette), Some(host)) = (&overlay.command_bar, &host) {
         root = root.child(secant_command_bar::element(cx, palette, host, overlay.width));
+    }
+    // Escape discards an open draft wherever the keyboard is, as the GPUI
+    // root's key routing puts it first.
+    if let (Some(draft), Some(host)) = (&overlay.draft, &host)
+        && draft.draft.interactive
+    {
+        let host = host.clone();
+        root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::Draft(super::space_ftux::DraftPress::Cancel)));
     }
     root
 }
@@ -304,6 +320,13 @@ pub(crate) struct OverlayRoot {
     landing_fresh: Option<u64>,
     landing_focused_for: u64,
     landing_field_focused: bool,
+    /// The space draft's opening as the paint shows it, and the opening
+    /// its name field took focus for.
+    draft_generation: Option<u64>,
+    draft_focused_for: u64,
+    /// The draft's profile row in the last layout, and its menu's radius.
+    draft_profile_row: Option<[f32; 4]>,
+    draft_menu_radius: f32,
     /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
     /// Tab walks its controls and Escape gives the keyboard back.
     chrome_keyboard: bool,
@@ -357,7 +380,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, chrome_keyboard: false }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, chrome_keyboard: false }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -403,6 +426,7 @@ impl OverlayRoot {
                 .rect_of_key(PALETTE_PANEL)
                 .map(|rect| (rect, PALETTE_RADIUS))
                 .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
+                .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
                 .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
                 .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, crate::state::ISLAND_RADIUS)));
             super::overlay_glass::publish(cell, bridge, panel);
@@ -472,6 +496,13 @@ impl OverlayRoot {
         {
             self.landing_focused_for = fresh;
         }
+        // A new draft's name field takes the keyboard.
+        if let Some(generation) = self.draft_generation
+            && generation != self.draft_focused_for
+            && self.ui.focus_key(super::secant_space_draft::FIELD)
+        {
+            self.draft_focused_for = generation;
+        }
         // Landing's field focused holds the keyboard: the root's claim.
         let on_landing = self.ui.focused_key().is_some_and(|key| key == super::secant_landing::FIELD);
         if on_landing != self.landing_field_focused {
@@ -480,6 +511,7 @@ impl OverlayRoot {
                 host.request(secant_sidebar::RootRequest::LandingFocused(on_landing));
             }
         }
+        self.draft_profile_row = self.ui.rect_of_key(super::secant_space_draft::PROFILE_ROW);
         self.site_button_x = self.ui.rect_of_key_in(probe_keys::TOP_BAR, "site-settings").map(|[x, _, w, _]| x + w / 2.0);
         // A card's field focused holds the keyboard, as GPUI's cards'
         // fields' focus makes their claim.
@@ -509,7 +541,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, chrome_keyboard: false }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, chrome_keyboard: false }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -526,7 +558,12 @@ impl OverlayRoot {
         self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.keys()).unwrap_or_default();
         self.find_focus = paint_spec.prompts.as_ref().map(|prompts| prompts.find_focus()).unwrap_or_default();
         self.landing_fresh = paint_spec.landing.as_ref().map(|landing| landing.landing.fresh);
+        self.draft_menu_radius = paint_spec.draft.as_ref().map_or(0.0, |draft| draft.panel_radius);
+        self.draft_generation = paint_spec.draft.as_ref().filter(|draft| draft.draft.interactive).map(|draft| draft.draft.generation);
         let mut paint_spec = paint_spec;
+        if let Some(draft) = &mut paint_spec.draft {
+            draft.anchor = self.draft_profile_row;
+        }
         if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, self.site_button_x) {
             menu.tip = Some(x - menu.left);
         }
@@ -764,6 +801,7 @@ mod tests {
             command_bar: None,
             site_menu: None,
             landing: None,
+            draft: None,
             width: s.width as f32,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),

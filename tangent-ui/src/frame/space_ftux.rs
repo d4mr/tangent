@@ -25,6 +25,22 @@ const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.35;
 /// FTUX fields and primary actions share the menu-row's compact anatomy.
 const FTUX_ROW_HEIGHT: f32 = components::MENU_ROW_HEIGHT;
 
+/// The draft's words: what each part shows
+/// and what assistive technology calls it.
+pub(crate) const DRAFT_TITLE: &str = "Create a Space";
+pub(crate) const DRAFT_SUBTITLE: &str = "Separate your tabs for life, work, projects, and more.";
+pub(crate) const DRAFT_ICON_LABEL: &str = "Choose Icon";
+pub(crate) const DRAFT_PROFILE_LABEL: &str = "Profile";
+pub(crate) const DRAFT_PROFILE_INFO_LABEL: &str = "About Profiles";
+pub(crate) const DRAFT_PROFILE_INFO: &str = "Profiles keep browsing data separate.";
+pub(crate) const DRAFT_PROFILE_MENU_LABEL: &str = "Profiles";
+pub(crate) const DRAFT_NEW_PROFILE_LABEL: &str = "New Profile…";
+pub(crate) const DRAFT_THEME_LABEL: &str = "Choose a Theme";
+pub(crate) const DRAFT_CREATE_LABEL: &str = "Create Space";
+pub(crate) const DRAFT_CREATING_LABEL: &str = "Creating…";
+pub(crate) const DRAFT_CANCEL_LABEL: &str = "Cancel";
+pub(crate) const DRAFT_NAME_PLACEHOLDER: &str = "Space name…";
+
 /// The create-space command's initial theme. This is deliberately local to
 /// the draft: presets remain color/appearance/grain recipes and applying one
 /// must preserve the target's independently chosen Glass value.
@@ -619,7 +635,7 @@ impl SidebarView {
                     .text_size(resolved.text.greeting)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
-                    .child("Create a Space"),
+                    .child(DRAFT_TITLE),
             )
             .child(
                 div()
@@ -631,7 +647,7 @@ impl SidebarView {
                     .text_size(resolved.text.sidebar_row)
                     .line_height(gpui::relative(1.35))
                     .text_color(resolved.text_secondary)
-                    .child("Separate your tabs for life, work, projects, and more."),
+                    .child(DRAFT_SUBTITLE),
             )
             .child(
                 div()
@@ -653,6 +669,9 @@ impl SidebarView {
                             .child(
                                 div()
                                     .id("space-ftux-icon")
+                                    .role(gpui::Role::Button)
+                                    .aria_label(DRAFT_ICON_LABEL)
+                                    .aria_disabled(!editable)
                                     .flex_none()
                                     .size(px(FTUX_ROW_HEIGHT) - resolved.space.sm)
                                     .rounded(resolved.radius.sm)
@@ -718,6 +737,13 @@ impl SidebarView {
                                 div()
                                     .id("space-ftux-profile-picker")
                                     .debug_selector(|| "space-ftux-profile-picker".into())
+                                    // The picker is named by what it picks
+                                    // and shows the profile as its value.
+                                    .role(gpui::Role::Button)
+                                    .aria_label(DRAFT_PROFILE_LABEL)
+                                    .aria_value(draft_profile_name(&profiles, &draft.profile_key))
+                                    .aria_expanded(profile_menu_open)
+                                    .aria_disabled(!editable)
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -744,6 +770,8 @@ impl SidebarView {
                                 div()
                                     .id("space-ftux-profile-info")
                                     .debug_selector(|| "space-ftux-profile-info".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(DRAFT_PROFILE_INFO_LABEL)
                                     .flex_none()
                                     .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg)
                                     .rounded(resolved.radius.full)
@@ -790,7 +818,7 @@ impl SidebarView {
                                     .text_size(resolved.text.caption)
                                     .text_color(resolved.text_secondary)
                                     .child(
-                                        "Profiles keep browsing data separate.",
+                                        DRAFT_PROFILE_INFO,
                                     ),
                             ))
                             .children((profile_menu_shown && !submitting).then(|| {
@@ -805,6 +833,9 @@ impl SidebarView {
                                         .left_0()
                                         .right_0()
                                         .p(resolved.space.sm)
+                                        .id("space-ftux-profile-menu")
+                                        .role(gpui::Role::Menu)
+                                        .aria_label(DRAFT_PROFILE_MENU_LABEL)
                                         .children(profiles.into_iter().map(|profile| {
                                             let chosen = profile.clone();
                                             let selected = profile.key == draft.profile_key;
@@ -812,6 +843,9 @@ impl SidebarView {
                                                 &resolved,
                                                 format!("space-ftux-profile-{}", profile.key),
                                             )
+                                                .role(gpui::Role::MenuItem)
+                                                .aria_label(profile.name.clone())
+                                                .aria_selected(selected)
                                                 .gap(resolved.space.md)
                                                 .child(
                                                     div()
@@ -846,8 +880,10 @@ impl SidebarView {
                                         .child(components::divider(&resolved).my(resolved.space.xs))
                                         .child(
                                             menu_row(&resolved, "space-ftux-new-profile")
+                                                .role(gpui::Role::MenuItem)
+                                                .aria_label(DRAFT_NEW_PROFILE_LABEL)
                                                 .text_color(resolved.text_secondary)
-                                                .child("New Profile…")
+                                                .child(DRAFT_NEW_PROFILE_LABEL)
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(|this, _, _, cx| {
@@ -870,6 +906,9 @@ impl SidebarView {
                     )
                     .child(
                         row("space-ftux-theme")
+                            .role(gpui::Role::Button)
+                            .aria_label(DRAFT_THEME_LABEL)
+                            .aria_disabled(!editable)
                             .when(editable, |row| {
                                 row.cursor_pointer()
                                     .hover(|style| style.bg(resolved.surface_hover))
@@ -888,7 +927,7 @@ impl SidebarView {
                                     .truncate()
                                     .text_size(resolved.text.sidebar_row)
                                     .text_color(resolved.text_primary)
-                                    .child("Choose a Theme"),
+                                    .child(DRAFT_THEME_LABEL),
                             )
                             // The theme this space will wear, as a swatch of
                             // its own sidebar fill.
@@ -927,6 +966,9 @@ impl SidebarView {
                     interactive && can_submit && !submitting,
                 )
                 .debug_selector(|| "space-ftux-create".into())
+                .role(gpui::Role::Button)
+                .aria_label(if submitting { DRAFT_CREATING_LABEL } else { DRAFT_CREATE_LABEL })
+                .aria_disabled(!(interactive && can_submit && !submitting))
                 .w_full()
                 .when(interactive && can_submit && !submitting, |button| {
                     button.on_mouse_down(
@@ -934,15 +976,14 @@ impl SidebarView {
                         cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SubmitSpaceDraft)),
                     )
                 })
-                .child(if submitting {
-                    "Creating…"
-                } else {
-                    "Create Space"
-                }),
+                .child(if submitting { DRAFT_CREATING_LABEL } else { DRAFT_CREATE_LABEL }),
             )
             .child(
                 components::secondary_button("space-ftux-cancel", &resolved, editable)
                     .debug_selector(|| "space-ftux-cancel".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(DRAFT_CANCEL_LABEL)
+                    .aria_disabled(!editable)
                     .w_full()
                     .mt(resolved.space.md)
                     .when(editable, |button| {
@@ -951,12 +992,14 @@ impl SidebarView {
                             cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CancelSpaceDraft)),
                         )
                     })
-                    .child("Cancel"),
+                    .child(DRAFT_CANCEL_LABEL),
             );
 
         div()
             .id("space-ftux")
             .debug_selector(|| "space-ftux".into())
+            .role(gpui::Role::Dialog)
+            .aria_label(DRAFT_TITLE)
             .size_full()
             .overflow_y_scroll()
             .child(content)
@@ -1463,6 +1506,115 @@ impl BrowserFrame {
                 self.emit(crate::host_event::HostEvent::SpaceDraftOpened { generation });
                 cx.notify();
             }
+        }
+    }
+}
+
+/// The draft as the Secant sheet shows it, while one is presented: the
+/// controller's draft, the profile catalog's names and the sidebar's
+/// profile-menu presence. The controller stays the authority.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftProjection {
+    /// Which opening this is: the name field takes focus once for each.
+    pub generation: u64,
+    pub name: String,
+    pub icon: String,
+    /// The chosen profile's name.
+    pub profile: String,
+    /// The catalog's profiles: key, name, and whether it is the chosen one.
+    pub profiles: Vec<(String, String, bool)>,
+    /// The profile menu while it is on screen: whether it is open (a
+    /// leaving menu is a picture of itself), and its linear arrival.
+    pub menu: Option<(bool, f32)>,
+    /// The command is open (not a leaving snapshot): its parts take input.
+    pub interactive: bool,
+    pub submitting: bool,
+    pub can_submit: bool,
+    pub error: Option<String>,
+    /// The theme the space will wear: its frame colour, for the swatch.
+    pub swatch: gpui::Hsla,
+}
+
+/// A press or edit on the draft's sheet.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DraftPress {
+    /// The name field holds this now.
+    Name(String),
+    /// Enter in the name field, or Create Space.
+    Submit,
+    /// Cancel, or Escape anywhere while the command is open.
+    Cancel,
+    /// The profile picker: the menu opens, or closes.
+    ProfileMenu(bool),
+    /// A profile in the menu, by key.
+    PickProfile(String),
+    NewProfile,
+    IconPicker,
+    ThemePicker,
+}
+
+#[cfg(feature = "secant-overlay")]
+impl BrowserFrame {
+    pub(crate) fn space_draft_projection(&self, cx: &App) -> Option<DraftProjection> {
+        let (presentation, interactive, generation) = {
+            let controller = self.space_draft.borrow();
+            (controller.presentation()?, controller.is_open(), controller.generation().unwrap_or(0))
+        };
+        let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
+        let menu = &self.sidebar.read(cx).draft_profile_menu;
+        let draft = &presentation.draft;
+        Some(DraftProjection {
+            generation,
+            name: draft.name.clone(),
+            icon: draft.icon.clone(),
+            profile: draft_profile_name(&profiles, &draft.profile_key),
+            profiles: profiles
+                .iter()
+                .map(|profile| (profile.key.clone(), profile.name.clone(), profile.key == draft.profile_key))
+                .collect(),
+            menu: (interactive && menu.is_mounted() && !presentation.submitting).then(|| (menu.is_open(), menu.progress())),
+            interactive,
+            submitting: presentation.submitting,
+            can_submit: presentation.can_submit,
+            error: presentation.error.clone(),
+            swatch: Theme::resolve(&draft.theme).frame_base,
+        })
+    }
+
+    /// One press or edit on the draft's sheet: the name's change and Enter, the
+    /// row presses and the sidebar events they emit, and the root's Escape.
+    pub(crate) fn space_draft_from_chrome(&mut self, press: DraftPress, window: &mut Window, cx: &mut Context<Self>) {
+        let sidebar = self.sidebar.clone();
+        let editable = {
+            let controller = self.space_draft.borrow();
+            controller.is_open() && !controller.is_submitting()
+        };
+        match press {
+            DraftPress::Name(name) => {
+                if self.space_draft.borrow_mut().edit(|draft| draft.name = name) {
+                    cx.notify();
+                }
+            }
+            DraftPress::Submit => self.submit_space_draft(cx),
+            DraftPress::Cancel => {
+                self.discard_space_draft(cx);
+            }
+            DraftPress::ProfileMenu(open) if editable => {
+                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(open, cx));
+            }
+            DraftPress::PickProfile(key) if editable => {
+                self.space_draft.borrow_mut().edit(|draft| draft.profile_key = key);
+                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(false, cx));
+            }
+            DraftPress::NewProfile if editable => {
+                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(false, cx));
+                self.on_sidebar_event(&sidebar, &SidebarEvent::OpenNewProfile, window, cx);
+            }
+            DraftPress::IconPicker if editable => self.on_sidebar_event(&sidebar, &SidebarEvent::OpenDraftIconPicker, window, cx),
+            DraftPress::ThemePicker if editable => self.on_sidebar_event(&sidebar, &SidebarEvent::OpenDraftThemePicker, window, cx),
+            DraftPress::ProfileMenu(_) | DraftPress::PickProfile(_) | DraftPress::NewProfile | DraftPress::IconPicker | DraftPress::ThemePicker => {}
         }
     }
 }

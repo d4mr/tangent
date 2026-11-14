@@ -60,6 +60,9 @@ pub(super) fn mount(
             profile_id: "Default".into(),
             theme: SpaceTheme::default_dark(),
         }];
+        // No profile catalog unless the seed gives one: a seed's catalog
+        // must not reach the next window.
+        browser.borrow_mut().profiles = Vec::new();
     });
     let (width, height) = (1400.0, 900.0);
     let state = Rc::new(RefCell::new(WindowState::new(

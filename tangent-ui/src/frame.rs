@@ -104,6 +104,8 @@ pub(crate) mod secant_surfaces;
 pub(crate) mod secant_site_menu;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_landing;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_space_draft;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -1699,7 +1701,7 @@ impl BrowserFrame {
         // selection, clipboard, cursor movement, and IME.
         let icon_picker_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search 1,500+ icons…"));
-        let space_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+        let space_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(space_ftux::DRAFT_NAME_PLACEHOLDER));
         let profile_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
         // The window-drag dead-zone probe cell (frame/
@@ -2645,6 +2647,7 @@ impl BrowserFrame {
             }
             secant_sidebar::RootRequest::LandingFocused(focused) => self.landing_focused_in_chrome(focused, cx),
             secant_sidebar::RootRequest::LandingSubmit(input) => self.landing_submit_from_chrome(input, window, cx),
+            secant_sidebar::RootRequest::Draft(press) => self.space_draft_from_chrome(press, window, cx),
         }
     }
 
@@ -2668,6 +2671,7 @@ impl BrowserFrame {
             prompts: self.surfaces_ui.borrow().prompt_facts(),
             palette: self.palette.read(cx).projection(),
             landing: self.landing_projection(cx),
+            draft: self.space_draft_projection(cx),
         }
     }
 

@@ -178,7 +178,9 @@ impl A11y {
                         Some(false) => " collapsed",
                         None => "",
                     },
-                    if node.is_disabled() { " disabled" } else { "" },
+                    // gpui-component's input reports no disabled state
+                    // (GPUI_NOTES): a field's is not compared.
+                    if node.is_disabled() && node.role() != Role::TextInput { " disabled" } else { "" },
                 ))
             })
             .collect()
@@ -509,8 +511,9 @@ impl Driver for SecantDriver<'_> {
         // What the host sends as `key_char`: the text the key types. A
         // parsed keystroke carries none for a bare character ("e"), which
         // GPUI's simulated IME types from the key itself.
+        // Shift types the capital, as the host's key_char carries it.
         let typed = (keystroke.key.chars().count() == 1 && !keystroke.modifiers.platform && !keystroke.modifiers.control)
-            .then(|| keystroke.key.clone());
+            .then(|| if keystroke.modifiers.shift { keystroke.key.to_uppercase() } else { keystroke.key.clone() });
         let text = keystroke.key_char.clone().or(typed);
         let text = text.as_deref();
         let took = secant_overlay::dispatch(&self.root, |root| root.handle_key(true, &keystroke.key, text, bits));
@@ -990,12 +993,26 @@ pub(super) const GPUI_FIXES: &[(&str, &str, &str)] = &[
         "menus.rs: the panel is the Site controls dialog, a row (a switch or a group) is named by its title, a text button \
          by its words",
     ),
+    (
+        "space_create, space_create_keys, space_create_cancel",
+        "the new space's draft had no accessible names: not the sheet, the icon button, the profile picker and its menu, the \
+         theme row, Create Space or Cancel",
+        "space_ftux.rs: the sheet is the Create a Space dialog; Choose Icon, Profile (its value the profile, expanded with the \
+         menu), About Profiles, Choose a Theme, Create Space and Cancel are buttons, disabled as they are; the menu is \
+         Profiles, its rows menu items (the chosen one selected) and New Profile…",
+    ),
 ];
 
 /// Where the two sides differ for a reason that is neither's bug, and how
 /// the gate compares instead: `(scripts, the cause, what the gate logs)`.
 /// No GPUI change; the scripts must exist, as for [`GPUI_FIXES`].
 pub(super) const GPUI_NOTES: &[(&str, &str, &str)] = &[(
+    "space_create, space_create_keys",
+    "gpui-component's input does not report a disabled state to assistive technology (its InputAccessibility carries no \
+     disabled), so the draft's name field reads enabled while the space is created; Secant's reports it disabled. A fix \
+     belongs in gpui-component, which this repo does not carry",
+    "a text field's names are logged without the disabled state",
+), (
     "top_bar_page_info",
     "GPUI small-text width (no optical size). CoreText is the reference and Secant measures as CoreText. The gate's GPUI side \
      measures with gpui's test NoopTextSystem besides (every glyph 0.6 em: \"150%\" at 10 pt is 24 wide, \"beta.example\" at \
@@ -1536,6 +1553,44 @@ pub(super) fn command_bar_scripts() -> Vec<Script> {
     ]
 }
 
+/// The page's seed with a profile catalog (Personal, the default, and
+/// Work): what a new space's draft needs to open.
+pub(super) fn profiles_seed(state: &mut WindowState) {
+    page_seed(state);
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        browser.profiles = vec![
+            crate::state::ProfileOption { key: "Default".into(), name: "Personal".into() },
+            crate::state::ProfileOption { key: "work".into(), name: "Work".into() },
+        ];
+        browser.default_profile_key = "Default".into();
+    });
+}
+
+pub(super) fn space_draft_scripts() -> Vec<Script> {
+    use Role::{Button, MenuItem};
+    use Step::*;
+    let s = |name, steps| Script { name, seed: profiles_seed, scope: super::space_ftux::DRAFT_TITLE, steps };
+    let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
+    vec![
+        s("space_create", [
+            vec![Command(crate::commands::Command::NewSpace)],
+            typed("Trip"),
+            vec![Click(At::Named(Button, "Profile")), Click(At::Named(MenuItem, "Work")), Click(At::Named(Button, "Create Space"))],
+        ]
+        .concat()),
+        s("space_create_keys", [vec![Command(crate::commands::Command::NewSpace), Key("enter")], typed("Home"), vec![Key("enter")]].concat()),
+        s("space_create_cancel", vec![
+            Command(crate::commands::Command::NewSpace),
+            Click(At::Named(Button, "Profile")),
+            Click(At::Named(Button, "Profile")),
+            Click(At::Named(Button, "Cancel")),
+            Command(crate::commands::Command::NewSpace),
+            Key("escape"),
+        ]),
+    ]
+}
+
 // ---- tests -------------------------------------------------------------------------
 
 /// GPUI's sidebar matches its checked-in logs: the expected behaviour the
@@ -1544,7 +1599,7 @@ pub(super) fn command_bar_scripts() -> Vec<Script> {
 fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
     let bless = std::env::var_os("TANGENT_BEHAVIOUR_BLESS").is_some();
     let mut failures = String::new();
-    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()) {
+    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()).chain(space_draft_scripts()) {
         let log = {
             let mut driver = GpuiDriver::mount(cx, script.seed);
             run(&mut driver, &script)
@@ -1588,7 +1643,7 @@ fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
 /// fresh window.
 #[gpui::test]
 fn the_gate_passes_gpui_against_gpui(cx: &mut TestAppContext) {
-    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()) {
+    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()).chain(space_draft_scripts()) {
         let first = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         let second = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         assert_eq!(diff(&first, &second), None, "{}", script.name);
@@ -1732,6 +1787,14 @@ fn the_secant_command_bar_matches_gpui(cx: &mut TestAppContext) {
     assert!(failures.is_empty(), "{failures}");
 }
 
+/// The space draft does what its logs say.
+#[gpui::test]
+fn the_secant_space_draft_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["space_create", "space_create_keys", "space_create_cancel"];
+    let failures = secant_differences(cx, space_draft_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
 thread_local! {
     /// The preset [`png_seed`] gives the Home space.
     static PNG_PRESET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1821,7 +1884,7 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
 /// Each GPUI fix names scripts the gate runs, whose expected logs hold it.
 #[test]
 fn gpui_fixes_name_scripts_the_gate_runs() {
-    let scripts: Vec<&str> = [sidebar_scripts(), top_bar_scripts(), prompt_scripts(), command_bar_scripts()]
+    let scripts: Vec<&str> = [sidebar_scripts(), top_bar_scripts(), prompt_scripts(), command_bar_scripts(), space_draft_scripts()]
         .iter()
         .flatten()
         .map(|script| script.name)

@@ -84,6 +84,8 @@ pub(crate) enum RootRequest {
     LandingFocused(bool),
     /// Enter in Landing's field, with what it holds.
     LandingSubmit(String),
+    /// A press or edit on the new space's draft.
+    Draft(super::space_ftux::DraftPress),
 }
 
 impl Host {
@@ -274,8 +276,10 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, host: &Rc<Host>) -> El {
         .into()
 }
 
-/// The sidebar for `model`, its presses acting through `host`.
-pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El {
+/// The sidebar for `model`, its presses acting through `host`. While a new
+/// space's draft is presented its sheet takes the space's place (the rail
+/// stays).
+pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>) -> El {
     let width = model.presence.width;
     let side = sidebar(cx).width(width);
     let inner = side.inner_width();
@@ -382,6 +386,18 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>) -> El 
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
+    if let Some(draft) = draft {
+        let sheet = super::secant_space_draft::element(cx, draft, host);
+        return El::from(
+            sidebar(cx)
+                .width(width)
+                .control(toggle)
+                .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
+                .sheet(sheet)
+                .footer(spaces.key(probe_keys::SIDEBAR_FOOTER)),
+        )
+        .key(probe_keys::SIDEBAR);
+    }
     El::from(
         sidebar(cx)
             .width(width)
