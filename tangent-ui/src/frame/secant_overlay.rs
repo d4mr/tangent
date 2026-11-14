@@ -32,7 +32,8 @@ use secant::prelude::*;
 use secant::Rounding;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
-use super::secant_host::{HostLayer, Schedule, Tick, paint};
+use super::host_now;
+use super::secant_host::{HostLayer, Schedule, Tick, host_frame, paint};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
 use super::secant_sidebar::{self, SidebarHost};
 use super::palette::PaletteProjection;
@@ -503,10 +504,10 @@ impl OverlayRoot {
     /// Lay the current paint out at `size` (points): input hit-tests against
     /// the last frame.
     #[cfg(test)]
-    pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32) {
+    pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32, now: f64) {
         self.size = (width, height);
         self.provide(paint_spec);
-        self.ui.frame(width, height, 0.0);
+        host_frame(&mut self.ui, width as f64, height as f64, now);
         self.laid_out();
     }
 
@@ -516,7 +517,9 @@ impl OverlayRoot {
     fn settle(&mut self, handled: bool) -> bool {
         self.touched = true;
         let (width, height) = self.size;
-        self.ui.frame(width, height, 0.0);
+        // On the host clock, as the host's frames: input frames move the
+        // clock too, never back.
+        host_frame(&mut self.ui, width as f64, height as f64, host_now());
         self.laid_out();
         handled
     }
@@ -596,6 +599,30 @@ pub(crate) fn dispatch<T>(cell: &RefCell<T>, input: impl FnOnce(&mut T) -> bool)
 
 /// One window's overlay: the root, its `CAMetalLayer` on the chrome view, and
 /// the dirty edge.
+/// One host tick of `root` at `now` (the host frame's time), with the
+/// surface abstracted to `present` (the product's is the Metal layer's
+/// [`HostLayer::present`]): draw when the paint changed, a present is owed
+/// or the tree asked to wake by now.
+fn tick_root(
+    root: &mut OverlayRoot,
+    schedule: &mut Schedule<OverlayPaint>,
+    paint_spec: OverlayPaint,
+    now: f64,
+    present: impl FnOnce(&mut Ui, f64) -> bool,
+) -> Tick {
+    if root.take_touched() {
+        schedule.invalidate();
+    }
+    if !schedule.wants(&paint_spec, now) {
+        return Tick::Clean;
+    }
+    root.provide(paint_spec.clone());
+    let presented = present(root.ui(), now);
+    root.laid_out();
+    let wake_in = root.ui().wake_in();
+    schedule.done(paint_spec, presented, now, wake_in)
+}
+
 pub(crate) struct SecantOverlay {
     root: OverlayRoot,
     schedule: Schedule<OverlayPaint>,
@@ -651,17 +678,12 @@ impl SecantOverlay {
 
     /// One host tick, after the frame's facts advanced: draw (and so lay out,
     /// which input hit-tests) when the paint changed or a present is owed.
-    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint) -> Tick {
-        if self.root.take_touched() {
-            self.schedule.invalidate();
-        }
-        if !self.schedule.wants(&paint_spec) {
-            return Tick::Clean;
-        }
-        self.root.provide(paint_spec.clone());
-        let presented = self.layer.present(self.root.ui());
-        self.root.laid_out();
-        self.schedule.done(paint_spec, presented)
+    /// `now` is the host frame's time ([`host_now`]): the Secant clock
+    /// runs on it, so every spring, fade and timer moves in the product,
+    /// and a frame is drawn whenever the tree asked to wake by then.
+    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint, now: f64) -> Tick {
+        let Self { root, schedule, layer, .. } = self;
+        tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now))
     }
 
     /// Show GPUI's layers again and take this one off (window teardown).
@@ -723,7 +745,7 @@ mod tests {
         let paint_spec = everything();
         assert!(paint_spec.scrim.is_some() && paint_spec.agent.marks.len() == 3, "{paint_spec:?}");
         let mut root = OverlayRoot::new(2.0);
-        root.layout(paint_spec.clone(), 1280.0, 800.0);
+        root.layout(paint_spec.clone(), 1280.0, 800.0, host_now());
         let page = paint_spec.agent.page.expect("a page");
         let points = [
             // The cursor mark, the target outline, the selection, the scrim,
@@ -759,7 +781,7 @@ mod tests {
                 el().left(100.0).top(100.0).size(50.0, 30.0).fill(Paint::white(1.0)).on_press(move |_| count.set(count.get() + 1)),
             )
         });
-        root.layout(OverlayPaint::default(), 400.0, 300.0);
+        root.layout(OverlayPaint::default(), 400.0, 300.0, host_now());
         assert!(root.handle_mouse(0, 120.0, 110.0, 0, 0, 1, 0.0, 0.0), "the press lands");
         assert!(root.handle_mouse(1, 120.0, 110.0, 0, 0, 1, 0.0, 0.0), "the release lands");
         assert_eq!(pressed.get(), 1);
@@ -818,7 +840,7 @@ mod tests {
         });
         let overlay = Rc::new(RefCell::new(root));
         ROOT.with(|slot| *slot.borrow_mut() = Some(overlay.clone()));
-        overlay.borrow_mut().layout(OverlayPaint::default(), 400.0, 300.0);
+        overlay.borrow_mut().layout(OverlayPaint::default(), 400.0, 300.0, host_now());
         assert!(dispatch(&overlay, |root| root.handle_mouse(0, 20.0, 20.0, 0, 0, 1, 0.0, 0.0)));
         assert!(dispatch(&overlay, |root| root.handle_mouse(1, 20.0, 20.0, 0, 0, 1, 0.0, 0.0)));
         let seen = SEEN.with(|seen| seen.borrow().clone());
@@ -826,6 +848,31 @@ mod tests {
         assert!(seen[0].0.contains("transient"), "{seen:?}");
         assert!(seen[0].1, "the root was free when the host was called");
         ROOT.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// The product's tick runs the Secant clock on the host frame's time:
+    /// each drawn tick hands the tree `host_now()` as `frame_at` sees it,
+    /// so the clock follows the host and moves on every frame.
+    #[test]
+    fn the_overlay_tick_runs_the_secant_clock_on_host_time() {
+        let mut root = OverlayRoot::with_tree(|| stack().fill_width().fill_height());
+        root.set_size(400.0, 300.0);
+        let mut schedule = Schedule::default();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            // A host tick, as `fire_window_frame` stamps one.
+            let now = host_now();
+            schedule.invalidate();
+            let tick = tick_root(&mut root, &mut schedule, OverlayPaint::default(), now, |ui, now| {
+                host_frame(ui, 400.0, 300.0, now);
+                seen.push((now, ui.now()));
+                true
+            });
+            assert_eq!(tick, Tick::Presented);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(seen.iter().all(|(host, secant)| host == secant), "the Secant clock is the host's: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[1].1 > pair[0].1), "the Secant clock moves every frame: {seen:?}");
     }
 
     #[test]
@@ -879,7 +926,7 @@ mod tests {
                 el().key(probe_keys::SIDEBAR_CONTENT).left(8.0).top(top.get()).size(224.0, 300.0),
             ])
         });
-        root.layout(OverlayPaint::default(), 1280.0, 800.0);
+        root.layout(OverlayPaint::default(), 1280.0, 800.0, host_now());
         root.take_over_drag_zones(cell.clone(), bridge.clone());
         ZONES.with(|zones| zones.borrow_mut().clear());
 
@@ -909,7 +956,7 @@ mod tests {
 
         // The layout moves: the zones follow it.
         content_top.set(90.0);
-        root.layout(OverlayPaint::default(), 1280.0, 800.0);
+        root.layout(OverlayPaint::default(), 1280.0, 800.0, host_now());
         root.push_drag_zones(false);
         assert_eq!(ZONES.with(|zones| zones.borrow().last().cloned()), Some(expect(90.0)));
 

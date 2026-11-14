@@ -855,6 +855,15 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
     log::info!("attach_underlay: underlay root attached ({width}x{height})");
 }
 
+/// The host clock, in seconds: the time a host frame is stamped with, read
+/// from the same monotonic clock GPUI's animation clocks read
+/// (`Instant::now`). Secant is embed-first: its springs, fades and timers
+/// run on this, never on a clock of their own.
+pub(crate) fn host_now() -> f64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
 /// Drive one host frame for BOTH of a window's surfaces: the overlay's
 /// embedded window first (its render writes the shared theme and runs the
 /// animation clocks), then the underlay — drawn only when a fact it paints
@@ -865,10 +874,14 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
 /// still carries the chrome.
 pub fn fire_window_frame(entry: &WindowEntry) -> bool {
     crate::embedded_window::frame_stats::observe_host_tick();
+    // The frame's time, on the clock GPUI's animation clocks read: the
+    // Secant surfaces run their own clocks on it (embed-first: the host
+    // owns the clock).
+    let now = host_now();
     let alive = entry.window.fire_frame();
-    tick_underlay(entry);
+    tick_underlay(entry, now);
     #[cfg(feature = "secant-overlay")]
-    tick_secant_overlay(entry);
+    tick_secant_overlay(entry, now);
     alive
 }
 
@@ -876,7 +889,7 @@ pub fn fire_window_frame(entry: &WindowEntry) -> bool {
 /// shared theme and ran the clocks): attach once the wait is over, then
 /// draw what the window's state and theme say the ported surfaces paint.
 #[cfg(feature = "secant-overlay")]
-fn tick_secant_overlay(entry: &WindowEntry) {
+fn tick_secant_overlay(entry: &WindowEntry, now: f64) {
     let attach = {
         let mut slot = entry.secant_overlay.borrow_mut();
         match slot.as_mut() {
@@ -939,7 +952,7 @@ fn tick_secant_overlay(entry: &WindowEntry) {
     // Zones the push sends leave after the overlay's borrow is released.
     let _guard = DispatchGuard::enter();
     if let Ok(mut overlay) = overlay.try_borrow_mut() {
-        overlay.tick(paint_spec);
+        overlay.tick(paint_spec, now);
         // Every tick: the frame's gating flags change without this root
         // laying out (a palette opening). Deduped, so only changes leave.
         overlay.root().push_drag_zones(fullscreen);
@@ -962,7 +975,8 @@ pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant
     }
 }
 
-fn tick_underlay(entry: &WindowEntry) {
+#[cfg_attr(not(feature = "secant-underlay"), allow(unused_variables))]
+fn tick_underlay(entry: &WindowEntry, now: f64) {
     #[cfg(feature = "secant-underlay")]
     {
         let secant = match entry.underlay.borrow().as_ref() {
@@ -980,7 +994,7 @@ fn tick_underlay(entry: &WindowEntry) {
                     let paint = underlay::UnderlayPaint::new(&facts, &theme);
                     (facts, paint)
                 };
-                underlay.tick(facts, paint);
+                underlay.tick(facts, paint, now);
             }
             return;
         }

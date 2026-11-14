@@ -129,13 +129,13 @@ impl SecantUnderlay {
 
     /// One host tick, after the overlay's frame: draw if the facts changed
     /// or a present is owed.
-    pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint) -> Tick {
-        if !self.schedule.wants(&facts) {
+    pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64) -> Tick {
+        if !self.schedule.wants(&facts, now) {
             return Tick::Clean;
         }
         self.ui.provide(paint_spec);
-        let presented = self.layer.present(&mut self.ui);
-        self.schedule.done(facts, presented)
+        let presented = self.layer.present(&mut self.ui, now);
+        self.schedule.done(facts, presented, now, self.ui.wake_in())
     }
 
     /// Take the layer off the host view (the window is going away).
@@ -165,7 +165,7 @@ mod tests {
         let mut schedule = Schedule::default();
         let mut log = Vec::new();
         let mut tick = |schedule: &mut Schedule<UnderlayFacts>, facts: UnderlayFacts, presents: bool| {
-            let tick = if schedule.wants(&facts) { schedule.done(facts, presents) } else { Tick::Clean };
+            let tick = if schedule.wants(&facts, 0.0) { schedule.done(facts, presents, 0.0, None) } else { Tick::Clean };
             log.push(tick);
         };
         tick(&mut schedule, facts(0.0), true); // first frame

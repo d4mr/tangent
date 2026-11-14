@@ -38,6 +38,13 @@ fn context() -> Result<GpuContext, String> {
     })
 }
 
+/// One frame of `ui` at `width` x `height` points and `now` on the host
+/// clock: the frame every surface presents. Secant is embed-first, so the
+/// host's time is the only clock its springs, fades and timers run on.
+pub(crate) fn host_frame(ui: &mut secant::Ui, width: f64, height: f64, now: f64) -> &secant::scene::Scene {
+    ui.frame_at(width as f32, height as f32, now)
+}
+
 /// What a tick decided, for the frame-sequence tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tick {
@@ -56,21 +63,28 @@ pub(crate) enum Tick {
 pub(crate) struct Schedule<F> {
     shown: Option<F>,
     owed: bool,
+    /// When the surface's own clock next moves something (a spring, a
+    /// fade, a timer, the caret), on the host clock: a frame is owed then
+    /// even with unchanged facts.
+    wake_at: Option<f64>,
 }
 
 impl<F> Default for Schedule<F> {
     fn default() -> Self {
-        Self { shown: None, owed: false }
+        Self { shown: None, owed: false, wake_at: None }
     }
 }
 
 impl<F: PartialEq> Schedule<F> {
-    pub(crate) fn wants(&self, facts: &F) -> bool {
-        self.owed || self.shown.as_ref() != Some(facts)
+    pub(crate) fn wants(&self, facts: &F, now: f64) -> bool {
+        self.owed || self.shown.as_ref() != Some(facts) || self.wake_at.is_some_and(|at| now >= at)
     }
 
-    pub(crate) fn done(&mut self, facts: F, presented: bool) -> Tick {
+    /// `wake_in`: the surface's [`secant::Ui::wake_in`] after this frame,
+    /// seconds from `now`.
+    pub(crate) fn done(&mut self, facts: F, presented: bool, now: f64, wake_in: Option<f32>) -> Tick {
         self.owed = !presented;
+        self.wake_at = wake_in.map(|wait| now + wait as f64);
         if presented {
             self.shown = Some(facts);
             Tick::Presented
@@ -158,12 +172,11 @@ impl HostLayer {
         true
     }
 
-    /// Present one frame of `ui` at the layer's size. Returns whether the
-    /// surface presented it.
-    pub(crate) fn present(&mut self, ui: &mut secant::Ui) -> bool {
+    /// Present one frame of `ui` at the layer's size, at `now` on the host
+    /// clock ([`super::host_now`]). Returns whether the surface presented it.
+    pub(crate) fn present(&mut self, ui: &mut secant::Ui, now: f64) -> bool {
         let (width, height, scale) = self.size;
-        // Nothing here moves on Secant's clock: every motion arrives as facts.
-        let scene = ui.frame(width as f32, height as f32, 0.0);
+        let scene = host_frame(ui, width, height, now);
         self.surface.present(scene, scale)
     }
 
@@ -182,5 +195,31 @@ impl HostLayer {
     #[cfg(feature = "secant-overlay")]
     pub(crate) fn layer(&self) -> &AnyObject {
         &self.layer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The surface's own clock owes frames too: unchanged facts draw once
+    /// the time the last frame asked to wake at comes, every tick while it
+    /// asks for none (animating), and never once nothing will move.
+    #[test]
+    fn the_schedule_draws_when_the_surface_clock_wakes() {
+        let mut schedule = Schedule::default();
+        let mut log = Vec::new();
+        let mut tick = |schedule: &mut Schedule<u32>, now: f64, wake_in: Option<f32>| {
+            let tick = if schedule.wants(&0, now) { schedule.done(0, true, now, wake_in) } else { Tick::Clean };
+            log.push(tick);
+        };
+        tick(&mut schedule, 0.0, Some(0.5)); // first frame; a timer in 0.5 s
+        tick(&mut schedule, 0.25, Some(0.5)); // not yet
+        tick(&mut schedule, 0.5, Some(0.0)); // due; now animating
+        tick(&mut schedule, 0.51, Some(0.0)); // every tick while it moves
+        tick(&mut schedule, 0.52, None); // settled
+        tick(&mut schedule, 9.0, None); // still
+        use Tick::*;
+        assert_eq!(log, [Presented, Clean, Presented, Presented, Presented, Clean]);
     }
 }

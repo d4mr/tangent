@@ -149,6 +149,11 @@ impl A11y {
 
     /// Every labelled node of the surface labelled `scope` (none while it is
     /// not shown), in the order assistive technology walks it.
+    ///
+    /// Tooltips are left out: GPUI's show on the test executor's clock,
+    /// which the gate never advances, so its side never has one, while
+    /// Secant's run on the host clock. They cannot be compared until both
+    /// sides share one clock (the tooltip port's job).
     pub(super) fn names(&self, scope: &str) -> Vec<String> {
         let Some(scope) = self.order.iter().copied().find(|id| self.nodes[id].label() == Some(scope)) else {
             return Vec::new();
@@ -157,6 +162,9 @@ impl A11y {
             .into_iter()
             .filter_map(|id| {
                 let node = self.nodes.get(&id)?;
+                if node.role() == Role::Tooltip {
+                    return None;
+                }
                 let label = node.label()?;
                 Some(format!(
                     "{:?} {label:?}{}{}{}",
@@ -376,6 +384,11 @@ pub(super) struct SecantDriver<'a> {
     /// What the root shows, from the window's state and the GPUI root's
     /// own facts.
     paint: fn(&WindowState, &RootFacts) -> OverlayPaint,
+    /// The Secant clock as of the last settle: every settle must move it,
+    /// as every host frame does in the product.
+    clock: f64,
+    /// How far settling has fast-forwarded the host clock.
+    ahead: f64,
 }
 
 impl<'a> SecantDriver<'a> {
@@ -421,9 +434,15 @@ impl<'a> SecantDriver<'a> {
         root.borrow_mut().take_over_glass(glass, HostBridge::for_window(state.clone()));
         let claims = cx.update(|_, cx| frame.read(cx).surfaces_ui.clone());
         root.borrow_mut().take_over_claims(claims, HostBridge::for_window(state.clone()));
-        let mut driver = Self { cx, state, root, size, paint };
+        let mut driver = Self { cx, state, root, size, paint, clock: f64::NEG_INFINITY, ahead: 0.0 };
         driver.settle();
         driver
+    }
+
+    /// The host clock the Secant root runs on, with what settling
+    /// fast-forwarded.
+    fn now(&self) -> f64 {
+        super::host_now() + self.ahead
     }
 
     /// The unseen GPUI frame ticks, then the Secant root lays out at the
@@ -447,8 +466,29 @@ impl<'a> SecantDriver<'a> {
         };
         let _guard = DispatchGuard::enter();
         let mut root = self.root.borrow_mut();
-        root.layout(paint, width, height);
+        root.layout(paint.clone(), width, height, self.now());
+        // Settled means Secant's motion has run out (an arrival, a hover
+        // fade, a twirl's tail): frames a display link apart until the tree
+        // reports none running. The frames are fast-forwarded on the host
+        // clock rather than waited out, so the real time the GPUI root's
+        // own delays read (a prompt's arm delay) is not stretched. A motion
+        // that runs as long as an input holds (a held reload's wind) is let
+        // go after a second.
+        let started = self.now();
+        while root.ui().animating() && self.now() - started < 1.0 {
+            self.ahead += 1.0 / 60.0;
+            root.layout(paint.clone(), width, height, self.now());
+        }
         root.push_drag_zones(fullscreen);
+        // Embed-first: the host owns Secant's clock. A frame that leaves it
+        // where it was freezes every spring, fade and timer in the tree.
+        let clock = root.ui().now();
+        assert!(
+            clock > self.clock,
+            "the Secant clock did not advance across frames ({} then {clock}): the host must tick it with its frame time",
+            self.clock
+        );
+        self.clock = clock;
     }
 }
 
@@ -1689,10 +1729,11 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
             let (width, height) = driver.size;
             let image = {
                 let mut root = driver.root.borrow_mut();
-                // The gate's frames take no time; let the opens' motion run
-                // out (1.5 s, as the GPUI harness settles a still).
+                // Let the opens' motion run out on the host clock (1.5 s, as
+                // the GPUI harness settles a still), a frame per refresh.
                 for _ in 0..90 {
-                    root.ui().frame(width, height, 1.0 / 60.0);
+                    std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                    root.ui().frame_at(width, height, super::host_now());
                 }
                 headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
             };
