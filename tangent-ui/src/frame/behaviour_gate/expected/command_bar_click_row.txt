@@ -19,7 +19,7 @@ mount
 step 0: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
   zones cleared
-  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":356.0,"corner_radius":10.0}
+  glass shown
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   names + List "Results"
@@ -65,7 +65,6 @@ step 1: key g
 step 2: key a
   took key true
   event {"type":"palette_query","input":"ga","generation":2}
-  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":101.0,"corner_radius":10.0}
   names - ListItem "Toggle Sidebar"
   names - ListItem "Show History"
   names - ListItem "Find in Page"
@@ -83,7 +82,7 @@ step 4: click ListItem "Gamma"
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
-  event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
+  glass hidden
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
   names - List "Results"

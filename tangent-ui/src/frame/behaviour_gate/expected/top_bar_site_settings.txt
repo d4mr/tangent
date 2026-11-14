@@ -28,7 +28,7 @@ step 0: click Button "Site settings"
   event {"type":"transient_ui_opened"}
   event {"type":"site_controls_opened","generation":1}
   zones cleared
-  event {"type":"site_menu_glass","visible":true,"x":1103.0,"y":52.0,"w":288.0,"h":261.0,"corner_radius":10.0}
+  glass shown
   names - Button "Site settings" collapsed
   names + Button "Site settings" expanded
   focus Button "Site settings"

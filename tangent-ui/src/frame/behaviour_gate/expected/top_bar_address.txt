@@ -27,14 +27,14 @@ step 0: click TextInput "Address"
   took down false, up false
   event {"type":"keyboard_claim_changed","claimed":true}
   zones cleared
-  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":50.0,"corner_radius":10.0}
+  glass shown
   focus TextInput "Search or enter address"
 step 1: key escape
   took key false
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
-  event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
+  glass hidden
   focus Window
 step 2: click Button "Copy link"
   took down true, up false

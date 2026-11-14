@@ -224,6 +224,12 @@ fn modifier_bits(modifiers: &gpui::Modifiers) -> u32 {
     u32::from(modifiers.control) | u32::from(modifiers.alt) << 1 | u32::from(modifiers.shift) << 2 | u32::from(modifiers.platform) << 3
 }
 
+/// The frame's theme for the window's active space, as the GPUI root
+/// resolves it at rest (no draft, swipe or slide in a script).
+fn active_theme(state: &WindowState) -> crate::theme::Theme {
+    BROWSER.with(|browser| super::resolved_frame_target_theme(&browser.borrow().spaces, state.active_space_id, None))
+}
+
 fn frame_of(cx: &mut VisualTestContext) -> Entity<BrowserFrame> {
     cx.update(|window, _| window.root::<BrowserFrame>()).flatten().expect("the window's root is the frame")
 }
@@ -365,7 +371,7 @@ impl<'a> SecantDriver<'a> {
         let (cx, state) = mount(cx, seed);
         let mut root = OverlayRoot::new(1.0);
         root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
-        Self::attach(cx, state, root, |state, facts| OverlayPaint::capture(state, &crate::theme::Theme::default_dark(), facts))
+        Self::attach(cx, state, root, |state, facts| OverlayPaint::capture(state, &active_theme(state), facts))
     }
 
     /// As the overlay does when it attaches: the GPUI root's own mount
@@ -385,6 +391,8 @@ impl<'a> SecantDriver<'a> {
         let frame = frame_of(cx);
         let cell = cx.update(|_, cx| frame.read(cx).drag_regions.clone());
         root.borrow_mut().take_over_drag_zones(cell, HostBridge::for_window(state.clone()));
+        let glass = cx.update(|_, cx| frame.read(cx).overlay_glass.clone());
+        root.borrow_mut().take_over_glass(glass, HostBridge::for_window(state.clone()));
         let mut driver = Self { cx, state, root, size, paint };
         driver.settle();
         driver
@@ -430,7 +438,13 @@ impl Driver for SecantDriver<'_> {
 
     fn key(&mut self, keystroke: &gpui::Keystroke) -> bool {
         let bits = modifier_bits(&keystroke.modifiers);
-        let text = keystroke.key_char.as_deref();
+        // What the host sends as `key_char`: the text the key types. A
+        // parsed keystroke carries none for a bare character ("e"), which
+        // GPUI's simulated IME types from the key itself.
+        let typed = (keystroke.key.chars().count() == 1 && !keystroke.modifiers.platform && !keystroke.modifiers.control)
+            .then(|| keystroke.key.clone());
+        let text = keystroke.key_char.clone().or(typed);
+        let text = text.as_deref();
         let took = secant_overlay::dispatch(&self.root, |root| root.handle_key(true, &keystroke.key, text, bits));
         secant_overlay::dispatch(&self.root, |root| root.handle_key(false, &keystroke.key, text, bits));
         self.settle();
@@ -476,10 +490,19 @@ impl Drop for SecantDriver<'_> {
 /// The window drag zones as behaviour, not geometry: whether any are up, logged
 /// when that changes; whether a press lands in one (the host would move the
 /// window instead); and that none covers a control.
+///
+/// The panel glass and the drag haptics by the same rule: the glass as shown or
+/// hidden, logged when that changes,
+/// and that it lies on its panel (holds one of its labelled controls), not
+/// its rect; the lift and drop haptics exactly, and the alignment taps in
+/// between (their count follows the layout) once per step that has any.
 #[derive(Default)]
 struct Zones {
     rects: Vec<[f32; 4]>,
     present: bool,
+    glass: Option<[f32; 4]>,
+    /// An alignment tap is logged for this step already.
+    aligned: bool,
 }
 
 impl Zones {
@@ -487,6 +510,22 @@ impl Zones {
     fn digest(&mut self, events: Vec<String>, log: &mut Vec<String>) {
         for event in events {
             let parsed: serde_json::Value = serde_json::from_str(&event).unwrap_or_default();
+            if parsed["type"] == "site_menu_glass" {
+                let rect = ["x", "y", "w", "h"].map(|k| parsed[k].as_f64().unwrap_or(0.0) as f32);
+                let glass = (parsed["visible"] == true).then_some(rect);
+                if glass.is_some() != self.glass.is_some() {
+                    log.push(format!("  glass {}", if glass.is_some() { "shown" } else { "hidden" }));
+                }
+                self.glass = glass;
+                continue;
+            }
+            if parsed["type"] == "haptic" && parsed["pattern"] == "alignment" {
+                if !self.aligned {
+                    log.push("  haptic alignment (one or more)".into());
+                    self.aligned = true;
+                }
+                continue;
+            }
             if parsed["type"] != "window_drag_zones" {
                 log.push(format!("  event {event}"));
                 continue;
@@ -509,8 +548,24 @@ impl Zones {
         self.rects.iter().any(|[zx, zy, zw, zh]| x >= *zx && x < zx + zw && y >= *zy && y < zy + zh)
     }
 
+    /// A new step: its alignment taps are logged afresh.
+    fn step(&mut self) {
+        self.aligned = false;
+    }
+
+    /// A line when the glass shown holds none of the labelled controls:
+    /// it is not on its panel.
+    fn glass_on_panel(&self, a11y: &A11y, log: &mut Vec<String>) {
+        let Some([gx, gy, gw, gh]) = self.glass else { return };
+        let holds = |[x, y, w, h]: [f32; 4]| x >= gx - 0.5 && y >= gy - 0.5 && x + w <= gx + gw + 0.5 && y + h <= gy + gh + 0.5;
+        if !a11y.controls().into_iter().any(|(_, rect)| holds(rect)) {
+            log.push(format!("  glass off its panel: glass {:?}", [gx, gy, gw, gh]));
+        }
+    }
+
     /// A line per control a zone covers: none, in either overlay.
     fn overlaps(&self, a11y: &A11y, log: &mut Vec<String>) {
+        self.glass_on_panel(a11y, log);
         for (control, [cx, cy, cw, ch]) in a11y.controls() {
             // Never in a passing log, so its geometry is only a diagnosis.
             if let Some(zone) = self.rects.iter().find(|[zx, zy, zw, zh]| cx < zx + zw && *zx < cx + cw && cy < zy + zh && *zy < cy + ch) {
@@ -538,6 +593,7 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
     let mut pointer = (0.0, 0.0);
     for (index, step) in script.steps.iter().enumerate() {
         log.push(format!("step {index}: {}", step.describe()));
+        zones.step();
         let mut took = Vec::new();
         let locate = |at: &At, a11y: &A11y| match at {
             At::Named(role, label) => a11y.centre(*role, label),
@@ -979,39 +1035,119 @@ fn secant_differences(cx: &mut TestAppContext, scripts: Vec<Script>, names: &[&s
 /// The sidebar does what its logs say.
 #[gpui::test]
 fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["today_select_close", "today_mute_context", "spaces", "favorites"]);
+    let names = [
+        "today_select_close",
+        "today_mute_context",
+        "spaces",
+        "favorites",
+        "new_tab",
+        "today_drag_reorder",
+        "today_drag_to_saved",
+        "regions",
+        "commands",
+        "peek_exit",
+    ];
+    let failures = secant_sidebar_differences(cx, &names);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the command bar (new_tab), and the drags' haptics, press answers and centre slot"]
+#[ignore = "open: a right-click on a saved row or folder answers No where GPUI's answers Yes (saved_rows, folder); the root does not take the host's chrome keyboard (keyboard_walk)"]
 fn the_secant_sidebar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_sidebar_differences(cx, &["new_tab", "today_drag_reorder", "today_drag_to_saved"]);
+    let failures = secant_sidebar_differences(cx, &["saved_rows", "folder", "keyboard_walk"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The top bar does what its logs say.
 #[gpui::test]
 fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
-    let names = ["top_bar_navigation", "top_bar_site_settings", "top_bar_regions"];
+    let names = ["top_bar_navigation", "top_bar_regions", "top_bar_sidebar_toggle"];
     let failures = secant_differences(cx, top_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The top bar's scripts still open, for the report.
 #[gpui::test]
-#[ignore = "open: the command bar (top_bar_address); the sidebar toggle is a focus stop where GPUI's press focuses the sidebar (top_bar_sidebar_toggle)"]
+#[ignore = "open: the command bar's panel glass (top_bar_address); the site menu is not ported, so no glass shows (top_bar_site_settings)"]
 fn the_secant_top_bar_open_scripts(cx: &mut TestAppContext) {
-    let failures = secant_differences(cx, top_bar_scripts(), &["top_bar_address", "top_bar_sidebar_toggle"]);
+    let failures = secant_differences(cx, top_bar_scripts(), &["top_bar_address", "top_bar_site_settings"]);
     assert!(failures.is_empty(), "{failures}");
 }
 
 /// The command bar's scripts on the Secant command bar, for the report.
 #[gpui::test]
-#[ignore = "open: the command bar's focus on opening, and its names and keys against GPUI's palette"]
+#[ignore = "open: the field opens with its text selected where GPUI appends; the field overflows its panel (glass check); Up/Down and a row press answer Yes where GPUI answers No; the results run past the window where GPUI scrolls them"]
 fn the_secant_command_bar_open_scripts(cx: &mut TestAppContext) {
     let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_command", "command_bar_dismiss"];
     let failures = secant_differences(cx, command_bar_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
+
+thread_local! {
+    /// The preset [`png_seed`] gives the Home space.
+    static PNG_PRESET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The page seed, its active space (Work) wearing [`PNG_PRESET`].
+fn png_seed(state: &mut WindowState) {
+    page_seed(state);
+    let theme = crate::theme::PRESETS[PNG_PRESET.get()].space_theme();
+    BROWSER.with(|browser| {
+        if let Some(work) = browser.borrow_mut().spaces.iter_mut().find(|space| space.id == SPACE) {
+            work.theme = theme;
+        }
+    });
+}
+
+/// The Secant overlay, headless, per theme preset, to PNG (2x): at rest,
+/// with the command bar open on "gam", and with the site menu open. Over
+/// the frame's resolved color (the underlay and page are not drawn here).
+/// `TANGENT_SECANT_PNG_DIR` names the directory; `TANGENT_SECANT_PNG_THEMES`
+/// a comma list of presets (default: all).
+#[gpui::test]
+#[ignore = "writes PNGs; run on demand"]
+fn secant_overlay_pngs(cx: &mut TestAppContext) {
+    use super::secant_sidebar::RootRequest;
+    let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").expect("TANGENT_SECANT_PNG_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wanted = std::env::var("TANGENT_SECANT_PNG_THEMES").ok();
+    let mut headless = secant::gpu::Headless::new().expect("a GPU");
+    for (index, preset) in crate::theme::PRESETS.iter().enumerate() {
+        if wanted.as_deref().is_some_and(|list| !list.split(',').any(|name| name.trim().eq_ignore_ascii_case(preset.name))) {
+            continue;
+        }
+        PNG_PRESET.set(index);
+        let mut driver = SecantDriver::mount_product(cx, png_seed);
+        let theme = active_theme(&driver.state.borrow());
+        let (r, g, b) = crate::theme::hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
+        let under = [r as f64, g as f64, b as f64, 1.0];
+        let slug = preset.name.to_lowercase().replace(' ', "-");
+        let shots: [(&str, Vec<RootRequest>); 3] = [
+            ("rest", vec![]),
+            ("command_bar", vec![RootRequest::OpenPalette, RootRequest::PaletteInput("gam".into())]),
+            ("site_menu", vec![RootRequest::ClosePalette, RootRequest::ToggleSiteMenu]),
+        ];
+        for (shot, requests) in shots {
+            let frame = frame_of(driver.cx);
+            for request in requests {
+                frame.update_in(driver.cx, |frame, window, cx| frame.run_root_request(request, window, cx));
+            }
+            driver.settle();
+            let (width, height) = driver.size;
+            let image = {
+                let mut root = driver.root.borrow_mut();
+                // The gate's frames take no time; let the opens' motion run
+                // out (1.5 s, as the GPUI harness settles a still).
+                for _ in 0..90 {
+                    root.ui().frame(width, height, 1.0 / 60.0);
+                }
+                headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
+            };
+            let path = dir.join(format!("secant_{shot}_{slug}.png"));
+            image.write_png(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+}
+

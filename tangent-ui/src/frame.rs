@@ -898,6 +898,11 @@ fn tick_secant_overlay(entry: &WindowEntry) {
                     Some(cell) => overlay.root().take_over_drag_zones(cell, HostBridge::for_window(entry.state.clone())),
                     None => log::error!("the Secant overlay could not take the drag zones over; GPUI keeps them"),
                 }
+                // So is the panel glass: the shown panel's rect, not GPUI's.
+                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.overlay_glass.clone()).ok()).flatten() {
+                    Some(cell) => overlay.root().take_over_glass(cell, HostBridge::for_window(entry.state.clone())),
+                    None => log::error!("the Secant overlay could not take the panel glass over; GPUI keeps it"),
+                }
                 overlay.root().attach_sidebar(entry.state.clone(), HostBridge::for_window(entry.state.clone()));
                 SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
             }

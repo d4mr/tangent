@@ -62,6 +62,21 @@ pub(crate) struct OverlayPaint {
     pub width: f32,
     pub scrim: Option<StripScrim>,
     pub agent: AgentOverlayPaint,
+    /// The kit theme the chrome wears: the frame's resolved theme (a draft, a
+    /// swipe's blend and a slide included).
+    pub theme: Option<ThemeSpec>,
+}
+
+/// The kit theme for the frame's resolved theme: its representative frame
+/// color projected onto the kit's seed manifold, in the same appearance.
+pub(crate) fn theme_spec(theme: &Theme) -> ThemeSpec {
+    let tone = crate::oklch::Oklch::from_hsla(theme.frame_base);
+    let seed = Seed::project(secant::color::Oklch { l: tone.l, c: tone.c, h_deg: tone.h_deg });
+    let appearance = match theme.appearance {
+        crate::theme::Appearance::Light => Appearance::Light,
+        crate::theme::Appearance::Dark => Appearance::Dark,
+    };
+    ThemeSpec { seed, appearance }
 }
 
 impl OverlayPaint {
@@ -86,7 +101,8 @@ impl OverlayPaint {
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state, None));
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
-        Self { sidebar, top_bar, command_bar, width: state.width as f32, scrim, agent: AgentOverlayPaint::capture(state, theme) }
+        let agent = AgentOverlayPaint::capture(state, theme);
+        Self { sidebar, top_bar, command_bar, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
     }
 }
 
@@ -132,11 +148,13 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let mut root = stack().fill_width().fill_height();
     let host = cx.read::<SidebarHost>().0.clone();
     if let Some(host) = &host {
-        if let Some(model) = &overlay.sidebar {
-            root = root.child(secant_sidebar::element(cx, model, host));
-        }
+        // The top bar first: Tab walks it before the sidebar (they do not
+        // overlap, so paint order is moot).
         if let Some(model) = &overlay.top_bar {
             root = root.child(secant_top_bar::element(cx, model, host));
+        }
+        if let Some(model) = &overlay.sidebar {
+            root = root.child(secant_sidebar::element(cx, model, host));
         }
     }
     if let Some(scrim) = &overlay.scrim {
@@ -231,7 +249,19 @@ pub(crate) struct OverlayRoot {
     zones: Option<ChromeZones>,
     /// What the sidebar's presses act through, once it is attached.
     sidebar: Option<Rc<secant_sidebar::Host>>,
+    /// The theme last given to the tree.
+    theme: Option<ThemeSpec>,
+    /// The command bar's opening on screen, and the one its field was
+    /// focused for.
+    opening: Option<u64>,
+    focused_opening: Option<u64>,
+    /// Where the shown panel's glass goes, once this root is the overlay.
+    glass: Option<(super::overlay_glass::OverlayGlass, HostBridge)>,
 }
+
+/// secant-kit's command bar panel: its key and corner radius.
+const PALETTE_PANEL: &str = "palette";
+const PALETTE_RADIUS: f32 = 10.0;
 
 /// The window's drag-zone cell: this root's layout is what the zones are cut
 /// from.
@@ -266,7 +296,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None }
+        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -278,10 +308,37 @@ impl OverlayRoot {
         self.zones = Some(ChromeZones { cell, bridge, geometry });
     }
 
+    /// Take the window's panel glass: from now on its rect is the frontmost
+    /// panel this root shows (none while it shows none).
+    pub(crate) fn take_over_glass(&mut self, cell: super::overlay_glass::OverlayGlass, bridge: HostBridge) {
+        self.glass = Some((cell, bridge));
+        self.publish_glass();
+    }
+
+    /// The frontmost glass panel shown: the command bar's. (The site menu
+    /// and the other panels are not ported yet; GPUI's unseen ones are
+    /// never published.)
+    fn publish_glass(&self) {
+        if let Some((cell, bridge)) = &self.glass {
+            let panel = self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS));
+            super::overlay_glass::publish(cell, bridge, panel);
+        }
+    }
+
     /// Give the sidebar the window's state and bridge to act through.
     pub(crate) fn attach_sidebar(&mut self, state: Rc<RefCell<WindowState>>, bridge: HostBridge) {
         let host = secant_sidebar::Host::new(state, bridge);
         self.ui.provide(SidebarHost(Some(host.clone())));
+        // The chrome's drags tap as GPUI's do: a lift, and each new place
+        // a drop would land (the drop's own tap is the handler's).
+        let feel = host.clone();
+        self.ui.provide(secant_kit::chrome::DragHaptics::new(move |_, what| {
+            let pattern = match what {
+                secant_kit::chrome::DragFeel::Lift => crate::host_event::HapticPattern::Generic,
+                secant_kit::chrome::DragFeel::Align => crate::host_event::HapticPattern::Alignment,
+            };
+            feel.emit(crate::host_event::HostEvent::Haptic { pattern });
+        }));
         self.sidebar = Some(host);
     }
 
@@ -314,17 +371,35 @@ impl OverlayRoot {
         if let Some(zones) = &mut self.zones {
             zones.geometry = keyed_geometry(&self.ui);
         }
+        self.publish_glass();
+        // A command bar opening takes the keyboard, its text selected.
+        if self.opening != self.focused_opening {
+            self.focused_opening = match self.opening {
+                Some(_) if !self.ui.focus_key(secant_command_bar::FIELD) => None,
+                opening => opening,
+            };
+        }
     }
 
     /// A root drawing `tree` instead of the product surfaces (input tests).
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None }
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
         &mut self.ui
+    }
+
+    /// Give the tree this tick's paint, and its theme when that changed.
+    pub(crate) fn provide(&mut self, paint_spec: OverlayPaint) {
+        if let Some(theme) = paint_spec.theme.filter(|theme| Some(*theme) != self.theme) {
+            self.ui.set_theme(theme);
+            self.theme = Some(theme);
+        }
+        self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
+        self.ui.provide(paint_spec);
     }
 
     /// Lay the current paint out at `size` (points): input hit-tests against
@@ -332,7 +407,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32) {
         self.size = (width, height);
-        self.ui.provide(paint_spec);
+        self.provide(paint_spec);
         self.ui.frame(width, height, 0.0);
         self.laid_out();
     }
@@ -465,7 +540,7 @@ impl SecantOverlay {
         if !self.schedule.wants(&paint_spec) {
             return Tick::Clean;
         }
-        self.root.ui().provide(paint_spec.clone());
+        self.root.provide(paint_spec.clone());
         let presented = self.layer.present(self.root.ui());
         self.root.laid_out();
         self.schedule.done(paint_spec, presented)
@@ -517,6 +592,7 @@ mod tests {
             width: s.width as f32,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
+            theme: None,
         }
     }
 

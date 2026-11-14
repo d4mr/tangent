@@ -35,6 +35,11 @@ pub(crate) struct OverlayGlassUi {
     /// `None` also represents the hidden state, avoiding a redundant hidden
     /// push during the first paint of a window.
     last_sent: Option<OverlayGlassGeometry>,
+    /// The Secant overlay draws the panels (its switch): the rect is the
+    /// shown panel's, published by [`publish`], and GPUI's unseen probes
+    /// describe nothing on screen.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) secant: bool,
 }
 
 impl OverlayGlassUi {
@@ -74,7 +79,26 @@ pub(crate) fn panel_probe(cell: OverlayGlass, corner_radius: Pixels) -> impl Int
     .inset_0()
 }
 
+/// The frontmost panel the Secant overlay shows (`x, y, w, h`, corner
+/// radius, window points), or none: pushed when it changed.
+#[cfg(feature = "secant-overlay")]
+pub(crate) fn publish(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge, panel: Option<([f32; 4], f32)>) {
+    {
+        let Ok(mut ui) = cell.try_borrow_mut() else { return };
+        ui.geometry = panel.map(|([x, y, w, h], corner_radius)| OverlayGlassGeometry { x, y, w, h, corner_radius });
+    }
+    push(cell, bridge);
+}
+
 fn push_if_changed(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
+    #[cfg(feature = "secant-overlay")]
+    if cell.try_borrow().is_ok_and(|ui| ui.secant) {
+        return;
+    }
+    push(cell, bridge);
+}
+
+fn push(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
     let (event, debug_geometry) = {
         let mut ui = cell.borrow_mut();
         match (ui.geometry, ui.last_sent) {

@@ -19,7 +19,7 @@ mount
 step 0: command OpenLocation
   event {"type":"keyboard_claim_changed","claimed":true}
   zones cleared
-  event {"type":"site_menu_glass","visible":true,"x":386.0,"y":97.0,"w":628.0,"h":50.0,"corner_radius":10.0}
+  glass shown
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   focus TextInput "Search or enter address"
@@ -93,7 +93,7 @@ step 5: key enter
   event {"type":"palette_query","input":"https://beta.example/docs/pagegam","generation":4}
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
-  event {"type":"site_menu_glass","visible":false,"x":0.0,"y":0.0,"w":0.0,"h":0.0,"corner_radius":0.0}
+  glass hidden
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
   focus Window

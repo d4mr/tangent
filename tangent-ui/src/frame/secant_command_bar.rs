@@ -6,7 +6,8 @@
 //! The palette (`palette.rs`) stays the authority on the mode, the query
 //! the host autocompletes, the armed row and what Enter or a row does. The
 //! kit field edits the query and hands each edit to it; each opening starts
-//! the field afresh from the palette's query.
+//! the field afresh from the palette's query, focused with its text
+//! selected ([`FIELD`], focused by the overlay root).
 
 use std::rc::Rc;
 
@@ -15,6 +16,10 @@ use secant_kit::chrome::{CommandKind, command_bar, command_row};
 
 use super::palette::{PaletteProjection, PaletteRowKind};
 use super::secant_sidebar::{Host, RootRequest};
+
+/// The field's key: the root focuses it when
+/// an opening appears.
+pub(crate) const FIELD: &str = "palette-production-input";
 
 /// How far below the window's top the bar hangs.
 const TOP: f32 = 96.0;
@@ -34,13 +39,6 @@ fn kind(kind: PaletteRowKind) -> CommandKind {
 pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>, window_width: f32) -> El {
     // The field's query, born with this opening from the palette's.
     let query = cx.state(&format!("command-query-{}", palette.opened), || palette.input.clone());
-    // An edit in the field reaches the palette: the one query path.
-    // Interim: read off the field's state as the bar builds (the palette
-    // drops a repeat), until the kit's field reports its edits itself.
-    let typed = query.get(cx);
-    if typed != palette.input {
-        host.request(RootRequest::PaletteInput(typed));
-    }
     let rows = palette.rows.iter().enumerate().map(|(i, row)| {
         let mut line = command_row(cx, kind(row.kind), row.title.clone()).key(format!("result-{i}"));
         if let Some(detail) = &row.detail {
@@ -51,12 +49,15 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
         }
         line
     });
-    let (arm, pick, dismiss) = (host.clone(), host.clone(), host.clone());
+    let (arm, edit, pick, dismiss) = (host.clone(), host.clone(), host.clone(), host.clone());
     let bar = command_bar(cx, query)
         .window_width(window_width)
         .rows(rows)
-        .selected(palette.armed.saturating_sub(1))
-        .on_select(move |_, index| arm.request(RootRequest::PaletteArm(index + 1)))
+        // The palette arms 1-based, 0 for none (Enter takes the query).
+        .selected(palette.armed.checked_sub(1))
+        .on_select(move |_, index| arm.request(RootRequest::PaletteArm(index.map_or(0, |i| i + 1))))
+        // Each edit reaches the palette: its one query path.
+        .on_edit(move |_, text| edit.request(RootRequest::PaletteInput(text.to_owned())))
         .on_pick(move |act, index| match index {
             // A row's press acts on that row; Enter acts as the palette's
             // own Enter does (on its armed row, else the query).
