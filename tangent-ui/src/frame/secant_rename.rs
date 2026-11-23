@@ -76,8 +76,7 @@ pub(crate) fn over_row(cx: &mut Cx, row: El, depth: u8, model: &RenameModel, on_
     row.child(editor(cx, model, on_enter, host).left(left).right(ROW_TRAIL).top(4.0).height(ROW_HEIGHT - 8.0))
 }
 
-/// The space's name being edited, over the top of the sidebar's content:
-/// the kit's sidebar has no header row for it to replace.
-pub(crate) fn over_content(cx: &mut Cx, model: &RenameModel, host: &Rc<Host>) -> El {
-    editor(cx, model, None, host).left(ROW_LEAD).right(ROW_TRAIL).top(0.0).height(ROW_HEIGHT - 8.0)
+/// The space's name being edited, over its place in the space header.
+pub(crate) fn over_header(cx: &mut Cx, model: &RenameModel, host: &Rc<Host>) -> El {
+    editor(cx, model, None, host).left(ROW_LEAD + ICON + ICON_GAP).right(ROW_TRAIL).top(4.0).height(ROW_HEIGHT - 8.0)
 }

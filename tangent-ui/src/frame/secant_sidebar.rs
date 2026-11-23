@@ -13,8 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::spacing::{FOOTER_GAP, SECTION_GAP, SIDEBAR_INSET};
-use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_X, WINDOW_INSET, action_row, favorite, favorites, folder_row, row_list, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::spacing::{FOOTER_GAP, ROW_GAP, SECTION_GAP, SIDEBAR_INSET};
+use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, row_list, space_pill, space_rail, tab_row, SpaceIcon};
 use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
@@ -27,7 +27,7 @@ use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
 use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
 use super::sidebar_model::{Entry, EntryId, SidebarModel};
 use crate::commands::Command;
-use super::drag::today_reorder_anchor;
+use super::drag::{favorite_reorder_anchor, today_reorder_anchor};
 use crate::host_event::{HapticPattern, HostEvent, InsertBefore};
 use crate::state::{SavedKey, SavedTarget, WindowState};
 
@@ -183,6 +183,31 @@ impl Host {
         };
         self.emit(HostEvent::TabSaveRequested { target: key.clone(), before_saved_id: InsertBefore::saved(anchor.as_ref()) });
         self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+    }
+
+    /// A row dropped on the favourites grid at cell `slot`: a Today tab or a
+    /// saved row becomes a favourite, a favourite moves within the grid (a
+    /// slot past the last tile appends).
+    fn favorite_dropped(&self, dragged: &EntryId, slot: usize) {
+        let event = match dragged {
+            EntryId::Live(key) => Some(HostEvent::TabFavoriteSet { target: key.clone(), favorite: true }),
+            EntryId::Saved(key) => {
+                let state = self.state.borrow();
+                state.active_space_id.and_then(|space| {
+                    let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?;
+                    let target = row.target();
+                    if !row.is_favorite {
+                        return Some(HostEvent::SavedTabFavoriteChanged { target, favorite: true });
+                    }
+                    let before_saved_id = favorite_reorder_anchor(&state.favorite_tiles(space), key, slot)?;
+                    Some(HostEvent::FavoriteReordered { target, before_saved_id })
+                })
+            }
+        };
+        if let Some(event) = event {
+            self.emit(event);
+            self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+        }
     }
 
     /// A press on pane `pane`'s DevTools divider starts its drag.
@@ -653,6 +678,15 @@ pub(crate) struct SidebarExtras {
     pub scroll_visit: u64,
     /// The scroll region's edge hairlines.
     pub hairline: crate::ui_types::Hsla,
+    /// The sidebar's width on screen this frame: below the model's while it
+    /// collapses or expands. Kept here so the model's logged facts stay the
+    /// user's width.
+    pub effective_width: Option<f32>,
+    /// The space header has folded the Saved rows.
+    pub saved_collapsed: bool,
+    /// A sealed (Incognito) window: its header neither folds, saves nor
+    /// opens the space menu.
+    pub sealed: bool,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -670,9 +704,10 @@ pub(crate) enum SheetMotion {
 /// One column of the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SheetColumn {
-    /// A space's rows, in that space's own theme: mid-swipe the frame's is a
-    /// blend, and a column adopting it would re-ink its rows.
-    Space(Box<SidebarModel>, ThemeSpec),
+    /// A space's rows, in that space's own theme and resting backdrop band:
+    /// mid-swipe the frame's is a blend, and a column adopting it would
+    /// re-ink or flip polarity on its rows.
+    Space(Box<SidebarModel>, ThemeSpec, (f32, f32)),
     Draft,
 }
 
@@ -696,9 +731,12 @@ impl SheetModel {
         let width = f32::from(state.sidebar_width);
         let spaces = state.presented_spaces();
         let column = |space: &crate::state::Space| {
+            let resolved = crate::theme::Theme::resolve(&space.theme);
+            let band = super::secant_overlay::composite_band(&resolved, resolved.appearance.is_dark());
             SheetColumn::Space(
                 Box::new(SidebarModel::capture_space(state, Some(space.id))),
-                super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space.theme)),
+                super::secant_overlay::theme_spec(&resolved),
+                band,
             )
         };
         let active = || spaces.iter().find(|space| Some(space.id) == state.active_space_id);
@@ -781,7 +819,7 @@ impl SplitLook {
 /// None is the new-space draft.
 pub(crate) fn live_space(model: &SidebarModel, sheet: Option<&SheetModel>) -> Option<uuid::Uuid> {
     match sheet.map(|sheet| &sheet.live) {
-        Some(SheetColumn::Space(space, _)) => space.space,
+        Some(SheetColumn::Space(space, _, _)) => space.space,
         Some(SheetColumn::Draft) => None,
         None => model.space,
     }
@@ -794,7 +832,7 @@ pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetM
         return false;
     }
     let shown = match sheet.map(|sheet| &sheet.live) {
-        Some(SheetColumn::Space(space, _)) => space.as_ref(),
+        Some(SheetColumn::Space(space, _, _)) => space.as_ref(),
         Some(SheetColumn::Draft) => return true,
         None => model,
     };
@@ -869,10 +907,36 @@ pub(crate) fn element(
     reading: Option<&ReadingListModel>,
     extras: &SidebarExtras,
 ) -> El {
-    let strip = strip(cx, model, host, draft, reading, extras);
+    // The Library animates the width itself and slides the strip aside.
+    let reveal = if library.is_none() { extras.effective_width.and_then(|shown| Reveal::of(shown, model.presence.width)) } else { None };
+    let strip = strip(cx, model, host, draft, reading, extras, reveal);
     match library {
         Some(library) => super::secant_library::slide(cx, library, strip, host),
         None => strip,
+    }
+}
+
+/// The sidebar part-way through collapsing or expanding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reveal {
+    /// Its width on screen, which clips it.
+    shown: f32,
+    /// How far its content has slid out past the left edge.
+    shift: f32,
+    /// Its content's opacity.
+    fade: f32,
+}
+
+impl Reveal {
+    /// `None` at rest (`shown` at `width`), where the layout is untouched.
+    fn of(shown: f32, width: f32) -> Option<Self> {
+        let edge = crate::state::COLLAPSED_SIDEBAR_EDGE;
+        if shown >= width || width <= edge {
+            return None;
+        }
+        let q = ((shown - edge) / (width - edge)).clamp(0.0, 1.0);
+        let t = ((q - 0.15) / (0.75 - 0.15)).clamp(0.0, 1.0);
+        Some(Self { shown, shift: width - shown, fade: t * t * (3.0 - 2.0 * t) })
     }
 }
 
@@ -892,14 +956,21 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
-    let grid = favorites(cx).width(inner).tiles(tiles);
+    let mut grid = favorites(cx).width(inner).tiles(tiles);
+    if !extras.sealed {
+        let drop = host.clone();
+        grid = grid.on_drop::<EntryId>(move |_, dragged, slot| drop.favorite_dropped(&dragged, slot));
+    }
 
     // Saved: rows, and folders holding the rows under them, in one list
     // that takes Today rows. Its slots are the visible rows' (GPUI's
     // insertion slots): a root item's is where it starts, a folder's own
     // rows follow it.
     let mut saved = row_list(cx, "Saved");
-    let mut rows = model.saved.iter().enumerate().peekable();
+    // Folded by the space header, the list stays and holds no rows: a drop
+    // on it still saves at the top.
+    let shown_saved: &[super::sidebar_model::SavedEntry] = if extras.saved_collapsed { &[] } else { &model.saved };
+    let mut rows = shown_saved.iter().enumerate().peekable();
     let mut starts: Vec<usize> = Vec::new();
     while let Some((at, row)) = rows.next() {
         starts.push(at);
@@ -945,7 +1016,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             None => saved = saved.child(saved_row(cx, &row.entry, row.depth, extras.rename.as_ref(), host)),
         }
     }
-    starts.push(model.saved.len());
+    starts.push(shown_saved.len());
     let saved = {
         let drop = host.clone();
         saved.on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, starts.get(slot).copied().unwrap_or(0)))
@@ -991,23 +1062,32 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     };
     let today = list_in_motion(cx, "today-rows", model, steady, today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
-    // The space's name is edited over the content's top: a child of the
-    // zero-height probe, so nothing in the column moves while it is open.
-    let content = el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0);
-    let content = match extras.rename.as_ref().filter(|rename| model.space.is_some_and(|space| rename.rename.is_space(space))) {
-        Some(rename) => content.child(super::secant_rename::over_content(cx, rename, host)),
-        None => content.decorative(),
-    };
+    // Zero height: where the sidebar's content starts, for the drag zones.
+    let content = el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative();
+    let header = space_header(cx, model, extras, host, live);
 
+    // The rule between the pinned rows and the open tabs: its room is what
+    // separates them, so an empty Saved leaves no hole.
+    let rule = stack()
+        .key("pinned-rule")
+        .fill_width()
+        .height(2.0 * RULE_MARGIN)
+        .decorative()
+        .child(el().left(0.0).right(0.0).top(RULE_MARGIN).height(1.0).fill(glaze(cx).rule));
+    let has_saved = !shown_saved.is_empty();
+    // An empty list's drop room, while a drag is on, stands over the rule's:
+    // the rows below do not jump as the drag starts.
+    let saved = if !has_saved && cx.drag_source().is_some() { saved.margin_sides([0.0, 0.0, 0.0, -2.0 * RULE_MARGIN]) } else { saved };
+    let reading_top = if has_saved { SECTION_GAP } else { ROW_GAP };
     let body = column()
         .fill_width()
         .grow()
-        .padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0])
-        .gap(SECTION_GAP)
+        .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .child(saved)
-        .children(reading.map(|reading| reading_list(reading, host)))
+        .children(reading.map(|reading| reading_list(reading, host).margin_sides([0.0, reading_top, 0.0, 0.0])))
+        .child(rule)
         .child(new_tab)
-        .child(today);
+        .child(today.margin_sides([0.0, ROW_GAP, 0.0, 0.0]));
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
     let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
@@ -1034,8 +1114,43 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     column()
         .width(width)
         .fill_height()
-        .child(column().fill_width().padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0]).gap(SECTION_GAP).child(content).child(grid))
+        .child(column().fill_width().padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0]).gap(SECTION_GAP).child(content).child(grid).children(header))
         .child(region)
+}
+
+/// The room above and below the pinned rows' rule.
+const RULE_MARGIN: f32 = 8.0;
+
+/// The space's header under its favourites: its icon in its own hue and its
+/// name. A press folds the Saved rows, the "…" or a secondary press opens the
+/// space's menu, and a tab dropped on it is saved at the top.
+///
+/// Hidden from assistive technology: the same menu is on the rail's tab for the
+/// space, and the gate's logs pin that walk.
+fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host: &Rc<Host>, live: bool) -> Option<El> {
+    let space = model.spaces.iter().find(|space| Some(space.id) == model.space)?;
+    let renaming = extras.rename.as_ref().filter(|rename| rename.rename.is_space(space.id));
+    // The field takes the name's place while it is edited.
+    let name = if renaming.is_some() { String::new() } else { space.name.clone() };
+    let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
+    let mut pill = space_pill(cx, name).icon(icon).seed(space.seed).collapsed(extras.saved_collapsed, !model.saved.is_empty());
+    let acts = live && !extras.sealed;
+    if acts {
+        let (toggle, menu, drop) = (host.clone(), host.clone(), host.clone());
+        let space_id = space.id.to_string();
+        pill = pill
+            .on_toggle(move |_| {
+                let mut state = toggle.state.borrow_mut();
+                state.saved_section_collapsed = !state.saved_section_collapsed;
+            })
+            .on_menu(move |_, _| menu.emit(HostEvent::SpaceMenuRequested { space_id: space_id.clone() }))
+            .on_drop::<EntryId>("Saved", move |_, dragged| drop.saved_dropped(&dragged, 0))
+            .motion(cx);
+    }
+    let pill = El::from(pill).decorative();
+    let pill = if acts { pill } else { pill.pass_through() };
+    let field = renaming.map(|rename| super::secant_rename::over_header(cx, rename, host));
+    Some(stack().key("space-header-slot").fill_width().height(ROW_HEIGHT).child(pill).children(field))
 }
 
 /// The hairlines' fade: 120ms, as a spring without bounce.
@@ -1067,7 +1182,7 @@ fn inert_column(column: El, width: f32, x: f32) -> El {
         .key("inert-column")
         .width(width)
         .fill_height()
-        .offset(x, 0.0)
+        .translate(x, 0.0)
         .child(column.pass_through().decorative())
         .child(el().fill_width().fill_height().press_keeps_focus().on_press_down(|_| {}).decorative())
 }
@@ -1076,18 +1191,17 @@ fn inert_column(column: El, width: f32, x: f32) -> El {
 /// `sidebar` layout, composed here because the sheet must clip at the
 /// sidebar's full width (the kit's slot clips inside its padding) and its
 /// live column may be the one riding in (the kit's neighbour is inert).
-fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>, reading: Option<&ReadingListModel>, extras: &SidebarExtras) -> El {
+fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, reveal: Option<Reveal>) -> El {
     let width = model.presence.width;
     let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
     let ids: Rc<Vec<uuid::Uuid>> = Rc::new(model.spaces.iter().map(|space| space.id).collect());
     let spaces = {
         let (pick, menu, add, library) = (host.clone(), host.clone(), host.clone(), host.clone());
         let menu_ids = ids.clone();
-        let seed = cx.theme().seed();
         let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
         for space in &model.spaces {
             let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
-            rail = rail.space(space.name.clone(), icon, seed);
+            rail = rail.space(space.name.clone(), icon, space.seed);
         }
         rail
             .on_pick(move |_, index| {
@@ -1119,19 +1233,19 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline };
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed };
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
-            SheetColumn::Space(space, theme) => {
+            SheetColumn::Space(space, theme, (lo, hi)) => {
                 let theme = secant::theme::Theme::resolve(*theme);
-                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live)))
+                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live)).ink_band(*lo, *hi))
             }
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
     };
     let (live, live_is_draft, inert) = match extras.sheet.as_ref() {
         Some(sheet) => {
-            let live = build(cx, &sheet.live, true).unwrap_or_else(|| el().decorative()).offset(sheet.live_x, 0.0);
+            let live = build(cx, &sheet.live, true).unwrap_or_else(|| el().decorative()).translate(sheet.live_x, 0.0);
             let inert = sheet.inert.as_ref().and_then(|(column, x)| Some(inert_column(build(cx, column, false)?, width, *x)));
             (live, matches!(sheet.live, SheetColumn::Draft), inert)
         }
@@ -1160,32 +1274,54 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     // the card toolbar's centre line. Its bare space moves the window.
     let lights = row()
         .key("lights")
-        .fill_width()
+        .width(width)
         .height(WINDOW_INSET + TOOLBAR_HEIGHT)
         .padding_sides([LIGHTS_ROOM, WINDOW_INSET, SIDEBAR_INSET, 0.0])
         .align(Align::Center)
         .window_drag()
         .child(toggle);
-    column()
-        .key(probe_keys::SIDEBAR)
+    let nav = column()
         .width(width)
-        .fill_height()
-        .child(lights)
-        .child(
-            column()
-                .fill_width()
-                .grow()
-                .padding_sides([0.0, 0.0, 0.0, SECTION_GAP])
-                .key(SIDEBAR_NAV)
-                .role(Role::Navigation)
-                .label("Sidebar")
-                .focus_on_press()
-                .child(sheet)
-                .child(footer),
-        )
+        .grow()
+        .padding_sides([0.0, 0.0, 0.0, SECTION_GAP])
+        .key(SIDEBAR_NAV)
+        .role(Role::Navigation)
+        .label("Sidebar")
+        .focus_on_press()
+        .child(sheet)
+        .child(footer);
+    let strip = column().key(probe_keys::SIDEBAR).fill_height();
+    match reveal {
+        // The lights row holds still, so the toggle never crosses the
+        // traffic lights; the rest leaves past the left edge. A transform,
+        // so the tiles' springs do not trail it.
+        Some(Reveal { shown, shift, fade }) => {
+            strip.width(shown).clip().child(lights.opacity(fade)).child(nav.translate(-shift, 0.0).opacity(fade))
+        }
+        None => strip.width(width).child(lights).child(nav),
+    }
 }
 
-const LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_X + 2.0 * 23.0 + 14.0 + 10.0;
+/// Where the first control after the traffic lights starts: the host's
+/// 16pt inset, the 60pt cluster and a 10pt gap.
+const LIGHTS_ROOM: f32 = 16.0 + 60.0 + 10.0;
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::Reveal;
+
+    #[test]
+    fn at_rest_nothing_moves_and_the_ends_of_the_ease_are_exact() {
+        assert_eq!(Reveal::of(240.0, 240.0), None, "at its width");
+        assert_eq!(Reveal::of(300.0, 240.0), None, "past it");
+        let gone = Reveal::of(8.0, 240.0).expect("collapsed");
+        assert_eq!((gone.shown, gone.shift, gone.fade), (8.0, 232.0, 0.0));
+        let nearly = Reveal::of(239.0, 240.0).expect("still moving");
+        assert_eq!(nearly.fade, 1.0, "the content is whole before the width lands");
+        let middle = Reveal::of(124.0, 240.0).expect("half way");
+        assert!((middle.fade - 0.5).abs() < 0.2, "{middle:?}");
+    }
+}
 
 #[cfg(test)]
 mod favicon_tests {

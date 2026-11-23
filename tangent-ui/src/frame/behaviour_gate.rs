@@ -3002,7 +3002,7 @@ fn the_sheet_model_places_its_columns() {
     let driver = SecantDriver::mount_product(swipe_seed);
     let state = driver.state.borrow();
     let space_of = |column: &SheetColumn| match column {
-        SheetColumn::Space(model, _) => model.space,
+        SheetColumn::Space(model, _, _) => model.space,
         SheetColumn::Draft => None,
     };
     let at = |motion, draft| SheetModel::capture(&state, motion, draft);

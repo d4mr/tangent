@@ -293,9 +293,12 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 
 // Whole-frame native glass. The colorless visual-effect blur stays visible
 // for Landing regardless; outside Landing it is active while the theme glass
-// is above zero or a GPUI glass overlay is up. The blur has no appearance-
-// dependent tint; GPUI owns all color.
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency);
+// is above zero or a GPUI glass overlay is up. The blur carries no tint (GPUI
+// owns all color), but `is_light` picks the luminance band it is clamped into,
+// so it must always be the displayed space's appearance.
+void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
+                                   double translucency,
+                                   bool is_light);
 
 // The frontmost floating GPUI overlay. `rect_top_down` uses window-local
 // logical points with a top-left origin, exactly like the sidebar resize zone.

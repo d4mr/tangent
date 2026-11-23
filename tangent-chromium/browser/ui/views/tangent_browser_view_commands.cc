@@ -1067,11 +1067,12 @@ void TangentBrowserView::SyncSpaceWindowStateToGpui() {
       WindowSealToSpaceGpuiMac(gpui_handle_, id.data());
     }
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
-    WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
-                                      displayed_space->theme_translucency);
+    WindowSetThemeBackdropGpuiMac(
+        gpui_handle_, displayed_space->theme_translucency,
+        /*is_light=*/displayed_space->theme_appearance != 0);
   } else {
     SetActiveSpaceGpuiMac(gpui_handle_, nullptr);
-    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
+    WindowSetThemeBackdropGpuiMac(gpui_handle_, 0.0, /*is_light=*/false);
   }
 }
 

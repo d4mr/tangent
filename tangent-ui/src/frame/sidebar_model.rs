@@ -63,6 +63,8 @@ pub(crate) struct SpaceItem {
     pub name: String,
     pub icon: String,
     pub active: bool,
+    /// The space's own identity seed: the rail tints each space with it.
+    pub seed: secant::color::Seed,
 }
 
 /// Whether and how the sidebar is on screen.
@@ -113,6 +115,7 @@ impl SidebarModel {
             .map(|space| SpaceItem {
                 active: Some(space.id) == state.active_space_id,
                 id: space.id,
+                seed: super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space.theme)).seed,
                 name: space.name,
                 icon: space.icon,
             })

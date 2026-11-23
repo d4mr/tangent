@@ -17,7 +17,11 @@
 // NSVisualEffectView adds around its blur, recursively.
 void StripBlurLayerColor(CALayer* layer);
 
+// The window's behind-window blur. After every AppKit update it holds one
+// colorless gaussian, clamped into the displayed theme's luminance band
+// (tangent_backdrop_luminance.h). Default: the dark band.
 @interface TangentBlurredView : NSVisualEffectView
+@property(nonatomic, assign) BOOL lightBackdrop;
 @end
 
 // Pre-macOS-26 within-window fallback for floating panels. HUD Window is a
@@ -84,7 +88,7 @@ API_AVAILABLE(macos(26.0))
 // the BACK of the same content view (below this host view and web content), so
 // it only ever shows through GPUI transparency (and Landing's transparent
 // content layer) — never over live web content. Weak: the content view owns it.
-@property(nonatomic, weak) NSVisualEffectView* backdropView;
+@property(nonatomic, weak) TangentBlurredView* backdropView;
 // Colorless, click-through backdrop for the frontmost floating GPUI overlay.
 // It is a sibling immediately below this Metal host and above web content.
 @property(nonatomic, weak) NSView* overlayGlassPanel;

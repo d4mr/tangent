@@ -91,6 +91,21 @@ pub(crate) struct OverlayPaint {
     /// The kit theme the chrome wears: the frame's resolved theme (a draft, a
     /// swipe's blend and a slide included).
     pub theme: Option<ThemeSpec>,
+    /// The Oklab lightness band the chrome stands on: the frame over the
+    /// host's backdrop ([`composite_band`]).
+    pub backdrop: Option<(f32, f32)>,
+}
+
+/// The band of lightness the frame shows: every stop of `theme`'s frame at
+/// its glass alpha, composited in linear light over the host's backdrop
+/// band. An opaque flat frame is one point.
+pub(crate) fn composite_band(theme: &Theme, host_dark: bool) -> (f32, f32) {
+    let (host_lo, host_hi) = secant_kit::host_band(host_dark);
+    let over = |l: f32, alpha: f32, host: f32| (alpha * l.powi(3) + (1.0 - alpha) * host.powi(3)).cbrt();
+    std::iter::once(theme.frame_base).chain(theme.frame_stops.iter().copied()).fold((1.0_f32, 0.0_f32), |(lo, hi), stop| {
+        let l = crate::oklch::Oklch::from_hsla(stop).l;
+        (lo.min(over(l, stop.a, host_lo)), hi.max(over(l, stop.a, host_hi)))
+    })
 }
 
 /// The kit theme for the frame's resolved theme: its representative frame
@@ -154,6 +169,9 @@ impl OverlayPaint {
             sheet: facts.sheet.and_then(|motion| secant_sidebar::SheetModel::capture(state, motion, facts.draft_open)),
             scroll_visit: facts.scroll_visit,
             hairline: theme.border,
+            effective_width: Some(state.effective_sidebar_width().into()),
+            saved_collapsed: state.saved_section_collapsed,
+            sealed: state.seal.refuses_durable(),
         };
         let rebind = if state.fullscreen {
             None
@@ -167,7 +185,7 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
     }
 }
 
@@ -543,6 +561,8 @@ pub(crate) struct OverlayRoot {
     sidebar: Option<Rc<secant_sidebar::Host>>,
     /// The theme last given to the tree.
     theme: Option<ThemeSpec>,
+    /// The backdrop band last given to the tree.
+    backdrop: Option<(f32, f32)>,
     /// The command bar's opening on screen, and the one its field was
     /// focused for.
     opening: Option<u64>,
@@ -702,7 +722,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -994,6 +1014,10 @@ impl OverlayRoot {
         if let Some(theme) = paint_spec.theme.filter(|theme| Some(*theme) != self.theme) {
             self.ui.set_theme(theme);
             self.theme = Some(theme);
+        }
+        if let Some((lo, hi)) = paint_spec.backdrop.filter(|band| Some(*band) != self.backdrop) {
+            self.ui.set_host_backdrop(lo, hi);
+            self.backdrop = Some((lo, hi));
         }
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
         self.popup_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.page_radius);
@@ -1576,6 +1600,24 @@ mod tests {
         }
     }
 
+    /// Opaque, the frame hides the host: one point. Under glass it shows
+    /// through, between the frame's lightness and the host's ends.
+    #[test]
+    fn the_backdrop_band_is_the_frame_over_the_host() {
+        let mut opaque = crate::theme::SpaceTheme::default_dark();
+        opaque.translucency = 0.0;
+        let theme = Theme::resolve(&opaque);
+        let l = crate::oklch::Oklch::from_hsla(theme.frame_base).l;
+        let (lo, hi) = super::composite_band(&theme, true);
+        assert!((lo - l).abs() < 1e-3 && (hi - l).abs() < 1e-3, "{lo} {hi} {l}");
+        let mut glass = opaque;
+        glass.translucency = 1.0;
+        let (lo, hi) = super::composite_band(&Theme::resolve(&glass), true);
+        assert!(lo < hi && lo >= 0.08 && hi <= 0.50, "{lo} {hi}");
+        let (lo, hi) = super::composite_band(&Theme::resolve(&glass), false);
+        assert!(lo > 0.4 && hi <= 1.0, "a light host lifts it: {lo} {hi}");
+    }
+
     /// A paint with these surfaces on screen: the scrim at half recede and an
     /// agent's cursor, target and selection.
     fn everything() -> OverlayPaint {
@@ -1609,6 +1651,7 @@ mod tests {
             peek_attached: false,
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
             theme: None,
+            backdrop: None,
         }
     }
 

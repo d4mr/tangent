@@ -1152,6 +1152,9 @@ impl Seal {
     }
 }
 
+/// The sidebar's width when collapsed or auto-hidden: the frame's edge strip.
+pub(crate) const COLLAPSED_SIDEBAR_EDGE: f32 = 8.0;
+
 /// Per-window viewport state.
 pub struct WindowState {
     /// This window has presented the catalog-unavailable alert
@@ -1286,6 +1289,10 @@ pub struct WindowState {
     /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
     /// aligned.
     pub collapsed_saved_folders: std::collections::HashSet<SavedKey>,
+    /// The space header has folded this window's Saved rows. Per-window UI
+    /// state like [`Self::collapsed_saved_folders`]: not persisted, and the
+    /// host never writes it.
+    pub saved_section_collapsed: bool,
     /// The icon picker's search text, while [`Self::editor`] holds it.
     pub icon_picker_query: String,
     pub icon_picker_tab: IconPickerTab,
@@ -1472,6 +1479,7 @@ impl WindowState {
             history_query_generation: 0,
             editor: None,
             collapsed_saved_folders: std::collections::HashSet::new(),
+            saved_section_collapsed: false,
             icon_picker_query: String::new(),
             icon_picker_tab: IconPickerTab::Icons,
             icon_picker_emoji_group: 0,
@@ -2030,16 +2038,29 @@ impl WindowState {
     fn base_sidebar_width(&self) -> Pixels {
         if self.sidebar_collapsed {
             // Matches the frame gutter ([`EDGE_PADDING`]).
-            px(8.0)
+            px(COLLAPSED_SIDEBAR_EDGE)
         } else if self.sidebar_autohide {
             if self.sidebar_peek {
                 self.sidebar_width
             } else {
-                px(8.0)
+                px(COLLAPSED_SIDEBAR_EDGE)
             }
         } else {
             self.sidebar_width
         }
+    }
+
+    /// Whether the host's behind-window backdrop is its dark one. The host
+    /// follows the displayed space's stored theme, which an unsaved picker
+    /// preview or draft has not reached; with no space it stays dark.
+    pub fn host_backdrop_is_dark(&self) -> bool {
+        let Some(id) = self.active_space_id else { return true };
+        let appearance = if self.seal.refuses_durable() {
+            self.seal.space().filter(|space| space.id == id).map(|space| space.theme.appearance)
+        } else {
+            BROWSER.with(|browser| browser.borrow().spaces.iter().find(|space| space.id == id).map(|space| space.theme.appearance))
+        };
+        appearance.is_none_or(crate::theme::Appearance::is_dark)
     }
 
     /// Acquire the create-Space command's layout lease. Idempotent so a

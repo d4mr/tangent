@@ -741,23 +741,36 @@ std::string GpuiKeyName(const ui::KeyEvent& event) {
 NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
 NSMutableDictionary<NSValue*, NSArray*>* g_window_visibility_observers = nil;
 
-// The traffic lights sit on the GPUI chrome's control axis: the top bar's
-// sidebar-collapse button is a 26px box at y = 5 — y-center 18. The left
-// inset is the sidebar's CONTENT axis (16px — where the sidebar rows' text
-// begins), not the frame's 8px edge rhythm, so the lights align with the
-// column's content instead of hugging the window edge. The collapse button
-// (frame.rs "sidebar-toggle") sits just right of the zoom button at x = 84
-// (cluster right edge ≤ 78 at this inset); keep the three constants in
-// sync. While the sidebar is collapsed the lights are hidden entirely
-// (SetTrafficLightsHiddenGpuiMac, driven by island x <= 8 in
-// TangentBrowserView::SetGpuiPageLayout).
+// The traffic lights sit on the chrome's one control axis, y = 26: the same
+// center line as the sidebar toggle and the page card's back/forward/reload
+// toolbar. The left inset is the sidebar's CONTENT axis (16px — where the
+// sidebar rows' text begins), not the frame's 8px edge rhythm, so the lights
+// align with the column's content instead of hugging the window edge. The
+// toggle sits just right of the zoom button at LIGHTS_ROOM (secant_sidebar.rs),
+// which is derived from secant_kit's TRAFFIC_LIGHTS_X: that constant must equal
+// this inset, and CONTROL_AXIS this center. While the sidebar is collapsed the
+// lights are hidden entirely (SetTrafficLightsHiddenGpuiMac, driven by island
+// x <= 8 in TangentBrowserView::SetGpuiPageLayout).
 constexpr CGFloat kTrafficLightsLeftInset = 16.0;
-constexpr CGFloat kTrafficLightsCenterY = 18.0;
+constexpr CGFloat kTrafficLightsCenterY = 26.0;
+
+// Grows `view` to `height`, keeping its top edge where it is.
+void GrowFromTop(NSView* view, CGFloat height) {
+  NSRect frame = view.frame;
+  if (NSHeight(frame) >= height) {
+    return;
+  }
+  if (!view.superview.isFlipped) {
+    frame.origin.y = NSMaxY(frame) - height;
+  }
+  frame.size.height = height;
+  [view setFrame:frame];
+}
 
 }  // namespace
 
 // Translates the button cluster so its leading (close) button starts at the
-// 8px frame inset and every button centers on y = 18 from the window's top,
+// sidebar content inset and every button centers on the control axis,
 // preserving AppKit's own button sizes and inter-button spacing. Idempotent —
 // safe to re-apply on every notification.
 void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
@@ -773,6 +786,19 @@ void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
       zoom_button.superview != container) {
     return;
   }
+  // AppKit's titlebar is 32pt, and a view only receives hits inside its
+  // superview: on this axis the buttons' bottom row would be dead. Grow the
+  // titlebar by exactly what they need. Fullscreen's titlebar belongs to
+  // AppKit's reveal animation, so there the buttons center in it instead.
+  const bool fullscreen = window.styleMask & NSWindowStyleMaskFullScreen;
+  if (!fullscreen) {
+    const CGFloat needed =
+        std::ceil(kTrafficLightsCenterY + NSHeight(close_button.frame) / 2);
+    GrowFromTop(container.superview, needed);
+    GrowFromTop(container, needed);
+  }
+  const CGFloat center_y =
+      fullscreen ? NSHeight(container.bounds) / 2 : kTrafficLightsCenterY;
   // Close is the leading button (LTR); translate the cluster as one unit.
   const CGFloat delta_x = kTrafficLightsLeftInset - NSMinX(close_button.frame);
   for (NSButton* button in @[ close_button, miniaturize_button, zoom_button ]) {
@@ -781,10 +807,10 @@ void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
     // The container (titlebar view) is anchored to the window's top edge, so
     // a y-center measured from the top converts through its own height when
     // its coordinates are unflipped.
-    frame.origin.y = container.isFlipped
-                         ? kTrafficLightsCenterY - NSHeight(frame) / 2
-                         : NSHeight(container.bounds) - kTrafficLightsCenterY -
-                               NSHeight(frame) / 2;
+    frame.origin.y =
+        container.isFlipped
+            ? center_y - NSHeight(frame) / 2
+            : NSHeight(container.bounds) - center_y - NSHeight(frame) / 2;
     [button setFrameOrigin:frame.origin];
   }
 }
@@ -880,7 +906,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   // chrome, or the GPUI hole + Landing content layer
   // (SetBackgroundVisible(false)). Real web content is opaque above it, so the
   // effect never sits over page pixels.
-  NSVisualEffectView* backdrop_view =
+  TangentBlurredView* backdrop_view =
       [[TangentBlurredView alloc] initWithFrame:[content_view bounds]];
   [backdrop_view setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
   [backdrop_view

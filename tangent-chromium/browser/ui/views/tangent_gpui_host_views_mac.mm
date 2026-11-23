@@ -10,8 +10,10 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <objc/message.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
@@ -37,6 +39,7 @@
 #include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
+#include "tangent/browser/ui/views/tangent_backdrop_luminance.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -83,7 +86,102 @@ void StripBlurLayerColor(CALayer* layer) {
   }
 }
 
+namespace {
+
+NSString* const kBackdropClampFilterName = @"tangentLuminanceClamp";
+
+// WindowServer honors the matrix only under QuartzCore's own type encoding: a
+// value of the same 80 bytes under any other encoding (an anonymous struct,
+// say) is stored, reads back intact, and silently does nothing. So the
+// encoding is spelled out rather than taken from a local struct's @encode.
+constexpr char kCAColorMatrixEncoding[] =
+    "{CAColorMatrix=ffffffffffffffffffff}";
+static_assert(sizeof(std::array<float, 20>) == 80);
+
+CALayer* FindBackdropLayer(CALayer* layer) {
+  if ([[layer className] isEqualToString:@"CABackdropLayer"]) {
+    return layer;
+  }
+  for (CALayer* sublayer in [layer sublayers]) {
+    if (CALayer* found = FindBackdropLayer(sublayer)) {
+      return found;
+    }
+  }
+  return nil;
+}
+
+bool IsBackdropClampFilter(id filter, Class filter_class) {
+  return [filter isKindOfClass:filter_class] &&
+         [[filter valueForKey:@"name"] isEqual:kBackdropClampFilterName];
+}
+
+// Keeps exactly one clamp on the CABackdropLayer, directly after its gaussian
+// so it squeezes the blurred output. Idempotent: commits nothing when the right
+// matrix is already in place, because this runs on every AppKit layer update.
+void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
+  CALayer* backdrop = FindBackdropLayer(root);
+  if (!backdrop) {
+    return;  // AppKit has not built it yet; the next updateLayer lands here.
+  }
+  Class filter_class = NSClassFromString(@"CAFilter");
+  SEL filter_with_type = NSSelectorFromString(@"filterWithType:");
+  if (![filter_class respondsToSelector:filter_with_type]) {
+    static bool logged = false;
+    LOG_IF(ERROR, !logged) << "CAFilter unavailable: backdrop is unclamped";
+    logged = true;
+    return;
+  }
+
+  const std::array<float, 20> matrix = tangent::BackdropLuminanceMatrix(
+      tangent::BackdropLuminanceFor(is_light));
+  NSValue* matrix_value = [NSValue valueWithBytes:matrix.data()
+                                         objCType:kCAColorMatrixEncoding];
+
+  NSArray* current = [backdrop filters];
+  NSMutableArray* kept = [NSMutableArray arrayWithCapacity:[current count] + 1];
+  for (id filter in current) {
+    if (!IsBackdropClampFilter(filter, filter_class)) {
+      [kept addObject:filter];
+    }
+  }
+  NSUInteger insert_at = [kept count];
+  for (NSUInteger index = 0; index < [kept count]; ++index) {
+    id filter = [kept objectAtIndex:index];
+    if ([filter isKindOfClass:filter_class] &&
+        [[[filter valueForKey:@"type"] description]
+            isEqualToString:@"gaussianBlur"]) {
+      insert_at = index + 1;
+    }
+  }
+
+  if ([current count] == [kept count] + 1) {
+    id placed = [current objectAtIndex:insert_at];
+    if (IsBackdropClampFilter(placed, filter_class) &&
+        [[placed valueForKey:@"inputColorMatrix"] isEqual:matrix_value]) {
+      return;
+    }
+  }
+
+  id clamp = ((id (*)(Class, SEL, NSString*))objc_msgSend)(
+      filter_class, filter_with_type, @"colorMatrix");
+  if (!clamp) {
+    return;
+  }
+  [clamp setValue:kBackdropClampFilterName forKey:@"name"];
+  [clamp setValue:matrix_value forKey:@"inputColorMatrix"];
+  [kept insertObject:clamp atIndex:insert_at];
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [backdrop setFilters:kept];
+  [CATransaction commit];
+}
+
+}  // namespace
+
 @implementation TangentBlurredView
+
+@synthesize lightBackdrop = _lightBackdrop;
 
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
@@ -101,9 +199,21 @@ void StripBlurLayerColor(CALayer* layer) {
   return self;
 }
 
+- (void)setLightBackdrop:(BOOL)lightBackdrop {
+  if (_lightBackdrop == lightBackdrop) {
+    return;
+  }
+  _lightBackdrop = lightBackdrop;
+  // Applied now so a theme flip lands in this commit, and marked dirty so a
+  // view whose layers AppKit has not built yet picks it up on first display.
+  ApplyBackdropLuminanceClamp([self layer], _lightBackdrop);
+  [self setNeedsDisplay:YES];
+}
+
 - (void)updateLayer {
   [super updateLayer];
   StripBlurLayerColor([self layer]);
+  ApplyBackdropLuminanceClamp([self layer], _lightBackdrop);
 }
 
 @end

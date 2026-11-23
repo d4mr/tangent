@@ -77,7 +77,9 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   UpdateBackdropVisibility(host_view);
 }
 
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
+void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
+                                   double translucency,
+                                   bool is_light) {
   if (!handle) {
     return;
   }
@@ -87,6 +89,8 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
   }
   const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
   host_view.themeTranslucency = clamped;
+  // Set even at zero glass: Landing shows the backdrop regardless.
+  host_view.backdropView.lightBackdrop = is_light;
   UpdateBackdropVisibility(host_view);
 }
 

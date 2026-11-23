@@ -24,6 +24,12 @@ source_set("gpui_boundary") {
   deps = [ "//ui/gfx/codec" ]
 }
 
+# The window backdrop's luminance bands. Pure, so its unit tests link it
+# without AppKit or a BrowserView.
+source_set("backdrop_luminance") {
+  sources = [ "tangent_backdrop_luminance.h" ]
+}
+
 # When a window's frame clock runs. Pure, so its unit tests link it without a
 # display link or a BrowserView.
 source_set("frame_clock_policy") {
@@ -84,6 +90,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "space_selection_request_receipt_unittest.cc",
+    "tangent_backdrop_luminance_unittest.cc",
     "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
     "tangent_history_pager_unittest.cc",
@@ -91,6 +98,7 @@ source_set("unit_tests") {
   ]
 
   deps = [
+    ":backdrop_luminance",
     ":frame_clock_policy",
     ":gpui_boundary",
     ":history_pager",

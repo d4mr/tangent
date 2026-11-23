@@ -90,6 +90,41 @@ fn rows_make_room_where_the_drag_will_land() {
     assert_eq!(carried[4], rest[4]);
 }
 
+/// With Saved empty the column runs: tiles, header, the rule's 16pt, New
+/// Tab, then the first tab one row gap below it.
+#[test]
+fn an_empty_saved_section_leaves_no_hole() {
+    fn seeded(state: &mut WindowState) {
+        seed(state);
+        let mut tile = super::folder_motion_tests::saved(300, false, 0);
+        tile.is_favorite = true;
+        state.saved_tabs = vec![tile];
+    }
+    let mut cx = SecantDriver::mount_product(seeded);
+    let top = |cx: &mut SecantDriver, key: &str| cx.rect_of_key(key).unwrap_or_else(|| panic!("{key} is not shown"))[1];
+    assert_eq!(top(&mut cx, "space-header-slot"), 112.0);
+    assert_eq!(top(&mut cx, "pinned-rule"), 144.0);
+    assert_eq!(top(&mut cx, "new-tab"), 160.0);
+    assert_eq!(row(&mut cx, "Tab 0")[0], 196.0);
+}
+
+/// Part-way through collapsing, the sidebar clips to the width on screen:
+/// the toggle stays put beside the traffic lights and the rows slide out.
+#[test]
+fn a_collapsing_sidebar_holds_its_toggle_and_slides_its_rows_out() {
+    use super::super::drag_regions::probe_keys;
+    let mut cx = SecantDriver::mount_product(seed);
+    let toggle = cx.rect_of_key(probe_keys::TOGGLE_BUTTON).expect("the toggle");
+    assert_eq!(toggle[0], 86.0, "past the traffic lights");
+    assert_eq!(toggle[1] + toggle[3] / 2.0, 26.0, "on the lights' axis");
+    let [top, x, ..] = row(&mut cx, "Tab 0");
+    cx.host(|state| state.sidebar_transition_width = Some(crate::ui_types::px(120.0)));
+    assert_eq!(cx.rect_of_key(probe_keys::TOGGLE_BUTTON), Some(toggle), "the toggle does not travel");
+    assert_eq!(cx.rect_of_key(probe_keys::SIDEBAR).expect("the sidebar")[2], 120.0);
+    let [moved_top, moved_x, ..] = row(&mut cx, "Tab 0");
+    assert_eq!((moved_top, moved_x), (top, x - 80.0), "the rows go by the width lost");
+}
+
 #[test]
 fn a_reorder_the_host_never_applies_lets_go() {
     let mut cx = SecantDriver::mount_product(seed);
