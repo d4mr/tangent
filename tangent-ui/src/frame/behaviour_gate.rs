@@ -1571,6 +1571,7 @@ fn tab(n: u128, title: &str) -> Tab {
         is_loading: false,
         is_audible: false,
         is_muted: false,
+        capture_flags: 0,
         split_group: 0,
         space_id: SPACE,
     }

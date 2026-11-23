@@ -779,7 +779,14 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn schedule_frame(&self) {
-        self.inner.wake.request();
+        // Under an unseen GPUI surface (Secant owns the frame), GPUI's draw
+        // never runs to clear its invalidator's dirty flag, so every
+        // `App::flush_effects` calls `schedule_frame()`. Waking here would
+        // keep the host frame clock pinned in `kActive` forever; host pushes,
+        // Secant input, and unseen clocks wake `self.inner.wake` directly.
+        if !self.inner.unseen.get() {
+            self.inner.wake.request();
+        }
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {

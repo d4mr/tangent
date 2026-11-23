@@ -274,6 +274,7 @@ mod tests {
             is_loading: n == 3,
             is_audible: false,
             is_muted: false,
+            capture_flags: 0,
             split_group: 0,
             space_id: space,
         }

@@ -53,6 +53,9 @@ RUSTC="$(rustup which rustc)"
 if [ "$#" -eq 0 ]; then
     set -- --release
 fi
+if [ -n "${TANGENT_UI_FEATURES:-}" ]; then
+    set -- "$@" --features "$TANGENT_UI_FEATURES"
+fi
 
 echo "Using Xcode at: $DEVELOPER_DIR"
 echo "Using Rust at: $RUSTC"
