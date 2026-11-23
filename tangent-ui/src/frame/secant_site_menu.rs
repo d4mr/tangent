@@ -100,7 +100,7 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
     for (pinned, is_pinned) in &menu.extensions {
         let title = if pinned.title.is_empty() { "Extension".to_string() } else { pinned.title.clone() };
         let mut extension = site_extension(pinned.id.clone(), title).badge(pinned.badge.clone()).pinned(*is_pinned);
-        if let Some(bitmap) = pinned.icon.as_ref().and_then(super::secant_top_bar::icon) {
+        if let Some(bitmap) = pinned.icon.as_ref().and_then(super::secant_favicons::bitmap) {
             extension = extension.icon(&bitmap);
         }
         part = part.extension(extension.pending(menu.pending.as_deref() == Some(pinned.id.as_str())));

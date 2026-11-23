@@ -14,12 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{
-    Animation, AnimationExt, App, AppContext, Context, Div, ElementId, Hsla, Image, ImageFormat,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
-    Point, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledImage, Transformation, Window, div, img, percentage, px,
-};
+use gpui::{Animation, AnimationExt, App, AppContext, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Transformation, Window, div, img, percentage, px};
+use crate::ui_types::{Hsla};
 
 use crate::theme::{InkRole, Theme};
 
@@ -74,7 +70,7 @@ pub(crate) fn chrome_control(
 /// corners. A shadow, never a border, so focus never moves layout.
 pub(crate) fn focus_ring(theme: &Theme) -> gpui::BoxShadow {
     gpui::BoxShadow {
-        color: theme.accent,
+        color: theme.accent.into(),
         offset: gpui::point(px(0.0), px(0.0)),
         blur_radius: px(0.0),
         spread_radius: px(2.0),
@@ -231,7 +227,7 @@ pub fn rounded_space_fill(theme: &Theme, radius: gpui::Pixels) -> impl IntoEleme
                         radius,
                         *fill,
                         px(0.0),
-                        gpui::transparent_black(),
+                        crate::ui_types::transparent_black(),
                         gpui::BorderStyle::default(),
                     ));
                 });
@@ -302,7 +298,7 @@ impl MenuGlass {
     /// menu's beak over the top bar) reads as the panel beside it.
     pub(crate) fn over(&self, backdrop: Hsla) -> Hsla {
         use crate::oklch::{linear_to_srgb, srgb_to_linear};
-        let bg = gpui::Rgba::from(backdrop);
+        let bg = crate::ui_types::Rgba::from(backdrop);
         let lin = [bg.r, bg.g, bg.b].map(srgb_to_linear);
         let luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
         let target = self.luma_min + (self.luma_max - self.luma_min) * luma;
@@ -310,7 +306,7 @@ impl MenuGlass {
             let c = luma + (c - luma) * self.saturation;
             linear_to_srgb((if target < luma { c * target / luma.max(1e-4) } else { c + target - luma }).clamp(0.0, 1.0))
         });
-        Hsla::from(gpui::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
+        Hsla::from(crate::ui_types::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
     }
 }
 
@@ -320,7 +316,7 @@ impl MenuGlass {
 pub(crate) fn key_material(theme: &Theme) -> crate::squircle::Raised {
     let base = crate::oklch::Oklch::from_hsla(theme.palette_bg);
     let at = |l: f32| crate::oklch::Oklch { l, c: base.c.min(0.012), h_deg: base.h_deg }.to_hsla();
-    let (black, white) = (gpui::black(), gpui::white());
+    let (black, white) = (crate::ui_types::black(), crate::ui_types::white());
     if crate::theme::relative_luminance(theme.palette_bg) >= 0.5 {
         let (ring, shadow) = (black.alpha(0.13), black.alpha(0.16));
         crate::squircle::Raised { top: at(0.995), bottom: at(0.94), ring, rim: white, shadow }
@@ -373,7 +369,7 @@ pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
             saturation: 1.6,
             luma_min: if dense { 0.62 } else { MENU_GLASS_LUMA_LIGHT.0 },
             luma_max: MENU_GLASS_LUMA_LIGHT.1,
-            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.85),
+            highlight: crate::ui_types::hsla(0.0, 0.0, 1.0, 0.85),
             hairline: theme.border,
         }
     } else {
@@ -382,8 +378,8 @@ pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
             saturation: 1.8,
             luma_min: MENU_GLASS_LUMA_DARK.0,
             luma_max: if dense { 0.08 } else { MENU_GLASS_LUMA_DARK.1 },
-            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.13),
-            hairline: gpui::hsla(0.0, 0.0, 1.0, 0.10),
+            highlight: crate::ui_types::hsla(0.0, 0.0, 1.0, 0.13),
+            hairline: crate::ui_types::hsla(0.0, 0.0, 1.0, 0.10),
         }
     }
 }
@@ -495,7 +491,7 @@ pub fn field_input(
 
 /// What you type where you go: Landing's field, the command bar, History.
 pub fn field_text(theme: &Theme) -> gpui::Pixels {
-    theme.text.palette_input * 1.25
+    (theme.text.palette_input * 1.25).into()
 }
 
 /// The command bar's and History's panel: menu glass at one measure, under
@@ -504,7 +500,7 @@ pub(crate) fn list_panel(
     theme: &Theme,
     glass_slot: &crate::frame::overlay_glass::OverlayGlass,
 ) -> Div {
-    dense_menu_surface(theme, glass_slot, theme.radius.panel)
+    dense_menu_surface(theme, glass_slot, theme.radius.panel.into())
         .w(gpui::relative(0.45))
         .min_w(px(500.0))
         .max_w(px(660.0))
@@ -534,7 +530,7 @@ pub(crate) fn list_row(theme: &Theme, id: impl Into<SharedString>, armed: bool) 
         .text_size(px(MENU_ROW_TEXT))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if armed {
-            gpui::white()
+            crate::ui_types::white()
         } else {
             theme.text_secondary
         })
@@ -558,7 +554,7 @@ pub(crate) fn list_armed_fill(theme: &Theme) -> Hsla {
 /// armed (muted grey on a saturated fill reads as dirt).
 pub(crate) fn list_row_quiet(theme: &Theme, armed: bool) -> Hsla {
     if armed {
-        gpui::white().opacity(0.72)
+        crate::ui_types::white().opacity(0.72)
     } else {
         theme.text_muted
     }
@@ -585,7 +581,7 @@ pub(crate) fn list_row_title(theme: &Theme, text: &str, query: &str, armed: bool
         (
             range,
             gpui::HighlightStyle {
-                color: (!armed).then_some(theme.text_primary),
+                color: (!armed).then_some(theme.text_primary.into()),
                 font_weight: Some(gpui::FontWeight::BOLD),
                 ..Default::default()
             },
@@ -719,18 +715,18 @@ pub(crate) fn card_surface(theme: &Theme, radius: Pixels) -> Div {
 /// and the two-layer panel elevation.
 fn panel_edge(theme: &Theme, glass: &MenuGlass, radius: Pixels) -> Div {
     let mut shadows = theme.panel_shadow();
-    shadows.push(gpui::BoxShadow {
+    shadows.push(crate::ui_types::BoxShadow {
         color: glass.highlight,
-        offset: gpui::point(px(0.0), px(1.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(0.0),
+        offset: crate::ui_types::point(crate::ui_types::px(0.0), crate::ui_types::px(1.0)),
+        blur_radius: crate::ui_types::px(0.0),
+        spread_radius: crate::ui_types::px(0.0),
         inset: true,
     });
     div()
         .rounded(radius)
         .border_1()
         .border_color(glass.hairline)
-        .shadow(shadows)
+        .shadow(crate::ui_types::gpui_shadows(shadows))
 }
 
 /// Which edge a menu or panel grows from: the side of its anchor.
@@ -858,7 +854,7 @@ impl Render for TooltipLabel {
 /// card at caption scale. [`with_tooltip`] shows it on a dwell; the space
 /// rail shows it over a dot.
 pub(crate) fn tooltip_pill(theme: &Theme) -> Div {
-    card_surface(theme, theme.radius.sm)
+    card_surface(theme, theme.radius.sm.into())
         .px(theme.space.md)
         .py(px(3.0))
         .text_size(theme.text.url_text)
@@ -897,18 +893,18 @@ pub(crate) fn notice_pill(
     glass_slot: &crate::frame::overlay_glass::OverlayGlass,
     message: impl Into<SharedString>,
 ) -> Div {
-    notice_body(menu_surface(theme, glass_slot, theme.radius.full), theme, message)
+    notice_body(menu_surface(theme, glass_slot, theme.radius.full.into()), theme, message)
 }
 
 /// A [`notice_pill`] that stays until clicked (a profile rebind): opaque,
 /// so it never takes the glass slot, and plated under `group` so it answers
 /// hover and press. The caller attaches the click.
 pub(crate) fn pinned_notice_pill(theme: &Theme, group: &'static str, message: impl Into<SharedString>) -> Div {
-    let surface = card_surface(theme, theme.radius.full)
+    let surface = card_surface(theme, theme.radius.full.into())
         .relative()
         .group(group)
         .cursor_pointer()
-        .child(crate::squircle::state_plate(group, theme.radius.full, None, Some(theme.surface_hover)));
+        .child(crate::squircle::state_plate(group, theme.radius.full.into(), None, Some(theme.surface_hover)));
     notice_body(surface, theme, message)
 }
 
@@ -961,9 +957,9 @@ pub(crate) fn switch(knob: f32, theme: &Theme) -> Div {
                 .left(px(2.0 + knob * (W - KNOB - 4.0)))
                 .size(px(KNOB))
                 .rounded_full()
-                .bg(gpui::white())
+                .bg(crate::ui_types::white())
                 .shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, 0.25),
+                    color: crate::ui_types::hsla(0.0, 0.0, 0.0, 0.25).into(),
                     offset: gpui::point(px(0.0), px(1.0)),
                     blur_radius: px(2.0),
                     spread_radius: px(0.0),
@@ -984,7 +980,7 @@ fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla, Hsla) {
     if enabled {
         (theme.accent, theme.accent, theme.on_accent)
     } else {
-        (gpui::transparent_black(), theme.border, theme.text_disabled)
+        (crate::ui_types::transparent_black(), theme.border, theme.text_disabled)
     }
 }
 
@@ -1042,7 +1038,7 @@ pub fn secondary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) 
         .when(enabled, |button| {
             button.cursor_pointer().child(crate::squircle::state_plate(
                 GROUP,
-                theme.radius.md,
+                theme.radius.md.into(),
                 Some(theme.surface_hover),
                 Some(theme.surface_active),
             ))
@@ -1076,7 +1072,7 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         // back up to the column's md inset, so row text/favicons share one
         // vertical axis with the space-header content.
         .mx(sidebar_gutter_inset(theme))
-        .px(theme.space.md - sidebar_gutter_inset(theme))
+        .px(theme.space.md - sidebar_gutter_inset(theme).into())
         .rounded(theme.radius.md)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
@@ -1092,7 +1088,7 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
     };
     row = row.text_color(theme.ink(ink)).child(crate::squircle::state_plate(
         SIDEBAR_ROW_GROUP,
-        theme.radius.md,
+        theme.radius.md.into(),
         rest,
         hover,
     ));
@@ -1140,8 +1136,8 @@ impl FaviconSlot {
 
     /// The resolved favicon bitmap (callers keep their own decode cache);
     /// `None` renders the globe placeholder.
-    pub fn image(mut self, image: Option<Arc<Image>>) -> Self {
-        self.image = image;
+    pub fn image(mut self, image: Option<crate::state::Png>) -> Self {
+        self.image = image.as_ref().map(crate::ui_types::gpui_image);
         self
     }
 
@@ -1232,7 +1228,7 @@ pub fn row_control(
         .justify_center()
         .relative()
         .cursor_pointer()
-        .child(crate::squircle::hover_plate(GROUP, theme.radius.sm, Some(theme.surface_hover), None))
+        .child(crate::squircle::hover_plate(GROUP, theme.radius.sm.into(), Some(theme.surface_hover), None))
         .child(
             crate::icons::icon(icon_name, px(MENU_ROW_TEXT), ink)
                 .group_hover(GROUP, |style| style.text_color(theme.text_primary)),
@@ -1290,7 +1286,7 @@ pub fn icon_button_ink(
         .when(enabled, |button| {
             button.cursor_pointer().child(crate::squircle::hover_plate(
                 group,
-                theme.radius.sm,
+                theme.radius.sm.into(),
                 Some(ink.hover_fill),
                 None,
             ))
@@ -1355,8 +1351,8 @@ impl DragGhost {
     }
 
     /// The dragged tab's favicon bitmap; `None` renders the globe fallback.
-    pub fn favicon(mut self, favicon: Option<Arc<Image>>) -> Self {
-        self.favicon = favicon;
+    pub fn favicon(mut self, favicon: Option<crate::state::Png>) -> Self {
+        self.favicon = favicon.as_ref().map(crate::ui_types::gpui_image);
         self
     }
 
@@ -1391,8 +1387,8 @@ impl RenderOnce for DragGhost {
         let row_h = f32::from(theme.metrics.sidebar_row_height);
         // The row form lies exactly over the row plates: the column's md pad
         // plus the shared gutter, content back on the md axis.
-        let inset = f32::from(theme.space.md + sidebar_gutter_inset(&theme));
-        let pad = f32::from(theme.space.md - sidebar_gutter_inset(&theme));
+        let inset = f32::from(theme.space.md + sidebar_gutter_inset(&theme).into());
+        let pad = f32::from(theme.space.md - sidebar_gutter_inset(&theme).into());
         let row_w = f32::from(sidebar_width) - 2.0 * inset;
         // Geometry interpolates row -> the Favorites tile it would become:
         // the tile's face size and radius, centred on the cursor. The
@@ -1434,7 +1430,7 @@ impl RenderOnce for DragGhost {
             .bg(theme.palette_bg)
             .border_1()
             .border_color(theme.border)
-            .shadow(shadow)
+            .shadow(crate::ui_types::gpui_shadows(shadow))
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
             .overflow_hidden();
@@ -1505,7 +1501,7 @@ pub const FAVORITE_CELL_HEIGHT: f32 =
 /// inset and the shared gutter off each side, so cell edges sit on the
 /// gutter line the row plates use.
 pub fn favorites_grid_width(theme: &Theme, sidebar_width: Pixels) -> f32 {
-    f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md + sidebar_gutter_inset(theme))
+    f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md + sidebar_gutter_inset(theme).into())
 }
 
 /// THE sidebar gutter: the one horizontal inset from the sidebar column's
@@ -1517,7 +1513,7 @@ pub fn favorites_grid_width(theme: &Theme, sidebar_width: Pixels) -> f32 {
 /// through this helper instead of restating a number, so the left/right
 /// alignment line is a single fact.
 pub fn sidebar_gutter_inset(theme: &Theme) -> Pixels {
-    theme.space.xs
+    theme.space.xs.into()
 }
 
 pub fn favorites_grid_rows(count: usize, available_width: f32, gap: f32) -> Vec<usize> {
@@ -1584,7 +1580,7 @@ pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> F
     // Rest/hover are the NEUTRAL overlay — identical across every tile, so
     // the grid reads as one calm surface. The favicon wash is active-
     // only, matching the outline rule: identity color marks THE active tile.
-    let neutral = gpui::hsla(backdrop.h, 0.0, if dark { 0.92 } else { 0.16 }, 1.0);
+    let neutral = crate::ui_types::hsla(backdrop.h, 0.0, if dark { 0.92 } else { 0.16 }, 1.0);
     let wash = match palette.first().copied() {
         Some(color) => {
             let raw = crate::oklch::Oklch::from_hsla(color);
@@ -1728,7 +1724,7 @@ mod tests {
         ] {
             assert_eq!(
                 primary_button_colors(&theme, false),
-                (gpui::transparent_black(), theme.border, theme.text_disabled)
+                (crate::ui_types::transparent_black(), theme.border, theme.text_disabled)
             );
             assert_eq!(
                 primary_button_colors(&theme, true),
@@ -1886,12 +1882,12 @@ mod tests {
     fn tile_ring_prefers_favicon_color_with_accent_fallback() {
         let theme = Theme::default_dark();
         let backdrop = theme.frame_base;
-        let red = gpui::hsla(0.0, 0.8, 0.5, 1.0);
+        let red = crate::ui_types::hsla(0.0, 0.8, 0.5, 1.0);
         let ring = favorite_tile_style(&theme, backdrop, &[red]).ring;
         assert!(ring.h < 0.02 || ring.h > 0.98);
         assert!(ring.s >= 0.45);
         // Near-gray favicon or none: the space accent carries the ring.
-        let gray = gpui::hsla(0.3, 0.05, 0.4, 1.0);
+        let gray = crate::ui_types::hsla(0.3, 0.05, 0.4, 1.0);
         assert_eq!(
             favorite_tile_style(&theme, backdrop, &[gray]).ring,
             theme.accent
@@ -1905,7 +1901,7 @@ mod tests {
     #[test]
     fn tile_border_preserves_every_palette_stop() {
         let theme = Theme::default_dark();
-        let palette = [gpui::red(), gpui::blue(), gpui::green(), gpui::yellow()];
+        let palette: [Hsla; 4] = [gpui::red().into(), gpui::blue().into(), gpui::green().into(), gpui::yellow().into()];
         let style = favorite_tile_style(&theme, theme.frame_base, &palette);
         assert_eq!(style.border_colors.len(), 4);
         assert!(style.fill.a < style.border_colors[0].a);
@@ -1964,7 +1960,7 @@ mod tests {
     /// Composite the glass over a uniform gray backdrop (sRGB `pole`),
     /// returning the surface's sRGB color.
     fn glass_composite(glass: &MenuGlass, pole: f32) -> [f32; 3] {
-        hsla_to_rgb(glass.over(gpui::hsla(0.0, 0.0, pole, 1.0)))
+        hsla_to_rgb(glass.over(crate::ui_types::hsla(0.0, 0.0, pole, 1.0)))
     }
 
     #[test]
@@ -2168,7 +2164,7 @@ mod list_row_tests {
     fn the_armed_row_reads_in_every_preset() {
         for preset in PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
-            let ink = relative_luminance(gpui::white());
+            let ink = relative_luminance(crate::ui_types::white());
             let fill = relative_luminance(list_armed_fill(&theme));
             let contrast = (ink.max(fill) + 0.05) / (ink.min(fill) + 0.05);
             assert!(contrast >= 4.5, "{}: {contrast:.2}:1", preset.name);

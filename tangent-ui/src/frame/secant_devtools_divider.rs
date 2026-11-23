@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 
 use super::devtools_divider::{DIVIDERS_LABEL, divider_label};

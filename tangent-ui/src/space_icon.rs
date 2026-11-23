@@ -3,7 +3,9 @@
 //! The current shape accepts `phosphor:*`, unnamespaced Unicode emoji, or
 //! empty. Unknown namespaces are invalid and render nothing.
 
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Pixels, Styled, div, px};
+mod view;
+
+pub use view::render;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIconValue<'a> {
@@ -41,25 +43,6 @@ pub fn parse(value: &str) -> SpaceIconValue<'_> {
         SpaceIconValue::Empty
     } else {
         SpaceIconValue::Emoji(value)
-    }
-}
-
-/// Render a static icon consumer such as Library > Spaces. The rail has a
-/// richer active/inactive emoji treatment and uses [`parse`] directly.
-pub fn render(value: &str, size: Pixels, color: Hsla) -> AnyElement {
-    match parse(value) {
-        SpaceIconValue::Phosphor(name) => {
-            crate::icons::space_icon(name, size, color).into_any_element()
-        }
-        SpaceIconValue::Emoji(value) => div()
-            .size(size)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(f32::from(size) * 0.82))
-            .child(value.to_string())
-            .into_any_element(),
-        SpaceIconValue::Empty => div().size(size).into_any_element(),
     }
 }
 

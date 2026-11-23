@@ -3,7 +3,7 @@
 //!
 //! GPUI is the only layer that knows where interactive chrome actually laid
 //! out, so it derives the drag-region rects from real bounds — paint probes
-//! (`gpui::canvas`, the [`super::drag::DragUi`]-style cells) on the top
+//! (paint canvases, the [`super::drag::DragUi`]-style cells) on the top
 //! bar's clusters, the sidebar's first content element, and the root's
 //! sidebar-toggle button — assembles them in a root-level paint probe that
 //! runs after every other paint of the frame, and pushes them to the host
@@ -25,13 +25,16 @@
 //! ordering.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
-use gpui::{Bounds, IntoElement, Pixels, Styled};
+use crate::ui_types::{Bounds, Pixels};
 
 use super::HostBridge;
 use super::drag::DragUi;
 use crate::host_event::{DragZone, HostEvent};
+
+mod view;
+
+pub(super) use view::{drag_region_flow_probe, drag_region_probe, drag_zone_assembler};
 
 /// Margin (logical px) kept between a drag zone and any adjacent interactive
 /// bounds, so a click on a control's very edge can never start a window drag.
@@ -231,54 +234,6 @@ pub(super) enum DragProbe {
     SidebarContentTop,
 }
 
-/// A paint probe recording its own bounds into the shared cell, overlaying
-/// the probed element (`absolute().inset_0()` — the parent must be
-/// positioned). For [`DragProbe::SidebarContentTop`] use
-/// [`drag_region_flow_probe`] instead.
-pub(super) fn drag_region_probe(
-    cell: Rc<RefCell<DragRegionUi>>,
-    probe: DragProbe,
-) -> impl IntoElement {
-    probe_canvas(cell, probe).absolute().inset_0()
-}
-
-/// The in-flow variant: a zero-height, full-width marker placed as the FIRST
-/// child of the sidebar column — its top edge is where content begins.
-pub(super) fn drag_region_flow_probe(
-    cell: Rc<RefCell<DragRegionUi>>,
-    probe: DragProbe,
-) -> impl IntoElement {
-    probe_canvas(cell, probe)
-        .w_full()
-        .h(gpui::px(0.0))
-        .flex_none()
-}
-
-fn probe_canvas(cell: Rc<RefCell<DragRegionUi>>, probe: DragProbe) -> gpui::Canvas<()> {
-    gpui::canvas(
-        move |bounds, _window, _cx| {
-            if let Ok(mut ui) = cell.try_borrow_mut()
-                && ui.source == GeometrySource::Gpui
-            {
-                match probe {
-                    DragProbe::NavCluster => ui.nav_cluster = Some(bounds),
-                    DragProbe::UrlPill => ui.url_pill = Some(bounds),
-                    DragProbe::CopyButton => ui.copy_button = Some(bounds),
-                    DragProbe::RightCluster => ui.right_cluster = Some(bounds),
-                    DragProbe::SiteMenuButton => ui.site_menu_button = Some(bounds),
-                    DragProbe::Strip => ui.strip = Some(bounds),
-                    DragProbe::Gutter => ui.gutter = Some(bounds),
-                    DragProbe::ToggleButton => ui.toggle_button = Some(bounds),
-                    DragProbe::SidebarContentTop => {
-                        ui.sidebar_content_top = Some(bounds.top());
-                    }
-                }
-            }
-        },
-        |_bounds, _prepaint, _window, _cx| {},
-    )
-}
-
 /// Everything zone assembly needs, snapshotted as plain numbers so the
 /// computation is pure and unit-testable. Rects are `[x, y, w, h]` in
 /// window-space logical px, top-left origin.
@@ -421,7 +376,7 @@ fn snapshot(cell: &RefCell<DragRegionUi>, drag_ui: &RefCell<DragUi>) -> DragZone
     let ui = cell.borrow();
     let (scroll_viewport, today_bottom) = match drag_ui.try_borrow() {
         Ok(drag) => (
-            drag.zones.scroll_viewport_bounds().as_ref().map(rect),
+            drag.zones.scroll_viewport_bounds().map(Bounds::from).as_ref().map(rect),
             drag.zones
                 .today_bounds()
                 .map(|bounds| bounds.bottom().into()),
@@ -476,30 +431,10 @@ pub(super) fn push_drag_zones(cell: &RefCell<DragRegionUi>, bridge: &HostBridge,
     }
 }
 
-/// The root render's LAST child: a paint probe that runs after every other
-/// probe of the frame has written this frame's bounds, assembles the zones,
-/// and pushes on change. Paint-time (not render-time) so pure-scroll layout
-/// changes — which repaint without re-rendering the entity — still move the
-/// below-last-row zone. Rc cells + a bridge clone only, per the paint-probe
-/// idiom: no entity access from inside paint.
-pub(super) fn drag_zone_assembler(
-    cell: Rc<RefCell<DragRegionUi>>,
-    drag_ui: Rc<RefCell<DragUi>>,
-    bridge: HostBridge,
-) -> impl IntoElement {
-    gpui::canvas(
-        |_bounds, _window, _cx| {},
-        move |_bounds, _prepaint, _window, _cx| {
-            let zones = compute_drag_zones(&snapshot(&cell, &drag_ui));
-            push_drag_zones(&cell, &bridge, zones, GeometrySource::Gpui);
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     /// A representative expanded-window layout: 1440x900, 240px sidebar,

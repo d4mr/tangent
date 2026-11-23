@@ -232,7 +232,7 @@ pub(super) struct SidebarView {
     /// identical bytes). Empty entries are favicons with no usable chromatic
     /// pixels — cached so they aren't rescanned every frame.
     /// Cleared when it passes 256 entries.
-    tile_palettes: std::collections::HashMap<u64, Vec<gpui::Hsla>>,
+    tile_palettes: std::collections::HashMap<u64, Vec<crate::ui_types::Hsla>>,
     /// Tab arrival: when a tab id first appears in this window's list,
     /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
     /// expire after the 140ms arrival; the whole map drives `list_clock`.
@@ -276,7 +276,7 @@ pub(super) struct SidebarView {
     /// lives on the root, `BrowserFrame::active_space_accent` in
     /// theme_picker.rs) and the palette's mode (New Tab button active state —
     /// the palette is a sibling entity only the root can read).
-    space_accent: Option<gpui::Hsla>,
+    space_accent: Option<crate::ui_types::Hsla>,
     palette_mode: PaletteMode,
     /// The root-owned continuous space-swipe machine's shared cell (
     /// frame/swipe.rs). This view only READS it — `anchor` +
@@ -392,7 +392,7 @@ impl BrowserFrame {
             } else {
                 f32::from(state.sidebar_width)
             };
-            state.sidebar_transition_width = Some(px(from));
+            state.sidebar_transition_width = Some(px(from).into());
             (from, to)
         };
         WindowState::report_viewport_geometry(&self.state);
@@ -403,7 +403,7 @@ impl BrowserFrame {
             let width = from + (to - from) * eased;
             {
                 let mut state = frame.state.borrow_mut();
-                state.sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)));
+                state.sidebar_transition_width = (t < 1.0).then_some((px(width.max(0.0))).into());
             }
             WindowState::report_viewport_geometry(&frame.state);
             t < 1.0
@@ -436,10 +436,10 @@ impl BrowserFrame {
         let width = px(x.round().clamp(160.0, 420.0));
         let changed = {
             let mut state = self.state.borrow_mut();
-            if !state.sidebar_resizing || state.sidebar_width == width {
+            if !state.sidebar_resizing || state.sidebar_width == width.into() {
                 false
             } else {
-                state.sidebar_width = width;
+                state.sidebar_width = width.into();
                 true
             }
         };
@@ -598,7 +598,7 @@ impl SidebarView {
     /// unconditionally every render).
     pub(super) fn set_root_mirrors(
         &mut self,
-        accent: Option<gpui::Hsla>,
+        accent: Option<crate::ui_types::Hsla>,
         palette_mode: PaletteMode,
         cx: &mut Context<Self>,
     ) {
@@ -767,7 +767,7 @@ impl SidebarView {
     }
 
     /// The inline editor for a row whose rename is open.
-    fn rename_editor(&self, color: gpui::Hsla) -> gpui::AnyElement {
+    fn rename_editor(&self, color: crate::ui_types::Hsla) -> gpui::AnyElement {
         div()
             .flex_1()
             .min_w_0()
@@ -788,8 +788,8 @@ impl SidebarView {
     fn row_title(
         &self,
         renaming: bool,
-        editor_ink: gpui::Hsla,
-        title_ink: gpui::Hsla,
+        editor_ink: crate::ui_types::Hsla,
+        title_ink: crate::ui_types::Hsla,
         title: impl IntoElement,
     ) -> gpui::AnyElement {
         if renaming {
@@ -964,7 +964,7 @@ impl SidebarView {
             // back up to the column's md inset — same geometry as
             // components::sidebar_row.
             .mx(components::sidebar_gutter_inset(&theme))
-            .px(theme.space.md - components::sidebar_gutter_inset(&theme))
+            .px(theme.space.md - components::sidebar_gutter_inset(&theme).into())
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
@@ -1684,12 +1684,12 @@ impl SidebarView {
         // elements use; a favicon still decoding contributes no palette THIS
         // frame — use_asset notifies this view when the decode lands, and
         // the next render picks the color up.
-        let tile_palettes: Vec<Vec<gpui::Hsla>> = {
+        let tile_palettes: Vec<Vec<crate::ui_types::Hsla>> = {
             let mut palettes = Vec::with_capacity(favorites.len());
             for favorite in &favorites {
                 let mut palette = Vec::new();
                 if let Some(png) = favorite_palette_png(favorite) {
-                    let image = png.clone();
+                    let image = crate::ui_types::gpui_image(png);
                     let image_id = image.id();
                     if let Some(cached) = self.tile_palettes.get(&image_id) {
                         palette.clone_from(cached);
@@ -1731,7 +1731,7 @@ impl SidebarView {
                     ui.tab_drag
                         .as_ref()
                         .zip(ui.zones.saved_header_bounds())
-                        .is_some_and(|(drag, header)| drag.position.y <= header.bottom())
+                        .is_some_and(|(drag, header)| drag.position.y <= header.bottom().into())
                 }
         };
         let show_favorites = !favorites.is_empty() || favorites_card;
@@ -1760,7 +1760,7 @@ impl SidebarView {
                 } else {
                     let gap = f32::from(theme.space.xs);
                     let inset = components::sidebar_gutter_inset(&theme);
-                    let available = components::favorites_grid_width(&theme, sidebar_width);
+                    let available = components::favorites_grid_width(&theme, sidebar_width.into());
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
                     let mut tiles = favorites.iter().zip(tile_palettes.iter()).enumerate();
@@ -2712,7 +2712,7 @@ impl Render for SidebarView {
                             sheet = sheet.child(
                                 column_slot(
                                     active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                    sidebar_width,
+                                    sidebar_width.into(),
                                     -slide.direction * eased * w,
                                 )
                                 .child(outgoing)
@@ -2730,7 +2730,7 @@ impl Render for SidebarView {
                             );
                             sheet = sheet.child(
                                 draft_column_slot(
-                                    sidebar_width,
+                                    sidebar_width.into(),
                                     slide.direction * (1.0 - eased) * w,
                                 )
                                 .child(self.render_space_draft(
@@ -2747,7 +2747,7 @@ impl Render for SidebarView {
                             Some(presentation),
                         ) => {
                             sheet = sheet.child(
-                                draft_column_slot(sidebar_width, -slide.direction * eased * w)
+                                draft_column_slot(sidebar_width.into(), -slide.direction * eased * w)
                                     .child(self.render_space_draft(presentation, false, window, cx))
                                     .child(
                                         div()
@@ -2764,7 +2764,7 @@ impl Render for SidebarView {
                             sheet = sheet.child(
                                 column_slot(
                                     active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                    sidebar_width,
+                                    sidebar_width.into(),
                                     slide.direction * (1.0 - eased) * w,
                                 )
                                 .child(self.render_space_column(
@@ -2794,7 +2794,7 @@ impl Render for SidebarView {
                     match swipe_columns {
                         Some((anchor, p, sign, neighbor)) => {
                             sheet =
-                                sheet.child(column_slot(anchor.id, sidebar_width, -p * w).child(
+                                sheet.child(column_slot(anchor.id, sidebar_width.into(), -p * w).child(
                                     self.render_space_column(
                                         Some(&anchor),
                                         ColumnRole::Active,
@@ -2819,7 +2819,7 @@ impl Render for SidebarView {
                                     )
                                     .into_any_element();
                                 sheet = sheet.child(
-                                    column_slot(neighbor.id, sidebar_width, (sign - p) * w)
+                                    column_slot(neighbor.id, sidebar_width.into(), (sign - p) * w)
                                         .child(column)
                                         // Event shield: painted last in the
                                         // column, so its stop_propagation runs
@@ -2865,7 +2865,7 @@ impl Render for SidebarView {
                                         )
                                         .into_any_element();
                                     sheet = sheet.child(
-                                        column_slot(from_space.id, sidebar_width, -dir * eased * w)
+                                        column_slot(from_space.id, sidebar_width.into(), -dir * eased * w)
                                             .child(outgoing)
                                             // Same event shield as the swipe's
                                             // display column: the outgoing rows
@@ -2886,7 +2886,7 @@ impl Render for SidebarView {
                                     sheet = sheet.child(
                                         column_slot(
                                             active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                            sidebar_width,
+                                            sidebar_width.into(),
                                             dir * (1.0 - eased) * w,
                                         )
                                         .child(
@@ -2903,7 +2903,7 @@ impl Render for SidebarView {
                                     sheet = sheet.child(
                                         column_slot(
                                             active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                            sidebar_width,
+                                            sidebar_width.into(),
                                             0.0,
                                         )
                                         .child(
@@ -3163,13 +3163,9 @@ mod row_title_role_tests {
 
     #[test]
     fn peek_badge_is_distinct_and_never_supplies_the_tile_palette() {
-        let anchor_png = Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            vec![1, 2, 3],
+        let anchor_png = Arc::new(crate::ui_types::PngImage::from_bytes(vec![1, 2, 3],
         ));
-        let peek_png = Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            vec![9, 8, 7],
+        let peek_png = Arc::new(crate::ui_types::PngImage::from_bytes(vec![9, 8, 7],
         ));
         let mut favorite = FavoriteItem {
             identity: FavoriteIdentity::Saved(crate::state::SavedTarget::new(

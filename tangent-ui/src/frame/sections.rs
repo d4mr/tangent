@@ -289,7 +289,7 @@ impl SidebarView {
             // Same plate geometry as components::sidebar_row: edges on the
             // shared sidebar gutter line, content topped back up to md.
             .mx(components::sidebar_gutter_inset(theme))
-            .px(theme.space.md - components::sidebar_gutter_inset(theme))
+            .px(theme.space.md - components::sidebar_gutter_inset(theme).into())
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
@@ -329,7 +329,7 @@ impl SidebarView {
             .child(
                 div()
                     .absolute()
-                    .right(theme.space.md - components::sidebar_gutter_inset(theme))
+                    .right(theme.space.md - components::sidebar_gutter_inset(theme).into())
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)

@@ -635,7 +635,7 @@ impl PaletteView {
                                 .flex()
                                 .flex_col()
                                 .py(theme.space.md)
-                                .max_h(px(components::MENU_ROW_HEIGHT * RESULTS_MAX_ROWS) + theme.space.md * 2.0)
+                                .max_h(px(components::MENU_ROW_HEIGHT * RESULTS_MAX_ROWS) + (theme.space.md * 2.0).into())
                                 .overflow_y_scroll()
                                 .track_scroll(&self.results_scroll)
                                 .children(self.render_palette_tabs(&suggestions, input, theme, cx))

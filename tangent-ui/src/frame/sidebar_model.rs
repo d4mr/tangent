@@ -362,8 +362,8 @@ mod tests {
             title: "Tab 2".into(),
             favicon_png: None,
             source: DragSource::List,
-            started_at: gpui::point(gpui::px(10.0), gpui::px(10.0)),
-            position: gpui::point(gpui::px(40.0), gpui::px(10.0)),
+            started_at: crate::ui_types::point(crate::ui_types::px(10.0), crate::ui_types::px(10.0)),
+            position: crate::ui_types::point(crate::ui_types::px(40.0), crate::ui_types::px(10.0)),
             active: true,
         };
         let model = SidebarModel::capture(&state, Some(&drag));

@@ -12,11 +12,14 @@
 
 use std::cell::Cell;
 
-use gpui::{Div, Hsla, ParentElement, Styled, div, px};
-
 use crate::agent::indicators::{Point, Rect, TabIndicators};
 use crate::state::{TabKey, WindowState};
 use crate::theme::Theme;
+use crate::ui_types::Hsla;
+
+mod view;
+
+pub(crate) use view::layer;
 
 thread_local! {
     static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -137,37 +140,6 @@ impl AgentOverlayPaint {
             .collect();
         Self { page: Some((page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32)), marks }
     }
-}
-
-fn mark(m: &Mark) -> Div {
-    let (x, y, w, h) = m.rect;
-    let div = div()
-        .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(w))
-        .h(px(h))
-        .bg(m.fill)
-        .border(px(m.width))
-        .border_color(m.border);
-    if m.pill { div.rounded_full() } else { div.rounded(px(OUTLINE_RADIUS)) }
-}
-
-/// The layer for one window: empty unless the tab it displays is driven.
-pub(crate) fn layer(state: &WindowState, theme: &Theme) -> Div {
-    gpui_layer(&AgentOverlayPaint::capture(state, theme))
-}
-
-/// The GPUI layer for `paint`.
-pub(crate) fn gpui_layer(paint: &AgentOverlayPaint) -> Div {
-    let layer = div().absolute().inset_0();
-    let Some((x, y, w, h)) = paint.page else {
-        return layer;
-    };
-    // Clip to the page: a box the agent scrolled half out of view must not
-    // paint over the chrome.
-    let clip = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).overflow_hidden();
-    layer.child(clip.children(paint.marks.iter().map(mark)))
 }
 
 #[cfg(test)]

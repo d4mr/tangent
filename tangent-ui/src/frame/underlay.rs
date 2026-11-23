@@ -46,7 +46,7 @@ use std::cell::RefCell;
 #[cfg(feature = "render-harness")]
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 #[cfg(feature = "render-harness")]
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
@@ -240,7 +240,7 @@ impl Render for UnderlayFrame {
                 .h(px(plate_height))
                 .rounded(px(facts.island_radius))
                 .bg(plate)
-                .shadow(theme.island_shadow()),
+                .shadow(crate::ui_types::gpui_shadows(theme.island_shadow())),
         )
     }
 }
@@ -331,12 +331,12 @@ mod tests {
         state.peek_recede = 0.5;
         assert_ne!(before, facts_for(&state));
         state.peek_recede = 0.0;
-        state.sidebar_width = gpui::px(260.0);
+        state.sidebar_width = gpui::px(260.0).into();
         assert_ne!(before, facts_for(&state));
-        state.sidebar_width = gpui::px(200.0);
+        state.sidebar_width = gpui::px(200.0).into();
         assert_eq!(before, facts_for(&state));
         let mut light = Theme::default_dark();
-        light.frame_base = gpui::white();
+        light.frame_base = crate::ui_types::white();
         assert_ne!(before, UnderlayFacts::capture(&state, &light));
     }
 }

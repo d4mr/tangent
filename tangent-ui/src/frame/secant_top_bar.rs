@@ -13,8 +13,6 @@
 //! sidebar", the Landing/draft strip surfaces, a Peek's recede and the host
 //! notice.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use secant::prelude::*;
@@ -213,32 +211,6 @@ pub(super) fn kit_marker(marker: SiteMarker) -> KitMarker {
     }
 }
 
-thread_local! {
-    /// Decoded action icons, by the host's PNG: decoded once, not per draw.
-    static ICONS: RefCell<HashMap<usize, (Png, Option<Bitmap>)>> = RefCell::new(HashMap::new());
-}
-
-/// The bitmap for an action's PNG; `None` (the kit's puzzle piece) when it
-/// does not decode.
-pub(super) fn icon(png: &Png) -> Option<Bitmap> {
-    ICONS.with(|icons| {
-        let mut icons = icons.borrow_mut();
-        let key = std::sync::Arc::as_ptr(png) as usize;
-        if let Some((held, bitmap)) = icons.get(&key)
-            && std::sync::Arc::ptr_eq(held, png)
-        {
-            return bitmap.clone();
-        }
-        // Icons change rarely; a stale set is dropped rather than grown.
-        if icons.len() > 64 {
-            icons.clear();
-        }
-        let bitmap = Bitmap::from_png(png.bytes()).map_err(|error| log::warn!("pinned action icon did not decode: {error}")).ok();
-        icons.insert(key, (png.clone(), bitmap.clone()));
-        bitmap
-    })
-}
-
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
@@ -291,7 +263,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             let mut pinned = pinned_action(action.title.clone(), run)
                 .badge(action.badge.clone())
                 .on_context_menu(emit(host, HostEvent::ExtensionContextRequested { id: action.id.clone() }));
-            if let Some(bitmap) = action.icon.as_ref().and_then(icon) {
+            if let Some(bitmap) = action.icon.as_ref().and_then(super::secant_favicons::bitmap) {
                 pinned = pinned.icon(&bitmap);
             }
             bar = bar.pinned(pinned);

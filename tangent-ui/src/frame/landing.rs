@@ -150,7 +150,7 @@ impl LandingInputView {
 impl Render for LandingInputView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        components::menu_surface(&theme, &self.overlay_glass, theme.radius.panel)
+        components::menu_surface(&theme, &self.overlay_glass, theme.radius.panel.into())
             .id("landing-new-tab")
             .w(px(LANDING_FIELD_W))
             .h(px(components::FIELD_HEIGHT))
@@ -271,13 +271,13 @@ impl BrowserFrame {
                             // instead of quad fills — crate::squircle.
                             .child(crate::squircle::rest_plate(
                                 "ghost-bring-back",
-                                theme.radius.md,
+                                theme.radius.md.into(),
                                 Some(theme.surface_active),
                                 None,
                             ))
                             .child(crate::squircle::hover_plate(
                                 "ghost-bring-back",
-                                theme.radius.md,
+                                theme.radius.md.into(),
                                 Some(theme.input_bg),
                                 None,
                             ))

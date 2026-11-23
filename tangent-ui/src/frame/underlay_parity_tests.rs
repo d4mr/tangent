@@ -138,7 +138,7 @@ fn underlay_parity_fixtures_match_pixel_for_pixel() {
         let cases: Vec<(&str, Box<dyn Fn(&mut WindowState)>)> = vec![
             ("flush", Box::new(|_| {})),
             ("receded", Box::new(|s: &mut WindowState| s.peek_recede = 0.37)),
-            ("wide_sidebar", Box::new(|s: &mut WindowState| s.sidebar_width = px(263.5))),
+            ("wide_sidebar", Box::new(|s: &mut WindowState| s.sidebar_width = px(263.5).into())),
             ("landing", Box::new(|s: &mut WindowState| s.empty_state = true)),
             ("fullscreen", Box::new(|s: &mut WindowState| s.fullscreen = true)),
         ];

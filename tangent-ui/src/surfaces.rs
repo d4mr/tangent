@@ -2,7 +2,7 @@
 //! dialogs on the tabs a window displays.
 //!
 //! This module is the model only. The host pushes the complete list for the
-//! window on every change (`tangent_gpui_window_set_surfaces`), so nothing here
+//! window on every change (`window_set_surfaces`), so nothing here
 //! is ever patched incrementally; `frame::surfaces` renders it and answers with
 //! [`crate::host_event::HostEvent::SurfaceAction`].
 

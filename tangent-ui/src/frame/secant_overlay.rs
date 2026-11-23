@@ -7,6 +7,12 @@
 //! behavioural gate (`behaviour_gate.rs`) holds each surface to its state
 //! transitions, commands, host events, page-versus-chrome hit regions, focus,
 //! keys and accessibility names for scripted input.
+//!
+//! Host callbacks. Every input this root handles is dispatched inside a
+//! [`super::DispatchGuard`]: a handler's host event
+//! ([`super::HostBridge::emit`]) is queued and sent when the outermost guard
+//! drops, after the root's borrow is released, so the host can re-enter any FFI
+//! entry point (rule: never hold a borrow across a host callback).
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -109,7 +115,7 @@ impl OverlayPaint {
         let scrim = if state.fullscreen {
             None
         } else {
-            super::peek_strip_scrim(theme, state.effective_sidebar_width(), state.width as f32, state.peek_recede)
+            super::peek_strip_scrim(theme, state.effective_sidebar_width().into(), state.width as f32, state.peek_recede)
         };
         // The drag in progress is the GPUI root's (its DragUi); the Secant
         // sidebar's own drags are Secant's, so none comes from there.
@@ -236,7 +242,7 @@ struct PageFacts {
 
 impl PageFacts {
     fn of(frame: &crate::state::ContentFrame) -> Self {
-        let rect = |bounds: gpui::Bounds<gpui::Pixels>| {
+        let rect = |bounds: crate::ui_types::Bounds<crate::ui_types::Pixels>| {
             [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)]
         };
         let surface = objc2_core_video::CVPixelBufferGetIOSurface(Some(&frame.buffer))
@@ -470,13 +476,13 @@ pub(crate) fn new_ui(scale: f32) -> Ui {
 
 // ---- input -------------------------------------------------------------------
 
-/// The host's modifier bits (`tangent_gpui.h`: 1 control, 2 alt, 4 shift,
+/// The host's modifier bits (the FFI header: 1 control, 2 alt, 4 shift,
 /// 8 command).
 pub(crate) fn modifiers(bits: u32) -> Modifiers {
     Modifiers { ctrl: bits & 1 != 0, alt: bits & 2 != 0, shift: bits & 4 != 0, cmd: bits & 8 != 0 }
 }
 
-/// One host mouse event (`tangent_gpui_window_handle_mouse`'s arguments)
+/// One host mouse event (`window_handle_mouse`'s arguments)
 /// as Secant input; `None` for a kind the host does not send.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mouse_input(kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> Option<Input> {
@@ -501,7 +507,7 @@ pub(crate) fn mouse_input(kind: u32, x: f64, y: f64, button: u32, bits: u32, cli
     })
 }
 
-/// A GPUI key name (`tangent_gpui_window_handle_key`) as a Secant key.
+/// A host key name (`window_handle_key`) as a Secant key.
 pub(crate) fn key(name: &str) -> Option<Key> {
     Some(match name {
         "enter" => Key::Enter,
@@ -1194,9 +1200,9 @@ impl OverlayRoot {
         let on_sidebar = matches!(kind, 3 | 5 | 6 | 7) && self.sidebar_is_at(x as f32, y as f32);
         if on_sidebar && let Some(host) = &self.sidebar {
             let phase = match kind {
-                5 => gpui::TouchPhase::Started,
-                6 => gpui::TouchPhase::Ended,
-                _ => gpui::TouchPhase::Moved,
+                5 => crate::ui_types::TouchPhase::Started,
+                6 => crate::ui_types::TouchPhase::Ended,
+                _ => crate::ui_types::TouchPhase::Moved,
             };
             host.request(secant_sidebar::RootRequest::SwipeScroll { dx: dx as f32, dy: dy as f32, phase, momentum: kind == 7 });
         }
@@ -1614,7 +1620,7 @@ mod tests {
             theme_picker: None,
             width: s.width as f32,
             height: s.height as f32,
-            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
+            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width().into(), s.width as f32, s.peek_recede),
             peek: None,
             peek_attached: false,
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),

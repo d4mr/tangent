@@ -17,8 +17,8 @@
 //!
 //! GPUI constraints that shaped this API (see patches/design.md for
 //! file:line evidence):
-//! - `gpui::linear_gradient` supports exactly TWO color stops
-//!   (`Background.colors: [LinearColorStop; 2]`). Multi-seed gradients are
+//! - A renderer gradient carries exactly TWO color stops ([`FrameSlice`]).
+//!   Multi-seed gradients are
 //!   therefore exposed as [`Theme::sidebar_segments`]: N-1 stacked 2-stop
 //!   segments that compose an exact multi-stop vertical gradient.
 //! - Grain is a pre-generated noise PNG (`assets/noise.png`, committed)
@@ -32,9 +32,7 @@ thread_local! {
     /// How many resolutions actually ran (the memo's misses), for its tests.
     static UNCACHED_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-use gpui::{
-    Background, BoxShadow, Hsla, Pixels, hsla, linear_color_stop, linear_gradient, point, px,
-};
+use crate::ui_types::{BoxShadow, Hsla, Pixels, hsla, point, px};
 
 /// Light or dark resolution of a space's seed colors.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1078,22 +1076,22 @@ impl Theme {
     /// consecutive stops (always the implicit even spacing: stop positions have
     /// no user control).
     ///
-    /// GPUI's `Background` carries at most two color stops, so an N-seed
-    /// gradient renders as N-1 children (`flex_col`), segment i filling
-    /// seed[i] -> seed[i+1] with weight `offset[i+1] - offset[i]`. Returns one
-    /// full-weight solid entry for a single stop.
-    pub fn sidebar_segments(&self) -> Vec<(Background, f32)> {
+    /// A [`FrameSlice`] carries at most two color stops, so an N-seed gradient
+    /// renders as N-1 children, segment i filling seed[i] -> seed[i+1] with
+    /// weight `offset[i+1] - offset[i]`. Returns one full-weight solid entry
+    /// for a single stop.
+    pub fn sidebar_segments(&self) -> Vec<(FrameSlice, f32)> {
         // The sidebar rides the frame material exactly, so the stops paint
         // as-is.
         if self.frame_stops.len() < 2 {
-            return vec![(self.frame_base.into(), 1.0)];
+            return vec![(FrameSlice::Solid(self.frame_base), 1.0)];
         }
         self.frame_stops
             .windows(2)
             .enumerate()
             .map(|(i, pair)| {
                 let weight = (self.frame_offsets[i + 1] - self.frame_offsets[i]).max(0.0001);
-                (vertical_gradient((pair[0], 0.0), (pair[1], 1.0)), weight)
+                (FrameSlice::Gradient([(pair[0], 0.0), (pair[1], 1.0)]), weight)
             })
             .collect()
     }
@@ -1104,15 +1102,15 @@ impl Theme {
     /// gradient across the whole shape and clipping it to its band gives a
     /// rounded shape the exact multi-stop fill with the shape's own corners,
     /// where stacked square segments would poke past them.
-    pub fn fill_bands(&self) -> Vec<(f32, f32, Background)> {
+    pub fn fill_bands(&self) -> Vec<(f32, f32, FrameSlice)> {
         if self.frame_stops.len() < 2 {
-            return vec![(0.0, 1.0, self.frame_base.into())];
+            return vec![(0.0, 1.0, FrameSlice::Solid(self.frame_base))];
         }
         let offsets = self.window_offsets();
         self.frame_stops
             .windows(2)
             .zip(offsets.windows(2))
-            .map(|(pair, t)| (t[0], t[1], vertical_gradient((pair[0], t[0]), (pair[1], t[1]))))
+            .map(|(pair, t)| (t[0], t[1], FrameSlice::Gradient([(pair[0], t[0]), (pair[1], t[1])])))
             .collect()
     }
 
@@ -1132,11 +1130,11 @@ impl Theme {
     // renders exactly this gradient).
     //
     // Slices are exact by RE-PARAMETERIZATION, not color sampling: a slice
-    // keeps the original stop colors and moves the stop PERCENTAGES
-    // (possibly outside 0..=1 — the renderer supports that: gpui_wgpu
-    // shaders.wgsl `gradient_color` resolves `(t - p0) / (p1 - p0)` and only
-    // then clamps), so the GPU interpolates the identical math a full-height
-    // gradient would, in the identical color space.
+    // keeps the original stop colors and moves the stop PERCENTAGES (possibly
+    // outside 0..=1: the renderer's shaders.wgsl `gradient_color` resolves `(t
+    // - p0) / (p1 - p0)` and only then clamps), so the GPU interpolates the
+    // identical math a full-height gradient would, in the identical color
+    // space.
 
     /// Normalized window-space stop positions: `frame_offsets` rescaled so
     /// the first stop sits at the window top (0) and the last at the bottom
@@ -1160,7 +1158,7 @@ impl Theme {
 
     /// The window-space frame color at vertical fraction `t` (0 = window
     /// top, 1 = bottom). Interpolates component-wise in non-linear sRGB —
-    /// the same mix the renderer applies between gradient stops (gpui_wgpu
+    /// the same mix the renderer applies between gradient stops (its
     /// shaders.wgsl, sRGB color space) — so a solid sampled here sits
     /// seamlessly beside a gradient-filled region. For surfaces that can
     /// only carry one color (the island's corner ring).
@@ -1191,32 +1189,14 @@ impl Theme {
     /// resolve the identical color, the invariant that makes separately-painted
     /// frame regions read as one surface. One full-weight solid entry for a
     /// solid theme.
-    pub fn frame_fill_stack(
-        &self,
-        y0: Pixels,
-        y1: Pixels,
-        window_height: Pixels,
-    ) -> Vec<(Background, f32)> {
+    pub fn frame_fill_stack(&self, y0: Pixels, y1: Pixels, window_height: Pixels) -> Vec<(FrameSlice, f32)> {
         self.frame_fill_slices(f32::from(y0), f32::from(y1), f32::from(window_height))
-            .into_iter()
-            .map(|(slice, weight)| {
-                let fill = match slice {
-                    FrameSlice::Solid(color) => color.into(),
-                    FrameSlice::Gradient([(color0, p0), (color1, p1)]) => {
-                        vertical_gradient((color0, p0), (color1, p1))
-                    }
-                };
-                (fill, weight)
-            })
-            .collect()
     }
 
-    /// [`Theme::frame_fill_stack`] as a framework-free description: the
-    /// same slices and weights, each a solid color or the two
-    /// `(color, percentage)` stops of a top-to-bottom gradient in GPUI's
-    /// Oklab ([`GRADIENT_SPACE`]). The one source of the band math: the
-    /// GPUI stack maps these to `Background`s, the Secant underlay to its
-    /// own paints.
+    /// [`Theme::frame_fill_stack`] in plain lengths: each slice a solid
+    /// color or the two `(color, percentage)` stops of a top-to-bottom Oklab
+    /// gradient, with its weight. The one source of the band math, which
+    /// each renderer maps to its own paints.
     pub fn frame_fill_slices(&self, y0: f32, y1: f32, window_height: f32) -> Vec<(FrameSlice, f32)> {
         if !self.has_gradient() {
             return vec![(FrameSlice::Solid(self.frame_base), 1.0)];
@@ -1256,7 +1236,7 @@ impl Theme {
     /// outside 0..=1; the shader clamps the RESOLVED fraction, which is the
     /// CSS behavior past the end stops. Split from
     /// [`Theme::frame_fill_slices`] so tests can evaluate the math without
-    /// reaching into `gpui::Background`'s private fields.
+    /// reaching into a renderer's fill type.
     fn slice_stops(&self, a: f32, b: f32, offsets: &[f32]) -> [(Hsla, f32); 2] {
         let i = segment_index(offsets, (a + b) * 0.5);
         let segment_span = offsets[i + 1] - offsets[i];
@@ -1374,29 +1354,11 @@ impl Theme {
 
 // --- The gradient contract ---------------------------------------------------
 
-/// The interpolation space EVERY Tangent gradient is painted in.
-///
-/// Constraining beautiful endpoints and then handing them to a renderer that
-/// walks between them in non-linear sRGB — the least perceptual space
-/// available — is the classic muddy-midpoint defect: two vivid stops meet in a
-/// desaturated sag no one chose. The seeds
-/// are constrained in OKLCH; the path between them must live in the same
-/// family, so the gradient contract is Oklab.
-///
-/// This constant is the whole contract. It is referenced by BOTH sides —
-/// [`vertical_gradient`] (what the GPU paints) and [`mix_oklab`] (what the CPU
-/// samples for surfaces that can only carry one color) — because the frame is
-/// painted as separate regions that must resolve the identical color at any
-/// shared window-y. Changing it here without changing `mix_oklab` to match
-/// reintroduces seams at every region boundary; the `frame_regions_are_seamless`
-/// test is what holds the two together.
 /// Contrast floor for ink that carries READING text (primary, secondary and
 /// muted). `LC_UI_MIN` is the "not broken" bar and is too low here. On a dark
 /// frame muted reaches Lc 46 with no help, and that reads correctly, so this is
 /// measured rather than chosen.
 pub const LC_QUIET_TEXT: f32 = 46.0;
-
-pub const GRADIENT_SPACE: gpui::ColorSpace = gpui::ColorSpace::Oklab;
 
 /// Maximum hue travel, in degrees, the renderer is asked to cover in ONE hop.
 ///
@@ -1483,19 +1445,6 @@ pub enum FrameSlice {
     /// percentages may fall outside 0..=1 (the renderer clamps the resolved
     /// fraction, CSS behavior past the end stops).
     Gradient([(Hsla, f32); 2]),
-}
-
-/// A top-to-bottom gradient in [`GRADIENT_SPACE`] between two placed stops.
-/// The single constructor for frame fills — stop percentages may fall outside
-/// 0..=1 (the re-parameterized region slices rely on that; the shader resolves
-/// `(t - p0) / (p1 - p0)` and clamps only the result).
-fn vertical_gradient((color0, p0): (Hsla, f32), (color1, p1): (Hsla, f32)) -> Background {
-    linear_gradient(
-        180.0,
-        linear_color_stop(color0, p0),
-        linear_color_stop(color1, p1),
-    )
-    .color_space(GRADIENT_SPACE)
 }
 
 // --- The identity ramp -------------------------------------------------------
@@ -1697,32 +1646,24 @@ fn segment_index(offsets: &[f32], t: f32) -> usize {
     }
 }
 
-/// Component-wise mix in **rectangular Oklab** — the renderer's gradient
-/// interpolation under [`GRADIENT_SPACE`] — so CPU samples of the frame
-/// gradient match GPU-painted gradient neighbors. Endpoints return the stop
-/// exactly (no round-trip).
+/// Component-wise mix in **rectangular Oklab**, the renderer's gradient
+/// interpolation, so CPU samples of the frame gradient match GPU-painted
+/// gradient neighbors. Endpoints return the stop exactly (no round-trip).
 ///
-/// This mirrors gpui_wgpu `shaders.wgsl` step for step, and the steps are load
-/// bearing: `hsla_to_rgba` -> Oklab, mix all four components (alpha included,
-/// exactly as the shader's `mix(color0, color1, t)` does), then back.
-/// Interpolating in the shader's space is the whole point of the exercise — a
-/// midpoint computed any other way is a different color from the one the GPU
-/// paints two pixels away, which is precisely the seam
-/// [`Theme::frame_color_at`] exists to prevent.
+/// This mirrors the wgpu renderer's `shaders.wgsl` step for step, and the steps
+/// are load bearing: `hsla_to_rgba` -> Oklab, mix all four components (alpha
+/// included, exactly as the shader's `mix(color0, color1, t)` does), then back.
+/// A midpoint computed any other way is a different color from the one the GPU
+/// paints two pixels away, which is the seam [`Theme::frame_color_at`] exists
+/// to prevent.
 ///
-/// **There is deliberately NO gamma decode here, and that is the subtle part.**
-/// The shader hands `hsla_to_rgba`'s output straight to `linear_srgb_to_oklab`
-/// with no transfer function, and its "Hsla to linear RGBA" comment is a
-/// misnomer: the color target is `Bgra8Unorm`, NOT an `*Srgb` format
-/// (gpui_wgpu `wgpu_context.rs`), so those values reach the display unchanged
-/// and are display-space, not light-linear. An earlier draft of this function
-/// inserted `srgb_to_linear`/`linear_to_srgb` around the Oklab step because
-/// that is colorimetrically proper. It was wrong for THIS job: on a neutral
-/// 0.2 -> 0.8 ramp it put the midpoint 0.0496 per channel off what the GPU
-/// paints, i.e. a visible seam wherever a CPU-sampled solid meets a
-/// GPU-painted gradient. Matching the renderer
-/// beats being right about color when the two disagree — the renderer is what
-/// the user sees.
+/// **There is deliberately NO gamma decode here.** The shader hands
+/// `hsla_to_rgba`'s output straight to `linear_srgb_to_oklab` with no transfer
+/// function: the color target is `Bgra8Unorm`, NOT an `*Srgb` format, so those
+/// values reach the display unchanged and are display-space, not light-linear.
+/// A decode and encode around the Oklab step would be colorimetrically proper
+/// and would still put a visible seam wherever a CPU-sampled solid meets a
+/// GPU-painted gradient.
 ///
 /// The rest of the color system treats an `Hsla` as display-space sRGB
 /// (`Oklch::from_hsla` decodes), which is correct for the STOPS: they are
@@ -1760,19 +1701,13 @@ fn mix_oklab(a: Hsla, b: Hsla, t: f32) -> Hsla {
 /// Sample a stop list at `frac` (0..=1, stops evenly spaced) with the
 /// RENDERER's mix ([`mix_oklab`]). A knot inserted this way is collinear with
 /// the painted gradient, so a stop list resampled to a higher count renders
-/// pixel-identically to the original — which is what lets [`Theme::lerp`]
-/// carry BOTH endpoint gradients at full fidelity from frame zero of a swipe,
-/// and what makes the representative `frame_base` the color the GPU actually
-/// paints at the frame's midpoint.
-///
-/// There is exactly ONE resampler because there is exactly one gradient
-/// interpolation space. The former split (a perceptual sampler for
-/// `frame_base`, an sRGB one for the swipe) existed only because the renderer
-/// disagreed with the color system; moving the gradient contract to Oklab
-/// ([`GRADIENT_SPACE`]) removed the disagreement, so the two collapsed.
+/// pixel-identically to the original, which is what lets [`Theme::lerp`] carry
+/// BOTH endpoint gradients at full fidelity from frame zero of a swipe, and
+/// what makes the representative `frame_base` the color the GPU actually paints
+/// at the frame's midpoint.
 fn sample_stops(stops: &[Hsla], frac: f32) -> Hsla {
     match stops {
-        [] => gpui::hsla(0.0, 0.0, 0.0, 1.0),
+        [] => hsla(0.0, 0.0, 0.0, 1.0),
         [only] => *only,
         _ => {
             let x = frac.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
@@ -1808,10 +1743,10 @@ impl Theme {
         let dark_ink_lc = oklch::worst_case_lc(bg_l, bg.a, oklch::l_of_srgb_grey(0.10));
         if dark_ink_lc >= light_ink_lc {
             StripInk {
-                text: gpui::hsla(0.0, 0.0, 0.28, 1.0),
-                muted: gpui::hsla(0.0, 0.0, 0.45, 1.0),
-                hover_fill: gpui::hsla(0.0, 0.0, 0.0, 0.05),
-                active_fill: gpui::hsla(0.0, 0.0, 0.0, 0.09),
+                text: hsla(0.0, 0.0, 0.28, 1.0),
+                muted: hsla(0.0, 0.0, 0.45, 1.0),
+                hover_fill: hsla(0.0, 0.0, 0.0, 0.05),
+                active_fill: hsla(0.0, 0.0, 0.0, 0.09),
             }
         } else {
             // Light ink is pinned to the effective material pole. Primary stays
@@ -1820,10 +1755,10 @@ impl Theme {
             // well as the default Glass material over a bright backdrop.
             // Hover/active remain white at 0.06/0.14.
             StripInk {
-                text: gpui::hsla(0.0, 0.0, 0.95, 1.0),
-                muted: gpui::hsla(0.0, 0.0, 0.86, 1.0),
-                hover_fill: gpui::hsla(0.0, 0.0, 1.0, 0.06),
-                active_fill: gpui::hsla(0.0, 0.0, 1.0, 0.14),
+                text: hsla(0.0, 0.0, 0.95, 1.0),
+                muted: hsla(0.0, 0.0, 0.86, 1.0),
+                hover_fill: hsla(0.0, 0.0, 1.0, 0.06),
+                active_fill: hsla(0.0, 0.0, 1.0, 0.14),
             }
         }
     }
@@ -2594,8 +2529,8 @@ mod tests {
     fn page_strip_ink_clears_normal_text_threshold_on_bright_and_saturated_pages() {
         let theme = Theme::default_dark();
         let pages = [
-            ("white", gpui::hsla(0.0, 0.0, 1.0, 1.0)),
-            ("saturated blue", gpui::hsla(0.61, 0.92, 0.46, 1.0)),
+            ("white", hsla(0.0, 0.0, 1.0, 1.0)),
+            ("saturated blue", hsla(0.61, 0.92, 0.46, 1.0)),
         ];
         for (page_name, page) in pages {
             let page_l = Oklch::from_hsla(page).l;
@@ -2666,7 +2601,7 @@ mod tests {
     }
 
     /// Replicates the renderer's per-pixel gradient resolve for a slice
-    /// (gpui_wgpu shaders.wgsl `gradient_color` under [`GRADIENT_SPACE`]):
+    /// (the wgpu renderer's shaders.wgsl `gradient_color` under Oklab):
     /// local element fraction `u` -> stop re-parameterization -> clamp ->
     /// Oklab mix. Evaluating a slice here at a window-y must equal evaluating
     /// any OTHER region's slice at the same window-y.
@@ -2688,17 +2623,10 @@ mod tests {
         );
     }
 
-    /// An INDEPENDENT transcription of gpui_wgpu `shaders.wgsl` — the WGSL
-    /// read line by line and rewritten in Rust, deliberately NOT calling any
-    /// of the functions under test.
-    ///
-    /// This exists because the first version of the mirror test proved
-    /// nothing: it asserted `mix_oklab` against `mix_oklab`, and every other
-    /// "contract" assertion built its expectation from `GRADIENT_SPACE` or
-    /// compared one CPU result to another. All of them passed while the CPU
-    /// and GPU were 0.0496 per channel apart on a plain neutral ramp — the
-    /// exact seam the contract exists to prevent.
-    /// A mirror test that consults only the thing it mirrors is not a test.
+    /// An INDEPENDENT transcription of the wgpu renderer's `shaders.wgsl`,
+    /// rewritten in Rust and deliberately NOT calling any of the functions
+    /// under test. A mirror test that consults only the thing it mirrors proves
+    /// nothing.
     ///
     /// Transcribed steps, from `prepare_gradient_color` and `gradient_color`:
     ///   color0/1 = hsla_to_rgba(stop)      // NO transfer function applied
@@ -2878,35 +2806,25 @@ mod tests {
         }
     }
 
-    /// EVERY frame gradient declares [`GRADIENT_SPACE`]. The CPU mirror
-    /// ([`mix_oklab`]) assumes it; a gradient that shipped without it would
-    /// paint a different color from the one the adjacent solid region samples,
-    /// which is the exact seam the whole window-space slicing scheme exists to
-    /// prevent. Compared by value against the same stops constructed with the
-    /// contract, so a dropped `.color_space(..)` anywhere fails here.
+    /// EVERY frame gradient is a [`FrameSlice`] with the stops the CPU mirror
+    /// ([`mix_oklab`]) samples: the one conversion to a renderer's fill then
+    /// applies the Oklab contract, and `ui_types` tests that conversion. A
+    /// gradient that bypassed it would paint a different color from the
+    /// adjacent solid region, the exact seam window-space slicing prevents.
     #[test]
     fn every_frame_gradient_declares_the_contract() {
         let theme = Theme::resolve(&three_seed_theme());
         let stops = &theme.frame_stops;
-        let expected = |c0: Hsla, p0: f32, c1: Hsla, p1: f32| {
-            linear_gradient(180.0, linear_color_stop(c0, p0), linear_color_stop(c1, p1))
-                .color_space(GRADIENT_SPACE)
-        };
-
         for (i, (segment, _weight)) in theme.sidebar_segments().iter().enumerate() {
-            assert_eq!(*segment, expected(stops[i], 0.0, stops[i + 1], 1.0));
+            assert_eq!(*segment, FrameSlice::Gradient([(stops[i], 0.0), (stops[i + 1], 1.0)]));
         }
         let offsets = theme.window_offsets();
-        let [(c0, p0), (c1, p1)] = theme.slice_stops(0.0, 0.3, &offsets);
-        assert_eq!(
-            vertical_gradient((c0, p0), (c1, p1)),
-            expected(c0, p0, c1, p1)
-        );
-        // Every slice the frame stack paints goes through that constructor.
+        for (i, (t0, t1, band)) in theme.fill_bands().into_iter().enumerate() {
+            assert_eq!((t0, t1), (offsets[i], offsets[i + 1]));
+            assert_eq!(band, FrameSlice::Gradient([(stops[i], t0), (stops[i + 1], t1)]));
+        }
         for (fill, _) in theme.frame_fill_stack(px(0.0), px(900.0), px(900.0)) {
-            if fill.as_solid().is_none() {
-                assert_eq!(fill.color_space(GRADIENT_SPACE), fill, "a frame slice drops the contract");
-            }
+            assert!(matches!(fill, FrameSlice::Gradient(_)), "a frame slice lost its stops");
         }
     }
 
@@ -3173,7 +3091,7 @@ mod tests {
         assert!(!theme.has_gradient());
         let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
         assert_eq!(stack.len(), 1);
-        assert_eq!(stack[0].0.as_solid(), Some(theme.frame_base));
+        assert_eq!(stack[0].0, FrameSlice::Solid(theme.frame_base));
         assert_eq!(stack[0].1, 1.0);
         assert_eq!(theme.frame_color_at(0.37), theme.frame_base);
     }

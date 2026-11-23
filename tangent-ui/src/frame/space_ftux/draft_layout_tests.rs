@@ -68,7 +68,7 @@ fn assert_reflowed(cx: &mut VisualTestContext, state: &RefCell<WindowState>, wid
     // the column starts at the window edge, wholly shown.
     assert_eq!(
         state.borrow().effective_sidebar_width(),
-        px(width),
+        px(width).into(),
         "the sidebar clip / page placement kept a stale width"
     );
     assert!(

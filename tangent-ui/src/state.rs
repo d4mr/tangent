@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Pixels, px};
+use crate::ui_types::{Bounds, Hsla, Pixels, PngImage, Point, point, px, size};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
@@ -57,7 +57,10 @@ impl SecurityLevel {
     }
 }
 
-pub type Png = Arc<gpui::Image>;
+/// A host-pushed PNG, owned once at ingress (`copy_png`): a render hands out
+/// the same `Arc` and never hashes or copies. The decode caches key on that
+/// allocation, and the bytes stay readable through `.bytes()`.
+pub type Png = Arc<PngImage>;
 
 /// Chromium runtime profile identity. Regular profiles use their directory
 /// key; OTR profiles use the process-local runtime token supplied by Chromium.
@@ -256,7 +259,7 @@ impl SpaceSlide {
 
 /// Event callback: window identity travels through `user_data` so the host
 /// can route events without global lookups. Events are JSON strings; the
-/// contract is documented in include/tangent_gpui.h.
+/// contract is documented in the FFI header.
 pub type EventCallback = extern "C" fn(user_data: *mut c_void, event_json: *const c_char);
 
 /// Places the page: the island and, in it, each pane's page and docked
@@ -307,12 +310,12 @@ pub struct ContentFrame {
     /// only while nothing shares it: docked DevTools and a split's other pane
     /// take part of the island, and a frame painted across the whole island
     /// stretches the page.
-    pub bounds: gpui::Bounds<Pixels>,
+    pub bounds: Bounds<Pixels>,
     /// The part of the buffer the page fills, in buffer pixels. The buffer
     /// keeps its pinned size while the page resizes, and viz letterboxes a
     /// page of another size inside it, so this is the whole buffer only once
     /// the two agree.
-    pub content: gpui::Bounds<f32>,
+    pub content: Bounds<f32>,
 }
 
 impl ContentFrame {
@@ -340,30 +343,30 @@ impl ContentFrame {
             && content_y + content_height <= buffer_height;
         inside.then(|| Self {
             buffer,
-            bounds: gpui::Bounds::new(
-                gpui::point(px(x as f32), px(y as f32)),
-                gpui::size(px(width as f32), px(height as f32)),
+            bounds: Bounds::new(
+                point(px(x as f32), px(y as f32)),
+                size(px(width as f32), px(height as f32)),
             ),
-            content: gpui::Bounds::new(
-                gpui::point(content_x as f32, content_y as f32),
-                gpui::size(content_width as f32, content_height as f32),
+            content: Bounds::new(
+                point(content_x as f32, content_y as f32),
+                size(content_width as f32, content_height as f32),
             ),
         })
     }
 
     /// Where the whole buffer paints so that its content lands exactly on
     /// `target`. Painted clipped to `target`, so letterbox bars stay outside.
-    pub fn buffer_bounds(&self, target: gpui::Bounds<Pixels>) -> gpui::Bounds<Pixels> {
+    pub fn buffer_bounds(&self, target: Bounds<Pixels>) -> Bounds<Pixels> {
         let scale_x = f32::from(target.size.width) / self.content.size.width;
         let scale_y = f32::from(target.size.height) / self.content.size.height;
         let buffer_width = objc2_core_video::CVPixelBufferGetWidth(&self.buffer) as f32;
         let buffer_height = objc2_core_video::CVPixelBufferGetHeight(&self.buffer) as f32;
-        gpui::Bounds::new(
-            gpui::point(
+        Bounds::new(
+            point(
                 target.origin.x - px(self.content.origin.x * scale_x),
                 target.origin.y - px(self.content.origin.y * scale_y),
             ),
-            gpui::size(px(buffer_width * scale_x), px(buffer_height * scale_y)),
+            size(px(buffer_width * scale_x), px(buffer_height * scale_y)),
         )
     }
 }
@@ -517,7 +520,7 @@ pub struct PeekSnapshot {
     /// The Peek PAGE's strip colour (host-derived exactly like
     /// [`WindowState::url_bar_color`]; `None` = unknown -> neutral
     /// viewport-top tone). The Peek bar is the page card's cap.
-    pub strip_color: Option<gpui::Hsla>,
+    pub strip_color: Option<Hsla>,
     /// PNG of the clicked LINK element's pixels at mouse-down: the card's first
     /// frame, painted darkened and scaled to the card's width, then faded out,
     /// by the frame only while [`Self::is_opening`] (no native Peek page exists
@@ -791,7 +794,7 @@ pub enum ProfileDeletionRefusal {
 }
 
 impl ProfileDeletionRefusal {
-    /// `TANGENT_PROFILE_DELETION_REFUSED_*` in tangent_gpui.h.
+    /// `TANGENT_PROFILE_DELETION_REFUSED_*` in the FFI header.
     pub fn from_wire(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::NoProfileForSpaces),
@@ -984,6 +987,12 @@ impl PaletteSuggestionKind {
     }
 }
 
+/// One omnibox autocomplete row shown in the command palette: history, search
+/// suggestion, or URL completion. The host runs a Chromium
+/// `AutocompleteController` on each `palette_query` and pushes the top matches
+/// via `window_set_palette_suggestions`; the frame renders these below the
+/// typed-input row. Cleared (pushed empty) when the palette closes. Choosing a
+/// row emits `palette_suggestion_chosen` with its `url`.
 #[derive(Clone, Debug)]
 pub struct PaletteSuggestion {
     /// Display title (page title for url/history, query text for search).
@@ -1116,8 +1125,8 @@ pub struct TabDrag {
     pub title: String,
     pub favicon_png: Option<Png>,
     pub source: DragSource,
-    pub started_at: gpui::Point<Pixels>,
-    pub position: gpui::Point<Pixels>,
+    pub started_at: Point<Pixels>,
+    pub position: Point<Pixels>,
     /// Set once the pointer passes the threshold: the ghost renders and the
     /// drop zones arm.
     pub active: bool,
@@ -1159,7 +1168,7 @@ impl Seal {
 /// Per-window viewport state.
 pub struct WindowState {
     /// This window has presented the catalog-unavailable alert
-    /// (`tangent_gpui_window_catalog_unavailable`); it presents it once.
+    /// (`window_catalog_unavailable`); it presents it once.
     pub catalog_alert_presented: bool,
     /// Whether this window refuses Tangent's durable surfaces, and the one
     /// space it presents once sealed. Only ever tightens.
@@ -1237,7 +1246,7 @@ pub struct WindowState {
     /// Write-through MIRROR maintained by the root's space-swipe machine
     /// (frame/swipe.rs) — its ONLY writer. Set to the swipe's commit target
     /// right before the `SpaceSelected` emit; the foreign reader is the
-    /// `tangent_gpui_window_set_active_space` FFI setter, which `take()`s a
+    /// `window_set_active_space` FFI setter, which `take()`s a
     /// matching flag and skips arming `space_slide` (the swipe already moved
     /// the sheet continuously — rail clicks still arm the discrete slide).
     /// Every swipe teardown path clears it, so it can never outlive the
@@ -1257,7 +1266,7 @@ pub struct WindowState {
     pub displayed_reload_generation: u64,
     pub url_text: String,
     /// The security level Chromium reports for the page at `url_text`. Only
-    /// `tangent_gpui_window_set_page` writes either field, and it writes both.
+    /// `window_set_page` writes either field, and it writes both.
     pub security_level: SecurityLevel,
     /// Whether the active tab can navigate back/forward (host-pushed; the
     /// nav cluster dims and ignores clicks when false).
@@ -1265,7 +1274,7 @@ pub struct WindowState {
     pub can_go_forward: bool,
     /// Page theme color (<meta name=theme-color>) tinting the URL strip so it
     /// reads as the top of the page; None -> neutral viewport-top tone.
-    pub url_bar_color: Option<gpui::Hsla>,
+    pub url_bar_color: Option<Hsla>,
     /// Omnibox autocomplete rows for the current palette input (history +
     /// search suggestions + URL completion), pushed by the host on each
     /// `palette_query`. Empty while the palette is closed or the input is
@@ -1328,7 +1337,7 @@ pub struct WindowState {
     /// system momentum (fling) tick — FFI mouse kind 7 — false for
     /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
     ///
-    /// Synchronous side-channel: `tangent_gpui_window_handle_mouse` writes it
+    /// Synchronous side-channel: `window_handle_mouse` writes it
     /// immediately BEFORE `dispatch_input`, and scroll listeners read it
     /// DURING that dispatch — set-before, read-within one dispatch, no borrow
     /// ever spans the write and the read, so no reentrancy hazard. Outside a
@@ -1348,7 +1357,7 @@ pub struct WindowState {
     /// an in-flight animation value, not a host-pushed fact.
     pub peek_recede: f32,
     /// True when this window has zero tabs under the no-NTP model (host pushes
-    /// it via `tangent_gpui_window_set_empty`). The Landing page reads it;
+    /// it via `window_set_empty`). The Landing page reads it;
     /// the modal palette remains an independent transient surface.
     pub empty_state: bool,
     /// HTML5 fullscreen on the active/transplanted tab: the chrome hides
@@ -1900,7 +1909,7 @@ impl WindowState {
     /// The host event Cmd+N sends for the window's active space: the same
     /// event a click on that sidebar entry sends (select a live tab, activate
     /// a saved favourite). The host forwards only the command id
-    /// (`tangent_gpui_window_run_command`) and never indexes a model.
+    /// (`window_run_command`) and never indexes a model.
     pub fn visible_tab_selection(&self, index: i32) -> Option<crate::host_event::HostEvent> {
         let space_id = self.active_space_id?;
         Some(match self.visible_tab_at(space_id, index)? {
@@ -3559,9 +3568,7 @@ mod today_section_tests {
         let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), None);
 
-        let icon = Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            vec![1u8, 2, 3],
+        let icon = Arc::new(crate::ui_types::PngImage::from_bytes(vec![1u8, 2, 3],
         ));
         state.tabs[0].favicon_png = Some(icon.clone());
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(icon));
@@ -3571,8 +3578,8 @@ mod today_section_tests {
     fn an_unloaded_rows_icon_falls_back_to_its_cached_bytes() {
         // The row's bytes are the fallback for rows with NO live instance,
         // not a second source of truth for rows that have one.
-        let cached = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![9u8]));
-        let live = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![7u8]));
+        let cached = Arc::new(crate::ui_types::PngImage::from_bytes(vec![9u8]));
+        let live = Arc::new(crate::ui_types::PngImage::from_bytes(vec![7u8]));
         let mut state = window(Vec::new(), vec![row(9, space(), Some(1), false)]);
         state.saved_tabs[0].favicon_png = Some(cached.clone());
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(cached));
@@ -3656,13 +3663,9 @@ mod today_section_tests {
         let profiles = [profile_a(), profile_b(), profile_c()];
         for (row_ix, row_profile) in profiles.iter().enumerate() {
             for (live_ix, live_profile) in profiles.iter().enumerate() {
-                let cached = Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Png,
-                    vec![0xA0 + row_ix as u8],
+                let cached = Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xA0 + row_ix as u8],
                 ));
-                let live = Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Png,
-                    vec![0xB0 + live_ix as u8],
+                let live = Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xB0 + live_ix as u8],
                 ));
                 let mut live_tab = tab_in_profile(1, Uuid::nil(), live_profile.clone());
                 live_tab.favicon_png = Some(live.clone());
@@ -3721,17 +3724,17 @@ mod today_section_tests {
             (
                 space(),
                 profile_a(),
-                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xA])),
+                Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xA])),
             ),
             (
                 other_space(),
                 profile_b(),
-                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xB])),
+                Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xB])),
             ),
             (
                 third_space(),
                 profile_c(),
-                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0xC])),
+                Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xC])),
             ),
         ];
         let tabs = domains
@@ -3837,9 +3840,7 @@ mod incognito_seal_tests {
             key: TabKey::new(ProfileKey::new("sealed-profile"), Uuid::from_u128(id)),
             title: "secret".into(),
             url: "https://private.example/".into(),
-            favicon_png: Some(Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                vec![1, 2, 3],
+            favicon_png: Some(Arc::new(crate::ui_types::PngImage::from_bytes(vec![1, 2, 3],
             ))),
             is_loading: false,
             is_audible: false,

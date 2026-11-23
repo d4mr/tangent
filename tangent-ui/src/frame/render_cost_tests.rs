@@ -18,9 +18,7 @@ const TABS: usize = 40;
 const TICK: Duration = Duration::from_micros(8_333);
 
 fn favicon() -> Png {
-    Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Png,
-        include_bytes!(concat!(
+    Arc::new(crate::ui_types::PngImage::from_bytes(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tangent-chromium/branding/theme/default_200_percent/tangent/product_logo_16.png"
         ))

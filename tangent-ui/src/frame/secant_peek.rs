@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant_kit::chrome::{Glyph, SiteMarker as KitMarker, glyph, toolbar_button, url_pill};
 
@@ -55,7 +55,7 @@ struct CardShadow {
     color: Hsla,
 }
 
-fn shadows(shadows: Vec<gpui::BoxShadow>) -> Vec<CardShadow> {
+fn shadows(shadows: Vec<crate::ui_types::BoxShadow>) -> Vec<CardShadow> {
     shadows
         .into_iter()
         .map(|shadow| CardShadow {
@@ -386,7 +386,7 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
     let plate = el().key(CARD).left(x).top(y).size(width, height).radius(r).shadows(painted(&model.shadows)).decorative().pass_through();
     let mut page = stack().key("peek-page").left(x).top(y).size(width, height).clip().decorative().pass_through();
     if let Some(plate) = model.placeholder {
-        let mark = model.favicon.as_ref().and_then(super::secant_top_bar::icon).map(|bitmap| {
+        let mark = model.favicon.as_ref().and_then(super::secant_favicons::bitmap).map(|bitmap| {
             image(&bitmap).size(28.0, 28.0).radius(model.favicon_radius).decorative()
         });
         page = page.child(
@@ -466,7 +466,7 @@ mod tests {
     }
 
     fn frame(progress: f32) -> PeekFrame {
-        PeekFrame { progress, card_visible: true, opening: Some(progress), plate: gpui::black(), closing: false, copied_ago: None }
+        PeekFrame { progress, card_visible: true, opening: Some(progress), plate: crate::ui_types::black(), closing: false, copied_ago: None }
     }
 
     /// Between the link and its settled place the card is the growth's

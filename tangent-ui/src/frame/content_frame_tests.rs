@@ -5,7 +5,7 @@
 
 use super::test_window::{mount, tick};
 use crate::state::{ContentFrame, content_hole_rect};
-use gpui::{Bounds, TestAppContext, point, px, size};
+use gpui::TestAppContext;
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
@@ -54,7 +54,7 @@ fn captured_page_paints_at_the_rect_it_was_captured_from(cx: &mut TestAppContext
         let bounds = frame.bounds;
         state.borrow_mut().content_frame = Some(frame);
         tick(cx);
-        assert_eq!(cx.debug_bounds("captured-page"), Some(bounds), "DevTools docked {dock}");
+        assert_eq!(cx.debug_bounds("captured-page"), Some(bounds.into()), "DevTools docked {dock}");
     }
     state.borrow_mut().content_frame = None;
     tick(cx);
@@ -69,10 +69,10 @@ fn a_letterboxed_frame_maps_its_content_onto_the_page() {
     let frame = ContentFrame::new(buffer, (300.0, 50.0, 400.0, 200.0), (0, 150, 1000, 500)).unwrap();
     let painted = frame.buffer_bounds(frame.bounds);
     // 1000 buffer px span the 400pt page: 0.4pt per buffer pixel.
-    assert_eq!(painted.size, size(px(400.0), px(320.0)));
-    let content_on_screen = Bounds::new(
-        point(painted.origin.x, painted.origin.y + px(150.0 * 0.4)),
-        size(px(1000.0 * 0.4), px(500.0 * 0.4)),
+    assert_eq!(painted.size, crate::ui_types::size(crate::ui_types::px(400.0), crate::ui_types::px(320.0)));
+    let content_on_screen = crate::ui_types::Bounds::new(
+        crate::ui_types::point(painted.origin.x, painted.origin.y + crate::ui_types::px(150.0 * 0.4)),
+        crate::ui_types::size(crate::ui_types::px(1000.0 * 0.4), crate::ui_types::px(500.0 * 0.4)),
     );
     assert_eq!(content_on_screen, frame.bounds);
 }

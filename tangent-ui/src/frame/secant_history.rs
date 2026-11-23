@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant::text::Span;
 use secant::vector::{Icon, Path};

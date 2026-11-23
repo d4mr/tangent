@@ -13,9 +13,9 @@
 //! - which key and menu the host binds it to;
 //! - how the palette offers it.
 //!
-//! The host reads the binding half through `tangent_gpui_command_binding_at`
+//! The host reads the binding half through `command_binding_at`
 //! and installs it once into the main menu. It hands every command id it
-//! executes to `tangent_gpui_window_run_command`, which answers whether this
+//! executes to `window_run_command`, which answers whether this
 //! table claims it; an unclaimed id keeps Chromium's behaviour.
 
 use std::ffi::CStr;
@@ -25,7 +25,7 @@ use crate::host_event::HostEvent;
 
 // Chromium command ids (chrome_command_ids.h). The host static_asserts each
 // against Chromium's own constant, and abi_drift holds every value here
-// equal to its `TANGENT_COMMAND_*` define in tangent_gpui.h.
+// equal to its `TANGENT_COMMAND_*` define in the FFI header.
 const COMMAND_IDC_RELOAD: i32 = 33002;
 const COMMAND_IDC_NEW_WINDOW: i32 = 34000;
 const COMMAND_IDC_NEW_TAB: i32 = 34014;
@@ -616,7 +616,7 @@ impl Command {
 }
 
 /// One binding the host installs: a claimed id with, for a row's first id,
-/// its key, menu and title. `tangent_gpui_command_binding_at` hands these out
+/// its key, menu and title. `command_binding_at` hands these out
 /// as `CommandBindingInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {

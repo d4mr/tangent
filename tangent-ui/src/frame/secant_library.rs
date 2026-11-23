@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant_kit::chrome::{Glyph, glyph};
 
@@ -98,29 +98,6 @@ pub(super) fn on_down(el: El, handler: impl Fn(&mut Act) + 'static) -> El {
 fn ask(host: &Rc<Host>, press: LibraryPress) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     move |_| host.request(RootRequest::Library(press.clone()))
-}
-
-/// A kind's plate: a squircle in its hue with a glyph (the kit's file
-/// glyph for every kind until the kit has Phosphor's).
-fn kind_plate(model: &LibraryModel, kind: DownloadKind, size: f32) -> El {
-    let (plate, ink) = model.kind(kind);
-    column()
-        .size(size, size)
-        .radius(size * KIND_ROUNDING)
-        .squircle()
-        .fill(paint(plate))
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .child(icon(&glyph(Glyph::File)).size(size * 0.52, size * 0.52).ink(paint(ink)).decorative())
-}
-
-/// A file's thumbnail: an image's own pixels when the host sent them,
-/// else its plate.
-fn thumb(model: &LibraryModel, kind: DownloadKind, png: Option<&crate::state::Png>, size: f32) -> El {
-    match png.and_then(super::secant_top_bar::icon) {
-        Some(bitmap) => image(&bitmap).size(size, size).fit(Fit::Contain).radius(size * 0.16).decorative(),
-        None => kind_plate(model, kind, size),
-    }
 }
 
 /// The sidebar while the Library exists: the panel, clipped to what the
@@ -656,7 +633,7 @@ fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
 #[allow(clippy::too_many_arguments)]
 fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, kind: DownloadKind, armed: bool, png: Option<&crate::state::Png>, size: f32) -> El {
     let active = paint(model.active);
-    let content = match png.and_then(super::secant_top_bar::icon) {
+    let content = match png.and_then(super::secant_favicons::bitmap) {
         Some(bitmap) => image(&bitmap).fill_width().fill_height().fit(Fit::Cover).radius(model.radius_lg).decorative(),
         None => column()
             .fill_width()

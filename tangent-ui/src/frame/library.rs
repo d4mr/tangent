@@ -15,7 +15,8 @@
 use super::*;
 use crate::host_event::{DownloadCommand, HostEvent};
 use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection};
-use gpui::{Hsla, StyledImage};
+use gpui::{StyledImage};
+use crate::ui_types::{Hsla};
 
 impl BrowserFrame {
     pub(super) fn open_library(
@@ -70,7 +71,7 @@ impl SidebarView {
                 .cursor_pointer()
                 .role(gpui::Role::Button)
                 .aria_label(LIBRARY_BUTTON_LABEL)
-                .child(crate::squircle::hover_plate("downloads-zone", theme.radius.md, Some(theme.surface_hover), None))
+                .child(crate::squircle::hover_plate("downloads-zone", theme.radius.md.into(), Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     // Routed through the root: opening the library first
@@ -375,7 +376,7 @@ impl SidebarView {
                 .justify_center()
                 .size(px(28.0))
                 .cursor_pointer()
-                .child(crate::squircle::hover_plate("library-back", theme.radius.md, Some(theme.surface_hover), None))
+                .child(crate::squircle::hover_plate("library-back", theme.radius.md.into(), Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
@@ -449,7 +450,7 @@ impl SidebarView {
                     .right(px(RAIL_INSET))
                     .top(px(plate_y))
                     .h(px(RAIL_ITEM_H))
-                    .child(crate::squircle::plate(theme.radius.lg, Some(theme.surface_active), None)),
+                    .child(crate::squircle::plate(theme.radius.lg.into(), Some(theme.surface_active), None)),
             )
             .children(items.into_iter().map(|(target, label, glyph)| {
                 let selected = target == section;
@@ -468,7 +469,7 @@ impl SidebarView {
                         .h(px(RAIL_ITEM_H))
                         .cursor_pointer()
                         .when(!selected, |el| {
-                            el.child(crate::squircle::hover_plate("lib-nav", theme.radius.lg, Some(theme.surface_hover), None))
+                            el.child(crate::squircle::hover_plate("lib-nav", theme.radius.lg.into(), Some(theme.surface_hover), None))
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -567,7 +568,7 @@ impl SidebarView {
             .text_size(theme.text.sidebar_row)
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(if kind.is_some() { theme.text_primary } else { theme.text_secondary })
-            .child(crate::squircle::state_plate("lib-filter", theme.radius.md, Some(rest), Some(theme.surface_active)))
+            .child(crate::squircle::state_plate("lib-filter", theme.radius.md.into(), Some(rest), Some(theme.surface_active)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -619,7 +620,7 @@ impl SidebarView {
                 .cursor_pointer()
                 .text_size(px(components::MENU_ROW_TEXT))
                 .text_color(theme.text_primary)
-                .child(crate::squircle::hover_plate("lib-kind", theme.radius.md, Some(theme.surface_hover), None))
+                .child(crate::squircle::hover_plate("lib-kind", theme.radius.md.into(), Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -645,13 +646,13 @@ impl SidebarView {
                 )
             })
             .child(components::presented(
-                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel.into())
                     .id("lib-filter-menu")
                     .role(gpui::Role::Menu)
                     .aria_label(LIBRARY_FILTER_LABEL)
                     .absolute()
                     // Under the pill, a small gap between.
-                    .top(px(components::BUTTON_HEIGHT) + theme.space.sm)
+                    .top(px(components::BUTTON_HEIGHT) + theme.space.sm.into())
                     .right_0()
                     .w(px(212.0))
                     .p(theme.space.xs)
@@ -856,7 +857,7 @@ impl SidebarView {
             .text_color(theme.text_secondary)
             .child(crate::squircle::hover_plate(
                 "lib-show-more",
-                theme.radius.md,
+                theme.radius.md.into(),
                 Some(theme.surface_hover),
                 None,
             ))
@@ -1387,7 +1388,7 @@ fn kind_label(kind: DownloadKind, host_label: &str) -> String {
 /// images; for anything else it sends a 32px generic type icon, soft at 2x.
 fn file_thumb(png: Option<crate::state::Png>, kind: DownloadKind, size: f32, theme: &Theme) -> gpui::AnyElement {
     match png.filter(|_| kind == DownloadKind::Image) {
-        Some(png) => img(png)
+        Some(png) => img(crate::ui_types::gpui_image(&png))
             .flex_none()
             .size(px(size))
             .object_fit(gpui::ObjectFit::Contain)
@@ -1455,7 +1456,7 @@ fn media_tile(
     let (content, scrim) = match row.icon_png.clone().filter(|_| kind == DownloadKind::Image) {
         Some(png) => (
             // The tile's clip is rectangular: the photo carries its own corners.
-            img(png).size_full().object_fit(gpui::ObjectFit::Cover).rounded(theme.radius.lg).into_any_element(),
+            img(crate::ui_types::gpui_image(&png)).size_full().object_fit(gpui::ObjectFit::Cover).rounded(theme.radius.lg).into_any_element(),
             Some(
                 div()
                     .absolute()
@@ -1468,12 +1469,12 @@ fn media_tile(
                     .pb(px(6.0))
                     .bg(gpui::linear_gradient(
                         180.0,
-                        gpui::linear_color_stop(gpui::black().opacity(0.0), 0.0),
-                        gpui::linear_color_stop(gpui::black().opacity(0.62), 1.0),
+                        gpui::linear_color_stop(crate::ui_types::black().opacity(0.0), 0.0),
+                        gpui::linear_color_stop(crate::ui_types::black().opacity(0.62), 1.0),
                     ))
                     .invisible()
                     .group_hover("media-tile", |s| s.visible())
-                    .child(caption(gpui::white()).font_weight(gpui::FontWeight::MEDIUM)),
+                    .child(caption(crate::ui_types::white()).font_weight(gpui::FontWeight::MEDIUM)),
             ),
         ),
         None => (
@@ -1551,7 +1552,7 @@ fn empty_state(
                     .rounded(px(FAN_PLATE * KIND_PLATE_ROUNDING + FAN_PAD))
                     .p(px(FAN_PAD))
                     .bg(kind_colors(kind, theme).0)
-                    .shadow(theme.panel_shadow())
+                    .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
                     .child(kind_plate(kind, FAN_PLATE, theme))
             }),
         ))

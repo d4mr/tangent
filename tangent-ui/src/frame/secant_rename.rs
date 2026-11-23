@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{ICON, ICON_GAP, INDENT, ROW_HEIGHT, ROW_LEAD, ROW_TRAIL};
 

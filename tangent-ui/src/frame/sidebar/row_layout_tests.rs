@@ -22,7 +22,7 @@ fn the_close_button_takes_title_room_only_while_hovered(cx: &mut TestAppContext)
     let theme = crate::theme::Theme::default_dark();
     let row = bounds(cx, Box::leak(format!("{:?}-row-0", RowList::Today).into_boxed_str()));
     // The row's content ends at the column's md axis.
-    let content_end = row.right() - theme.space.md;
+    let content_end = row.right() - theme.space.md.into();
     let title = bounds(cx, "sidebar-row-title");
     assert!(
         title.right() >= content_end - px(0.5),
@@ -33,7 +33,7 @@ fn the_close_button_takes_title_room_only_while_hovered(cx: &mut TestAppContext)
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     tick(cx);
     let hovered = bounds(cx, "sidebar-row-title");
-    let control = px(18.0) + theme.space.sm;
+    let control = px(18.0) + theme.space.sm.into();
     assert!(
         hovered.right() <= content_end - control + px(0.5),
         "hovered, the title ends at {:?} and runs under the close button",

@@ -111,7 +111,7 @@ pub(crate) struct ThemePuck {
     pub index: usize,
     pub x: f32,
     pub y: f32,
-    pub paint: gpui::Hsla,
+    pub paint: crate::ui_types::Hsla,
     pub selected: bool,
 }
 
@@ -119,7 +119,7 @@ pub(crate) struct ThemePuck {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemePot {
     pub name: &'static str,
-    pub paint: gpui::Hsla,
+    pub paint: crate::ui_types::Hsla,
     pub active: bool,
 }
 
@@ -132,12 +132,12 @@ pub(crate) struct ThemePickerProjection {
     pub name: &'static str,
     pub dark: bool,
     /// The frame's stops, as the chip wears them.
-    pub chip_stops: Vec<(f32, gpui::Hsla)>,
-    pub chip_ink: gpui::Hsla,
-    pub chip_quiet: gpui::Hsla,
+    pub chip_stops: Vec<(f32, crate::ui_types::Hsla)>,
+    pub chip_ink: crate::ui_types::Hsla,
+    pub chip_quiet: crate::ui_types::Hsla,
     /// The disc's rim, evenly around from 3 o'clock, and its neutral centre.
-    pub disc: Rc<[gpui::Hsla]>,
-    pub disc_centre: gpui::Hsla,
+    pub disc: Rc<[crate::ui_types::Hsla]>,
+    pub disc_centre: crate::ui_types::Hsla,
     /// In paint order: the active puck last.
     pub pucks: Vec<ThemePuck>,
     pub linked: bool,
@@ -145,8 +145,8 @@ pub(crate) struct ThemePickerProjection {
     pub can_add: bool,
     /// Where the active seed sits on the depth wave, 0..=1.
     pub depth: f32,
-    pub wave: Vec<gpui::Hsla>,
-    pub thumb: gpui::Hsla,
+    pub wave: Vec<crate::ui_types::Hsla>,
+    pub thumb: crate::ui_types::Hsla,
     pub phase: f32,
     pub presets: Vec<ThemePot>,
     pub g: f32,
@@ -337,7 +337,7 @@ impl BrowserFrame {
     /// The active space's identity accent (split grouping etc.) — the same
     /// OKLCH accent derivation the resolved theme uses, so ad-hoc accents
     /// match `theme.accent` for the active space.
-    pub(super) fn active_space_accent(&self) -> Option<gpui::Hsla> {
+    pub(super) fn active_space_accent(&self) -> Option<crate::ui_types::Hsla> {
         let state = self.state.borrow();
         let theme = state.presented_space(state.active_space_id?)?.theme;
         let (seed, _s) = theme.manifold_seed();
@@ -385,7 +385,7 @@ fn disc_lightness(appearance: Appearance) -> f32 {
 }
 
 /// The disc's paint at `rho` of its travel and angle `theta` (radians).
-fn disc_tint(rho: f32, theta: f32, l: f32) -> gpui::Hsla {
+fn disc_tint(rho: f32, theta: f32, l: f32) -> crate::ui_types::Hsla {
     let mut paint = oklch::constrain(l, rho, theta.to_degrees());
     paint.c = (paint.c * DISC_RICHNESS).min(oklch::gamut_max_chroma(l, paint.h_deg));
     paint.to_hsla()
@@ -396,7 +396,7 @@ fn disc_tint(rho: f32, theta: f32, l: f32) -> gpui::Hsla {
 struct FieldDots {
     side: f32,
     l: f32,
-    dots: Vec<(f32, f32, gpui::Hsla)>,
+    dots: Vec<(f32, f32, crate::ui_types::Hsla)>,
 }
 
 impl FieldDots {
@@ -497,7 +497,7 @@ pub(super) struct ThemePickerView {
     /// the alignment haptic fires on ENTERING a band only.
     knob_capture: Option<usize>,
     /// The disc's rim, for one display lightness.
-    chrome_disc: RefCell<Option<(f32, Rc<[gpui::Hsla]>)>>,
+    chrome_disc: RefCell<Option<(f32, Rc<[crate::ui_types::Hsla]>)>>,
 }
 
 impl ThemePickerView {
@@ -546,7 +546,7 @@ impl ThemePickerView {
         const DISC_STOPS: usize = 36;
         const WAVE_RUNS: usize = 16;
         let preview = Theme::resolve(&space_theme);
-        let chip_stops: Vec<(f32, gpui::Hsla)> = if preview.frame_stops.len() < 2 {
+        let chip_stops: Vec<(f32, crate::ui_types::Hsla)> = if preview.frame_stops.len() < 2 {
             vec![(0.0, preview.frame_base)]
         } else {
             preview.window_offsets().into_iter().zip(preview.frame_stops.iter().copied()).collect()
@@ -557,7 +557,7 @@ impl ThemePickerView {
             match cached.as_ref() {
                 Some((l, rim)) if *l == disc_l => rim.clone(),
                 _ => {
-                    let rim: Rc<[gpui::Hsla]> = (0..DISC_STOPS)
+                    let rim: Rc<[crate::ui_types::Hsla]> = (0..DISC_STOPS)
                         .map(|n| disc_tint(1.0, std::f32::consts::TAU * n as f32 / DISC_STOPS as f32, disc_l))
                         .collect();
                     *cached = Some((disc_l, rim.clone()));
@@ -862,7 +862,7 @@ impl ThemePickerView {
         let working = self.working.as_mut()?;
         let anchor = working.active;
         oklch::harmonize_seeds(&mut working.seeds, anchor);
-        let seeds: Vec<gpui::Hsla> = working
+        let seeds: Vec<crate::ui_types::Hsla> = working
             .seeds
             .iter()
             .map(|pos| pos.color().to_hsla())
@@ -1368,14 +1368,14 @@ impl ThemePickerView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let open = self.is_open();
-        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
+        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel.into())
                     .id("theme-picker")
                     .role(gpui::Role::Dialog)
                     .aria_label(THEME_PICKER_TITLE)
                     .absolute()
                     .left(theme.space.md)
                     .bottom(px(48.0))
-                    .w(px(FIELD_SIZE) + theme.space.xl * 2.0)
+                    .w(px(FIELD_SIZE) + (theme.space.xl * 2.0).into())
                     .p(theme.space.xl)
                     .flex()
                     .flex_col()
@@ -1469,7 +1469,7 @@ impl ThemePickerView {
                     .bg(preview.text_primary.alpha(0.16))
                     .border_1()
                     .border_color(preview.text_primary.alpha(0.18))
-                    .shadow(theme.panel_shadow())
+                    .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
                     .left(px(plate_left(is_dark)))
                     .with_animation(
                         ElementId::Name(format!("picker-appearance-plate-{is_dark}").into()),
@@ -1491,7 +1491,7 @@ impl ThemePickerView {
             .border_1()
             .border_color(theme.border)
             // Inside the 1pt border, so one point tighter to stay concentric.
-            .child(components::rounded_space_fill(&preview, theme.radius.lg - px(1.0)));
+            .child(components::rounded_space_fill(&preview, (theme.radius.lg - px(1.0).into()).into()));
         if preview.grain > 0.0 {
             chip = chip.child(components::grain_overlay(&preview));
         }
@@ -1545,7 +1545,7 @@ impl ThemePickerView {
                         px(r),
                         tint,
                         0.0,
-                        gpui::transparent_black(),
+                        crate::ui_types::transparent_black(),
                         gpui::BorderStyle::default(),
                     ));
                 }
@@ -1581,10 +1581,10 @@ impl ThemePickerView {
                 .rounded_full()
                 .bg(seed.color().to_hsla())
                 .border(if selected { px(3.0) } else { px(2.0) })
-                .border_color(gpui::white().alpha(if selected { 0.96 } else { 0.7 }))
-                .shadow(theme.panel_shadow())
+                .border_color(crate::ui_types::white().alpha(if selected { 0.96 } else { 0.7 }))
+                .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
                 .cursor_grab()
-                .hover(|style| style.border_color(gpui::white()))
+                .hover(|style| style.border_color(crate::ui_types::white()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1611,7 +1611,7 @@ impl ThemePickerView {
                 .hover(|style| style.bg(theme.surface_hover))
                 .child(crate::icons::icon(
                     glyph,
-                    theme.text.sidebar_row,
+                    theme.text.sidebar_row.into(),
                     if on {
                         theme.text_primary
                     } else {
@@ -1642,11 +1642,11 @@ impl ThemePickerView {
                             .rounded_full()
                             .bg(gpui::linear_gradient(
                                 180.0,
-                                gpui::linear_color_stop(gpui::white().alpha(0.16), 0.0),
-                                gpui::linear_color_stop(gpui::white().alpha(0.0), 0.55),
+                                gpui::linear_color_stop(crate::ui_types::white().alpha(0.16), 0.0),
+                                gpui::linear_color_stop(crate::ui_types::white().alpha(0.0), 0.55),
                             ))
                             .border_1()
-                            .border_color(gpui::white().alpha(0.22)),
+                            .border_color(crate::ui_types::white().alpha(0.22)),
                     )
                     .child(self.picker_bounds_probe(PickerDrag::ColorField))
                     .children(pucks)
@@ -1720,7 +1720,7 @@ impl ThemePickerView {
         let t = band.radius(active.l);
         let (phase, animating) = self.wave_phase();
         let paint = active.color().to_hsla();
-        let shadow = theme.panel_shadow();
+        let shadow = crate::ui_types::gpui_shadows(theme.panel_shadow());
         let wave = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -1772,7 +1772,7 @@ impl ThemePickerView {
                     px(r),
                     paint,
                     px(2.5),
-                    gpui::white().alpha(0.96),
+                    crate::ui_types::white().alpha(0.96),
                     gpui::BorderStyle::default(),
                 ));
             },
@@ -1823,7 +1823,7 @@ impl ThemePickerView {
                 .border_color(if active {
                     theme.text_primary
                 } else {
-                    gpui::transparent_black()
+                    crate::ui_types::transparent_black()
                 })
                 .cursor_pointer()
                 .when(!active, |ring| {
@@ -1965,7 +1965,7 @@ impl ThemePickerView {
                         px(1.25),
                         if lit { accent } else { tick_dim },
                         0.0,
-                        gpui::transparent_black(),
+                        crate::ui_types::transparent_black(),
                         gpui::BorderStyle::default(),
                     ));
                 }
@@ -2040,8 +2040,8 @@ impl ThemePickerView {
                             .top(px((GLASS_H - GLASS_THUMB) * 0.5))
                             .size(px(GLASS_THUMB))
                             .rounded_full()
-                            .bg(gpui::white())
-                            .shadow(theme.island_shadow()),
+                            .bg(crate::ui_types::white())
+                            .shadow(crate::ui_types::gpui_shadows(theme.island_shadow())),
                     )
                     .child(self.picker_bounds_probe(PickerDrag::Translucency))
                     .on_mouse_down(

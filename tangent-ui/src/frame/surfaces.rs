@@ -921,7 +921,7 @@ impl BrowserFrame {
         // come and go. The window has one native glass rect, which the
         // frontmost menu takes, so a glass card would lose its frost and let
         // page content bleed through the copy.
-        components::card_surface(theme, theme.radius.panel)
+        components::card_surface(theme, theme.radius.panel.into())
             .id(id)
             .relative()
             .w_full()
@@ -1164,7 +1164,7 @@ impl BrowserFrame {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let icon: gpui::AnyElement = match &prompt.icon_png {
-            Some(png) => img(png.clone())
+            Some(png) => img(crate::ui_types::gpui_image(&png))
                 .size(px(EXTENSION_ICON))
                 .flex_none()
                 .into_any_element(),
@@ -1345,7 +1345,7 @@ impl BrowserFrame {
             .flex()
             .items_center()
             .gap(theme.space.sm)
-            .child(crate::squircle::state_plate(GROUP, theme.radius.md, rest, hover))
+            .child(crate::squircle::state_plate(GROUP, theme.radius.md.into(), rest, hover))
             .when(!choosable, |row| row.text_color(theme.text_muted));
         row = self.key_ring(id, &KeyStop::Toggle(key), row);
         if let Some(level) = option.signal {

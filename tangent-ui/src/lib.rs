@@ -35,6 +35,7 @@ pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
+pub mod ui_types;
 #[cfg(target_os = "macos")]
 pub(crate) mod window_confirm;
 
@@ -221,7 +222,7 @@ fn ffi_guard<R>(name: &'static str, default: impl FnOnce() -> R, f: impl FnOnce(
 unsafe fn copy_png(ptr: *const u8, len: usize) -> Option<crate::state::Png> {
     (!ptr.is_null() && len > 0).then(|| {
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+        std::sync::Arc::new(crate::ui_types::PngImage::from_bytes(bytes))
     })
 }
 
@@ -2522,7 +2523,7 @@ ffi_window_setter! {
     fn tangent_gpui_window_set_sidebar_width(width: f64) => |state| {
         // Whole logical pixels (frame/sidebar.rs update_sidebar_resize): the
         // strip and the reported page edge must be one edge.
-        state.sidebar_width = gpui::px((width as f32).round().clamp(160.0, 420.0));
+        state.sidebar_width = crate::ui_types::px((width as f32).round().clamp(160.0, 420.0));
         // Reflow web content to the new island after the setter releases the
         // state borrow, like `tangent_gpui_window_resized`.
         state.content_bounds_report_pending = true;
@@ -3270,7 +3271,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
                 return;
             };
             let page = (width > 0.0 && height > 0.0)
-                .then(|| gpui::size(gpui::px(width), gpui::px(height)));
+                .then(|| crate::ui_types::size(crate::ui_types::px(width), crate::ui_types::px(height)));
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window

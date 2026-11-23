@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant::vector::{Icon, Path};
 use secant_kit::Kit;
@@ -181,9 +181,9 @@ fn disc(model: &ThemePickerModel) -> [El; 3] {
     let neutral = Gradient::radial([0.5, 0.5], [0.5, 0.5])
         .stop(0.0, paint(picker.disc_centre))
         .stop(1.0, paint(picker.disc_centre.alpha(0.0)));
-    let light = Gradient::vertical().stop(0.0, paint(gpui::white().alpha(0.16))).stop(0.55, paint(gpui::white().alpha(0.0)));
+    let light = Gradient::vertical().stop(0.0, paint(crate::ui_types::white().alpha(0.16))).stop(0.55, paint(crate::ui_types::white().alpha(0.0)));
     let layer = |fill: Gradient| el().left(0.0).top(0.0).size(FIELD_SIZE, FIELD_SIZE).radius(FIELD_SIZE / 2.0).fill(fill).pass_through().decorative();
-    [layer(sweep), layer(neutral), layer(light).border(1.0, paint(gpui::white().alpha(0.22)))]
+    [layer(sweep), layer(neutral), layer(light).border(1.0, paint(crate::ui_types::white().alpha(0.22)))]
 }
 
 fn field(model: &ThemePickerModel, host: &Rc<Host>) -> El {
@@ -209,8 +209,8 @@ fn field(model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .size(size, size)
             .radius(size / 2.0)
             .fill(paint(puck.paint))
-            .border(rim, paint(gpui::white().alpha(if puck.selected { 0.96 } else { 0.7 })))
-            .hover(move |s| s.border(rim, paint(gpui::white())))
+            .border(rim, paint(crate::ui_types::white().alpha(if puck.selected { 0.96 } else { 0.7 })))
+            .hover(move |s| s.border(rim, paint(crate::ui_types::white())))
             .cursor(Cursor::Grab)
             .role(Role::Button)
             .label(puck_label(puck.index))
@@ -286,7 +286,7 @@ fn dial(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .size(DIAL_THUMB_H, DIAL_THUMB_H)
         .radius(DIAL_THUMB_H / 2.0)
         .fill(paint(picker.thumb))
-        .border(2.5, paint(gpui::white().alpha(0.96)))
+        .border(2.5, paint(crate::ui_types::white().alpha(0.96)))
         .elevation(cx, 1)
         .pass_through()
         .decorative();
@@ -385,7 +385,7 @@ fn glass(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .top((GLASS_H - GLASS_THUMB) / 2.0)
         .size(GLASS_THUMB, GLASS_THUMB)
         .radius(GLASS_THUMB / 2.0)
-        .fill(paint(gpui::white()))
+        .fill(paint(crate::ui_types::white()))
         .elevation(cx, 1)
         .pass_through()
         .decorative();

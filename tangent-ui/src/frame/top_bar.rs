@@ -448,8 +448,8 @@ fn strip_surface_for(
     source: TopBarSource,
     draft_open: bool,
     empty_state: bool,
-    url_bar_color: Option<gpui::Hsla>,
-    peek_strip_color: Option<gpui::Hsla>,
+    url_bar_color: Option<crate::ui_types::Hsla>,
+    peek_strip_color: Option<crate::ui_types::Hsla>,
 ) -> PageCardSurface {
     match source {
         TopBarSource::Peek => PageCardSurface::Web(peek_strip_color),
@@ -878,7 +878,7 @@ fn zoom_indicator(
         .text_size(theme.text.caption)
         .text_color(ink.muted)
         .hover(move |s| s.text_color(ink.text))
-        .child(strip_plate("zoom-indicator", theme.radius.sm, ink))
+        .child(strip_plate("zoom-indicator", theme.radius.sm.into(), ink))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, _| {
@@ -1337,7 +1337,7 @@ impl Render for TopBar {
                             .relative()
                             .children(
                                 url_interactive
-                                    .then(|| strip_plate("url-pill", theme.radius.full, ink)),
+                                    .then(|| strip_plate("url-pill", theme.radius.full.into(), ink)),
                             )
                             .child(drag_regions::drag_region_probe(
                                 self.drag_regions.clone(),
@@ -1369,7 +1369,7 @@ impl Render for TopBar {
                                     // above handles the empty-URL frames where
                                     // this button is not built.
                                     .relative()
-                                    .child(strip_plate(group, theme.radius.xs, ink))
+                                    .child(strip_plate(group, theme.radius.xs.into(), ink))
                                     .child(drag_regions::drag_region_probe(
                                         self.drag_regions.clone(),
                                         drag_regions::DragProbe::CopyButton,
@@ -1429,7 +1429,7 @@ impl Render for TopBar {
                                     .px(px(MARKER_PAD))
                                     .rounded(theme.radius.xs)
                                     .children(marker_interactive.then(|| {
-                                        strip_plate("site-marker", theme.radius.xs, ink)
+                                        strip_plate("site-marker", theme.radius.xs.into(), ink)
                                     }))
                                     .child(crate::icons::icon(glyph, COPY_GLYPH, color))
                                     .children(marker.label().map(|words| {
@@ -1620,7 +1620,7 @@ impl Render for TopBar {
                             .size(px(button_size))
                             .rounded(theme.radius.sm)
                             .cursor_pointer()
-                            .child(strip_plate("pinned-ext", theme.radius.sm, ink))
+                            .child(strip_plate("pinned-ext", theme.radius.sm.into(), ink))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
@@ -1642,7 +1642,7 @@ impl Render for TopBar {
                                 }),
                             );
                         button = if let Some(png) = &action.icon_png {
-                            button.child(img(png.clone()).size(px(17.0)).rounded(theme.radius.xs))
+                            button.child(img(crate::ui_types::gpui_image(&png)).size(px(17.0)).rounded(theme.radius.xs))
                         } else {
                             button.child(crate::icons::icon(
                                 crate::icons::PUZZLE,
@@ -1705,7 +1705,7 @@ impl Render for TopBar {
         let notice = notice.map(|(text, opacity, rise)| {
             div()
                 .absolute()
-                .top(edge + bar_height + px(10.0 - rise))
+                .top(edge + bar_height + px(10.0 - rise).into())
                 .right(px(12.0))
                 .opacity(opacity)
                 .child(components::notice_pill(&theme, &self.overlay_glass, text))
@@ -1857,8 +1857,8 @@ mod tests {
     #[test]
     fn the_peek_bar_paints_its_own_page_colour_and_consumes_no_window_epochs() {
         use super::{TopBarSource, host_epochs_for, strip_surface_for};
-        let page_colour = gpui::hsla(0.61, 0.84, 0.42, 1.0);
-        let peek_colour = gpui::hsla(0.12, 0.40, 0.70, 1.0);
+        let page_colour = crate::ui_types::hsla(0.61, 0.84, 0.42, 1.0);
+        let peek_colour = crate::ui_types::hsla(0.12, 0.40, 0.70, 1.0);
         let page = Some(page_colour);
         let peek_page = Some(peek_colour);
 
@@ -1902,7 +1902,7 @@ mod tests {
     #[test]
     fn real_page_surface_forces_host_colour_opaque() {
         let theme = Theme::default_dark();
-        let page = gpui::hsla(0.61, 0.84, 0.42, 0.37);
+        let page = crate::ui_types::hsla(0.61, 0.84, 0.42, 0.37);
         let actual_page = page_card_surface(&theme, PageCardSurface::Web(Some(page)));
         assert_eq!(actual_page.h, page.h);
         assert_eq!(actual_page.s, page.s);

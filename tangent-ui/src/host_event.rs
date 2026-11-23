@@ -70,6 +70,12 @@ pub enum HapticPattern {
     Generic,
 }
 
+/// One window-drag dead zone: a rect of chrome where no interactive element
+/// paints, so a mouse-down there should move the WINDOW. Coordinates are
+/// view-local logical points with a TOP-LEFT origin, the exact space
+/// `window_handle_mouse` receives and the same top-down convention the host's
+/// sidebar resize zone uses (`SetSidebarResizeZoneGpuiMac`), so the host NSView
+/// compares them against `bounds.height - local.y` without further conversion.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DragZone {
     pub x: f32,
@@ -163,7 +169,7 @@ pub enum HostEvent {
     },
     /// The divider of `pane` was right-clicked: the host shows the native
     /// dock menu at the pointer, `side` checked. A side choice comes back
-    /// through `tangent_gpui_window_choose_devtools_dock_side`.
+    /// through `window_choose_devtools_dock_side`.
     DevtoolsDockMenu {
         pane: u32,
         side: crate::devtools_dock::DockSide,
@@ -241,7 +247,7 @@ pub enum HostEvent {
         url: String,
     },
     /// Run the History search. `generation` is echoed on the results push
-    /// (`tangent_gpui_window_set_history`); a push for any other generation
+    /// (`window_set_history`); a push for any other generation
     /// is stale and dropped. Opening the panel sends the first one.
     /// With `more`, it asks for the next older page of that same query
     /// instead; on the wire the key is present only then.
@@ -280,7 +286,7 @@ pub enum HostEvent {
     // --- Palette ---
     PaletteClosed,
     /// Run omnibox autocomplete. `generation` is echoed on every results
-    /// push (`tangent_gpui_window_set_palette_suggestions`); a push for any
+    /// push (`window_set_palette_suggestions`); a push for any
     /// other generation is stale and dropped.
     PaletteQuery {
         input: String,
@@ -371,7 +377,7 @@ pub enum HostEvent {
         value: String,
     },
     /// The user answered question `id` in Tangent's alert
-    /// (`tangent_gpui_window_confirm`): `confirmed` when they went ahead
+    /// (`window_confirm`): `confirmed` when they went ahead
     /// (Remove, Reload, Close Window, OK). `checked` is the alert's checkbox
     /// and `text` its field (a page's prompt), set only when confirmed.
     /// `text` is never logged.
@@ -383,7 +389,7 @@ pub enum HostEvent {
         text: Option<String>,
     },
     /// The user confirmed deleting a saved folder and everything inside it,
-    /// in Tangent's alert (`tangent_gpui_window_confirm_saved_folder_delete`).
+    /// in Tangent's alert (`window_confirm_saved_folder_delete`).
     SavedFolderDeleteConfirmed {
         target: SavedTarget,
     },
@@ -452,7 +458,7 @@ pub enum HostEvent {
     },
     /// The site menu opened: start a Chromium PageInfo session for the page
     /// the viewport's commands route to (an attached Peek first). Its facts
-    /// come back through `tangent_gpui_window_set_site_controls` carrying
+    /// come back through `window_set_site_controls` carrying
     /// this `generation`; the session ends with the menu
     /// (`TransientUiClosed`).
     SiteControlsOpened {

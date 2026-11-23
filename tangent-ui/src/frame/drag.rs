@@ -285,8 +285,8 @@ impl BrowserFrame {
             title: title.to_string(),
             favicon_png,
             source,
-            started_at: position,
-            position,
+            started_at: position.into(),
+            position: position.into(),
             active: false,
         });
         ui.drag_insert_slot = None;
@@ -358,18 +358,18 @@ impl BrowserFrame {
                 return;
             };
             let mut drag = drag;
-            drag.position = position;
+            drag.position = position.into();
             if !drag.active {
-                let dx: f32 = (position.x - drag.started_at.x).into();
-                let dy: f32 = (position.y - drag.started_at.y).into();
+                let dx: f32 = (position.x - drag.started_at.x.into()).into();
+                let dy: f32 = (position.y - drag.started_at.y.into()).into();
                 if dx * dx + dy * dy > 36.0 {
                     // 6px threshold: clicks stay clicks.
                     drag.active = true;
                     let grabbed_at = drag.started_at.y;
                     ui.grab_offset = ui
                         .zones
-                        .row_at(grabbed_at)
-                        .map_or(px(0.0), |row| grabbed_at - row.center().y);
+                        .row_at(grabbed_at.into())
+                        .map_or(px(0.0), |row| (grabbed_at - row.center().y.into()).into());
                     ui.lifted_at = Some(std::time::Instant::now());
                     haptic = Some(HapticPattern::Generic);
                 }
@@ -460,7 +460,7 @@ impl BrowserFrame {
                     ui.zones.favorites_bounds().map(|zone_bounds| {
                         let inset = f32::from(components::sidebar_gutter_inset(&self.theme));
                         let gap = f32::from(self.theme.space.xs);
-                        let available = components::favorites_grid_width(&self.theme, sidebar_width);
+                        let available = components::favorites_grid_width(&self.theme, sidebar_width.into());
                         let rows = components::favorites_grid_rows(favorite_count, available, gap);
                         let pitch = components::FAVORITE_CELL_HEIGHT + gap;
                         let y: f32 = f32::from(position.y - zone_bounds.top()) - inset;
@@ -785,7 +785,7 @@ impl BrowserFrame {
                     let mut ui = self.drag_ui.borrow_mut();
                     let ghost_top = position.y
                         - ui.grab_offset
-                        - self.theme.metrics.sidebar_row_height / 2.0;
+                        - (self.theme.metrics.sidebar_row_height / 2.0).into();
                     // The landed row sits one list gap below the room's top.
                     let offset = ui
                         .zones
@@ -854,7 +854,7 @@ impl BrowserFrame {
             let ui = self.drag_ui.borrow();
             (ui.grab_offset * (1.0 - tile_ness), ui.lifted_at)
         };
-        let position = gpui::point(drag.position.x, drag.position.y - grab);
+        let position = gpui::point(drag.position.x.into(), gpui::Pixels::from(drag.position.y) - grab);
         let lift = lifted_at.map_or(1.0, |at| {
             eased_out_cubic(super::motion_progress(at, super::anim::FADE_MS, reduce_motion))
         });

@@ -16,7 +16,7 @@
 //! [`project_stored`], each one independently.
 
 use crate::theme::Appearance;
-use gpui::Hsla;
+use crate::ui_types::Hsla;
 
 /// A color in OKLCH (Oklab in cylindrical form). `l` in 0..=1, `c >= 0`,
 /// `h_deg` in degrees (callers keep it in 0..360 but any value works — the

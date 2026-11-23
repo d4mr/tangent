@@ -101,6 +101,7 @@ pub(crate) mod secant_library;
 mod secant_library_overview;
 pub(crate) mod secant_history;
 pub(crate) mod secant_extension_popup;
+mod secant_favicons;
 pub(crate) mod secant_devtools_divider;
 pub(crate) mod secant_sidebar_edge;
 pub(crate) mod secant_rebind_notice;
@@ -2017,7 +2018,7 @@ impl BrowserFrame {
             // same animated path as the chrome button.
             top_bar::TopBarEvent::ToggleSidebar => self.toggle_sidebar_animated(cx),
             top_bar::TopBarEvent::RunExtensionAction { id, right } => {
-                self.run_extension_action(id.clone(), Some(*right), cx)
+                self.run_extension_action(id.clone(), Some((*right).into()), cx)
             }
         }
     }
@@ -2673,8 +2674,8 @@ pub struct BrowserFrame {
     /// The open extension popup's page size (host fact; extension_popup.rs),
     /// the right edge of the top-bar button it was opened from (None: the
     /// site menu's slot), and the page rect last reported to the host.
-    extension_popup: Option<gpui::Size<gpui::Pixels>>,
-    extension_popup_right: Option<gpui::Pixels>,
+    extension_popup: Option<crate::ui_types::Size<crate::ui_types::Pixels>>,
+    extension_popup_right: Option<crate::ui_types::Pixels>,
     extension_popup_placed: extension_popup::PopupPlaced,
 }
 
@@ -2698,7 +2699,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::PaletteSubmit => self.palette.update(cx, |palette, cx| palette.submit_from_chrome(cx)),
             secant_sidebar::RootRequest::PaletteActivate(arm) => self.palette.update(cx, |palette, cx| palette.activate_from_chrome(arm, cx)),
             secant_sidebar::RootRequest::ClosePalette => self.close_palette(cx),
-            secant_sidebar::RootRequest::RunExtensionAction { id, right } => self.run_extension_action(id, Some(px(right)), cx),
+            secant_sidebar::RootRequest::RunExtensionAction { id, right } => self.run_extension_action(id, Some(crate::ui_types::px(right)), cx),
             secant_sidebar::RootRequest::AnswerSurface { id, action, choices } => self.answer_surface(id, action, choices, window),
             secant_sidebar::RootRequest::ExpandSurface(id) => {
                 self.surfaces_ui.borrow_mut().expand_from_chrome(id);
@@ -3087,7 +3088,7 @@ impl BrowserFrame {
         peek: &PeekSnapshot,
         window: &mut Window,
         cx: &App,
-    ) -> Option<(std::sync::Arc<gpui::RenderImage>, gpui::Hsla)> {
+    ) -> Option<(std::sync::Arc<gpui::RenderImage>, crate::ui_types::Hsla)> {
         let png = peek.origin_snapshot.as_ref()?;
         if let Some(decoded) = &self.peek_origin_image
             && decoded.source == *png
@@ -3095,7 +3096,9 @@ impl BrowserFrame {
             return Some((decoded.image.clone(), decoded.background));
         }
         let decode_started = std::time::Instant::now();
-        let decoded = png.to_image_data(cx.svg_renderer());
+        // Decoded once here and held by `peek_origin_image`, so this large image
+        // takes no long-lived second copy in the GPUI image table.
+        let decoded = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.bytes().to_vec()).to_image_data(cx.svg_renderer());
         let image = match decoded {
             Ok(image) => image,
             Err(err) => {
@@ -3103,14 +3106,14 @@ impl BrowserFrame {
                 return None;
             }
         };
-        let background = snapshot_background(&image).unwrap_or(gpui::black());
+        let background = snapshot_background(&image).unwrap_or(crate::ui_types::black());
         if crate::embedded_window::frame_stats::enabled() {
             let size = image.size(0);
             log::info!(
                 "peek link snapshot decoded: {}x{} px from {} PNG bytes in {:.2}ms",
                 size.width.0,
                 size.height.0,
-                png.bytes.len(),
+                png.bytes().len(),
                 decode_started.elapsed().as_secs_f64() * 1000.0
             );
         }
@@ -3343,7 +3346,7 @@ impl BrowserFrame {
                     // cover the rest. No `.border_1()`: a border's
                     // translucent ink composited the window background as a
                     // bright line along the card's top.
-                    .shadow(theme.peek_card_shadow())
+                    .shadow(crate::ui_types::gpui_shadows(theme.peek_card_shadow()))
                     .overflow_hidden()
                     .child(
                         div()
@@ -3410,7 +3413,7 @@ impl BrowserFrame {
                                 .children(peek.favicon_png.as_ref().filter(|_| show_favicon).map(
                                     |png| {
                                         let image = png.clone();
-                                        gpui::img(image).size(px(28.0)).rounded(theme.radius.xs)
+                                        gpui::img(crate::ui_types::gpui_image(&image)).size(px(28.0)).rounded(theme.radius.xs)
                                     },
                                 )),
                         )
@@ -3434,7 +3437,7 @@ impl BrowserFrame {
                                     div()
                                         .absolute()
                                         .inset_0()
-                                        .bg(gpui::black().alpha(PEEK_SNAPSHOT_DIM)),
+                                        .bg(crate::ui_types::black().alpha(PEEK_SNAPSHOT_DIM)),
                                 ),
                         )
                     }),
@@ -3457,8 +3460,8 @@ impl BrowserFrame {
                         .rounded_full()
                         .bg(pill)
                         .border_1()
-                        .border_color(gpui::white().alpha(0.08))
-                        .shadow(theme.panel_shadow())
+                        .border_color(crate::ui_types::white().alpha(0.08))
+                        .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
                         .child(self.peek_margin_control(
                             &peek,
                             "dismiss",
@@ -3572,7 +3575,7 @@ pub(crate) fn frame_fill_children(
     window_height: gpui::Pixels,
 ) -> impl Iterator<Item = gpui::Div> + use<> {
     theme
-        .frame_fill_stack(y0, y1, window_height)
+        .frame_fill_stack(y0.into(), y1.into(), window_height.into())
         .into_iter()
         .map(|(fill, weight)| {
             div()
@@ -3740,7 +3743,7 @@ struct PeekMotion {
     /// shows under an unpainted page and under the fading snapshot — ONE
     /// value for this overlay's own placeholder paint and the presentation
     /// report the host's page layer applies.
-    plate: gpui::Hsla,
+    plate: crate::ui_types::Hsla,
 }
 
 /// The decoded link snapshot of the current Peek's open, keyed by the PNG
@@ -3750,7 +3753,7 @@ struct PeekMotion {
 struct PeekOriginImage {
     source: crate::state::Png,
     image: std::sync::Arc<gpui::RenderImage>,
-    background: gpui::Hsla,
+    background: crate::ui_types::Hsla,
 }
 
 pub(crate) fn peek_snapshot_alpha(opening: Option<f32>) -> f32 {
@@ -3812,20 +3815,20 @@ pub(crate) const PEEK_SNAPSHOT_DIM: f32 = 0.35;
 ///. Settled, closing, or with no
 /// snapshot it is the resting value outright.
 pub(crate) fn peek_plate_color(
-    snapshot_bg: Option<gpui::Hsla>,
-    page_color: Option<gpui::Hsla>,
+    snapshot_bg: Option<crate::ui_types::Hsla>,
+    page_color: Option<crate::ui_types::Hsla>,
     opening: Option<f32>,
-) -> gpui::Hsla {
-    let rest = page_color.unwrap_or(gpui::black());
+) -> crate::ui_types::Hsla {
+    let rest = page_color.unwrap_or(crate::ui_types::black());
     let (Some(bg), Some(t)) = (snapshot_bg, opening) else {
         return rest;
     };
     let keep = peek_snapshot_alpha(Some(t));
-    let start = gpui::Rgba::from(bg);
-    let rest_rgb = gpui::Rgba::from(rest);
+    let start = crate::ui_types::Rgba::from(bg);
+    let rest_rgb = crate::ui_types::Rgba::from(rest);
     let dim = 1.0 - PEEK_SNAPSHOT_DIM;
     let mix = |a: f32, b: f32| (a * dim) * keep + b * (1.0 - keep);
-    gpui::Hsla::from(gpui::Rgba {
+    crate::ui_types::Hsla::from(crate::ui_types::Rgba {
         r: mix(start.r, rest_rgb.r),
         g: mix(start.g, rest_rgb.g),
         b: mix(start.b, rest_rgb.b),
@@ -3839,7 +3842,7 @@ pub(crate) fn peek_plate_color(
 /// middle, an image link's is the image's own edge. `None` for an empty
 /// image. Reads the decoded BGRA bytes; alpha is ignored (the PNG was
 /// encoded without transparency).
-pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<gpui::Hsla> {
+pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<crate::ui_types::Hsla> {
     let size = image.size(0);
     let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
     let bytes = image.as_bytes(0)?;
@@ -3874,7 +3877,7 @@ pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<gpui::Hsl
     if n == 0 {
         return None;
     }
-    Some(gpui::Hsla::from(gpui::Rgba {
+    Some(crate::ui_types::Hsla::from(crate::ui_types::Rgba {
         r: r as f32 / n as f32 / 255.0,
         g: g as f32 / n as f32 / 255.0,
         b: b as f32 / n as f32 / 255.0,
@@ -3882,7 +3885,7 @@ pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<gpui::Hsl
     }))
 }
 
-pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> gpui::Hsla {
+pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> crate::ui_types::Hsla {
     theme.scrim_base().alpha(0.72 * recede.clamp(0.0, 1.0))
 }
 
@@ -3897,7 +3900,7 @@ pub(crate) struct StripScrim {
     pub width: f32,
     pub height: f32,
     pub radius: f32,
-    pub color: gpui::Hsla,
+    pub color: crate::ui_types::Hsla,
 }
 
 /// The strip scrim at `peek_recede`, `None` when nothing recedes or the
@@ -3914,10 +3917,10 @@ pub(crate) fn peek_strip_scrim(
     let edge = theme.metrics.edge_padding;
     let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
     let strip_left = f32::from(sidebar_width + recede);
-    let strip_right = viewport_width - f32::from(edge + recede);
+    let strip_right = viewport_width - f32::from(edge + recede.into());
     (strip_right > strip_left).then(|| StripScrim {
         left: strip_left,
-        top: f32::from(recede + edge),
+        top: f32::from(recede + edge.into()),
         width: strip_right - strip_left,
         height: f32::from(theme.metrics.top_bar_height),
         radius: f32::from(theme.metrics.island_radius),
@@ -3944,8 +3947,8 @@ impl StripScrim {
 /// `TangentPeekPresentationCallback`): straight (non-premultiplied) 8-bit
 /// channels, rounded, through gpui's own HSL→RGB so the host's scrim matches
 /// the overlay's strip scrim byte for byte.
-pub(crate) fn hsla_to_argb(color: gpui::Hsla) -> u32 {
-    let rgba: gpui::Rgba = color.into();
+pub(crate) fn hsla_to_argb(color: crate::ui_types::Hsla) -> u32 {
+    let rgba: crate::ui_types::Rgba = color.into();
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     (channel(rgba.a) << 24) | (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
@@ -4147,8 +4150,8 @@ impl BrowserFrame {
         // the whole browser stepping back, and the point of a Peek is that the
         // rest of the session is still right there.
         let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
-        let island_left = sidebar_width + recede;
-        let island_edge = edge + recede;
+        let island_left = sidebar_width + recede.into();
+        let island_edge = edge + recede.into();
 
         // Sidebar: the child entity (E5a) wrapped in the root's positioned
         // container. The root keeps the width math and the two-finger swipe
@@ -4165,8 +4168,8 @@ impl BrowserFrame {
                 && sidebar_put_away(collapsed_flag, sidebar_animating, sidebar_autohide, sidebar_peek));
 
         let layout = SidebarLayout {
-            width: sidebar_width,
-            real_width: real_sidebar_width,
+            width: sidebar_width.into(),
+            real_width: real_sidebar_width.into(),
             autohide: sidebar_autohide,
             peek: sidebar_peek,
             collapsed: collapsed_flag,
@@ -4175,11 +4178,11 @@ impl BrowserFrame {
             hidden: sidebar_hidden,
         };
         let island = IslandFrame {
-            left: island_left,
-            edge: island_edge,
-            frame_edge: edge,
+            left: island_left.into(),
+            edge: island_edge.into(),
+            frame_edge: edge.into(),
             recede,
-            bar_height,
+            bar_height: bar_height.into(),
         };
 
         // Fullscreen paints no chrome: no claim to derive, no zones to gate.
@@ -4223,7 +4226,7 @@ impl BrowserFrame {
         }
         FrameAdvance {
             viewport_size,
-            sidebar_width,
+            sidebar_width: sidebar_width.into(),
             ghost,
             peeks,
             peek_recede,
@@ -4437,7 +4440,7 @@ impl BrowserFrame {
                     card_visible: true,
                     opening: None,
                     origin_image: None,
-                    plate: gpui::black(),
+                    plate: crate::ui_types::black(),
                 }
             }
         }
@@ -4899,7 +4902,7 @@ impl BrowserFrame {
                                     if glass.try_borrow().is_ok_and(|ui| ui.panel_on_screen()) {
                                         let mask = gpui::ContentMask { bounds };
                                         window.with_content_mask(Some(mask), |window| {
-                                            window.paint_surface(frame.buffer_bounds(bounds), frame.buffer.clone());
+                                            window.paint_surface(frame.buffer_bounds(bounds.into()).into(), frame.buffer.clone());
                                         });
                                     }
                                 },
@@ -5447,11 +5450,11 @@ fn resolved_frame_target_theme(
 /// drift.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PageCardSurface {
-    Web(Option<gpui::Hsla>),
+    Web(Option<crate::ui_types::Hsla>),
     Glass,
 }
 
-pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> gpui::Hsla {
+pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> crate::ui_types::Hsla {
     match surface {
         PageCardSurface::Web(page_color) => page_color.unwrap_or(theme.viewport_top_bg).alpha(1.0),
         // The page card is a PLATE lighter than the sidebar (theme * 0.90 +
@@ -5737,9 +5740,9 @@ mod peek_growth_tests {
     #[test]
     fn the_plate_starts_as_the_links_background_and_blends_to_the_fallback() {
         use super::{PEEK_SNAPSHOT_DIM, peek_plate_color, peek_snapshot_alpha};
-        let white = gpui::white();
-        let black = gpui::black();
-        let page = gpui::hsla(0.6, 0.5, 0.5, 1.0);
+        let white = crate::ui_types::white();
+        let black = crate::ui_types::black();
+        let page = crate::ui_types::hsla(0.6, 0.5, 0.5, 1.0);
         assert_eq!(peek_plate_color(None, None, None), black);
         assert_eq!(peek_plate_color(None, Some(page), None), page);
         assert_eq!(
@@ -5752,10 +5755,10 @@ mod peek_growth_tests {
             black,
             "no snapshot: nothing to blend"
         );
-        let first = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.0)));
+        let first = crate::ui_types::Rgba::from(peek_plate_color(Some(white), None, Some(0.0)));
         let dimmed = 1.0 - PEEK_SNAPSHOT_DIM;
         assert!((first.r - dimmed).abs() < 0.01 && (first.g - dimmed).abs() < 0.01);
-        let on_black = gpui::Rgba::from(peek_plate_color(Some(black), None, Some(0.0)));
+        let on_black = crate::ui_types::Rgba::from(peek_plate_color(Some(black), None, Some(0.0)));
         assert!(on_black.r < 0.01 && on_black.g < 0.01 && on_black.b < 0.01);
         // The fade is keyed to GROWTH PROGRESS: over once the card is 90% of
         // the way to settled, which the spring reaches by ~130ms — the
@@ -5768,9 +5771,9 @@ mod peek_growth_tests {
         );
         assert!(super::eased_spring_out(0.45) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
         assert_eq!(peek_snapshot_alpha(Some(0.45)), 0.0, "gone by ~145ms");
-        let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.45)));
+        let done = crate::ui_types::Rgba::from(peek_plate_color(Some(white), None, Some(0.45)));
         assert!(done.r < 0.01 && done.g < 0.01, "faded: black");
-        let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.2)));
+        let mid = crate::ui_types::Rgba::from(peek_plate_color(Some(white), None, Some(0.2)));
         assert!(
             mid.r < dimmed && mid.r > 0.0,
             "mid-fade is between: {}",
@@ -5793,21 +5796,21 @@ mod peek_presentation_tests {
     /// cannot pass.
     #[test]
     fn argb_packs_channels_in_aarrggbb_order() {
-        assert_eq!(hsla_to_argb(gpui::white()), 0xFFFF_FFFF);
-        assert_eq!(hsla_to_argb(gpui::black()), 0xFF00_0000);
-        assert_eq!(hsla_to_argb(gpui::black().alpha(0.0)), 0x0000_0000);
-        assert_eq!(hsla_to_argb(gpui::hsla(0.0, 1.0, 0.5, 1.0)), 0xFFFF_0000);
+        assert_eq!(hsla_to_argb(crate::ui_types::white()), 0xFFFF_FFFF);
+        assert_eq!(hsla_to_argb(crate::ui_types::black()), 0xFF00_0000);
+        assert_eq!(hsla_to_argb(crate::ui_types::black().alpha(0.0)), 0x0000_0000);
+        assert_eq!(hsla_to_argb(crate::ui_types::hsla(0.0, 1.0, 0.5, 1.0)), 0xFFFF_0000);
         assert_eq!(
-            hsla_to_argb(gpui::hsla(1.0 / 3.0, 1.0, 0.5, 1.0)),
+            hsla_to_argb(crate::ui_types::hsla(1.0 / 3.0, 1.0, 0.5, 1.0)),
             0xFF00_FF00
         );
         assert_eq!(
-            hsla_to_argb(gpui::hsla(2.0 / 3.0, 1.0, 0.5, 1.0)),
+            hsla_to_argb(crate::ui_types::hsla(2.0 / 3.0, 1.0, 0.5, 1.0)),
             0xFF00_00FF
         );
         // Mid grey at half alpha: every channel rounds, none truncates
         // (0.5 * 255 = 127.5 -> 128), and the alpha is NOT multiplied in.
-        assert_eq!(hsla_to_argb(gpui::hsla(0.0, 0.0, 0.5, 0.5)), 0x8080_8080);
+        assert_eq!(hsla_to_argb(crate::ui_types::hsla(0.0, 0.0, 0.5, 0.5)), 0x8080_8080);
     }
 
     /// The native scrim and the overlay's strip scrim are ONE colour: the

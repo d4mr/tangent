@@ -430,7 +430,7 @@ impl Render for SpacesOverview {
             .collect();
         columns.push(self.render_new_space(column_w, self.cursor == Some((data.len(), 0)), cx));
         let ghost = self.drag.as_ref().filter(|d| d.active).map(|d| {
-            { let t = self.theme.borrow(); components::card_surface(&t, t.radius.md) }
+            { let t = self.theme.borrow(); components::card_surface(&t, t.radius.md.into()) }
                 .absolute()
                 .left(d.pointer.x - px(left) + px(10.0))
                 .top(d.pointer.y + px(8.0))
@@ -537,7 +537,7 @@ impl SpacesOverview {
         let space_id = space.id;
         let t = opaque(&space.theme);
         let dark = t.appearance.is_dark();
-        let edge = if dark { gpui::white().opacity(0.08) } else { gpui::black().opacity(0.08) };
+        let edge = if dark { crate::ui_types::white().opacity(0.08) } else { crate::ui_types::black().opacity(0.08) };
         let icon = column_icon(space);
         let count = column.rows.len() - column.saved_count;
         let header = components::sidebar_row(ElementId::Name(format!("ov-head-{space_id}").into()), &t, cursor_row == Some(0))
@@ -675,8 +675,8 @@ impl SpacesOverview {
             // Light from above, falling off toward the foot: a slab, not a swatch.
             .child(div().absolute().inset_0().rounded(px(COLUMN_RADIUS - 1.0)).bg(gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(gpui::white().opacity(if dark { 0.09 } else { 0.28 }), 0.0),
-                gpui::linear_color_stop(gpui::black().opacity(if dark { 0.28 } else { 0.04 }), 1.0),
+                gpui::linear_color_stop(crate::ui_types::white().opacity(if dark { 0.09 } else { 0.28 }), 0.0),
+                gpui::linear_color_stop(crate::ui_types::black().opacity(if dark { 0.28 } else { 0.04 }), 1.0),
             )))
             .child(
                 div()
@@ -765,7 +765,7 @@ fn opaque(space: &crate::theme::SpaceTheme) -> Theme {
 
 fn favicon(png: Option<crate::state::Png>, size: f32, t: &Theme) -> gpui::AnyElement {
     match png {
-        Some(png) => img(png).size(px(size)).rounded(t.radius.xs).into_any_element(),
+        Some(png) => img(crate::ui_types::gpui_image(&png)).size(px(size)).rounded(t.radius.xs).into_any_element(),
         None => crate::icons::icon(crate::icons::GLOBE, px(size - 1.0), t.text_muted).into_any_element(),
     }
 }
@@ -775,9 +775,9 @@ fn favicon(png: Option<crate::state::Png>, size: f32, t: &Theme) -> gpui::AnyEle
 /// glow of its own colour, so neighbours bleed into one another on the
 /// stage instead of butting edges; it pools within a header's reach. The
 /// current space's lift is deeper and catches more light.
-fn column_shadow(current: bool, glow: gpui::Hsla) -> Vec<gpui::BoxShadow> {
+fn column_shadow(current: bool, glow: crate::ui_types::Hsla) -> Vec<gpui::BoxShadow> {
     let shadow = |alpha: f32, y: f32, blur: f32, spread: f32, inset: bool, white: bool| gpui::BoxShadow {
-        color: if white { gpui::white() } else { gpui::black() }.opacity(alpha),
+        color: if white { crate::ui_types::white() } else { crate::ui_types::black() }.opacity(alpha).into(),
         offset: gpui::point(px(0.0), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
@@ -788,6 +788,6 @@ fn column_shadow(current: bool, glow: gpui::Hsla) -> Vec<gpui::BoxShadow> {
         shadow(0.16, 1.0, 2.0, 0.0, false, false),
         shadow(0.20 * lift, 12.0 * lift, 32.0 * lift, -8.0, false, false),
         shadow(if current { 0.16 } else { 0.07 }, 1.0, 0.0, 0.0, true, true),
-        gpui::BoxShadow { color: glow.opacity(0.35), ..shadow(0.0, 12.0, 36.0, -6.0, false, false) },
+        gpui::BoxShadow { color: glow.opacity(0.35).into(), ..shadow(0.0, 12.0, 36.0, -6.0, false, false) },
     ]
 }

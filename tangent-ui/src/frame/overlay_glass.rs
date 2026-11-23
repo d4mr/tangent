@@ -13,16 +13,19 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Bounds, IntoElement, Pixels, Styled};
-
 use super::HostBridge;
-use crate::host_event::HostEvent;#[derive(Clone, Copy, Debug, PartialEq)]
+use crate::host_event::HostEvent;mod view;
+
+pub(crate) use view::panel_probe;
+pub(super) use view::assembler;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct OverlayGlassGeometry {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    corner_radius: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) corner_radius: f32,
 }
 
 /// The window's one glass-geometry slot, shared by every view that paints a
@@ -51,29 +54,6 @@ impl OverlayGlassUi {
     }
 }
 
-/// Overlay a zero-cost probe on the actual rounded panel. Bounds are GPUI
-/// window-space logical pixels with the same top-left origin used by mouse
-/// input and the sidebar resize-zone push. Each probe overwrites the slot, so
-/// the frontmost (last recorded) panel's rect is what is published.
-pub(crate) fn panel_probe(cell: OverlayGlass, corner_radius: Pixels) -> impl IntoElement {
-    gpui::canvas(
-        move |bounds: Bounds<Pixels>, _window, _cx| {
-            if let Ok(mut ui) = cell.try_borrow_mut() {
-                ui.geometry = Some(OverlayGlassGeometry {
-                    x: bounds.origin.x.into(),
-                    y: bounds.origin.y.into(),
-                    w: bounds.size.width.into(),
-                    h: bounds.size.height.into(),
-                    corner_radius: corner_radius.into(),
-                });
-            }
-        },
-        |_bounds, _prepaint, _window, _cx| {},
-    )
-    .absolute()
-    .inset_0()
-}
-
 /// The frontmost panel the Secant overlay shows (`x, y, w, h`, corner
 /// radius, window points), or none: pushed when it changed.
 pub(crate) fn publish(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge, panel: Option<([f32; 4], f32)>) {
@@ -84,7 +64,7 @@ pub(crate) fn publish(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge, panel
     push(cell, bridge);
 }
 
-fn push_if_changed(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
+pub(super) fn push_if_changed(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
     if cell.try_borrow().is_ok_and(|ui| ui.secant) {
         return;
     }
@@ -132,15 +112,4 @@ fn push(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
         // dispatch FIFO, so no RefCell borrow spans host re-entry.
         bridge.emit(event);
     }
-}
-
-/// Last child of the root: runs after the panel probes and emits only when the
-/// frontmost surface's rect (or visibility) changed, never merely per paint.
-pub(super) fn assembler(cell: OverlayGlass, bridge: HostBridge) -> impl IntoElement {
-    gpui::canvas(
-        |_bounds, _window, _cx| {},
-        move |_bounds, _prepaint, _window, _cx| push_if_changed(&cell, &bridge),
-    )
-    .absolute()
-    .inset_0()
 }

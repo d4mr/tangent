@@ -9,7 +9,7 @@
 
 use super::{WindowEntry, run_overlay_requests, secant_overlay};
 
-/// `tangent_gpui_window_text_input_range`'s `which`.
+/// `window_text_input_range`'s `which`.
 const SELECTION: u32 = 0;
 const MARKED: u32 = 1;
 const WHOLE: u32 = 2;

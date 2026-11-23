@@ -478,7 +478,7 @@ fn menu_row(theme: &Theme, id: impl Into<gpui::SharedString>) -> gpui::Stateful<
         .items_center()
         .cursor_pointer()
         .text_size(px(components::MENU_ROW_TEXT))
-        .child(crate::squircle::hover_plate(GROUP, theme.radius.md, Some(theme.surface_hover), None))
+        .child(crate::squircle::hover_plate(GROUP, theme.radius.md.into(), Some(theme.surface_hover), None))
 }
 
 fn canonical_preset_identity(value: &str) -> Option<&'static str> {
@@ -619,7 +619,7 @@ impl SidebarView {
         let lift = |row: gpui::Stateful<gpui::Div>| {
             row.bg(resolved.surface_hover)
                 .border_color(resolved.border_strong)
-                .shadow(resolved.island_shadow())
+                .shadow(crate::ui_types::gpui_shadows(resolved.island_shadow()))
         };
         let lead_icon = |glyph: &'static str| {
             div()
@@ -627,10 +627,10 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                .size(px(FTUX_ROW_HEIGHT) - resolved.space.md.into())
                 .child(crate::icons::icon(
                     glyph,
-                    resolved.text.space_title,
+                    resolved.text.space_title.into(),
                     resolved.text_secondary,
                 ))
         };
@@ -687,7 +687,7 @@ impl SidebarView {
                                     .aria_label(DRAFT_ICON_LABEL)
                                     .aria_disabled(!editable)
                                     .flex_none()
-                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.sm)
+                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.sm.into())
                                     .rounded(resolved.radius.sm)
                                     .flex()
                                     .items_center()
@@ -706,7 +706,7 @@ impl SidebarView {
                                     })
                                     .child(crate::space_icon::render(
                                         &draft.icon,
-                                        resolved.text.space_title,
+                                        resolved.text.space_title.into(),
                                         resolved.text_primary,
                                     )),
                             )
@@ -776,7 +776,7 @@ impl SidebarView {
                                     )
                                     .child(div().flex_none().child(crate::icons::icon(
                                         crate::icons::CHEVRON_DOWN,
-                                        resolved.text.caption,
+                                        resolved.text.caption.into(),
                                         resolved.text_muted,
                                     ))),
                             )
@@ -787,7 +787,7 @@ impl SidebarView {
                                     .role(gpui::Role::Button)
                                     .aria_label(DRAFT_PROFILE_INFO_LABEL)
                                     .flex_none()
-                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg)
+                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg.into())
                                     .rounded(resolved.radius.full)
                                     .flex()
                                     .items_center()
@@ -810,7 +810,7 @@ impl SidebarView {
                                     })
                                     .child(crate::icons::icon(
                                         crate::icons::INFO,
-                                        resolved.text.sidebar_row,
+                                        resolved.text.sidebar_row.into(),
                                         resolved.text_muted,
                                     )),
                             )
@@ -822,12 +822,12 @@ impl SidebarView {
                                 components::menu_surface(
                                     &resolved,
                                     &self.overlay_glass,
-                                    resolved.radius.panel,
+                                    resolved.radius.panel.into(),
                                 )
                                     .absolute()
                                     .left_0()
                                     .right_0()
-                                    .bottom(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
+                                    .bottom(px(FTUX_ROW_HEIGHT) + resolved.space.sm.into())
                                     .p(resolved.space.md)
                                     .text_size(resolved.text.caption)
                                     .text_color(resolved.text_secondary)
@@ -840,10 +840,10 @@ impl SidebarView {
                                     components::menu_surface(
                                         &resolved,
                                         &self.overlay_glass,
-                                        resolved.radius.panel,
+                                        resolved.radius.panel.into(),
                                     )
                                         .absolute()
-                                        .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
+                                        .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm.into())
                                         .left_0()
                                         .right_0()
                                         .p(resolved.space.sm)
@@ -872,7 +872,7 @@ impl SidebarView {
                                                     el.child(div().flex_none().child(
                                                         crate::icons::icon(
                                                             crate::icons::CHECK,
-                                                            resolved.text.caption,
+                                                            resolved.text.caption.into(),
                                                             resolved.text_secondary,
                                                         ),
                                                     ))
@@ -954,7 +954,7 @@ impl SidebarView {
                                     .border_1()
                                     .border_color(resolved.border_strong)
                                     .relative()
-                                    .child(components::rounded_space_fill(&resolved, resolved.radius.full)),
+                                    .child(components::rounded_space_fill(&resolved, resolved.radius.full.into())),
                             ),
                     ),
             )
@@ -1146,7 +1146,7 @@ impl BrowserFrame {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 // A floating panel's corner and edge, opaque like a card.
-                components::card_surface(&theme, theme.radius.panel)
+                components::card_surface(&theme, theme.radius.panel.into())
                     .id("profile-creation-sheet")
                     .role(gpui::Role::Dialog)
                     .aria_label(PROFILE_SHEET_TITLE)
@@ -1546,7 +1546,7 @@ pub(crate) struct DraftProjection {
     pub can_submit: bool,
     pub error: Option<String>,
     /// The theme the space will wear: its frame colour, for the swatch.
-    pub swatch: gpui::Hsla,
+    pub swatch: crate::ui_types::Hsla,
 }
 
 /// A press or edit on the draft's sheet.
@@ -1872,7 +1872,7 @@ mod tests {
             "FTUX radii must come from theme.radius"
         );
         assert!(
-            !production.contains("gpui::hsla("),
+            !production.contains("crate::ui_types::hsla("),
             "FTUX colors must come from resolved theme tokens"
         );
     }

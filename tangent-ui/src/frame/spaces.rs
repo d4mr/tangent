@@ -161,7 +161,7 @@ fn rail_entry_tint(
     space_theme: &crate::theme::SpaceTheme,
     frame_theme: &Theme,
     prominence: f32,
-) -> gpui::Hsla {
+) -> crate::ui_types::Hsla {
     let (seed, s) = space_theme.manifold_seed();
     crate::theme::IdentityRamp::resolve(seed, s).mark_at(frame_theme.surface_l(), prominence)
 }
@@ -192,7 +192,7 @@ fn rail_entry_mark(
     frame_theme: &Theme,
     prominence: f32,
     hovered: bool,
-) -> gpui::Hsla {
+) -> crate::ui_types::Hsla {
     let prominence = prominence.clamp(0.0, 1.0);
     let rest = crate::oklch::Oklch::from_hsla(frame_theme.text_muted);
     let active = crate::oklch::Oklch::from_hsla(frame_theme.text_primary);
@@ -215,7 +215,7 @@ fn rail_entry_mark(
 fn rail_icon(
     icon: &str,
     extent: f32,
-    color: gpui::Hsla,
+    color: crate::ui_types::Hsla,
     activity: f32,
     radius: gpui::Pixels,
 ) -> gpui::AnyElement {
@@ -246,7 +246,7 @@ fn rail_entry_visual(
     icon: &str,
     layout: RailLayout,
     icon_progress: f32,
-    tint: gpui::Hsla,
+    tint: crate::ui_types::Hsla,
     activity: f32,
     radius: gpui::Pixels,
 ) -> gpui::AnyElement {
@@ -750,7 +750,7 @@ impl SidebarView {
                                 }),
                             )
                             .child(if let Some(image) = image {
-                                img(image).size(px(25.0)).into_any_element()
+                                img(crate::ui_types::gpui_image(&image)).size(px(25.0)).into_any_element()
                             } else {
                                 crate::icons::icon(
                                     crate::icons::VOLUME_2,
@@ -980,7 +980,7 @@ impl SidebarView {
                                         rail_hovered == Some(space.id),
                                     ),
                                     activity,
-                                    theme.radius.full,
+                                    theme.radius.full.into(),
                                 )
                             })
                             // The active space's calm second channel: a dot
@@ -1080,7 +1080,7 @@ impl SidebarView {
                                     layout.glyph_extent,
                                     tint,
                                     0.72,
-                                    theme.radius.full,
+                                    theme.radius.full.into(),
                                 ))
                                 .child(
                                     div()
@@ -1388,7 +1388,7 @@ impl BrowserFrame {
                         .cursor_pointer()
                         .child(crate::squircle::state_plate(
                             PICKER_CELL,
-                            theme.radius.md,
+                            theme.radius.md.into(),
                             is_selected.then_some(theme.surface_active),
                             Some(if is_selected { theme.surface_active } else { theme.surface_hover }),
                         ))
@@ -1425,7 +1425,7 @@ impl BrowserFrame {
             // them through.
             .when(open, |layer| layer.on_scroll(|_, _, cx| cx.stop_propagation()))
             .child(components::arriving(
-                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
+                components::menu_surface(theme, &self.overlay_glass, theme.radius.panel.into())
                     .id("space-icon-picker-panel")
                     .role(gpui::Role::Dialog)
                     .aria_label(ICON_PICKER_TITLE)
@@ -1541,7 +1541,7 @@ impl BrowserFrame {
                                     .cursor_pointer()
                                     .child(crate::squircle::hover_plate(
                                         "space-picker-clear",
-                                        theme.radius.md,
+                                        theme.radius.md.into(),
                                         Some(theme.surface_hover),
                                         None,
                                     ))
@@ -1602,7 +1602,7 @@ impl BrowserFrame {
                                         .cursor_pointer()
                                         .child(crate::squircle::state_plate(
                                             PICKER_CELL,
-                                            theme.radius.md,
+                                            theme.radius.md.into(),
                                             active.then_some(theme.surface_active),
                                             Some(if active { theme.surface_active } else { theme.surface_hover }),
                                         ))

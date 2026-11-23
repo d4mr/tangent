@@ -16,8 +16,8 @@ fn with_trailing_control(
     control: gpui::Stateful<gpui::Div>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let end = theme.space.md - components::sidebar_gutter_inset(theme);
-    let room = end + px(TRAILING_CONTROL) + theme.space.sm;
+    let end = theme.space.md - components::sidebar_gutter_inset(theme).into();
+    let room = end + px(TRAILING_CONTROL).into() + theme.space.sm;
     row.relative().hover(move |style| style.pr(room)).child(
         div()
             .absolute()
@@ -59,7 +59,7 @@ impl SidebarView {
         let favicon: gpui::AnyElement = if let Some(png) = &row_favicon {
             let image = png.clone();
             favicon_slot
-                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+                .child(img(crate::ui_types::gpui_image(&image)).size(px(16.0)).rounded(theme.radius.xs))
                 .into_any_element()
         } else {
             favicon_slot
@@ -558,7 +558,7 @@ impl SidebarView {
     pub(super) fn render_favorite_tab(
         &self,
         favorite: &FavoriteItem,
-        palette: &[gpui::Hsla],
+        palette: &[crate::ui_types::Hsla],
         // Reorder-preview placeholder: this cell shows where the dragged
         // tile lands; it renders dimmed under the tile ghost.
         preview: bool,
@@ -773,7 +773,7 @@ impl SidebarView {
             .p(px(components::FAVORITE_RING_GAP))
             .border(px(components::FAVORITE_RING_WIDTH))
             .rounded(px(components::FAVORITE_RING_RADIUS))
-            .border_color(gpui::transparent_black())
+            .border_color(crate::ui_types::transparent_black())
             .when(preview, |cell| cell.opacity(0.35))
             .child(tile)
     }

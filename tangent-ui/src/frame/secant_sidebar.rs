@@ -15,7 +15,7 @@ use std::rc::Rc;
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{FOOTER_GAP, SECTION_GAP, SIDEBAR_INSET};
 use secant_kit::chrome::{Audio, PressOn, RowEnd, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_X, WINDOW_INSET, action_row, favorite, favorites, folder_row, row_list, space_rail, tab_row, SpaceIcon};
-use secant_kit::chrome::{Glyph, glyph, toolbar_button};
+use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
 use super::drag_regions::probe_keys;
@@ -132,7 +132,7 @@ pub(crate) enum RootRequest {
     /// The Peek bar's copy-link button.
     CopyPeekUrl,
     /// A scroll on the sidebar, for the space swipe.
-    SwipeScroll { dx: f32, dy: f32, phase: gpui::TouchPhase, momentum: bool },
+    SwipeScroll { dx: f32, dy: f32, phase: crate::ui_types::TouchPhase, momentum: bool },
 }
 
 impl Host {
@@ -337,6 +337,15 @@ fn row_key(id: &EntryId) -> String {
 
 /// A Today row: selects as the button goes down (and arms a drag), as
 /// GPUI's does; the press is not the chrome's alone.
+/// A row with its entry's favicon; without one (or with bytes that do not
+/// decode) the kit draws its globe.
+fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
+    match entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+        Some(bitmap) => row.favicon(&bitmap),
+        None => row,
+    }
+}
+
 fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
     let EntryId::Live(target) = entry.id.clone() else {
         return el();
@@ -345,7 +354,7 @@ fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
     let selected = HostEvent::TabSelected { target: target.clone() };
-    let row: El = tab_row(cx, entry.title.clone())
+    let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
@@ -374,7 +383,12 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
     let (press, menu, down) = (host.clone(), host.clone(), host.clone());
     let (id, down_id) = (entry.id.clone(), entry.id.clone());
     let menu_id = entry.id.clone();
-    favorite(cx, entry.title.clone())
+    let tile = favorite(cx, entry.title.clone());
+    let tile = match entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+        Some(bitmap) => tile.icon(&bitmap),
+        None => tile,
+    };
+    tile
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
@@ -423,7 +437,7 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
     let loaded = entry.loaded;
     let (activate, menu, control) = (host.clone(), host.clone(), host.clone());
     let (menu_key, control_key) = (key.clone(), key.clone());
-    let row: El = tab_row(cx, entry.title.clone())
+    let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
         .indent(depth)
@@ -466,8 +480,8 @@ pub(crate) struct ReadingListModel {
     pub radius_sm: f32,
     pub caption: f32,
     pub row_text: f32,
-    pub hover: gpui::Hsla,
-    pub accent: gpui::Hsla,
+    pub hover: crate::ui_types::Hsla,
+    pub accent: crate::ui_types::Hsla,
 }
 
 impl ReadingListModel {
@@ -638,7 +652,7 @@ pub(crate) struct SidebarExtras {
     /// the top on each.
     pub scroll_visit: u64,
     /// The scroll region's edge hairlines.
-    pub hairline: gpui::Hsla,
+    pub hairline: crate::ui_types::Hsla,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -738,11 +752,11 @@ impl SheetModel {
 /// How a split pair is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SplitLook {
-    pub plate: gpui::Hsla,
-    pub rail: gpui::Hsla,
-    pub control: gpui::Hsla,
-    pub hover: gpui::Hsla,
-    pub border: gpui::Hsla,
+    pub plate: crate::ui_types::Hsla,
+    pub rail: crate::ui_types::Hsla,
+    pub control: crate::ui_types::Hsla,
+    pub hover: crate::ui_types::Hsla,
+    pub border: crate::ui_types::Hsla,
     pub radius: f32,
     pub radius_sm: f32,
 }
@@ -1159,3 +1173,90 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
 }
 
 const LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_X + 2.0 * 23.0 + 14.0 + 10.0;
+
+#[cfg(test)]
+mod favicon_tests {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use secant::scene::Prim;
+
+    use super::super::secant_favicons::{self, tests::VALID};
+    use super::*;
+    use crate::state::{Png, ProfileKey, TabKey};
+    use crate::ui_types::PngImage;
+
+    fn entry(id: EntryId, favicon: Option<Png>) -> Entry {
+        Entry {
+            id,
+            title: "A site".into(),
+            url: "https://site.example/".into(),
+            favicon,
+            active: false,
+            loaded: true,
+            loading: false,
+            audible: false,
+            muted: false,
+            capture: Default::default(),
+            split_group: 0,
+        }
+    }
+
+    fn live(favicon: Option<Png>) -> Entry {
+        entry(EntryId::Live(TabKey::new(ProfileKey::new("Default"), uuid::Uuid::from_u128(1))), favicon)
+    }
+
+    fn saved(favicon: Option<Png>) -> Entry {
+        let key = SavedTarget::new(ProfileKey::new("Default"), uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(3));
+        entry(EntryId::Saved(key.key()), favicon)
+    }
+
+    /// The bitmap ids a built element draws.
+    fn pictures(build: impl Fn(&mut Cx, &Rc<Host>) -> El + 'static) -> Vec<u64> {
+        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)));
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+        let mut ui = Ui::new(spec, move |cx| build(cx, &host));
+        ui.frame(240.0, 200.0, 0.0);
+        let drawn = ui.scene().prims.iter().filter_map(|prim| match prim {
+            Prim::Picture(picture) => Some(picture.bitmap.id()),
+            _ => None,
+        });
+        drawn.collect()
+    }
+
+    fn today(favicon: Option<Png>) -> Vec<u64> {
+        let row = live(favicon);
+        pictures(move |cx, host| today_row(cx, &row, None, host))
+    }
+
+    fn saved_list(favicon: Option<Png>) -> Vec<u64> {
+        let row = saved(favicon);
+        pictures(move |cx, host| saved_row(cx, &row, 0, None, host))
+    }
+
+    fn tile(favicon: Option<Png>) -> Vec<u64> {
+        let tile = live(favicon);
+        pictures(move |cx, host| {
+            let built = favorite_tile(cx, &tile, host);
+            favorites(cx).width(200.0).tiles(vec![built]).into()
+        })
+    }
+
+    #[test]
+    fn every_row_kind_draws_the_decoded_favicon() {
+        let png: Png = Arc::new(PngImage::from_bytes(VALID.to_vec()));
+        let id = secant_favicons::bitmap(&png).expect("the product logo decodes").id();
+        assert_eq!(today(Some(png.clone())), vec![id], "Today row");
+        assert_eq!(saved_list(Some(png.clone())), vec![id], "Saved row");
+        assert!(tile(Some(png)).contains(&id), "Favorite tile");
+    }
+
+    #[test]
+    fn bad_favicon_bytes_draw_the_fallback_like_no_favicon() {
+        let bad = || Some(Arc::new(PngImage::from_bytes(b"not a png".to_vec())));
+        for drawn in [today(bad()), saved_list(bad()), tile(bad()), today(None), saved_list(None), tile(None)] {
+            assert!(drawn.is_empty(), "no bitmap without a decoded favicon: {drawn:?}");
+        }
+    }
+}

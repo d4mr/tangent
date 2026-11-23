@@ -15,7 +15,8 @@ use super::*;
 use crate::host_event::{HostEvent, SiteControlAction};
 use crate::state::{SecurityLevel, SiteControls, SiteCookies};
 use crate::surfaces::PermissionKind;
-use gpui::{AnyElement, Div, Hsla, PathBuilder, Pixels, SharedString, Stateful, point};
+use gpui::{AnyElement, Div, PathBuilder, Pixels, SharedString, Stateful, point};
+use crate::ui_types::{Hsla};
 
 /// One left edge, one grid: 12pt of padding inside the 1px border, four
 /// 60pt keys and their three 8pt gaps make the 264pt content width.
@@ -290,10 +291,10 @@ impl BrowserFrame {
             setting_rows(facts.as_ref(), zoom).into_iter().map(|row| self.render_setting_row(row, cx)).collect();
         let site = facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty());
         let glass = components::menu_glass(theme, components::GlassWeight::Regular);
-        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
+        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel.into())
             // The beak draws the edge, so the outline runs unbroken around it.
-            .border_color(gpui::transparent_black())
-            .shadow(theme.panel_shadow())
+            .border_color(crate::ui_types::transparent_black())
+            .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
             .mt(px(BEAK_H))
             .w(px(PANEL_W))
             .p(px(PAD))
@@ -409,7 +410,7 @@ impl BrowserFrame {
                 |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
             ))
         } else if let Some(png) = &action.icon_png {
-            key.child(img(png.clone()).size(px(20.0)).rounded(theme.radius.sm))
+            key.child(img(crate::ui_types::gpui_image(&png)).size(px(20.0)).rounded(theme.radius.sm))
         } else {
             key.child(glyph(crate::icons::PUZZLE, 18.0, theme))
         };
@@ -444,7 +445,7 @@ impl BrowserFrame {
         let line = match row.control {
             RowControl::Switch { on, action } => {
                 let id = row.id.clone();
-                let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
+                let plate = crate::squircle::state_plate(GROUP, theme.radius.md.into(), None, Some(theme.surface_hover));
                 control(row.id.clone(), plate, theme, cx, move |this, _, cx| this.flip(id.clone(), action, cx))
                     .role(gpui::Role::Switch)
                     .aria_label(row.title.clone())
@@ -478,7 +479,7 @@ impl BrowserFrame {
                 .flex()
                 .flex_col()
                 .child(words(px(components::MENU_ROW_TEXT), theme.text_primary, row.title).font_weight(gpui::FontWeight::MEDIUM))
-                .child(words(theme.text.sidebar_row, theme.text_muted, row.state)),
+                .child(words(theme.text.sidebar_row.into(), theme.text_muted, row.state)),
         );
         match row.control {
             RowControl::Switch { on, .. } => line.child(components::switch(self.site_menu.knob(&row.id, on), theme)),
@@ -788,7 +789,7 @@ fn text_button(
     activate: impl Fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>) + 'static,
 ) -> Stateful<Div> {
     let bright = theme.text_primary;
-    let plate = crate::squircle::state_plate(GROUP, theme.radius.md, None, Some(theme.surface_hover));
+    let plate = crate::squircle::state_plate(GROUP, theme.radius.md.into(), None, Some(theme.surface_hover));
     let words = div().relative().text_size(theme.text.sidebar_row).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_muted);
     control(id, plate, theme, cx, activate)
         .aria_label(label)

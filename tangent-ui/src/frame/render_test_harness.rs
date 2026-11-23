@@ -351,7 +351,7 @@ fn hex(color: &str) -> anyhow::Result<Rgba<u8>> {
 fn favicon(index: usize) -> Png {
     const SIZE: u32 = 32;
     let hue = (index as f32 * 0.137).fract();
-    let color = gpui::Rgba::from(gpui::hsla(hue, 0.62, 0.52, 1.0));
+    let color = crate::ui_types::Rgba::from(crate::ui_types::hsla(hue, 0.62, 0.52, 1.0));
     let mut icon = RgbaImage::new(SIZE, SIZE);
     let radius = 7.0;
     for (x, y, pixel) in icon.enumerate_pixels_mut() {
@@ -375,8 +375,8 @@ fn thumbnail(index: usize) -> Png {
 /// from the index.
 fn landscape(width: u32, height: u32, index: usize) -> RgbaImage {
     let hue = (index as f32 * 0.29).fract();
-    let to_rgba = |color: gpui::Hsla| {
-        let color = gpui::Rgba::from(color);
+    let to_rgba = |color: crate::ui_types::Hsla| {
+        let color = crate::ui_types::Rgba::from(color);
         Rgba([(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, 255])
     };
     let mut photo = RgbaImage::new(width, height);
@@ -387,13 +387,13 @@ fn landscape(width: u32, height: u32, index: usize) -> RgbaImage {
         let near = 0.78 + 0.06 * (fx * 4.0 + 1.3 * index as f32).cos();
         let sun = (((fx - 0.68) * aspect).powi(2) + (fy - 0.42).powi(2)).sqrt() < 0.09;
         *pixel = to_rgba(if fy > near {
-            gpui::hsla((hue + 0.33).fract(), 0.35, 0.22, 1.0)
+            crate::ui_types::hsla((hue + 0.33).fract(), 0.35, 0.22, 1.0)
         } else if fy > far {
-            gpui::hsla((hue + 0.5).fract(), 0.3, 0.38, 1.0)
+            crate::ui_types::hsla((hue + 0.5).fract(), 0.3, 0.38, 1.0)
         } else if sun {
-            gpui::hsla((hue + 0.1).fract(), 0.9, 0.82, 1.0)
+            crate::ui_types::hsla((hue + 0.1).fract(), 0.9, 0.82, 1.0)
         } else {
-            gpui::hsla(hue, 0.55, 0.42 + 0.3 * fy, 1.0)
+            crate::ui_types::hsla(hue, 0.55, 0.42 + 0.3 * fy, 1.0)
         });
     }
     photo
@@ -404,7 +404,7 @@ fn png(image: RgbaImage) -> Png {
     image::DynamicImage::ImageRgba8(image)
         .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
         .expect("encoding an in-memory PNG cannot fail");
-    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+    Arc::new(crate::ui_types::PngImage::from_bytes(bytes))
 }
 
 fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
@@ -441,7 +441,7 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
         // which a painted page never wears.
         state.url_bar_color = hex(&fixture.page_color)
             .ok()
-            .map(|Rgba([r, g, b, _])| gpui::rgb(u32::from_be_bytes([0, r, g, b])).into());
+            .map(|Rgba([r, g, b, _])| crate::ui_types::rgb(u32::from_be_bytes([0, r, g, b])).into());
         // The top bar reads the displayed page's load, not the tab row's: a
         // loading fixture tab starts one load cycle there.
         state.displayed_is_loading = active.is_loading;
@@ -506,7 +506,7 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
             artwork_png: Some(favicon(5)),
         });
     if let Some(width) = fixture.sidebar_width {
-        state.sidebar_width = px(width);
+        state.sidebar_width = px(width).into();
     }
 }
 
@@ -593,7 +593,7 @@ fn open_surface(
             seed_site_controls(&mut frame.state.borrow_mut());
         }
         "extension_popup" => {
-            frame.set_extension_popup(Some(gpui::size(gpui::px(320.0), gpui::px(240.0))), cx)
+            frame.set_extension_popup(Some((gpui::size(gpui::px(320.0), gpui::px(240.0))).into()), cx)
         }
         "command_bar" | "command_bar_typed" => frame.open_palette(PaletteMode::Navigate, window, cx),
         // ⌘T with nothing typed: the whole command table, held to the
@@ -650,8 +650,8 @@ fn open_surface(
                 title: tab.title.clone(),
                 favicon_png: tab.favicon_png.clone(),
                 source: crate::state::DragSource::List,
-                started_at: gpui::point(px(120.0), px(400.0)),
-                position: gpui::point(px(150.0), px(330.0)),
+                started_at: (gpui::point(px(120.0), px(400.0))).into(),
+                position: (gpui::point(px(150.0), px(330.0))).into(),
                 active: true,
             });
             drag.drag_insert_slot = Some(1);
@@ -1263,8 +1263,8 @@ fn blur_backdrop(canvas: &mut RgbaImage, batch: &[BackdropBlur]) -> Vec<DrawnBlu
 /// sizes and legibility-through-glass can be judged.
 struct PageMock {
     photo: Png,
-    background: gpui::Hsla,
-    ink: gpui::Hsla,
+    background: crate::ui_types::Hsla,
+    ink: crate::ui_types::Hsla,
     variant: usize,
 }
 
@@ -1296,8 +1296,8 @@ impl Render for PageMock {
         let (ink, background) = (self.ink, self.background);
         let muted = ink.opacity(0.62);
         let rule = ink.opacity(0.12);
-        let link = gpui::hsla(0.6, 0.72, 0.42, 1.0);
-        let accent = gpui::hsla(0.02, 0.78, 0.48, 1.0);
+        let link = crate::ui_types::hsla(0.6, 0.72, 0.42, 1.0);
+        let accent = crate::ui_types::hsla(0.02, 0.78, 0.48, 1.0);
         let paragraphs = PAGE_PARAGRAPHS.iter().cycle().skip(self.variant * 2).take(6);
         div()
             .size_full()
@@ -1361,7 +1361,7 @@ impl Render for PageMock {
                                 "Fourteen cars, a crew of eleven and a timetable that now runs past midnight. How an old line became the busiest night route in the city.",
                             ))
                             .child(div().text_size(px(13.0)).text_color(muted).child("By Marta Okafor · 12 min read · Updated 08:40"))
-                            .child(gpui::img(self.photo.clone()).w_full().h(px(300.0)).rounded(px(6.0)))
+                            .child(gpui::img(crate::ui_types::gpui_image(&self.photo)).w_full().h(px(300.0)).rounded(px(6.0)))
                             .child(div().text_size(px(12.0)).text_color(muted).child(
                                 "The upper line at dusk, seen from the chapel steps. Photograph: courier staff.",
                             ))
@@ -1392,8 +1392,8 @@ impl Render for PageMock {
                                     .h(px(150.0))
                                     .p(px(18.0))
                                     .rounded(px(6.0))
-                                    .bg(gpui::hsla(0.55, 0.65, 0.36, 1.0))
-                                    .text_color(gpui::white())
+                                    .bg(crate::ui_types::hsla(0.55, 0.65, 0.36, 1.0))
+                                    .text_color(crate::ui_types::white())
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.0))
@@ -1605,15 +1605,15 @@ fn tick(cx: &mut HeadlessAppContext, mounted: &Mounted) -> anyhow::Result<()> {
 /// (0: the active tab, 1: the Peek page).
 struct Pages {
     photo: Png,
-    background: gpui::Hsla,
-    ink: gpui::Hsla,
+    background: crate::ui_types::Hsla,
+    ink: crate::ui_types::Hsla,
     laid_out: Vec<((u32, u32, usize), RgbaImage)>,
 }
 
 impl Pages {
     fn new(fixture: &Fixture) -> anyhow::Result<Self> {
         let color = hex(&fixture.page_color)?;
-        let rgba = gpui::Rgba {
+        let rgba = crate::ui_types::Rgba {
             r: color.0[0] as f32 / 255.0,
             g: color.0[1] as f32 / 255.0,
             b: color.0[2] as f32 / 255.0,
@@ -1623,7 +1623,7 @@ impl Pages {
         Ok(Self {
             photo: png(landscape(1200, 600, 3)),
             background: rgba.into(),
-            ink: if light { gpui::hsla(0.66, 0.08, 0.13, 1.0) } else { gpui::hsla(0.0, 0.0, 0.92, 1.0) },
+            ink: if light { crate::ui_types::hsla(0.66, 0.08, 0.13, 1.0) } else { crate::ui_types::hsla(0.0, 0.0, 0.92, 1.0) },
             laid_out: Vec::new(),
         })
     }
@@ -2033,8 +2033,8 @@ impl Render for Sheet {
             .flex_col()
             .p(px(SHEET_GAP))
             .gap(px(12.0))
-            .bg(gpui::rgb(0x16161a))
-            .text_color(gpui::rgb(0xececf1))
+            .bg(crate::ui_types::rgb(0x16161a))
+            .text_color(crate::ui_types::rgb(0xececf1))
             .child(div().h(px(SHEET_HEADER - 12.0)).text_size(px(20.0)).child(self.title.clone()))
             .children(self.tiles.chunks(self.columns.max(1)).map(|row| {
                 div().flex().gap(px(SHEET_GAP)).children(row.iter().map(|(label, image)| {
@@ -2045,7 +2045,7 @@ impl Render for Sheet {
                             div()
                                 .h(px(SHEET_LABEL))
                                 .text_size(px(15.0))
-                                .text_color(gpui::rgb(0xa1a1aa))
+                                .text_color(crate::ui_types::rgb(0xa1a1aa))
                                 .child(label.clone()),
                         )
                         .child(gpui::img(image.clone()).w(size.width).h(size.height))

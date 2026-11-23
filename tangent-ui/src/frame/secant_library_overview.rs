@@ -3,8 +3,6 @@
 //! app's; the reveal, the keyboard cursor and the drag's light are the
 //! kit's. What it asks goes to the root's one overview gateway.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use secant::prelude::*;
@@ -14,7 +12,6 @@ use secant_kit::chrome::{OverviewPick, overview_column, overview_row, spaces_ove
 use super::library::LibraryPress;
 use super::library_overview::{OverviewColumnProjection, OverviewEvent, OverviewItem, OverviewProjection};
 use super::secant_sidebar::{Host, RootRequest};
-use crate::state::Png;
 
 /// The kit's stage: its key is the rect the overview claims from the page.
 pub(crate) const STAGE: &str = "overview";
@@ -28,31 +25,10 @@ fn picked(column: &OverviewColumnProjection, pick: Option<OverviewPick>) -> Opti
     column.rows.get(index)?.item.clone()
 }
 
-/// Decoded favicons by the host's PNG, kept for the rows on screen.
-type Favicons = Rc<RefCell<HashMap<usize, (Png, Option<Bitmap>)>>>;
-
-fn favicon(cache: &Favicons, png: &Png) -> Option<Bitmap> {
-    let key = std::sync::Arc::as_ptr(png) as usize;
-    let mut cache = cache.borrow_mut();
-    if let Some((held, bitmap)) = cache.get(&key)
-        && std::sync::Arc::ptr_eq(held, png)
-    {
-        return bitmap.clone();
-    }
-    let bitmap = Bitmap::from_png(png.bytes()).map_err(|error| log::warn!("overview favicon did not decode: {error}")).ok();
-    cache.insert(key, (png.clone(), bitmap.clone()));
-    bitmap
-}
-
 /// The overview at `width` by `height` (the window's), from the rail's edge.
 pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, width: f32, height: f32) -> El {
     let stage = Theme::resolve(model.stage);
     let columns = Rc::new(model.columns.clone());
-    let favicons: Favicons = cx.state("overview-favicons", || Favicons::default()).get(cx);
-    {
-        let live: Vec<_> = columns.iter().flat_map(|column| &column.rows).filter_map(|row| row.favicon.as_ref()).map(std::sync::Arc::as_ptr).collect();
-        favicons.borrow_mut().retain(|_, (png, _)| live.contains(&std::sync::Arc::as_ptr(png)));
-    }
     let mut overview = spaces_overview(&stage, "spaces-overview")
         .open(model.wanted)
         .area((width - LIBRARY_RAIL_W).max(0.0), height)
@@ -65,7 +41,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         }
         for (index, entry) in spec.rows.iter().enumerate() {
             let mut row = overview_row(entry.title.clone()).folder(entry.folder).active(entry.active);
-            if let Some(bitmap) = entry.favicon.as_ref().and_then(|png| favicon(&favicons, png)) {
+            if let Some(bitmap) = entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
                 row = row.favicon(&bitmap);
             }
             column = if index < spec.saved_count { column.saved(row) } else { column.tab(row) };

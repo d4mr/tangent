@@ -2229,7 +2229,7 @@ pub(super) fn history_scripts() -> Vec<Script> {
 }
 
 fn popup_shows(frame: &mut BrowserFrame, cx: &mut Context<BrowserFrame>) {
-    frame.set_extension_popup(Some(gpui::size(px(240.0), px(120.0))), cx);
+    frame.set_extension_popup(Some((gpui::size(px(240.0), px(120.0))).into()), cx);
 }
 
 pub(super) fn extension_popup_scripts() -> Vec<Script> {
@@ -2252,7 +2252,7 @@ pub(super) fn extension_popup_scripts() -> Vec<Script> {
         s("extension_popup_resize_and_close", vec![
             Click(At::Named(Button, "Translate")),
             Frame("the popup's page shows", popup_shows),
-            Frame("the page grows", |frame, cx| frame.set_extension_popup(Some(gpui::size(px(320.0), px(200.0))), cx)),
+            Frame("the page grows", |frame, cx| frame.set_extension_popup(Some((gpui::size(px(320.0), px(200.0))).into()), cx)),
             Frame("the page closes itself", |frame, cx| frame.set_extension_popup(None, cx)),
         ]),
         s("extension_popup_from_site_menu", vec![
