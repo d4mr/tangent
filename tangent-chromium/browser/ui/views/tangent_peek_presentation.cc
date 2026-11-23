@@ -36,6 +36,11 @@ void TangentPeekPresentation::SetPresentation(float recede,
     view_->peek_scrim_->SetScrimColor(scrim);
   }
   if (view_->transplant_controller_) {
+    // A WebKit page sits above the compositor's scrim and carries its own.
+    for (int pane = 0; pane < 2; ++pane) {
+      TangentContentEngine::ApplyScrim(
+          view_->transplant_controller_->pane_contents(pane), scrim);
+    }
     if (PeekOverlayPresenter* presenter =
             view_->transplant_controller_->peek_presenter()) {
       presenter->SetPresentation(presented, snapshot_alpha, plate);

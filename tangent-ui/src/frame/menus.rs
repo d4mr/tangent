@@ -11,7 +11,7 @@
 use super::anim::Presence;
 use super::*;
 use crate::host_event::{HostEvent, SiteControlAction};
-use crate::state::{SecurityLevel, SiteControls, SiteCookies};
+use crate::state::{PageEngine, SecurityLevel, SiteControls, SiteCookies};
 use crate::surfaces::PermissionKind;
 
 const BEAK_H: f32 = 9.0;
@@ -71,19 +71,86 @@ pub(crate) enum RowKind {
     Permission(PermissionKind),
     Cookies,
     Zoom,
+    /// The page plays in WebKit, and the way back.
+    Engine,
+    /// Always open this site in WebKit.
+    EngineRemember,
+    /// What a WebKit tab leaves behind.
+    EngineNote,
 }
 
 pub(crate) enum RowControl {
     None,
     Switch { on: bool, action: SiteControlAction },
     Zoom,
+    Engine { on: bool, press: EnginePress },
 }
 
-/// The rows, in order: every PageInfo permission, third-party cookies when
-/// Chromium shows that control, and zoom.
-fn setting_rows(facts: Option<&SiteControls>, zoom: i32) -> Vec<SettingRow> {
+/// What a press on an engine row asks the host for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnginePress {
+    BackToChromium,
+    Remember(bool),
+}
+
+/// The window's facts about the engine rows, beside the session's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EngineContext {
+    engine: PageEngine,
+    /// False in a window that keeps nothing (Incognito, a sealed space).
+    may_remember: bool,
+}
+
+impl EngineContext {
+    fn of(state: &crate::state::WindowState) -> Self {
+        Self { engine: state.page_engine, may_remember: !state.seal.refuses_durable() }
+    }
+}
+
+/// A WebKit page's rows: the engine and the way back, the remember switch
+/// where the window may keep it, and what the tab does without.
+fn engine_rows(facts: &SiteControls, context: EngineContext) -> Vec<SettingRow> {
+    if context.engine != PageEngine::WebKit {
+        return Vec::new();
+    }
+    let control = if facts.engine_switchable { RowControl::Engine { on: true, press: EnginePress::BackToChromium } } else { RowControl::None };
+    let mut rows = vec![SettingRow {
+        id: "site-engine".into(),
+        kind: RowKind::Engine,
+        in_use: None,
+        title: "Playing with WebKit".into(),
+        state: "Switch back to Chromium".into(),
+        control,
+    }];
+    if facts.engine_switchable && context.may_remember {
+        let on = facts.engine_remembered;
+        rows.push(SettingRow {
+            id: "site-engine-remember".into(),
+            kind: RowKind::EngineRemember,
+            in_use: None,
+            title: format!("Always use WebKit for {}", facts.site),
+            state: if on { "On" } else { "Off" }.into(),
+            control: RowControl::Engine { on, press: EnginePress::Remember(!on) },
+        });
+    }
+    rows.push(SettingRow {
+        id: "site-engine-note".into(),
+        kind: RowKind::EngineNote,
+        in_use: None,
+        title: "Extensions don't run in this tab".into(),
+        state: "Chromium site settings don't apply".into(),
+        control: RowControl::None,
+    });
+    rows
+}
+
+/// The rows, in order: a WebKit page's engine rows, every PageInfo
+/// permission, third-party cookies when Chromium shows that control, and
+/// zoom.
+fn setting_rows(facts: Option<&SiteControls>, zoom: i32, context: EngineContext) -> Vec<SettingRow> {
     let mut rows = Vec::new();
     if let Some(facts) = facts {
+        rows.extend(engine_rows(facts, context));
         rows.extend(facts.permissions.iter().enumerate().map(|(row, permission)| {
             let hue = if permission.kind == PermissionKind::Microphone { HUE_MIC } else { HUE_CAMERA };
             let action = SiteControlAction::Permission { row };
@@ -148,6 +215,20 @@ impl BrowserFrame {
         self.emit(HostEvent::SiteControl { generation: self.site_menu.generation, control });
     }
 
+    fn engine_press(&mut self, press: EnginePress) {
+        match press {
+            EnginePress::BackToChromium => {
+                let target = self.state.borrow().active_tab_id.clone();
+                if let Some(target) = target {
+                    self.leave_site_menu(HostEvent::PageEngineRequested { target, engine: PageEngine::Chromium.wire() });
+                }
+            }
+            EnginePress::Remember(remember) => {
+                self.emit(HostEvent::WebkitOriginRemembered { generation: self.site_menu.generation, remember });
+            }
+        }
+    }
+
     /// Every action that leaves the menu's own settings closes it first.
     fn leave_site_menu(&mut self, event: HostEvent) {
         self.close_transient_ui();
@@ -194,11 +275,11 @@ impl BrowserFrame {
         }
         let state = self.state.borrow();
         let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
-        let rows = setting_rows(facts.as_ref(), state.zoom_percent)
+        let rows = setting_rows(facts.as_ref(), state.zoom_percent, EngineContext::of(&state))
             .into_iter()
             .map(|row| {
                 let switch = match row.control {
-                    RowControl::Switch { on, .. } => Some(on),
+                    RowControl::Switch { on, .. } | RowControl::Engine { on, .. } => Some(on),
                     _ => None,
                 };
                 (row.id.to_string(), row.kind, row.in_use, row.title, row.state, switch)
@@ -250,13 +331,15 @@ impl BrowserFrame {
                 let control = {
                     let state = self.state.borrow();
                     let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
-                    setting_rows(facts.as_ref(), state.zoom_percent).into_iter().find(|row| row.id.as_ref() == id).and_then(|row| match row.control {
-                        RowControl::Switch { action, .. } => Some(action),
-                        _ => None,
-                    })
+                    setting_rows(facts.as_ref(), state.zoom_percent, EngineContext::of(&state))
+                        .into_iter()
+                        .find(|row| row.id.as_str() == id)
+                        .map(|row| row.control)
                 };
-                if let Some(action) = control {
-                    self.site_control(action);
+                match control {
+                    Some(RowControl::Switch { action, .. }) => self.site_control(action),
+                    Some(RowControl::Engine { press, .. }) => self.engine_press(press),
+                    _ => {}
                 }
             }
             SitePress::Security => self.leave_site_menu(HostEvent::SiteSettingsRequested { page: None, anchor: None }),

@@ -375,6 +375,19 @@ struct RebindSpaceProfileResult {
   std::vector<RebindViewportReceipt> affected_viewports;
 };
 
+// The native effect of moving a displayed tab between content engines
+// (TangentContentEngine). The coordinator stays browser-free: it serializes the
+// switch and commits the unchanged presentation only on kApplied.
+enum class ContentEngineEffectResult {
+  kApplied,
+  // Nothing changed: the previous native presentation is intact.
+  kRolledBack,
+  // The pane could not be put back, so the viewport fails closed to Landing.
+  kLost,
+};
+using ContentEngineEffect =
+    base::OnceCallback<ContentEngineEffectResult()>;
+
 class PresentationBackend {
 public:
   virtual ~PresentationBackend() = default;
@@ -870,6 +883,13 @@ public:
   // never interleave with an in-flight transition; it never focuses.
   void RefreshPresentation(ViewportId viewport_id,
                            RefreshCallback callback = {});
+  // The one gateway that moves a tab between content engines. Serialized with
+  // selections on the same queue. Refused unless `viewport_id` has settled
+  // on a presentation containing `tab_id` with no Peek placed over it. The
+  // presentation's identity does not change: the same tab stays displayed.
+  void SwitchContentEngine(ViewportId viewport_id, TabId tab_id,
+                           ContentEngineEffect effect,
+                           RefreshCallback callback = {});
   // Serialized favorite membership transaction: resolve -> prepare target ->
   // suppress projections -> checked live move -> durable row move ->
   // displayed-host-kind re-record -> one final publish. Failure leaves both
@@ -1057,6 +1077,9 @@ private:
                            const ProfileKey &profile_key,
                            DisplayedSplit closing);
   void ReduceRefreshPresentation(ViewportId viewport_id,
+                                 RefreshCallback callback);
+  void ReduceSwitchContentEngine(ViewportId viewport_id, TabId tab_id,
+                                 ContentEngineEffect effect,
                                  RefreshCallback callback);
   void ReduceSetFavorite(SavedTarget target, TabId tab_id, bool favorite,
                          std::optional<SavedRowPlacement> placement,

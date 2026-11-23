@@ -456,6 +456,10 @@ std::string TangentDisplayUrl(const GURL& url) {
 // GetVisibleURL() names, so a level pushed beside TangentDisplayUrl(
 // GetVisibleURL()) describes that URL. A raw fact; GPUI owns the marker.
 uint8_t VisibleSecurityLevel(content::WebContents* contents) {
+  if (const std::optional<uint8_t> webkit =
+          TangentContentEngine::CarrierSecurityLevel(contents)) {
+    return *webkit;
+  }
   return static_cast<uint8_t>(
       contents ? chrome_security_state::GetSecurityLevel(contents)
                : security_state::NONE);

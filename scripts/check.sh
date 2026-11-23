@@ -87,6 +87,10 @@ python3 scripts/check-mouse-path-cursor-query.py
 python3 scripts/check_tab_strip_gateway_test.py
 python3 scripts/check-tab-strip-gateway.py
 
+# WebKit is reached by dlopen in the browser process only. This proves the
+# scanner can fail; test-all.sh runs it on the built binaries.
+"$SCRIPT_DIR/check-webkit-not-linked.sh" --self-test
+
 # An allowlist filter silently omits any suite nobody remembered to add,
 # and the omission looks exactly like a passing suite. Checked, not trusted.
 python3 scripts/check-test-filter.py

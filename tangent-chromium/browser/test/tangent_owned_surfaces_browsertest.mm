@@ -1733,8 +1733,10 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   std::vector<Surface> cards = SurfaceWaiter(contents()).Wait();
   ASSERT_EQ(cards.size(), 1u);
   const auto& card = std::get<surfaces::InfoBarFacts>(cards.front().facts);
-  EXPECT_EQ(card.title, "Protected content isn't supported yet");
-  EXPECT_NE(card.message.find("127.0.0.1"), std::string::npos);
+  EXPECT_EQ(card.title, "This video needs Apple FairPlay");
+  // This server is plain http, which a WebKit tab may not hold: no offer.
+  EXPECT_TRUE(card.ok_label.empty());
+  EXPECT_TRUE(card.link_text.empty());
   EXPECT_TRUE(card.closeable);
 
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,

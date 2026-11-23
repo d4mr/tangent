@@ -32,11 +32,15 @@ enum class DiscardProtection {
   // A hidden workspace host's tab that no viewport shows. Its host-active
   // bit does not protect it; attaching it later reloads it.
   kUndisplayedHostTab,
+  // A WebKit tab's renderer-less carrier, displayed or not. Discarding it
+  // would destroy the page WebKit holds and frees nothing in Chromium.
+  kWebKitCarrier,
 };
 
 // The decision, separated from the lookups so it can be tested exhaustively.
 DiscardProtection ClassifyDiscardProtection(InternalBrowserRole role,
-                                            bool displayed);
+                                            bool displayed,
+                                            bool webkit_carrier = false);
 
 // Null-safe. Never creates the workspace service for a stock tab.
 DiscardProtection DiscardProtectionFor(content::WebContents* contents);

@@ -18,6 +18,7 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "tangent/browser/tangent_profile_domain.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 
@@ -267,6 +268,8 @@ void TangentTabId::PopulateExtraData(
     extra_data->insert_or_assign(std::string(kCustomTitleExtraDataKey),
                                  base::UTF16ToUTF8(custom_title));
   }
+  // Every save funnels through here, so the tab's engine rides with its id.
+  TangentContentEngine::PopulateExtraData(contents, extra_data);
 }
 
 // static
@@ -280,6 +283,7 @@ bool TangentTabId::RestoreFromExtraData(
   if (!Restore(contents, base::Uuid::ParseLowercase(it->second))) {
     return false;
   }
+  TangentContentEngine::RestoreFromExtraData(contents, extra_data);
   auto title = extra_data.find(std::string(kCustomTitleExtraDataKey));
   if (title == extra_data.end() || title->second.empty()) {
     return true;

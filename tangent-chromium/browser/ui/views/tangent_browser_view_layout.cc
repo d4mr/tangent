@@ -16,6 +16,7 @@
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
@@ -126,6 +127,14 @@ void TangentBrowserViewLayout::PlacePanes() {
     host->SetBoundsRect(page);
     ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
                        radii(page == pane_page ? layout.page_corners : 0));
+    // A WebKit surface is an NSView sibling of the compositor, so the views
+    // layer's clip doesn't reach it.
+    const uint32_t surface_corners =
+        page == pane_page ? layout.page_corners : 0;
+    TangentContentEngine::ApplyCorners(
+        transplant->pane_contents(pane), radius,
+        surface_corners & GpuiPaneLayout::kCornerBottomLeft,
+        surface_corners & GpuiPaneLayout::kCornerBottomRight);
     if (devtools) {
       devtools->LayoutPane(pane, layout);
       views::WebView* frontend = devtools->web_view(pane);

@@ -494,6 +494,17 @@ impl SecantDriver {
             self.ahead += 1.0 / 60.0;
             root.layout(paint.clone(), width, height, self.now());
         }
+        // A loading top bar schedules a delayed wake (`Cx::rebuild_at`) for its
+        // Reload -> Stop transition instead of running frames while waiting:
+        // honour that scheduled wake so the settled state shows Stop.
+        if paint.top_bar.as_ref().is_some_and(|bar| bar.loading)
+            && let Some(wait) = root.ui().wake_in()
+            && wait > 0.0
+            && self.now() + wait as f64 - started < 1.0
+        {
+            self.ahead += wait as f64 + 1e-4;
+            root.layout(paint.clone(), width, height, self.now());
+        }
         root.push_drag_zones(fullscreen);
         // Embed-first: the host owns Secant's clock. A frame that leaves it
         // where it was freezes every spring, fade and timer in the tree.
@@ -1524,6 +1535,8 @@ pub(super) fn top_bar_scripts() -> Vec<Script> {
                         cookies: crate::state::SiteCookies::Blocked,
                         cookies_enforced: false,
                         cookie_sites_allowed: Some(2),
+                        engine_remembered: false,
+                        engine_switchable: false,
                         permissions: vec![crate::state::SitePermission {
                             kind: crate::surfaces::PermissionKind::Camera,
                             title: "Camera".into(),

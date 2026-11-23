@@ -46,7 +46,7 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
     return;
   }
   displayed_loading_observer_->ObserveDisplayedContents(displayed);
-  OnDisplayedLoadingChanged(displayed && displayed->IsLoading(), false);
+  OnDisplayedLoadingChanged(TangentContentEngine::IsLoading(displayed), false);
 }
 
 void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
@@ -68,6 +68,26 @@ void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
   // tabs in a host still cannot twirl; that needs an observer on the host
   // model, which is a larger change than restoring the affordance you lost.
   SyncTabsToAllWindows();
+}
+
+void TangentBrowserView::OnContentEngineFactsChanged(
+    content::WebContents* contents) {
+  if (!gpui_handle_ || EffectivePageWebContents() != contents) {
+    return;
+  }
+  SyncDisplayedFullscreenToGpui();
+  const bool loading = TangentContentEngine::IsLoading(contents);
+  if (loading != last_loading_) {
+    OnDisplayedLoadingChanged(loading, /*is_reload=*/false);
+  }
+}
+
+void TangentBrowserView::SyncTabsAfterContentEngineChange() {
+  SyncTabsToAllWindows();
+}
+
+void TangentBrowserView::OpenContentEngineUrl(const GURL& url) {
+  OpenGpuiUrl("new_tab", url);
 }
 
 void TangentBrowserView::SyncZoomToGpui() {

@@ -26,6 +26,11 @@ v8_symbol_level = 1
 
 dcheck_always_on = false
 
+# macOS 14 is Tangent's floor: a WebKit tab's
+# per-profile storage needs WKWebsiteDataStore.dataStoreForIdentifier:.
+mac_deployment_target = "14.0"
+mac_min_system_version = "14.0"
+
 use_system_xcode = true
 
 # H.264 and AAC support.

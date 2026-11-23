@@ -5,12 +5,17 @@
 
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/tabs/public/tab_interface.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 
 DiscardProtection ClassifyDiscardProtection(InternalBrowserRole role,
-                                            bool displayed) {
+                                            bool displayed,
+                                            bool webkit_carrier) {
+  if (webkit_carrier) {
+    return DiscardProtection::kWebKitCarrier;
+  }
   switch (role) {
     case InternalBrowserRole::kNone:
       return DiscardProtection::kStock;
@@ -28,6 +33,9 @@ DiscardProtection ClassifyDiscardProtection(InternalBrowserRole role,
 }
 
 DiscardProtection DiscardProtectionFor(content::WebContents* contents) {
+  if (TangentContentEngine::IsCarrier(contents)) {
+    return DiscardProtection::kWebKitCarrier;
+  }
   tabs::TabInterface* const tab =
       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
   BrowserWindowInterface* const window =

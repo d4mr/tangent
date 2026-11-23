@@ -126,12 +126,12 @@ void TangentTabsProjection::SyncTabs() {
         ++next_split_group_id;
       }
     }
-    tab.is_loading = contents->IsLoading();
+    tab.is_loading = TangentContentEngine::IsLoading(contents);
     // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
     // changes fire content::INVALIDATE_TYPE_AUDIO, which Browser maps to
     // NotifyTabUIChanged(kAll) -> OnTabChangedAt -> SyncTabsToAllWindows,
     // so no extra observer is needed here.
-    tab.is_audible = contents->IsCurrentlyAudible();
+    tab.is_audible = TangentContentEngine::IsAudible(contents);
     tab.is_muted = contents->IsAudioMuted();
     // Camera, mic and screen capture. Each change fires INVALIDATE_TYPE_TAB,
     // which reaches this sync the same way audibility does.
@@ -264,6 +264,8 @@ void TangentTabsProjection::SyncTabs() {
                          security_state::NONE);
     SetNavStateGpuiMac(view_->gpui_handle_, false, false);
     WindowSetUrlBarColorGpuiMac(view_->gpui_handle_, 0);
+    WindowSetPageEngineGpuiMac(view_->gpui_handle_,
+                               webkit::PageEngine::kChromium);
   } else {
     // The WINDOW bar projects the window's own page (the anchor while a Peek is
     // open) -- URL, nav state, strip colour. The Peek has its own bar
@@ -283,8 +285,11 @@ void TangentTabsProjection::SyncTabs() {
     // chrome::CanGoBack(browser()), which keys off THIS window's Browser) stays
     // correct for a transplanted tab. The null guard above keeps the original
     // SEGV protection during InitGpuiBridge (no active tab yet -> reset).
-    SetNavStateGpuiMac(view_->gpui_handle_, active->GetController().CanGoBack(),
-                       active->GetController().CanGoForward());
+    SetNavStateGpuiMac(view_->gpui_handle_,
+                       TangentContentEngine::CanGoBack(active),
+                       TangentContentEngine::CanGoForward(active));
+    WindowSetPageEngineGpuiMac(view_->gpui_handle_,
+                               TangentContentEngine::EngineOf(active));
     // Page color for the URL strip so it reads as the top of THIS page.
     // Priority:
     //   1. The renderer's computed document background (RWHV background,
@@ -331,7 +336,9 @@ uint32_t TangentTabsProjection::ResolveStripColor(
   // document has committed: the initial empty document has no colour of its
   // own.
   std::optional<SkColor> tc;
-  if (!contents->GetLastCommittedURL().is_empty()) {
+  if (TangentContentEngine::IsCarrier(contents)) {
+    tc = TangentContentEngine::CarrierStripColor(contents);
+  } else if (!contents->GetLastCommittedURL().is_empty()) {
     const std::optional<SkColor> bg = contents->GetBackgroundColor();
     tc = bg && SkColorGetA(*bg) == 0xFF ? bg : contents->GetThemeColor();
   }

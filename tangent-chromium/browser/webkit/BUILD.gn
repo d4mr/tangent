@@ -1,0 +1,33 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+# The browser-free rules of the WebKit tab surface. The surface itself (which
+# calls into TangentBrowserView and the tab strip) compiles into
+# //chrome/browser/ui through //tangent/sources.gni.
+#
+# NO target here or there may list WebKit.framework: Chromium's helpers enter
+# Seatbelt before they dlopen the framework that holds this code, so linking
+# WebKit would load it into every sandboxed helper. The browser process loads
+# it at runtime (tangent_webkit_loader.mm), and
+# scripts/check-webkit-not-linked.sh fails the build's artifact otherwise.
+
+source_set("content_engine_core") {
+  sources = [
+    "tangent_content_engine_core.cc",
+    "tangent_content_engine_core.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+
+  deps = [
+    "//components/pref_registry",
+    "//components/prefs",
+  ]
+}
+
+# tangent_content_engine_unittest.cc is listed in
+# //tangent/browser/surfaces:unit_tests, which chrome/test already links and
+# which reaches the discard classifier through //chrome/browser/ui.

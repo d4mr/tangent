@@ -111,6 +111,9 @@ pub(crate) struct TopBarModel {
     pub notice: Option<(String, f64)>,
     /// What the active tab is capturing.
     pub capture: Capture,
+    /// The page plays in WebKit: the bar says so, and the chip opens the menu
+    /// that switches it back.
+    pub webkit: bool,
 }
 
 /// One pinned extension action as the bar shows it.
@@ -178,8 +181,27 @@ impl TopBarModel {
                 .as_ref()
                 .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key))
                 .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
+            webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
         }
     }
+}
+
+/// The quiet chip naming a WebKit page's engine; a press opens the site menu.
+fn webkit_chip(host: &Rc<Host>) -> El {
+    row()
+        .key("webkit-chip")
+        .height(24.0)
+        .padding_xy(8.0, 0.0)
+        .radius(12.0)
+        .squircle()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .hairline(Ink::Faint)
+        .border_place(BorderPlace::Inside)
+        .role(Role::Button)
+        .label("Playing with WebKit. Open the site menu.")
+        .on_press(ask(host, RootRequest::ToggleSiteMenu))
+        .child(text("WebKit").font_size(11.0).weight(500.0).ink(Ink::Quiet))
 }
 
 /// One nav verb.
@@ -213,21 +235,6 @@ pub(super) fn kit_marker(marker: SiteMarker) -> KitMarker {
 
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
-/// How long a load runs before the kit's bar turns Reload into Stop (its
-/// private `RELOAD_TAIL`).
-const STOP_SHOWS_AFTER: f64 = 0.56;
-
-/// The kit's bar picks Reload or Stop when it builds, and stops asking for
-/// frames once its glint has faded in, before the turn is due. With nothing
-/// else moving (Reduce Motion, a load no press started) Stop would wait for
-/// an unrelated rebuild, so ask for frames until it is due.
-fn keep_frames_until_stop_shows(cx: &mut Cx, loading: bool) {
-    let now = cx.now();
-    let began = cx.state("load-began", || Rc::new(std::cell::Cell::new(None::<f64>))).get(cx);
-    began.set(loading.then(|| began.get().unwrap_or(now)));
-    cx.animate_while(began.get().is_some_and(|at| now - at < STOP_SHOWS_AFTER));
-}
-
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     let mut bar = top_bar(cx).loading(model.loading);
     if model.sidebar_collapsed {
@@ -290,6 +297,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
         }
     }
+    if model.webkit {
+        bar = bar.trailing(webkit_chip(host));
+    }
     // Whatever else the bar hides, a page that is capturing says so.
     if model.page_shown
         && let Some(pill) = capture::top_bar_pill(cx, model.capture)
@@ -297,7 +307,6 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.trailing(pill);
     }
     let bar = bar.motion(cx);
-    keep_frames_until_stop_shows(cx, model.loading);
     let width = model.right - model.left;
     let r = CARD_RADIUS;
     // The strip is the page card's cap: the page's own opaque fill (an

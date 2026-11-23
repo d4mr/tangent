@@ -26,6 +26,8 @@
 #include "tangent/browser/surfaces/protected_media.mojom.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
+#include "tangent/browser/webkit/tangent_webkit_surface.h"
 #include "url/origin.h"
 
 namespace tangent::surfaces {
@@ -58,6 +60,13 @@ class ProtectedMediaNotice
       phase_ = Phase::kSettled;
       return;
     }
+    // The user chose WebKit for this site: no card, and no wait for a grace
+    // period whose only purpose is deciding whether to ask.
+    if (TangentContentEngine::IsOriginRemembered(&GetWebContents()) &&
+        TangentContentEngine::RequestWebKit(&GetWebContents())) {
+      phase_ = Phase::kSettled;
+      return;
+    }
     phase_ = Phase::kWaitingForPlayback;
     origin_ = origin;
     grace_.Start(FROM_HERE, kProtectedMediaPlaybackGrace,
@@ -75,16 +84,30 @@ class ProtectedMediaNotice
   // Whatever the page probed for, it can play.
   void OnPlaybackStarted() { Reset(Phase::kSettled); }
 
-  // SurfaceClient: the card only informs, so closing it is the one answer.
+  // SurfaceClient: play it in WebKit, always do so for this site, or close.
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {
-    if (answer.action != SurfaceAction::kDismiss || phase_ != Phase::kShown) {
+    if (phase_ != Phase::kShown) {
       return false;
     }
-    if (dismissed_.size() < kMaxDismissedOrigins) {
-      dismissed_.insert(origin_);
+    switch (answer.action) {
+      case SurfaceAction::kDismiss:
+        if (dismissed_.size() < kMaxDismissedOrigins) {
+          dismissed_.insert(origin_);
+        }
+        Reset(Phase::kSettled);
+        return true;
+      case SurfaceAction::kFollowLink:
+        if (!offers_remember_) {
+          return false;
+        }
+        // A refused write changes nothing, and this page still plays.
+        TangentContentEngine::SetOriginRemembered(&GetWebContents(), true);
+        [[fallthrough]];
+      case SurfaceAction::kAllow:
+        return PlayWithWebKit();
+      default:
+        return false;
     }
-    Reset(Phase::kSettled);
-    return true;
   }
 
  private:
@@ -107,15 +130,43 @@ class ProtectedMediaNotice
     }
     phase_ = Phase::kShown;
     InfoBarFacts facts;
-    facts.title = "Protected content isn't supported yet";
-    facts.message = base::StrCat(
-        {base::UTF16ToUTF8(url_formatter::FormatOriginForSecurityDisplay(
-             origin_, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC)),
-         " asked to play DRM-protected media, as services like Netflix and "
-         "Spotify do. Tangent can't play it yet."});
+    facts.title = "This video needs Apple FairPlay";
+    can_play_ = TangentContentEngine::CanOfferWebKit(&GetWebContents());
+    offers_remember_ =
+        can_play_ && TangentContentEngine::CanRememberOrigin(&GetWebContents());
+    if (can_play_) {
+      facts.message =
+          "Tangent can play it here using Apple's WebKit. You'll sign in once "
+          "for this profile, and Chrome extensions won't run in this tab.";
+      facts.ok_label = "Play with WebKit";
+      if (offers_remember_) {
+        facts.link_text = base::StrCat(
+            {"Always use WebKit for ",
+             base::UTF16ToUTF8(url_formatter::FormatOriginForSecurityDisplay(
+                 origin_, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC))});
+      }
+    } else {
+      // A Peek, or a page WebKit can't hold: say so, and offer nothing.
+      facts.message =
+          "Tangent can play it using Apple's WebKit once it's open as a "
+          "secure page in its own tab.";
+    }
     facts.closeable = true;
     surface_ = TangentTabSurfaces::Register(&GetWebContents(), this,
                                             std::move(facts));
+  }
+
+  bool PlayWithWebKit() {
+    if (!can_play_) {
+      return false;
+    }
+    Reset(Phase::kSettled);
+    if (!TangentContentEngine::RequestWebKit(&GetWebContents())) {
+      webkit::ShowWebKitAlert(GetWebContents().GetNativeView(),
+                              "Couldn't play with WebKit",
+                              "Open this tab in a window and try again.");
+    }
+    return true;
   }
 
   void Reset(Phase phase) {
@@ -126,6 +177,9 @@ class ProtectedMediaNotice
 
   Phase phase_ = Phase::kWatching;
   url::Origin origin_;
+  // What the card on screen offered; its answers are checked against it.
+  bool can_play_ = false;
+  bool offers_remember_ = false;
   std::set<url::Origin> dismissed_;
   base::OneShotTimer grace_;
   ScopedSurface surface_;

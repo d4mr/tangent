@@ -167,7 +167,6 @@ fn the_address_reads_as_the_whole_url() {
 
 /// Copy link is a control like its neighbours, so the keyboard reaches it.
 #[test]
-#[ignore = "needs secant-kit: `.focusable()` on the pill's `copy` row in kit/src/chrome/bars.rs; then add \"Copy link\" after \"Address\" in STOPS"]
 fn copy_link_is_a_keyboard_stop() {
     let mut cx = mount();
     focus_chrome(&mut cx);
@@ -245,10 +244,11 @@ fn a_screen_reader_press_selects_a_tab_and_navigates() {
 
 /// Every keyboard stop in the mounted window, in order. Forward is
 /// unavailable (nothing to go forward to), so it is not a stop.
-const STOPS: [&str; 8] = [
+const STOPS: [&str; 9] = [
     "Back",
     "Reload",
     "Address",
+    "Copy link",
     "Site settings",
     "New Tab",
     "Alpha",

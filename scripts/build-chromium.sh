@@ -215,6 +215,11 @@ dcheck_always_on = false
 target_cpu = "arm64"
 use_system_xcode = true
 
+# macOS 14 is Tangent's floor: a WebKit tab's per-profile storage needs
+# WKWebsiteDataStore.dataStoreForIdentifier:.
+mac_deployment_target = "14.0"
+mac_min_system_version = "14.0"
+
 # Real-world media support (h264/aac).
 proprietary_codecs = true
 ffmpeg_branding = "Chrome"

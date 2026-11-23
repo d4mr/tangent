@@ -601,8 +601,6 @@ pub(crate) struct OverlayRoot {
     /// A button went down on the stage: only the press is answered, so its
     /// release is not taken.
     overview_pressed: bool,
-    /// Where the host last put the pointer, while it is over the chrome.
-    pointer: Option<(f32, f32)>,
     /// The sidebar's edge as the paint shows it.
     edge: Option<super::secant_sidebar_edge::EdgeModel>,
     /// The Today rows standing in split pairs, with their groups.
@@ -704,7 +702,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, pointer: None, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -811,7 +809,6 @@ impl OverlayRoot {
             return;
         }
         let (width, height) = self.size;
-        self.restate_drag_pointer();
         host_frame(&mut self.ui, width as f64, height as f64, now);
         let wanted = self.page.filter(|_| self.frontmost_glass().is_some());
         if wanted != self.page_shown {
@@ -1089,7 +1086,6 @@ impl OverlayRoot {
     pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32, now: f64) {
         self.size = (width, height);
         self.provide(paint_spec);
-        self.restate_drag_pointer();
         host_frame(&mut self.ui, width as f64, height as f64, now);
         self.laid_out();
     }
@@ -1099,7 +1095,6 @@ impl OverlayRoot {
     /// host events belong to this input.
     fn settle(&mut self, handled: bool) -> bool {
         let (width, height) = self.size;
-        self.restate_drag_pointer();
         // On the host clock, as the host's frames: input frames move the
         // clock too, never back.
         host_frame(&mut self.ui, width as f64, height as f64, host_now());
@@ -1108,20 +1103,6 @@ impl OverlayRoot {
         self.touched |= self.ui.changed() || self.ui.wake_in() == Some(0.0);
         self.laid_out();
         handled
-    }
-
-    /// A drag's room opens under the pointer, so the drop target changes
-    /// with the pointer still. Secant then tells the old target the drag
-    /// left, and tells the new one nothing until the pointer moves, which
-    /// would shut the room it just opened. Saying where the pointer is
-    /// before each frame lets the new target claim the drag in the same
-    /// frame the old one lets go.
-    fn restate_drag_pointer(&mut self) {
-        if self.ui.press_on_drag_source()
-            && let Some((x, y)) = self.pointer
-        {
-            self.ui.input(Input::PointerMove { x, y });
-        }
     }
 
     /// The host's keyboard focus moved onto (`held`) or off the chrome:
@@ -1203,7 +1184,6 @@ impl OverlayRoot {
         if kind == 0 {
             self.overview_pressed = self.stage_is_at(x as f32, y as f32);
         }
-        self.pointer = (kind != 4).then_some((x as f32, y as f32));
         // The open icon picker: GPUI's backdrop consumes the scroll outside
         // its panel, and closes on a press there that still lands below.
         let outside_picker = self.icon_picker_reset.is_some()
@@ -1411,7 +1391,6 @@ fn tick_root(
     }
     root.provide(paint_spec.clone());
     root.gate_page(now);
-    root.restate_drag_pointer();
     let presented = present(root.ui(), now);
     root.laid_out();
     let wake_in = root.ui().wake_in();

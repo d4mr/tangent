@@ -470,6 +470,18 @@ pub enum HostEvent {
         generation: u64,
         control: SiteControlAction,
     },
+    /// Move this tab to a content engine (`PageEngine::wire`): the site
+    /// menu's way back to Chromium.
+    PageEngineRequested {
+        target: TabTarget,
+        engine: u8,
+    },
+    /// Always (or no longer) open this menu's WebKit page's origin in WebKit.
+    /// The host refuses it unless `generation` is its current session's.
+    WebkitOriginRemembered {
+        generation: u64,
+        remember: bool,
+    },
     TransientUiClosed,
     TransientUiOpened,
 

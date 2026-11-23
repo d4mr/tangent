@@ -453,6 +453,18 @@ void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
           std::nullopt, scope);
 }
 
+void WorkspaceCoordinator::SwitchContentEngine(ViewportId viewport_id,
+                                               TabId tab_id,
+                                               ContentEngineEffect effect,
+                                               RefreshCallback callback) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSwitchContentEngine,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(tab_id), std::move(effect),
+                         std::move(callback)),
+          std::nullopt, scope);
+}
+
 // Favorite commands are scoped by their profile as well as their space: the
 // demotion target is the space of whichever viewport displays the instance
 // (DemotionTargetSpace), which may be a same-profile space mid-rebind whose
@@ -2604,6 +2616,63 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   PublishIfChanged();
   finish(refreshed ? RefreshOutcome::kRefreshed
                    : RefreshOutcome::kPresentationFailed);
+}
+
+void WorkspaceCoordinator::ReduceSwitchContentEngine(
+    ViewportId viewport_id, TabId tab_id, ContentEngineEffect effect,
+    RefreshCallback callback) {
+  const auto finish = [&callback](RefreshOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  if (!viewport || !effect) {
+    finish(RefreshOutcome::kInvalidRequest);
+    return;
+  }
+  if (viewport->pending) {
+    finish(RefreshOutcome::kSkippedPendingSelection);
+    return;
+  }
+  if (!viewport->committed_space_id || !viewport->displayed) {
+    finish(RefreshOutcome::kNoCommittedSpace);
+    return;
+  }
+  // A Peek's anchor recedes behind it; the swap waits for the Peek to close.
+  const std::vector<const DisplayedTab *> displayed =
+      viewport->all_displayed_tabs();
+  if (state_.LivePeekPlacedIn(viewport_id) ||
+      !std::ranges::any_of(displayed, [&tab_id](const DisplayedTab *tab) {
+        return tab->tab_id == tab_id;
+      })) {
+    finish(RefreshOutcome::kInvalidRequest);
+    return;
+  }
+  // The transaction re-commits exactly what is displayed: the engine is not a
+  // WorkspaceState fact, and a tab keeps its claim through the switch.
+  PresentationReplaceResult unchanged;
+  if (const auto *single =
+          std::get_if<DisplayedTab>(&*viewport->displayed)) {
+    unchanged.displayed_tab = *single;
+  } else {
+    unchanged.displayed_split = std::get<DisplayedSplit>(*viewport->displayed);
+  }
+  const bool switched = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(
+          [](ContentEngineEffect run, PresentationReplaceResult result) {
+            const ContentEngineEffectResult applied = std::move(run).Run();
+            result.success = applied == ContentEngineEffectResult::kApplied;
+            result.previous_restored =
+                applied != ContentEngineEffectResult::kLost;
+            return result;
+          },
+          std::move(effect), std::move(unchanged)),
+      {}, {}, "content engine switch");
+  PublishIfChanged();
+  finish(switched ? RefreshOutcome::kRefreshed
+                  : RefreshOutcome::kPresentationFailed);
 }
 
 bool WorkspaceCoordinator::RunPresentationTransaction(

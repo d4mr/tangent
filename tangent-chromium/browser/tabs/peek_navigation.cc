@@ -43,6 +43,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/page_transition_types.h"
@@ -546,6 +547,9 @@ private:
 void MaybeAddPeekNavigationThrottle(
     content::NavigationThrottleRegistry &registry) {
   registry.AddThrottle(std::make_unique<PeekNavigationThrottle>(registry));
+  // The one navigation-throttle hook Tangent has: a WebKit carrier's page
+  // lives in WebKit, so nothing may navigate its renderer-less contents.
+  MaybeAddCarrierNavigationThrottle(registry);
 }
 
 namespace {

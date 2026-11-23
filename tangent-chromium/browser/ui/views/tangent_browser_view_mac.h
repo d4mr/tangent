@@ -35,6 +35,10 @@ class Widget;
 
 namespace tangent {
 
+namespace webkit {
+enum class PageEngine : uint8_t;
+}  // namespace webkit
+
 class TangentBrowserView;
 enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
@@ -480,6 +484,8 @@ struct GpuiSiteControls {
   bool cookies_enforced = false;  // policy/extension/setting owns the toggle
   int32_t cookie_sites_allowed = -1;  // -1 until Chromium counts them
   std::vector<GpuiSitePermission> permissions;
+  bool engine_remembered = false;  // the site is in tangent.webkit_origins
+  bool engine_switchable = false;  // this page is a WebKit tab that can leave
 };
 
 // One command-palette autocomplete row: omnibox history / search-suggestion /
@@ -677,6 +683,8 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
 // (100 = no indicator), and whether that page is the attached Peek's (its
 // indicator is the Peek bar's). GPUI shows a small pill when percent != 100.
 void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek);
+// Which engine shows the page this window displays.
+void WindowSetPageEngineGpuiMac(uintptr_t handle, webkit::PageEngine engine);
 // Replace ONE window's site-menu facts (copied synchronously by Rust).
 void SetSiteControlsGpuiMac(uintptr_t handle, const GpuiSiteControls& controls);
 // The window's site-controls session ended (a NULL push).

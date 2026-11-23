@@ -316,7 +316,7 @@ typedef struct {
 
 /* The site menu's per-page facts (Rust: SiteControlsInfo), from one Chromium
  * PageInfo session for the page the menu opened on. Layout (64-bit): size
- * 40, align 8. Fields are append-only. */
+ * 48, align 8. Fields are append-only. */
 typedef struct {
     uint64_t generation;        /* the opening's (site_controls_opened) */
     const char* site;           /* PageInfo::GetSubjectNameForDisplay */
@@ -326,6 +326,8 @@ typedef struct {
     uint8_t security_level;     /* security_state::SecurityLevel */
     uint8_t cookies;            /* 0 hidden, 1 third-party blocked, 2 allowed */
     bool cookies_enforced;      /* policy/extension/setting owns the toggle */
+    bool engine_remembered;     /* this origin always opens in WebKit */
+    bool engine_switchable;     /* a WebKit page that can go back to Chromium */
 } TangentSiteControlsInfo;
 
 /* Owned surfaces. Which presentation of the window
@@ -1001,6 +1003,10 @@ void tangent_gpui_window_set_zoom(void* window, int32_t percent, bool on_peek);
 void tangent_gpui_window_set_site_controls(void* window,
                                            const TangentSiteControlsInfo* info);
 
+/* Set which engine draws the page ONE window shows: 0 Chromium, 1 WebKit
+ * (for Apple FairPlay). Any other value reads as Chromium. */
+void tangent_gpui_window_set_page_engine(void* window, uint8_t engine);
+
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */
 void tangent_gpui_window_set_local_hour(void* window, uint8_t hour);
@@ -1464,7 +1470,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_chrome_keyboard) \
   X(window_on_frame_ex) \
   X(window_set_visible) \
-  X(window_set_wake_callback)
+  X(window_set_wake_callback) \
+  X(window_set_page_engine)
 
 #ifdef __cplusplus
 }

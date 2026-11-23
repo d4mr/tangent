@@ -1016,6 +1016,11 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
             << " from internal owner to visible viewport";
     return target->HandleBrowserCommand(command_id);
   }
+  // A WebKit tab's page has no renderer for the stock verbs to reach.
+  if (TangentContentEngine::HandlePageCommand(EffectivePageWebContents(),
+                                              command_id)) {
+    return true;
+  }
   // Rust's command table is the one list of Tangent commands. Every id it
   // claims (Cmd+S, Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, Cmd+T, Cmd+L, ...) runs
   // there; the cases below are host transactions on Chromium state.
@@ -1148,6 +1153,7 @@ void TangentBrowserView::UpdateGpuiMouseIntercept() {
 }
 
 bool TangentBrowserView::InitGpuiBridge() {
+  webkit::StartWebKitDataStores();
   gpui_handle_ = InitGpuiBridgeMac(this, gpui_host_);
   if (gpui_handle_) {
     // The menu bar's Tangent commands come from Rust's table; the first

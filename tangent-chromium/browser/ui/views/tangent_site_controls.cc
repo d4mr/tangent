@@ -22,6 +22,7 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
 #include "tangent/browser/surfaces/tangent_permission_prompt.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "url/origin.h"
 
 namespace tangent {
@@ -60,11 +61,21 @@ TangentSiteControls::TangentSiteControls(content::WebContents* contents,
       generation_(generation),
       push_(std::move(push)),
       on_stale_(std::move(on_stale)) {
+  facts_.generation = generation_;
+  // A WebKit page has no Chromium PageInfo: its permissions and cookies are
+  // WebKit's. The menu shows the engine's facts and how to leave it.
+  if (TangentContentEngine* engine = TangentContentEngine::ForCarrier(contents)) {
+    engine_changed_ = engine->AddFactsChangedCallback(base::BindRepeating(
+        &TangentSiteControls::OnEngineFactsChanged, base::Unretained(this)));
+    engine_site_ = engine->SiteForDisplay();
+    initialized_ = true;
+    ProjectEngineFacts();
+    return;
+  }
   const GURL url = contents->GetLastCommittedURL();
   ui_delegate_ = std::make_unique<ChromePageInfoUiDelegate>(contents, url);
   page_info_ = std::make_unique<PageInfo>(
       std::make_unique<ChromePageInfoDelegate>(contents), contents, url);
-  facts_.generation = generation_;
   facts_.site = base::UTF16ToUTF8(page_info_->GetSubjectNameForDisplay());
   // Identity and permissions present synchronously; site data arrives
   // later. The first push waits for all of it.
@@ -85,8 +96,44 @@ TangentSiteControls::~TangentSiteControls() {
   }
 }
 
+void TangentSiteControls::ProjectEngineFacts() {
+  TangentContentEngine* engine =
+      TangentContentEngine::ForCarrier(web_contents());
+  if (!engine) {
+    return;
+  }
+  facts_.site = engine->SiteForDisplay();
+  facts_.security_level =
+      TangentContentEngine::CarrierSecurityLevel(web_contents()).value_or(0);
+  facts_.engine_switchable = true;
+  facts_.engine_remembered =
+      TangentContentEngine::IsOriginRemembered(web_contents());
+  Publish();
+}
+
+void TangentSiteControls::OnEngineFactsChanged() {
+  TangentContentEngine* engine =
+      TangentContentEngine::ForCarrier(web_contents());
+  // Another site, or back on Chromium: a different subject than the opening.
+  if (!engine || engine->SiteForDisplay() != engine_site_) {
+    MarkStale();
+    return;
+  }
+  ProjectEngineFacts();
+}
+
+void TangentSiteControls::SetEngineRemembered(bool remember) {
+  if (!facts_.engine_switchable ||
+      !TangentContentEngine::SetOriginRemembered(web_contents(), remember)) {
+    LOG(ERROR) << "site_control: the WebKit origin choice was refused";
+  }
+  // What the pref holds now, whether or not the write was taken.
+  ProjectEngineFacts();
+}
+
 void TangentSiteControls::TogglePermission(size_t row) {
-  if (row >= permissions_.size() || row >= facts_.permissions.size() ||
+  if (!page_info_ || row >= permissions_.size() ||
+      row >= facts_.permissions.size() ||
       !facts_.permissions[row].settable) {
     LOG(ERROR) << "site_control: permission row " << row << " is not settable";
     return;
@@ -103,7 +150,8 @@ void TangentSiteControls::TogglePermission(size_t row) {
 }
 
 void TangentSiteControls::SetThirdPartyCookiesBlocked(bool blocked) {
-  if (facts_.cookies == GpuiSiteCookies::kHidden || facts_.cookies_enforced) {
+  if (!page_info_ || facts_.cookies == GpuiSiteCookies::kHidden ||
+      facts_.cookies_enforced) {
     LOG(ERROR) << "site_control: third-party cookies are not settable";
     return;
   }

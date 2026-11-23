@@ -402,8 +402,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x0b92c3904b3f824dull, 0x481803611aec4c69ull,
-        0xcfdc825f28aeec13ull, 0x053c7a34375451b4ull,
+        0xfae35999f172e743ull, 0xe4c97b367eeb20d7ull,
+        0xd8ea946b644c83d6ull, 0x8ce9f7c96f1d94acull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {

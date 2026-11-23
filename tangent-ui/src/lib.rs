@@ -782,7 +782,7 @@ pub const SITE_PERMISSION_SETTABLE: u32 = 1 << 1;
 pub const SITE_PERMISSION_IN_USE: u32 = 1 << 2;
 
 /// `TangentSiteControlsInfo`: a u64, two pointers, a length, an i32, two
-/// u8 and a bool -- natural alignment, NOT packed.
+/// u8 and three bools -- natural alignment, NOT packed.
 #[repr(C)]
 pub struct SiteControlsInfo {
     pub generation: u64,
@@ -793,6 +793,8 @@ pub struct SiteControlsInfo {
     pub security_level: u8,
     pub cookies: u8,
     pub cookies_enforced: bool,
+    pub engine_remembered: bool,
+    pub engine_switchable: bool,
 }
 
 #[cfg(test)]
@@ -824,6 +826,8 @@ unsafe fn site_controls_from_ffi(info: *const SiteControlsInfo) -> Option<crate:
         },
         cookies_enforced: info.cookies_enforced,
         cookie_sites_allowed: u32::try_from(info.cookie_sites_allowed).ok(),
+        engine_remembered: info.engine_remembered,
+        engine_switchable: info.engine_switchable,
         permissions: rows
             .iter()
             .map(|row| SitePermission {
@@ -2128,6 +2132,17 @@ ffi_window_setter! {
         let changed = state.zoom_percent != percent || state.zoom_on_peek != on_peek;
         state.zoom_percent = percent;
         state.zoom_on_peek = on_peek;
+        changed
+    }
+}
+
+ffi_window_setter! {
+    /// Set which engine draws the page ONE window shows. Host input
+    /// is hostile: anything but WebKit's value reads as Chromium.
+    fn tangent_gpui_window_set_page_engine(engine: u8) => |state| {
+        let engine = crate::state::PageEngine::from_host(engine);
+        let changed = state.page_engine != engine;
+        state.page_engine = engine;
         changed
     }
 }
@@ -3612,10 +3627,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x0b92_c390_4b3f_824d,
-    0x4818_0361_1aec_4c69,
-    0xcfdc_825f_28ae_ec13,
-    0x053c_7a34_3754_51b4,
+    0xfae3_5999_f172_e743,
+    0xe4c9_7b36_7eeb_20d7,
+    0xd8ea_946b_644c_83d6,
+    0x8ce9_f7c9_6f1d_94ac,
 ];
 
 #[cfg(test)]

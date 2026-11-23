@@ -132,6 +132,12 @@ class TangentBrowserView : public BrowserView,
   TransplantController* transplant_controller() {
     return transplant_controller_.get();
   }
+  // A WebKit page's facts changed (TangentContentEngine's projection).
+  void OnContentEngineFactsChanged(content::WebContents* contents);
+  // A WebKit tab's row changed, displayed or not: every window's strip follows.
+  static void SyncTabsAfterContentEngineChange();
+  // A WebKit page asked for a new window, which opens as a normal tab.
+  void OpenContentEngineUrl(const GURL& url);
   TangentDevToolsDockPresenter* devtools_dock_presenter() {
     return devtools_dock_presenter_.get();
   }
@@ -780,6 +786,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);
   void OnEventSiteControl(const base::DictValue& event);
+  void OnEventPageEngineRequested(const base::DictValue& event);
+  void OnEventWebkitOriginRemembered(const base::DictValue& event);
   // Session `generation` no longer describes the page the menu routes to:
   // end it (if it is still the current one) and tell GPUI it ended.
   void OnSiteControlsStale(uint64_t generation);

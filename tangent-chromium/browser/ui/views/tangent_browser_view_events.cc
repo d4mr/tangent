@@ -84,6 +84,11 @@ void TangentBrowserView::OnEventKeyboardClaimChanged(
   // clickable. Released: key routing and focus return to the page.
   gpui_wants_keys_ = *claimed;
   if (*claimed && gpui_host_) {
+    // A WKWebView is a real first responder that views focus doesn't move.
+    if (TangentContentEngine::IsCarrier(EffectivePageWebContents()) &&
+        GetWidget()) {
+      GetWidget()->ClearNativeFocus();
+    }
     gpui_host_->RequestFocus();
   }
   UpdateGpuiMouseIntercept();
@@ -909,6 +914,9 @@ void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
+  if (TangentContentEngine::HandlePageCommand(contents, IDC_BACK)) {
+    return;
+  }
   if (contents && contents->GetController().CanGoBack()) {
     contents->GetController().GoBack();
     tabs_projection_->SyncTabs();
@@ -917,6 +925,9 @@ void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
 
 void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
+  if (TangentContentEngine::HandlePageCommand(contents, IDC_FORWARD)) {
+    return;
+  }
   if (contents && contents->GetController().CanGoForward()) {
     contents->GetController().GoForward();
     tabs_projection_->SyncTabs();
@@ -928,7 +939,7 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   // Re-deciding from IsLoading() turned a reload click that landed just
   // after a load began into a stop the button never showed.
   content::WebContents* active = EffectivePageWebContents();
-  if (!active) {
+  if (!active || TangentContentEngine::HandlePageCommand(active, IDC_RELOAD)) {
     return;
   }
   active->GetController().Reload(content::ReloadType::NORMAL,
@@ -938,6 +949,9 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
 
 void TangentBrowserView::OnEventNavStop(const base::DictValue&) {
   if (content::WebContents* active = EffectivePageWebContents()) {
+    if (TangentContentEngine::HandlePageCommand(active, IDC_STOP)) {
+      return;
+    }
     active->Stop();
     tabs_projection_->SyncTabs();
   }
@@ -1056,8 +1070,47 @@ void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
   if (!target) {
     return;
   }
-  target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
+  if (!TangentContentEngine::ToggleMuted(target.contents)) {
+    target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
+  }
   SyncTabsToAllWindows();
+}
+
+void TangentBrowserView::OnEventPageEngineRequested(
+    const base::DictValue& event) {
+  const std::optional<workspace::TabTarget> command = ParseTabTarget(event);
+  const std::optional<int> engine = event.FindInt("engine");
+  if (!command || !engine) {
+    LOG(ERROR) << "page_engine_requested: malformed event";
+    return;
+  }
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
+  if (!target) {
+    return;
+  }
+  if (*engine == static_cast<int>(webkit::PageEngine::kChromium)) {
+    TangentContentEngine::RequestChromium(target.contents);
+  } else if (*engine == static_cast<int>(webkit::PageEngine::kWebKit)) {
+    TangentContentEngine::RequestWebKit(target.contents);
+  } else {
+    LOG(ERROR) << "page_engine_requested: unknown engine " << *engine;
+  }
+}
+
+void TangentBrowserView::OnEventWebkitOriginRemembered(
+    const base::DictValue& event) {
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
+  const std::optional<bool> remember = event.FindBool("remember");
+  if (!generation || !remember) {
+    LOG(ERROR) << "webkit_origin_remembered: malformed event";
+    return;
+  }
+  if (!site_controls_ || *generation != site_controls_->generation()) {
+    LOG(ERROR) << "webkit_origin_remembered: no session for this opening";
+    return;
+  }
+  site_controls_->SetEngineRemembered(*remember);
 }
 
 void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {

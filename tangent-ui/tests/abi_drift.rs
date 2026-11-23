@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x0b92_c390_4b3f_824d;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4818_0361_1aec_4c69;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xcfdc_825f_28ae_ec13;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x053c_7a34_3754_51b4;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xfae3_5999_f172_e743;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xe4c9_7b36_7eeb_20d7;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xd8ea_946b_644c_83d6;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x8ce9_f7c9_6f1d_94ac;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -806,11 +806,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSiteControlsInfo
     assert_layout!(SiteControlsInfo {
-        size: 40, align: 8,
+        size: 48, align: 8,
         offsets: {
             generation: 0, site: 8, permissions: 16, permission_count: 24,
             cookie_sites_allowed: 32, security_level: 36, cookies: 37,
-            cookies_enforced: 38,
+            cookies_enforced: 38, engine_remembered: 39, engine_switchable: 40,
         }
     });
 

@@ -111,3 +111,6 @@ TANGENT_GPUI_EVENT_HANDLER(kPipToggle, OnEventPipToggle)
 TANGENT_GPUI_EVENT_HANDLER(kWindowDragZones, OnEventWindowDragZones)
 TANGENT_GPUI_EVENT_HANDLER(kSurfaceAction, OnEventSurfaceAction)
 TANGENT_GPUI_EVENT_HANDLER(kInputClaims, OnEventInputClaims)
+TANGENT_GPUI_EVENT_HANDLER(kPageEngineRequested, OnEventPageEngineRequested)
+TANGENT_GPUI_EVENT_HANDLER(kWebkitOriginRemembered,
+                           OnEventWebkitOriginRemembered)

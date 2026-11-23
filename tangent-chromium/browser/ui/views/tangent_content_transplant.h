@@ -292,6 +292,14 @@ public:
   // Whether `view` is one of the panes' stock-surface views.
   bool OwnsStockSurfaceView(const views::View *view) const;
 
+  // Makes the pane showing `contents` host the view its engine presents (its
+  // WebKit surface, or its own view) and reads the attachment back. Only the
+  // content-engine gateway calls these.
+  bool SyncPaneNativeView(content::WebContents *contents);
+  // The carrier now in the tab model takes over its pane's stock surfaces,
+  // dialog routing and visibility.
+  bool CompleteCarrierAttach(content::WebContents *carrier);
+
   // The next attachment read-back reports what AppKit would if the island
   // did not show the attached panes (their NSViews parented elsewhere).
   void FailNextAttachmentReadBackForTesting();
@@ -341,6 +349,10 @@ private:
   // promotes a surviving pane to the primary slot, then lets the host view
   // re-orchestrate (deferred).
   void OnPaneContentsDestroyed(content::WebContents *contents);
+  // A WebKit carrier is replacing this pane's contents, whose surface the
+  // pane already hosts: the pane follows the tab, with no native change.
+  void OnPaneContentsReplacedByCarrier(content::WebContents *old_contents,
+                                       content::WebContents *carrier);
 
   raw_ptr<TangentBrowserView> host_view_;
   std::array<Pane, 2> panes_;

@@ -184,6 +184,14 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_tabs_projection.h",
   "//tangent/browser/ui/views/tangent_test_input.cc",
   "//tangent/browser/ui/views/tangent_test_input.h",
+  "//tangent/browser/webkit/tangent_content_engine.cc",
+  "//tangent/browser/webkit/tangent_content_engine.h",
+  "//tangent/browser/webkit/tangent_webkit_data_stores.h",
+  "//tangent/browser/webkit/tangent_webkit_data_stores.mm",
+  "//tangent/browser/webkit/tangent_webkit_loader.h",
+  "//tangent/browser/webkit/tangent_webkit_loader.mm",
+  "//tangent/browser/webkit/tangent_webkit_surface.h",
+  "//tangent/browser/webkit/tangent_webkit_surface.mm",
   "//tangent/browser/workspace/tangent_discard_protection.cc",
   "//tangent/browser/workspace/tangent_discard_protection.h",
   "//tangent/browser/workspace/tangent_workspace_service.cc",
@@ -200,6 +208,7 @@ tangent_ui_deps = [
   "//tangent/browser/ui/views:frame_clock_policy",
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/ui/views:history_pager",
+  "//tangent/browser/webkit:content_engine_core",
   "//tangent/browser/workspace:workspace_core",
 ]
 

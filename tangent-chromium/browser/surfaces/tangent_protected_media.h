@@ -20,14 +20,16 @@ class Origin;
 
 namespace tangent::surfaces {
 
-// Tangent ships without a DRM module, so a page that needs one gets a
-// card saying so rather than a blank player.
+// Tangent ships without a DRM module of its own, so a page that needs one gets
+// a card offering to play it in this tab through Apple's WebKit and FairPlay
+// (TangentContentEngine), rather than a blank player.
 //
 // A refused key system alone proves little: many players probe for DRM and
 // then play clear media. So the card waits kProtectedMediaPlaybackGrace after
 // the refusal and shows only if nothing in the tab started playing, and it goes
 // away if something starts later. It shows at most once per page, and not
-// again on an origin the user dismissed it for in this tab.
+// again on an origin the user dismissed it for in this tab. An origin the user
+// chose to always open in WebKit skips the card and switches on the refusal.
 inline constexpr base::TimeDelta kProtectedMediaPlaybackGrace =
     base::Seconds(4);
 

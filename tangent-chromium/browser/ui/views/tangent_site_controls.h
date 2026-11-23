@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "components/page_info/page_info_ui.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -49,6 +51,8 @@ class TangentSiteControls : public PageInfoUI,
   // list of the last push for this generation.
   void TogglePermission(size_t row);
   void SetThirdPartyCookiesBlocked(bool blocked);
+  // The WebKit tab's "always use WebKit for this site" choice.
+  void SetEngineRemembered(bool remember);
   // Chromium's settings page for this site (chrome::ShowSiteSettings'
   // destination); the owner opens it through its one URL-open path.
   GURL SiteSettingsUrl() const;
@@ -66,6 +70,8 @@ class TangentSiteControls : public PageInfoUI,
  private:
   void Publish();
   void MarkStale();
+  void ProjectEngineFacts();
+  void OnEngineFactsChanged();
 
   const uint64_t generation_;
   Push push_;
@@ -78,6 +84,9 @@ class TangentSiteControls : public PageInfoUI,
   PermissionInfoList permissions_;
   GpuiSiteControls facts_;
   bool initialized_ = false;
+  // A WebKit tab's session: the site it opened on, and the engine's changes.
+  std::string engine_site_;
+  base::CallbackListSubscription engine_changed_;
 };
 
 }  // namespace tangent

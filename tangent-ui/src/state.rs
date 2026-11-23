@@ -634,6 +634,30 @@ pub struct SitePermission {
     pub in_use: bool,
 }
 
+/// Which engine draws the page a window shows (a page that needs Apple FairPlay
+/// plays in WebKit, in the same tab). The host owns the fact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageEngine {
+    #[default]
+    Chromium,
+    WebKit,
+}
+
+impl PageEngine {
+    /// The wire value in `HostEvent::PageEngineRequested`.
+    pub fn wire(self) -> u8 {
+        match self {
+            PageEngine::Chromium => 0,
+            PageEngine::WebKit => 1,
+        }
+    }
+
+    /// Host input is hostile: an unknown value is the ordinary engine.
+    pub fn from_host(value: u8) -> Self {
+        if value == PageEngine::WebKit.wire() { PageEngine::WebKit } else { PageEngine::Chromium }
+    }
+}
+
 /// The site menu's per-page facts (host-pushed; see
 /// [`WindowState::site_controls`]). Every field is Chromium's.
 #[derive(Clone, Debug, PartialEq)]
@@ -645,6 +669,10 @@ pub struct SiteControls {
     pub cookies_enforced: bool,
     /// Sites allowed to use cookies on this page; `None` until counted.
     pub cookie_sites_allowed: Option<u32>,
+    /// A WebKit page's origin always opens in WebKit.
+    pub engine_remembered: bool,
+    /// A WebKit page that can go back to Chromium.
+    pub engine_switchable: bool,
     pub permissions: Vec<SitePermission>,
 }
 
@@ -1163,6 +1191,8 @@ pub struct WindowState {
     /// percent): its indicator is then the Peek bar's, and the window bar,
     /// whose page is behind the Peek, shows none.
     pub zoom_on_peek: bool,
+    /// Which engine draws the page this viewport shows (host-pushed).
+    pub page_engine: PageEngine,
     /// The site menu's facts for the page it opened on: one Chromium
     /// PageInfo session, pushed whole on every change while the menu is open
     /// and kept after it closes so the closing motion shows what it showed.
@@ -1413,6 +1443,7 @@ impl WindowState {
             extension_alerts: Vec::new(),
             zoom_percent: 100,
             zoom_on_peek: false,
+            page_engine: PageEngine::Chromium,
             site_controls: None,
             site_controls_ended: 0,
             local_hour: 255,

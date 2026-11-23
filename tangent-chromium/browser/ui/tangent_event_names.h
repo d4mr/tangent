@@ -50,6 +50,7 @@ inline constexpr std::string_view kNavForward = "nav_forward";
 inline constexpr std::string_view kNavReload = "nav_reload";
 inline constexpr std::string_view kNavStop = "nav_stop";
 inline constexpr std::string_view kNavigate = "navigate";
+inline constexpr std::string_view kPageEngineRequested = "page_engine_requested";
 inline constexpr std::string_view kPaletteClosed = "palette_closed";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
@@ -108,10 +109,11 @@ inline constexpr std::string_view kTabSaveRequested = "tab_save_requested";
 inline constexpr std::string_view kTabSelected = "tab_selected";
 inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
 inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
+inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remembered";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 94> kAll = {
+inline constexpr std::array<std::string_view, 96> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -146,6 +148,7 @@ inline constexpr std::array<std::string_view, 94> kAll = {
     kNavReload,
     kNavStop,
     kNavigate,
+    kPageEngineRequested,
     kPaletteClosed,
     kPaletteQuery,
     kPaletteSuggestionChosen,
@@ -204,6 +207,7 @@ inline constexpr std::array<std::string_view, 94> kAll = {
     kTabSelected,
     kTransientUiClosed,
     kTransientUiOpened,
+    kWebkitOriginRemembered,
     kWindowDragZones,
     kZoomReset,
 };

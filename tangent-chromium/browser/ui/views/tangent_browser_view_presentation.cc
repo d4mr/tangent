@@ -403,6 +403,11 @@ void TangentBrowserView::SyncContentFrameCapture() {
               ProjectCommittedSurface() == CommittedSurface::kContent
           ? EffectiveActiveWebContents()
           : nullptr;
+  // A WebKit page is never captured (it may be protected): the glass over it
+  // samples the frost fallback.
+  if (TangentContentEngine::IsCarrier(target)) {
+    target = nullptr;
+  }
   if (!target) {
     StopContentFrameCapture();
     WindowSetContentFrameGpuiMac(gpui_handle_, nullptr, gfx::RectF(),
@@ -450,9 +455,7 @@ void TangentBrowserView::OnChromeKeyboard(bool held) {
 }
 
 void TangentBrowserView::FocusDisplayedPage() {
-  if (content::WebContents* active_contents = EffectiveActiveWebContents()) {
-    active_contents->Focus();
-  }
+  TangentContentEngine::FocusPresentedSurface(EffectiveActiveWebContents());
 }
 
 void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
@@ -742,7 +745,7 @@ void TangentBrowserView::SyncDisplayedFullscreenToGpui() {
   // HTML5 fullscreen: drive GPUI's chrome-hide off the EFFECTIVE active tab's
   // state (own tab, or the transplanted foreign tab).
   content::WebContents* active = EffectivePageWebContents();
-  const bool fullscreen = active && active->IsFullscreen();
+  const bool fullscreen = TangentContentEngine::IsFullscreen(active);
   if (fullscreen == last_fullscreen_) {
     return;
   }

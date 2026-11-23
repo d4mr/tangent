@@ -40,6 +40,7 @@
 #include "tangent/browser/ui/views/tangent_peek_layer_view.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/layer.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -63,6 +64,10 @@ std::string TabUuidForLog(content::WebContents *contents) {
 // already pending is left alone, because the frame stays non-live until it
 // commits and this runs on every reassert.
 void ReloadIfDiscarded(content::WebContents *contents) {
+  // A WebKit carrier's page is in WebKit; it never loads here.
+  if (TangentContentEngine::IsCarrier(contents)) {
+    return;
+  }
   if (!contents->WasDiscarded() ||
       contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
       contents->GetController().GetPendingEntry()) {
@@ -98,10 +103,13 @@ bool AttachNativeContents(views::NativeViewHost *host,
   }
 
   if (host) {
-    host->Attach(contents->GetNativeView());
+    // The contents' own view, or its WebKit surface for a carrier.
+    host->Attach(TangentContentEngine::PresentedNativeView(contents));
   }
-  contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  ReloadIfDiscarded(contents);
+  if (!TangentContentEngine::IsCarrier(contents)) {
+    contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+    ReloadIfDiscarded(contents);
+  }
   if (auto *modal_manager =
           web_modal::WebContentsModalDialogManager::FromWebContents(contents)) {
     modal_manager->SetDelegate(
@@ -543,6 +551,10 @@ public:
     controller_->OnPaneContentsDestroyed(contents);
   }
 
+  void AboutToBeDiscarded(content::WebContents *new_contents) override {
+    controller_->OnPaneContentsReplacedByCarrier(web_contents(), new_contents);
+  }
+
 private:
   raw_ptr<TransplantController> controller_;
 };
@@ -649,7 +661,8 @@ bool TransplantController::pane_is_attached(int pane) const {
   }
   NSWindow *island_window =
       host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  const gfx::NativeView native_view = panes_[pane].contents->GetNativeView();
+  const gfx::NativeView native_view =
+      TangentContentEngine::PresentedNativeView(panes_[pane].contents);
   NSView *contents_view = native_view.GetNativeNSView();
   return panes_[pane].host && panes_[pane].host->native_view() == native_view &&
          island_window && contents_view &&
@@ -712,8 +725,84 @@ bool TransplantController::AttachPane(int pane_index,
   // The tab's unowned infobars show where the tab does. Every pane that held
   // it has released it (claims are exclusive; a transfer detaches first).
   pane.stock->Present(contents);
+  // A surface carries its own scrim layer, and may have missed the Peek's
+  // last report while it was out of the window.
+  if (const auto &peek = host_view_->peek_presentation().presentation()) {
+    TangentContentEngine::ApplyScrim(contents, peek->scrim);
+  }
 
   return true;
+}
+
+bool TransplantController::SyncPaneNativeView(content::WebContents *contents) {
+  for (Pane &pane : panes_) {
+    if (!contents || pane.contents != contents || !pane.host) {
+      continue;
+    }
+    const gfx::NativeView wanted =
+        TangentContentEngine::PresentedNativeView(contents);
+    if (!wanted) {
+      return false;
+    }
+    if (pane.host->native_view() != wanted) {
+      if (pane.host->native_view()) {
+        pane.host->Detach();
+      }
+      pane.host->Attach(wanted);
+    }
+    // Placed now, not on the next layout: the outgoing view has already left,
+    // so a deferred frame would show the island empty.
+    host_view_->InvalidateLayout();
+    if (views::Widget *widget = host_view_->GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
+    }
+    return ReadAttached().verified;
+  }
+  return false;
+}
+
+void TransplantController::OnPaneContentsReplacedByCarrier(
+    content::WebContents *old_contents, content::WebContents *carrier) {
+  // Any other replacement is an ordinary discard: its destruction path runs.
+  if (!carrier || carrier == old_contents ||
+      !TangentContentEngine::IsCarrier(carrier)) {
+    return;
+  }
+  for (Pane &pane : panes_) {
+    if (pane.contents != old_contents) {
+      continue;
+    }
+    // The NativeViewHost already holds the surface and stays as it is. The
+    // carrier's tab helpers arrive during the model swap, so what needs them
+    // waits for CompleteCarrierAttach.
+    pane.stock->Present(nullptr);
+    JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
+        old_contents, /*transplanted=*/false);
+    pane.contents = carrier;
+    pane.observer->Observe(carrier);
+    return;
+  }
+}
+
+bool TransplantController::CompleteCarrierAttach(
+    content::WebContents *carrier) {
+  for (Pane &pane : panes_) {
+    if (!carrier || pane.contents != carrier) {
+      continue;
+    }
+    if (auto *modal_manager =
+            web_modal::WebContentsModalDialogManager::FromWebContents(
+                carrier)) {
+      modal_manager->SetDelegate(
+          BrowserWindowModalDialogDelegate::From(host_view_->browser()));
+    }
+    JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
+        carrier, /*transplanted=*/true);
+    pane.stock->Present(carrier);
+    host_view_->InvalidateLayout();
+    return ReadAttached().verified;
+  }
+  return false;
 }
 
 void TransplantController::DetachPane(int pane_index) {
@@ -937,7 +1026,8 @@ AttachmentReceipt TransplantController::ReadAttached() const {
       continue;
     }
     ++receipt.pane_count;
-    const gfx::NativeView native_view = pane.contents->GetNativeView();
+    const gfx::NativeView native_view =
+        TangentContentEngine::PresentedNativeView(pane.contents);
     NSView *contents_view = native_view.GetNativeNSView();
     if (!island_window || !contents_view || !pane.host ||
         pane.host->native_view() != native_view ||
@@ -969,8 +1059,9 @@ AttachmentReceipt TransplantController::ReassertAttached() {
     if (!pane.contents) {
       continue;
     }
-    NSView *contents_view = pane.contents->GetNativeView().GetNativeNSView();
-    const gfx::NativeView native_view = pane.contents->GetNativeView();
+    const gfx::NativeView native_view =
+        TangentContentEngine::PresentedNativeView(pane.contents);
+    NSView *contents_view = native_view.GetNativeNSView();
     if (!contents_view || !pane.host ||
         pane.host->native_view() != native_view) {
       continue;
@@ -1074,6 +1165,9 @@ void TransplantController::OnPaneContentsDestroyed(
 void TransplantController::LoadInCurrent(const GURL &url) {
   content::WebContents *contents = transplanted_contents();
   if (!contents || !url.is_valid()) {
+    return;
+  }
+  if (TangentContentEngine::RouteLoad(contents, url)) {
     return;
   }
   contents->GetController().LoadURL(url, content::Referrer(),

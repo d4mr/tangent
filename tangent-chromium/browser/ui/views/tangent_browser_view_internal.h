@@ -153,6 +153,8 @@
 #include "tangent/browser/surfaces/tangent_find_bar.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
+#include "tangent/browser/webkit/tangent_webkit_data_stores.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"

@@ -8,6 +8,7 @@
 // tangent_browser_view_mac.mm, which loads the bridge and owns g_host_views.
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/webkit/tangent_webkit_surface.h"
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
@@ -340,10 +341,18 @@ void SetIslandRecedeGpuiMac(uintptr_t handle,
   if (!layer) {
     return;
   }
+  const RecedeAffine affine =
+      RecedeAffineFor(superview, island_top_down, inset);
+  const NSPoint origin = [superview frame].origin;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  layer.transform = LayerTransformFor(
-      layer, RecedeAffineFor(superview, island_top_down, inset));
+  layer.transform = LayerTransformFor(layer, affine);
+  // A WebKit surface is the compositor's sibling, so it takes the same map
+  // expressed in their shared parent's coordinates.
+  webkit::SetWebKitSurfacesRecede([superview superview], affine.sx, affine.sy,
+                                  affine.tx + origin.x * (1.0 - affine.sx),
+                                  affine.ty + origin.y * (1.0 - affine.sy),
+                                  affine.identity);
   [CATransaction commit];
 }
 
@@ -364,8 +373,9 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
     }
     return false;
   }
-  const CATransform3D expected = LayerTransformFor(
-      layer, RecedeAffineFor(superview, island_top_down, inset));
+  const RecedeAffine affine =
+      RecedeAffineFor(superview, island_top_down, inset);
+  const CATransform3D expected = LayerTransformFor(layer, affine);
   const CATransform3D actual = layer.transform;
   constexpr CGFloat kTolerance = 0.01;
   const bool ok = std::abs(actual.m11 - expected.m11) <= kTolerance &&
@@ -381,7 +391,13 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
         actual.m11, actual.m22, actual.m41, actual.m42, expected.m11,
         expected.m22, expected.m41, expected.m42);
   }
-  return ok;
+  const NSPoint origin = [superview frame].origin;
+  return webkit::VerifyWebKitSurfacesRecede(
+             [superview superview], affine.sx, affine.sy,
+             affine.tx + origin.x * (1.0 - affine.sx),
+             affine.ty + origin.y * (1.0 - affine.sy), affine.identity,
+             ok ? mismatch : nullptr) &&
+         ok;
 }
 
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {

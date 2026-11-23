@@ -30,6 +30,7 @@ MUTATORS = (
     "CloseWebContentsAt",
     "DetachAndDeleteWebContentsAt",
     "DetachWebContentsAtForInsertion",
+    "DiscardWebContents",
     "DiscardWebContentsAt",
     "InsertWebContentsAt",
     "MoveGroupTo",

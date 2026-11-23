@@ -16,8 +16,10 @@
 
 #include "base/check.h"
 #include "base/check_is_test.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -30,6 +32,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/tab_helper.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -51,6 +54,9 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/common/content_features.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
@@ -77,6 +83,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
@@ -1983,7 +1990,8 @@ public:
     TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
     if (transplant && transplant->transplanted_contents()) {
-      transplant->transplanted_contents()->Focus();
+      TangentContentEngine::FocusPresentedSurface(
+          transplant->transplanted_contents());
     }
   }
 
@@ -1991,6 +1999,108 @@ private:
   bool fail_next_replace_for_testing_ = false;
   bool fail_next_detach_for_testing_ = false;
 };
+
+// The native half of TangentWorkspaceService::SwitchContentEngine, run inside
+// the coordinator's presentation transaction. Everything is re-resolved from
+// identity, because the request may have waited behind other operations.
+workspace::ContentEngineEffectResult RunContentEngineEffect(
+    const std::string &viewport_id, const std::string &profile_key,
+    const base::Uuid &tab_uuid, webkit::PageEngine engine) {
+  using Result = workspace::ContentEngineEffectResult;
+  content::WebContents *contents = TangentTabId::FindLive(profile_key, tab_uuid);
+  TangentContentEngine *tab_engine =
+      contents ? TangentContentEngine::FromWebContents(contents) : nullptr;
+  TangentBrowserView *view = ResolveViewportView(viewport_id);
+  TransplantController *transplant =
+      view ? view->transplant_controller() : nullptr;
+  Browser *owner = TransplantController::OwningBrowserOf(contents);
+  if (!tab_engine || !transplant || !owner ||
+      owner->tab_strip_model()->GetIndexOfWebContents(contents) ==
+          TabStripModel::kNoTab) {
+    return Result::kRolledBack;
+  }
+  // Puts the pane back on what the engine presented before the effect.
+  const auto roll_back = [&](bool presenting) {
+    tab_engine->SetPresenting(presenting);
+    return transplant->SyncPaneNativeView(contents) ? Result::kRolledBack
+                                                    : Result::kLost;
+  };
+
+  if (engine == webkit::PageEngine::kChromium) {
+    if (tab_engine->state() != TangentContentEngine::State::kWebKit) {
+      return Result::kRolledBack;
+    }
+    const GURL url = tab_engine->PrepareExit();
+    tab_engine->SetPresenting(false);
+    if (!transplant->SyncPaneNativeView(contents)) {
+      return roll_back(/*presenting=*/true);
+    }
+    tab_engine->FinishExit(url);
+    return Result::kApplied;
+  }
+
+  if (tab_engine->state() != TangentContentEngine::State::kWebKitPreparing) {
+    return Result::kRolledBack;
+  }
+  // The surface goes into the pane first and is read back: until this holds,
+  // the Chromium page is still there to fall back to.
+  tab_engine->SetPresenting(true);
+  if (!transplant->SyncPaneNativeView(contents)) {
+    return roll_back(/*presenting=*/false);
+  }
+
+  // From here the tab's renderer is discarded so the tab keeps its identity
+  // and navigation history without holding a live Chromium renderer process.
+  if (base::FeatureList::IsEnabled(features::kWebContentsDiscard)) {
+    // Chromium 156 discards renderers in place on the same WebContents
+    // (TabLifecycleUnit::FinishDiscardAndPreserveWebContents). Fast-shut down
+    // the renderer process when unshared so the carrier holds zero live
+    // Chromium renderer behind WebKit.
+    tab_engine->CommitInPlace();
+    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+    if (content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame()) {
+      if (content::RenderProcessHost* rph = rfh->GetProcess()) {
+        rph->FastShutdownIfPossible(1, /*skip_unload_handlers=*/true);
+      }
+    }
+    contents->Discard(base::DoNothing());
+    tab_engine->ProjectAfterTransfer();
+    owner->tab_strip_model()->UpdateWebContentsState(contents,
+                                                     TabChangeType::kAll);
+    return transplant->CompleteCarrierAttach(contents) ? Result::kApplied
+                                                       : Result::kLost;
+  }
+
+  // Legacy replacement discard path when kWebContentsDiscard is disabled.
+  content::WebContents::CreateParams params(
+      Profile::FromBrowserContext(contents->GetBrowserContext()));
+  params.initially_hidden =
+      contents->GetVisibility() == content::Visibility::HIDDEN;
+  params.desired_renderer_state =
+      content::WebContents::CreateParams::kNoRendererProcess;
+  params.last_active_time = contents->GetLastActiveTime();
+  params.last_active_time_ticks = contents->GetLastActiveTimeTicks();
+  std::unique_ptr<content::WebContents> owned_carrier =
+      content::WebContents::Create(params);
+  content::WebContents *carrier = owned_carrier.get();
+  resource_coordinator::ResourceCoordinatorTabHelper::CreateForWebContents(
+      carrier);
+  // Deliberately not SetWasDiscarded: nothing should try to reload a carrier.
+  tab_engine->TransferToCarrier(carrier);
+  contents->AboutToBeDiscarded(carrier);
+  carrier->GetController().CopyStateFrom(&contents->GetController(),
+                                         /*needs_reload=*/false);
+  carrier->SetAudioMuted(contents->IsAudioMuted());
+  std::unique_ptr<content::WebContents> old_contents =
+      owner->tab_strip_model()->DiscardWebContents(contents,
+                                                   std::move(owned_carrier));
+  old_contents.reset();
+  TangentContentEngine::FromWebContents(carrier)->ProjectAfterTransfer();
+  owner->tab_strip_model()->UpdateWebContentsState(carrier, TabChangeType::kAll);
+  // The old page is gone, so a failed read-back has nothing left to replay.
+  return transplant->CompleteCarrierAttach(carrier) ? Result::kApplied
+                                                    : Result::kLost;
+}
 
 struct PeekPromotionEndpoints {
   raw_ptr<Browser> source;
@@ -4094,6 +4204,67 @@ bool TangentWorkspaceService::CanCreateSplit(
   const SpaceRecord *space = coordinator_->state().CommittedSpace(id);
   return resolved && !resolved.is_favorite && space &&
          resolved.space_id == space->id;
+}
+
+void TangentWorkspaceService::SwitchContentEngine(
+    content::WebContents *contents, webkit::PageEngine engine,
+    base::OnceCallback<void(bool)> done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::Uuid *uuid = contents ? TangentTabId::Get(contents) : nullptr;
+  const std::string profile_key =
+      contents ? ProfileRuntimeKey(Profile::FromBrowserContext(
+                     contents->GetBrowserContext()))
+               : std::string();
+  const std::string viewport_id =
+      uuid ? DisplayingViewportId(profile_key, uuid->AsLowercaseString())
+           : std::string();
+  if (viewport_id.empty()) {
+    std::move(done).Run(false);
+    return;
+  }
+  coordinator_->SwitchContentEngine(
+      ViewportId(viewport_id), TabId(uuid->AsLowercaseString()),
+      base::BindOnce(&RunContentEngineEffect, viewport_id, profile_key, *uuid,
+                     engine),
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> done,
+             workspace::RefreshOutcome outcome) {
+            std::move(done).Run(outcome ==
+                                workspace::RefreshOutcome::kRefreshed);
+          },
+          std::move(done)));
+}
+
+void TangentWorkspaceService::ProjectContentEngineFacts(
+    content::WebContents *contents) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::Uuid *uuid = contents ? TangentTabId::Get(contents) : nullptr;
+  if (uuid) {
+    const std::string viewport_id = DisplayingViewportId(
+        ProfileRuntimeKey(
+            Profile::FromBrowserContext(contents->GetBrowserContext())),
+        uuid->AsLowercaseString());
+    if (TangentBrowserView *view = ResolveViewportView(viewport_id)) {
+      view->OnContentEngineFactsChanged(contents);
+    }
+  }
+  TangentBrowserView::SyncTabsAfterContentEngineChange();
+}
+
+void TangentWorkspaceService::OpenUrlFromContentEngine(
+    content::WebContents *contents, const GURL &url) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::Uuid *uuid = contents ? TangentTabId::Get(contents) : nullptr;
+  if (!uuid) {
+    return;
+  }
+  const std::string viewport_id = DisplayingViewportId(
+      ProfileRuntimeKey(
+          Profile::FromBrowserContext(contents->GetBrowserContext())),
+      uuid->AsLowercaseString());
+  if (TangentBrowserView *view = ResolveViewportView(viewport_id)) {
+    view->OpenContentEngineUrl(url);
+  }
 }
 
 void TangentWorkspaceService::RefreshPresentation(

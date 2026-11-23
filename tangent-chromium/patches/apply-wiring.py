@@ -438,6 +438,16 @@ EDITS = [
         "    add_reason_and_update_result(CannotDiscardReason::kVisible,\n",
         "tangent_protection == tangent::DiscardProtection::kDisplayed",
     ),
+    # A WebKit tab's renderer-less carrier holds the only copy of its page, so
+    # it is protected exactly as an on-screen tab is. A separate hunk on the
+    # text above, so an already-wired tree takes it too.
+    (
+        "chrome/browser/performance_manager/policies/discard_eligibility_policy.cc",
+        "      tangent_protection == tangent::DiscardProtection::kDisplayed) {\n",
+        "      tangent_protection == tangent::DiscardProtection::kDisplayed ||\n"
+        "      tangent_protection == tangent::DiscardProtection::kWebKitCarrier) {\n",
+        "tangent::DiscardProtection::kWebKitCarrier",
+    ),
     (
         "chrome/browser/performance_manager/policies/discard_eligibility_policy.cc",
         "    if (live_state_data->IsActiveTab()) {\n"
@@ -4800,6 +4810,29 @@ EDITS = [
         "      web_contents_, settings.GetDict());\n",
         "->ProjectDockSide(\n"
         "      web_contents_, settings.GetDict());",
+    ),
+    # The WebKit tab surface's two prefs: the origins a profile always
+    # opens in WebKit, and Local State's profile -> WebKit data store table.
+    (
+        "chrome/browser/prefs/browser_prefs.cc",
+        '#include "chrome/browser/prefs/browser_prefs.h"\n',
+        '#include "chrome/browser/prefs/browser_prefs.h"\n'
+        '#include "tangent/browser/webkit/tangent_content_engine_core.h"\n',
+        "tangent/browser/webkit/tangent_content_engine_core.h",
+    ),
+    (
+        "chrome/browser/prefs/browser_prefs.cc",
+        "void RegisterLocalState(PrefRegistrySimple* registry) {\n",
+        "void RegisterLocalState(PrefRegistrySimple* registry) {\n"
+        "  tangent::webkit::RegisterWebKitLocalStatePrefs(registry);\n",
+        "tangent::webkit::RegisterWebKitLocalStatePrefs(registry);",
+    ),
+    (
+        "chrome/browser/prefs/browser_prefs.cc",
+        '  TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");\n',
+        '  TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");\n'
+        "  tangent::webkit::RegisterWebKitProfilePrefs(registry);\n",
+        "tangent::webkit::RegisterWebKitProfilePrefs(registry);",
     ),
     # The saved split's pref, registered first: registration order within a
     # registry has no effect, and the signature is the stable anchor.

@@ -30,9 +30,13 @@ fn site_controls_parse_into_typed_facts_and_hostile_values_fail_closed() {
         security_level: 3,
         cookies: 7,
         cookies_enforced: false,
+        engine_remembered: true,
+        engine_switchable: false,
     };
     let facts = unsafe { site_controls_from_ffi(&info) }.expect("a push parses");
     assert_eq!(facts.generation, 4);
+    assert!(facts.engine_remembered);
+    assert!(!facts.engine_switchable);
     assert_eq!(facts.security_level, SecurityLevel::Secure);
     // An unknown cookie state shows no control; an uncounted total, none.
     assert_eq!(facts.cookies, SiteCookies::Hidden);

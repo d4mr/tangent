@@ -38,6 +38,10 @@ class WebContents;
 
 namespace tangent {
 
+namespace webkit {
+enum class PageEngine : uint8_t;
+}  // namespace webkit
+
 class TangentSavedTabBridge;
 
 // Pure startup policy at the persistence/coordinator boundary. The load fact
@@ -295,6 +299,18 @@ public:
   // selections; skipped while a selection is pending for the viewport.
   void RefreshPresentation(const std::string &viewport_id,
                            RefreshCallback callback = {});
+
+  // The gateway for a tab's content engine (TangentContentEngine): moves the
+  // displayed `contents` to `engine` inside a presentation transaction.
+  // `done` reports whether the switch committed.
+  void SwitchContentEngine(content::WebContents *contents,
+                           webkit::PageEngine engine,
+                           base::OnceCallback<void(bool)> done);
+  // Re-projects a WebKit page's facts to the window showing it and the strip.
+  void ProjectContentEngineFacts(content::WebContents *contents);
+  // A WebKit page's new window: a normal tab in the viewport showing it.
+  void OpenUrlFromContentEngine(content::WebContents *contents,
+                                const GURL &url);
 
   void SetFavorite(workspace::SavedTarget target, const std::string &tab_id,
                    bool favorite, FavoriteMutationCallback callback = {});

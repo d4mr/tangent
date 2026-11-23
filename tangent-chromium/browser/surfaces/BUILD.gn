@@ -23,6 +23,7 @@ source_set("unit_tests") {
   include_dirs = tangent_ui_include_dirs
 
   sources = [
+    "../webkit/tangent_content_engine_unittest.cc",
     "tangent_content_chips_unittest.cc",
     "tangent_device_chooser_unittest.cc",
     "tangent_download_warning_unittest.cc",
@@ -42,6 +43,7 @@ source_set("unit_tests") {
   ]
 
   deps = [
+    "../webkit:content_engine_core",
     "//base",
     "//base/test:test_support",
     "//chrome/app:generated_resources",

@@ -5,6 +5,7 @@
 // and handed to the loaded bridge (tangent_gpui_bridge_mac_internal.h).
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/webkit/tangent_content_engine_core.h"
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
@@ -447,6 +448,11 @@ void SetZoomGpuiMac(uintptr_t handle, int percent, bool on_peek) {
                         static_cast<int32_t>(percent), on_peek);
 }
 
+void WindowSetPageEngineGpuiMac(uintptr_t handle, webkit::PageEngine engine) {
+  CallWindow(handle, &TangentGpuiApi::window_set_page_engine,
+             static_cast<uint8_t>(engine));
+}
+
 void SetSiteControlsGpuiMac(uintptr_t handle,
                             const GpuiSiteControls& controls) {
   if (!handle) {
@@ -475,6 +481,8 @@ void SetSiteControlsGpuiMac(uintptr_t handle,
   info.security_level = controls.security_level;
   info.cookies = static_cast<uint8_t>(controls.cookies);
   info.cookies_enforced = controls.cookies_enforced;
+  info.engine_remembered = controls.engine_remembered;
+  info.engine_switchable = controls.engine_switchable;
   g_api.window_set_site_controls(reinterpret_cast<void*>(handle), &info);
 }
 

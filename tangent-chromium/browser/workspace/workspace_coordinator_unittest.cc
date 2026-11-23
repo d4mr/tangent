@@ -2754,6 +2754,113 @@ TEST_F(WorkspaceCoordinatorTest, RefreshFallsBackWhenDisplayedTabCloses) {
   ExpectValid();
 }
 
+// The content-engine gateway: one serialized effect, committed as the same
+// presentation, that fails closed exactly as a replace does.
+TEST_F(WorkspaceCoordinatorTest, ContentEngineSwitchRefusalsNeverRunTheEffect) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+
+  int runs = 0;
+  std::optional<RefreshOutcome> outcome;
+  const auto request = [&](const ViewportId &viewport, const TabId &tab) {
+    outcome.reset();
+    coordinator.SwitchContentEngine(
+        viewport, tab,
+        base::BindOnce(
+            [](int *runs) {
+              ++*runs;
+              return ContentEngineEffectResult::kApplied;
+            },
+            &runs),
+        base::BindOnce(
+            [](std::optional<RefreshOutcome> *out, RefreshOutcome o) {
+              *out = o;
+            },
+            &outcome));
+  };
+
+  request(Viewport(2), Tab(1));
+  EXPECT_EQ(outcome, RefreshOutcome::kInvalidRequest);
+  request(Viewport(1), Tab(1));
+  EXPECT_EQ(outcome, RefreshOutcome::kNoCommittedSpace);
+
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  request(Viewport(1), Tab(1));
+  EXPECT_EQ(outcome, RefreshOutcome::kSkippedPendingSelection);
+  CompleteSelectionWithHost(HostHandle(1));
+
+  // A tab this viewport doesn't display has no pane to swap.
+  request(Viewport(1), Tab(2));
+  EXPECT_EQ(outcome, RefreshOutcome::kInvalidRequest);
+  EXPECT_EQ(runs, 0);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, ContentEngineSwitchKeepsThePresentation) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  const auto displayed = coordinator.state().FindViewport(Viewport(1))->displayed;
+  ASSERT_EQ(displayed, SpaceDisplay(1));
+
+  std::optional<RefreshOutcome> outcome;
+  coordinator.SwitchContentEngine(
+      Viewport(1), Tab(1),
+      base::BindOnce([] { return ContentEngineEffectResult::kApplied; }),
+      base::BindOnce(
+          [](std::optional<RefreshOutcome> *out, RefreshOutcome o) { *out = o; },
+          &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed, displayed);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, ContentEngineRollbackLeavesThePresentation) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+
+  std::optional<RefreshOutcome> outcome;
+  coordinator.SwitchContentEngine(
+      Viewport(1), Tab(1),
+      base::BindOnce([] { return ContentEngineEffectResult::kRolledBack; }),
+      base::BindOnce(
+          [](std::optional<RefreshOutcome> *out, RefreshOutcome o) { *out = o; },
+          &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kPresentationFailed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, ContentEngineLostPaneFailsClosedToLanding) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+
+  std::optional<RefreshOutcome> outcome;
+  coordinator.SwitchContentEngine(
+      Viewport(1), Tab(1),
+      base::BindOnce([] { return ContentEngineEffectResult::kLost; }),
+      base::BindOnce(
+          [](std::optional<RefreshOutcome> *out, RefreshOutcome o) { *out = o; },
+          &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kPresentationFailed);
+  EXPECT_FALSE(coordinator.state().FindViewport(Viewport(1))->displayed);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, FocusedRefreshFollowsHostActivation) {
   // Foreground tab activation (window.open, close-selects-neighbor): the
   // FOCUSED viewport's refresh adopts the host's active tab; an unfocused

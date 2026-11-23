@@ -56,6 +56,9 @@ fn glyph(kind: RowKind) -> Glyph {
         RowKind::Permission(JavaScript) => Glyph::Code,
         RowKind::Permission(StorageAccess) | RowKind::Cookies => Glyph::Cookie,
         RowKind::Zoom => Glyph::ZoomIn,
+        RowKind::Engine => Glyph::Globe,
+        RowKind::EngineRemember => Glyph::Bolt,
+        RowKind::EngineNote => Glyph::Puzzle,
         // The kit has no picture-in-picture glyph: the shield, as for every
         // other kind.
         RowKind::Permission(_) => Glyph::Shield,
