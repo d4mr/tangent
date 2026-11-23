@@ -466,6 +466,10 @@ impl AnimClock {
                         keep_going
                     })
                 };
+                // Under the Secant overlay no GPUI draw clears the dirty
+                // flag `notify` wakes on: what this tick moved asks itself.
+                #[cfg(feature = "secant-overlay")]
+                crate::frame::wake_unseen_windows();
                 if !matches!(keep_going, Ok(true)) {
                     running.set(false);
                     break;

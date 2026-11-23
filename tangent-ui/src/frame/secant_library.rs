@@ -16,9 +16,10 @@ use gpui::Hsla;
 use secant::prelude::*;
 use secant_kit::chrome::{Glyph, glyph};
 
-use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection};
+use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
 use super::secant_host::{paint, slice_fill};
 use super::secant_sidebar::{Host, RootRequest};
+use crate::host_event::DownloadCommand;
 use crate::state::{DownloadKind, LibrarySection};
 use crate::theme::Theme;
 
@@ -29,6 +30,9 @@ pub(crate) const MENU: &str = "library-filter-menu";
 
 const MEDIA_GAP: f32 = 8.0;
 const TEXT: f32 = crate::components::MENU_ROW_TEXT;
+const CONTROL: f32 = crate::components::ROW_CONTROL_SIZE;
+const CONTROL_GAP: f32 = 2.0;
+const SHOW_MORE_H: f32 = 36.0;
 
 /// The Library for one window, with the measures it is drawn at.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +55,8 @@ pub(crate) struct LibraryModel {
     pub url_text: f32,
     pub hover: Hsla,
     pub accent: Hsla,
+    /// A paused download's progress.
+    pub muted: Hsla,
 }
 
 impl LibraryModel {
@@ -67,6 +73,7 @@ impl LibraryModel {
             url_text: theme.text.url_text.into(),
             hover: theme.surface_hover,
             accent: theme.accent,
+            muted: theme.text_muted,
         }
     }
 }
@@ -292,8 +299,8 @@ fn search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, trailing: Option<E
     row().fill_width().gap(model.sm).child(pill).children(trailing)
 }
 
-/// Library · Downloads: search and the kind filter, the live download,
-/// then rows under day headers.
+/// Library · Downloads: search and the kind filter, then one scroll of
+/// every live download, the rows under day headers and "Show more".
 fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
     let l = &model.lib;
     let pill = l.filter.as_ref().map(|(_, menu)| {
@@ -319,28 +326,12 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
         pill
     });
     let mut column_ = column().fill_width().fill_height().child(search(cx, model, host, pill));
-    if let Some((name, kind, fraction, subtitle)) = &l.live {
-        column_ = column_.child(el().height(model.md)).child(
-            row()
-                .fill_width()
-                .padding(ALIGN_X)
-                .gap(10.0)
-                .align(Align::Center)
-                .radius(model.radius_lg)
-                .squircle()
-                .fill(paint(model.hover))
-                .child(kind_plate(model, *kind, 32.0))
-                .child(
-                    column()
-                        .grow()
-                        .gap(5.0)
-                        .child(text(name.clone()).font_size(TEXT).ink(Ink::Primary).truncate())
-                        .child(progress(model, *fraction))
-                        .child(text(subtitle.clone()).font_size(model.url_text).ink(Ink::Faint).truncate()),
-                ),
-        );
-    }
+    // Every live download leads, inside the one scroll, so a long list of
+    // them can never push the rest out of reach.
     let mut list = column().key("library-list").fill_width().grow().scroll().padding_sides([0.0, 0.0, 0.0, model.md]);
+    for download in &l.live {
+        list = list.child(el().height(model.md)).child(live_download(model, host, download));
+    }
     for item in &l.items {
         list = match item {
             LibraryItem::Header(label, first) => list.child(
@@ -351,9 +342,14 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
                     .padding_sides([ALIGN_X, 0.0, ALIGN_X, 5.0])
                     .child(text(label.clone()).font_size(model.row_text).weight(600.0).ink(Ink::Faint).truncate()),
             ),
-            LibraryItem::Row { id, filename, subtitle, kind, armed, icon } => list.child(download_row(model, host, *id, filename, subtitle, *kind, *armed, icon.as_ref())),
+            LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
+                list.child(download_row(model, host, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable))
+            }
             LibraryItem::Tile { .. } => list,
         };
+    }
+    if let Some(label) = &l.show_more {
+        list = list.child(show_more(model, host, label));
     }
     let body = match &l.empty {
         Some(empty) => empty_state(model, empty),
@@ -442,7 +438,7 @@ fn filter_menu(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, kinds: &[(Opt
 }
 
 /// A 3-point progress track; `None` is an indeterminate stub.
-fn progress(model: &LibraryModel, fraction: Option<f32>) -> El {
+fn progress(model: &LibraryModel, fraction: Option<f32>, fill: Hsla) -> El {
     let r = 1.5;
     stack()
         .fill_width()
@@ -450,16 +446,90 @@ fn progress(model: &LibraryModel, fraction: Option<f32>) -> El {
         .radius(r)
         .fill(paint(model.active))
         .clip()
-        .child(row().fill_width().fill_height().child(el().grow_by(fraction.unwrap_or(0.18)).fill_height().radius(r).fill(paint(model.accent))).child(el().grow_by(1.0 - fraction.unwrap_or(0.18))))
+        .child(row().fill_width().fill_height().child(el().grow_by(fraction.unwrap_or(0.18)).fill_height().radius(r).fill(paint(fill))).child(el().grow_by(1.0 - fraction.unwrap_or(0.18))))
         .decorative()
 }
 
-/// One download: thumbnail, name and "Kind · host"; hover reveals remove;
-/// a press opens it and closes the Library.
+/// A control's glyph: the kit's where it has one, else Phosphor's.
+fn control_icon(command: DownloadCommand) -> Option<secant::vector::Icon> {
+    match command {
+        DownloadCommand::Pause => secant_kit::chrome::phosphor("pause"),
+        DownloadCommand::Resume => secant_kit::chrome::phosphor("play"),
+        DownloadCommand::Retry => Some(glyph(Glyph::Reload)),
+        DownloadCommand::Cancel => Some(glyph(Glyph::Close)),
+    }
+}
+
+/// A button per command the host accepts for this download right now, and
+/// nothing else. Each press is its own.
+fn download_controls(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, commands: &[DownloadCommand]) -> El {
+    let mut controls = row().gap(CONTROL_GAP).align(Align::Center);
+    for command in commands {
+        let command = *command;
+        let hover = paint(model.hover);
+        let mut control = column()
+            .size(CONTROL, CONTROL)
+            .radius(model.radius_md)
+            .squircle()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(hover.clone()))
+            .role(Role::Button)
+            .label(format!("{} {filename}", lib::download_verb(command)))
+            // A Tab stop that Enter presses; a pointer press is its own and
+            // leaves the keyboard where it is.
+            .focusable()
+            .press_keeps_focus()
+            .on_press_down(ask(host, LibraryPress::Command(id, command)))
+            .on_press({
+                let keys = ask(host, LibraryPress::Command(id, command));
+                move |act| {
+                    if !act.by_pointer() {
+                        keys(act);
+                    }
+                }
+            });
+        if let Some(glyph) = control_icon(command) {
+            control = control.child(icon(&glyph).size(TEXT, TEXT).ink(Ink::Quiet).decorative());
+        }
+        controls = controls.child(control);
+    }
+    controls
+}
+
+/// "Show more": the host owns the page size.
+fn show_more(model: &LibraryModel, host: &Rc<Host>, label: &str) -> El {
+    let hover = paint(model.hover);
+    on_down(
+        row()
+            .fill_width()
+            .height(SHOW_MORE_H)
+            .margin_sides([0.0, model.xs, 0.0, 0.0])
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .radius(model.radius_md)
+            .squircle()
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(hover.clone()))
+            .role(Role::Button)
+            .label(label.to_string())
+            .focusable()
+            .child(text(label.to_string()).font_size(model.url_text).ink(Ink::Quiet).truncate()),
+        ask(host, LibraryPress::ShowMore),
+    )
+}
+
+/// One download: thumbnail, name and how it ended or "Kind · host"; its
+/// controls stay visible, hover reveals remove while it may leave the list,
+/// and a press opens it and closes the Library.
 #[allow(clippy::too_many_arguments)]
-fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, subtitle: &str, kind: DownloadKind, armed: bool, png: Option<&crate::state::Png>) -> El {
+fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, subtitle: &str, kind: DownloadKind, armed: bool, png: Option<&crate::state::Png>, commands: &[DownloadCommand], removable: bool) -> El {
     let group = format!("library-row-{id}");
     let hover = paint(model.hover);
+    let remove_room = if removable { REMOVE } else { 0.0 };
+    let controls_room = controls_width(commands.len());
+    let between = if controls_room > 0.0 && removable { CONTROL_GAP } else { 0.0 };
     let mut line = row()
         .fill_width()
         .height(48.0)
@@ -479,33 +549,35 @@ fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, 
                 .child(text(filename.to_string()).font_size(TEXT).ink(Ink::Primary).truncate())
                 .child(text(subtitle.to_string()).font_size(model.url_text).ink(Ink::Faint).truncate()),
         )
-        // Room for the remove button laid over it.
-        .child(el().size(20.0, 20.0));
+        // Room for the controls laid over it.
+        .child(el().size(controls_room + between + remove_room, REMOVE));
     line = if armed { line.fill(paint(model.active)) } else { line.hover(move |s| s.fill(hover.clone())) };
     let line = on_down(line, ask(host, LibraryPress::Open(id)));
-    // Remove sits over the row, not in it: a named row is read as one
-    // control, which would hide it.
-    let remove = host.clone();
-    let control = column()
-        .size(20.0, 20.0)
-        .radius(model.radius_md)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(format!("Remove {filename}"))
-        .opacity(0.0)
-        .group_hover(&group, |s| s.opacity(1.0))
-        // Its press is its own, as GPUI's stops it.
-        .press_keeps_focus()
-        .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))))
-        .child(icon(&glyph(Glyph::Close)).size(12.0, 12.0).ink(Ink::Faint).decorative());
-    stack()
-        .fill_width()
-        .height(48.0)
-        .group(&group)
-        .child(line)
-        .child(control.right(ALIGN_X).top(14.0))
+    // The controls sit over the row, not in it: a named row is read as one
+    // control, which would hide them.
+    let mut over = stack().fill_width().height(48.0).group(&group).child(line);
+    if !commands.is_empty() {
+        over = over.child(download_controls(model, host, id, filename, commands).right(ALIGN_X + remove_room + between).top((48.0 - CONTROL) / 2.0));
+    }
+    if removable {
+        let remove = host.clone();
+        let control = column()
+            .size(REMOVE, REMOVE)
+            .radius(model.radius_md)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(format!("Remove {filename}"))
+            .opacity(0.0)
+            .group_hover(&group, |s| s.opacity(1.0))
+            // Its press is its own, as GPUI's stops it.
+            .press_keeps_focus()
+            .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))))
+            .child(icon(&glyph(Glyph::Close)).size(12.0, 12.0).ink(Ink::Faint).decorative());
+        over = over.child(control.right(ALIGN_X).top(14.0));
+    }
+    over
 }
 
 /// An empty section: what was searched, or a fan of plates and what the
@@ -570,6 +642,9 @@ fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
             while tiles.peek().is_some() {
                 grid = grid.child(row().gap(MEDIA_GAP).children(tiles.by_ref().take(2)));
             }
+            if let Some(label) = &l.show_more {
+                grid = grid.child(show_more(model, host, label));
+            }
             grid
         }
     };
@@ -609,3 +684,4 @@ fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, ki
     }
     on_down(tile, ask(host, LibraryPress::Open(id)))
 }
+

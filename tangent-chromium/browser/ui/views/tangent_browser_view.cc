@@ -10,8 +10,10 @@
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_secant_text_input_mac.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
+#include "ui/base/ime/input_method.h"
 
 namespace tangent {
 
@@ -94,6 +96,15 @@ TangentBrowserView::~TangentBrowserView() {
   // zoom) and the per-feature controllers' observations remove themselves
   // when the members are destroyed after this body runs. Saved projection
   // sources are process-owned and follow bridge lifetime independently.
+  if (secant_text_input_) {
+    // The widget may already be gone; then so is its input method.
+    if (GetWidget()) {
+      if (ui::InputMethod* input_method = GetInputMethod()) {
+        input_method->DetachTextInputClient(secant_text_input_.get());
+      }
+    }
+    secant_text_input_.reset();
+  }
   if (gpui_handle_) {
     DestroyGpuiBridgeMac(gpui_handle_);
     gpui_handle_ = 0;
@@ -211,7 +222,11 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // Prepare only removable host views before asking the foreign GPUI bridge
   // to create its window. Registration, layout, and transparency commit only
   // after that effect returns a live handle.
-  gpui_host_ = AddChildViewAt(std::make_unique<views::View>(), 0);
+  gpui_host_ = AddChildViewAt(
+      std::make_unique<TangentGpuiKeyHost>(base::BindRepeating(
+          &TangentBrowserView::SetSecantTextInputFocused,
+          base::Unretained(this))),
+      0);
   // While the palette is open, focus moves here so key events route through
   // the views tree (and OnKeyEvent forwards them to GPUI) instead of going
   // straight to the renderer as first responder.
@@ -707,6 +722,21 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
   return BrowserView::GetCursor(event);
 }
 
+void TangentBrowserView::SetSecantTextInputFocused(bool focused) {
+  if (!secant_text_input_) {
+    return;
+  }
+  ui::InputMethod* input_method = GetInputMethod();
+  if (!input_method) {
+    return;
+  }
+  if (focused) {
+    input_method->SetFocusedTextInputClient(secant_text_input_.get());
+  } else {
+    input_method->DetachTextInputClient(secant_text_input_.get());
+  }
+}
+
 void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
   // While a GPUI text surface (modal palette or Landing's inline new-tab
   // field) is focused it owns the keyboard; so does the chrome while its
@@ -1141,6 +1171,12 @@ bool TangentBrowserView::InitGpuiBridge() {
     // The menu bar's Tangent commands come from Rust's table; the first
     // window with a loaded bridge installs them, once per process.
     InstallCommandBindingsMac();
+    // Only a window whose chrome is the Secant overlay: GPUI's fields take
+    // their text as keys, as they always have.
+    if (TangentSecantTextInput::SupportedFor(gpui_handle_)) {
+      secant_text_input_ =
+          std::make_unique<TangentSecantTextInput>(gpui_handle_, gpui_host_);
+    }
 #if !defined(OFFICIAL_BUILD)
     const base::CommandLine& command_line =
         *base::CommandLine::ForCurrentProcess();

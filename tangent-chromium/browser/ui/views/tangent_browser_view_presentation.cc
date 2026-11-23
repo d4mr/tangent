@@ -445,6 +445,7 @@ void TangentBrowserView::OnContentFrameCaptured(
 }
 
 void TangentBrowserView::OnChromeKeyboard(bool held) {
+  SetSecantTextInputFocused(held);
   WindowSetChromeKeyboardGpuiMac(gpui_handle_, held);
 }
 

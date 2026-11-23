@@ -1,0 +1,81 @@
+script library_show_more
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command Downloads
+  event {"type":"downloads_opened"}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
+  names + Group "Library"
+  names + TabList "Library sections"
+  names + Tab "Media"
+  names + Tab "Spaces"
+  names + TextInput "Search"
+  names + Button "All" selected
+  names + Button "Images"
+  names + Button "PDFs"
+  names + Button "Archives"
+  names + Button "Apps"
+  names + Button "Pause movie.mp4"
+  names + Button "Cancel movie.mp4"
+  names + Button "Resume backup.iso"
+  names + Button "Cancel backup.iso"
+  names + Button "receipt.pdf"
+  names + Button "Remove receipt.pdf"
+  names + Button "photo.png"
+  names + Button "Remove photo.png"
+  names + Button "release.zip"
+  names + Button "Remove release.zip"
+  names + Button "render.jpg"
+  names + Button "Remove render.jpg"
+  names + Button "broken.dmg"
+  names + Button "Retry broken.dmg"
+  names + Button "Remove broken.dmg"
+  names + Button "Show more · 3 not shown"
+  focus TextInput "Search"
+step 1: click Button "Show more · 3 not shown"
+  took down false, up false
+  event {"type":"downloads_show_more"}
+  focus Button "Show more · 3 not shown"
+step 2: click Tab "Media"
+  took down false, up false
+  event {"type":"downloads_query","query":""}
+  names - Tab "Media"
+  names - Button "All" selected
+  names - Button "Images"
+  names - Button "PDFs"
+  names - Button "Archives"
+  names - Button "Apps"
+  names - Button "Pause movie.mp4"
+  names - Button "Cancel movie.mp4"
+  names - Button "Resume backup.iso"
+  names - Button "Cancel backup.iso"
+  names - Button "receipt.pdf"
+  names - Button "Remove receipt.pdf"
+  names - Button "Remove photo.png"
+  names - Button "release.zip"
+  names - Button "Remove release.zip"
+  names - Button "Remove render.jpg"
+  names - Button "broken.dmg"
+  names - Button "Retry broken.dmg"
+  names - Button "Remove broken.dmg"
+  names + Tab "Media" selected
+  names + Button "movie.mp4"
+  focus TextInput "Search"
+step 3: click Button "Show more · 3 not shown"
+  took down false, up false
+  event {"type":"downloads_show_more"}
+  focus Button "Show more · 3 not shown"

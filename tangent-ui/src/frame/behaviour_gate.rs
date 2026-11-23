@@ -2099,10 +2099,37 @@ pub(super) fn downloads_seed(state: &mut WindowState) {
     ];
 }
 
+/// Downloads in every state a control exists for, and a list the host holds
+/// more of than this window has rows for.
+fn download_controls_seed(state: &mut WindowState) {
+    use crate::state::{DownloadActions, DownloadRow, DownloadState};
+    downloads_seed(state);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let row = |id: u32, filename: &str, state: DownloadState, actions: DownloadActions| DownloadRow {
+        filename: filename.into(),
+        kind: "Disk image".into(),
+        host: "beta.example".into(),
+        time_unix_sec: now - 30 - i64::from(id),
+        id,
+        icon_png: None,
+        received_bytes: 50,
+        total_bytes: Some(100),
+        state,
+        actions,
+    };
+    let running = row(5, "movie.mp4", DownloadState::InProgress, DownloadActions { pause: true, cancel: true, ..Default::default() });
+    let paused = row(6, "backup.iso", DownloadState::Paused, DownloadActions { resume: true, cancel: true, ..Default::default() });
+    let failed = row(7, "broken.dmg", DownloadState::Interrupted, DownloadActions { retry: true, ..Default::default() });
+    state.active_downloads = vec![running.clone(), paused.clone()];
+    state.downloads_list.extend([running, paused, failed]);
+    state.downloads_total = state.downloads_list.len() + 3;
+}
+
 pub(super) fn library_scripts() -> Vec<Script> {
     use Role::{Button, Tab};
     use Step::*;
     let s = |name, steps| Script { name, seed: downloads_seed, scope: super::library::LIBRARY_LABEL, steps };
+    let controls = |name, steps| Script { name, seed: download_controls_seed, scope: super::library::LIBRARY_LABEL, steps };
     let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
     vec![
         s("library_search", [
@@ -2130,6 +2157,22 @@ pub(super) fn library_scripts() -> Vec<Script> {
             vec![Click(At::Named(Button, super::library::LIBRARY_CLEAR_LABEL)), Key("cmd-2"), Key("cmd-1"), Click(At::Named(Button, super::library::LIBRARY_BACK_LABEL))],
         ]
         .concat()),
+        controls("library_download_controls", vec![
+            Command(crate::commands::Command::Downloads),
+            Click(At::Named(Button, "Pause movie.mp4")),
+            Click(At::Named(Button, "Cancel movie.mp4")),
+            Click(At::Named(Button, "Resume backup.iso")),
+            Click(At::Named(Button, "Cancel backup.iso")),
+            Click(At::Named(Button, "Retry broken.dmg")),
+            Hover(At::Named(Button, "broken.dmg")),
+            Click(At::Named(Button, "Remove broken.dmg")),
+        ]),
+        controls("library_show_more", vec![
+            Command(crate::commands::Command::Downloads),
+            Click(At::Named(Button, "Show more · 3 not shown")),
+            Click(At::Named(Tab, "Media")),
+            Click(At::Named(Button, "Show more · 3 not shown")),
+        ]),
     ]
 }
 
@@ -3235,7 +3278,7 @@ fn the_secant_space_draft_matches_gpui(cx: &mut TestAppContext) {
 /// The Library does what its logs say.
 #[gpui::test]
 fn the_secant_library_matches_gpui(cx: &mut TestAppContext) {
-    let names = ["library_search", "library_filter", "library_remove", "library_sections"];
+    let names = ["library_search", "library_filter", "library_remove", "library_sections", "library_download_controls", "library_show_more"];
     let failures = secant_differences(cx, library_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }

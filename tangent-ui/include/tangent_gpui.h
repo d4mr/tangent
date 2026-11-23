@@ -1030,6 +1030,48 @@ void tangent_gpui_window_set_content_frame(void* window,
                                            int32_t content_width,
                                            int32_t content_height);
 
+/* NSTextInputClient for the window's chrome. The
+ * focused field is the authority: the host asks each time and keeps no copy.
+ * Ranges are UTF-16 code units of the text as shown (a composition in place;
+ * a secure field's bullets). `supported` is false for a dead window, and the
+ * rest then do nothing. */
+bool tangent_gpui_window_text_input_supported(void* window);
+/* Where candidates belong, in window points. False while no chrome field
+ * holds the keyboard. */
+bool tangent_gpui_window_text_input_rect(void* window,
+                                         double* x,
+                                         double* y,
+                                         double* width,
+                                         double* height);
+/* The focused field is a password: give it no input context. */
+bool tangent_gpui_window_text_input_secure(void* window);
+/* which: 0 the selection, 1 the composition, 2 the whole text. */
+bool tangent_gpui_window_text_input_range(void* window,
+                                          uint32_t which,
+                                          uint32_t* location,
+                                          uint32_t* length);
+/* Writes at most `capacity` units; returns how many, or -1 when the range is
+ * not in the text. */
+int32_t tangent_gpui_window_text_input_substring(void* window,
+                                                 uint32_t location,
+                                                 uint32_t length,
+                                                 uint16_t* out,
+                                                 uint32_t capacity);
+/* The text sent next replaces this range. */
+bool tangent_gpui_window_text_input_select(void* window,
+                                           uint32_t location,
+                                           uint32_t length);
+/* Final text (UTF-8). */
+bool tangent_gpui_window_text_input_commit(void* window, const char* text);
+/* Text in progress (UTF-8); the selection is in UTF-16 units of it, location
+ * UINT32_MAX for none. Empty text cancels. */
+bool tangent_gpui_window_text_input_compose(void* window,
+                                            const char* text,
+                                            uint32_t selection_location,
+                                            uint32_t selection_length);
+/* Accept the composition; returns its UTF-16 length, 0 if there was none. */
+uint32_t tangent_gpui_window_text_input_confirm(void* window);
+
 /* Project DisplayedPresentation::RemoteActive on the empty island. The
  * favicon bytes are copied during the call. */
 void tangent_gpui_window_set_remote_active(void* window,
@@ -1380,6 +1422,15 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_clear_ghost) \
   X(window_set_empty) \
   X(window_set_content_frame) \
+  X(window_text_input_supported) \
+  X(window_text_input_rect) \
+  X(window_text_input_secure) \
+  X(window_text_input_range) \
+  X(window_text_input_substring) \
+  X(window_text_input_select) \
+  X(window_text_input_commit) \
+  X(window_text_input_compose) \
+  X(window_text_input_confirm) \
   X(window_set_palette_suggestions) \
   X(window_set_extension_actions) \
   X(window_set_media) \

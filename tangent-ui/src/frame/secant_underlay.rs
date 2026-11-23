@@ -28,7 +28,7 @@ use secant::Rounding;
 use secant::prelude::*;
 
 pub(crate) use super::secant_host::Tick;
-use super::secant_host::{HostLayer, Schedule, paint, slice_fill};
+use super::secant_host::{HostLayer, Schedule, paint, report, slice_fill};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
 
 /// Whether this launch asked for the Secant underlay.
@@ -114,15 +114,18 @@ impl SecantUnderlay {
         }
     }
 
-    /// One host tick, after the overlay's frame: draw if the facts changed
-    /// or a present is owed.
-    pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64) -> Tick {
-        if !self.schedule.wants(&facts, now) {
-            return Tick::Clean;
-        }
-        self.ui.provide(paint_spec);
-        let presented = self.layer.present(&mut self.ui, now);
-        self.schedule.done(facts, presented, now, self.ui.wake_in())
+    /// One host tick, after the overlay's frame: draw if the window is on
+    /// screen and the facts changed or a present is owed.
+    pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
+        self.schedule.set_visible(visible);
+        let tick = if self.schedule.wants(&facts, now) {
+            self.ui.provide(paint_spec);
+            let presented = self.layer.present(&mut self.ui, now);
+            self.schedule.done(facts, presented, now, self.ui.wake_in())
+        } else {
+            Tick::Clean
+        };
+        report(tick, self.schedule.demand(now))
     }
 
     /// Take the layer off the host view (the window is going away).

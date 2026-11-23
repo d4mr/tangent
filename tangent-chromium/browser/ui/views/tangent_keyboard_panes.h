@@ -70,6 +70,28 @@ class TangentChromePane : public views::View {
   bool holds_keyboard_ = false;
 };
 
+// The placeholder view the GPUI NSView tracks, which also takes views focus
+// while a chrome text surface owns the keyboard. `on_focus` reports the
+// edges, so the window's text-input client follows it.
+class TangentGpuiKeyHost : public views::View {
+  METADATA_HEADER(TangentGpuiKeyHost, views::View)
+
+ public:
+  explicit TangentGpuiKeyHost(
+      base::RepeatingCallback<void(bool focused)> on_focus);
+  TangentGpuiKeyHost(const TangentGpuiKeyHost&) = delete;
+  TangentGpuiKeyHost& operator=(const TangentGpuiKeyHost&) = delete;
+  ~TangentGpuiKeyHost() override;
+
+ protected:
+  // views::View:
+  void OnFocus() override;
+  void OnBlur() override;
+
+ private:
+  base::RepeatingCallback<void(bool focused)> on_focus_;
+};
+
 // The displayed page's stop. Focusing it gives the page the keyboard
 // (`focus_page`) inside the views focus change, so the record keeps naming
 // this stop while the page has the keyboard -- the contract views::WebView

@@ -47,6 +47,16 @@ fn feedback_key(alert: AlertId) -> String {
 /// Every card field's key starts so: one focused holds the keyboard.
 pub(crate) const FIELD_PREFIX: &str = "prompt-field-";
 
+/// The sign-in card's password field: the one secure field in the chrome.
+fn auth_password_key(id: impl std::fmt::Display) -> String {
+    format!("{FIELD_PREFIX}auth-{id}-password")
+}
+
+/// Whether this key is a password field, which no input method may see.
+pub(crate) fn is_password_field(key: &str) -> bool {
+    key.strip_prefix(FIELD_PREFIX).is_some_and(|rest| rest.starts_with("auth-") && rest.ends_with("-password"))
+}
+
 /// The key of a find card's field, which Chromium's focus requests focus.
 pub(crate) fn find_field_key(id: SurfaceId) -> String {
     format!("{FIELD_PREFIX}find-{}", id.0)
@@ -476,7 +486,7 @@ fn auth_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, auth: &HttpAuth) -> El
     };
     card = card
         .child(card_field(cx, username, format!("{FIELD_PREFIX}auth-{}-username", id.0), "Username").on_submit(sign_in()))
-        .child(card_field(cx, password, format!("{FIELD_PREFIX}auth-{}-password", id.0), "Password").secure().on_submit(sign_in()));
+        .child(card_field(cx, password, auth_password_key(id.0), "Password").secure().on_submit(sign_in()));
     // With a saved credential, its button is the primary answer.
     let look = if auth.saved.is_some() { Look::Ghost } else { Look::Filled };
     let sign_in_button = look_button(cx, action_label(SurfaceAction::SignIn), look, sign_in());

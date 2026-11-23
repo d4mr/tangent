@@ -811,6 +811,8 @@ impl BrowserFrame {
                                 cx.notify();
                             }
                         });
+                        #[cfg(feature = "secant-overlay")]
+                        crate::frame::wake_unseen_windows();
                     }));
                 }
             }

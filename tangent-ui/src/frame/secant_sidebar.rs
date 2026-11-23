@@ -624,6 +624,8 @@ pub(crate) struct SidebarExtras {
     /// Counts the switches of active space: the scroll region starts again from
     /// the top on each.
     pub scroll_visit: u64,
+    /// The scroll region's edge hairlines.
+    pub hairline: gpui::Hsla,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -977,13 +979,36 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         .child(today);
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
-    let body = if live { body.key(format!("{SIDEBAR_BODY}-{}", extras.scroll_visit)).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
+    let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
+    let body = if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
+    // One slot whether or not the column is live, so the body keeps its
+    // element path. Clipped, so its content's height cannot hold it open.
+    let mut region = stack().fill_width().grow().basis(0.0).clip().child(body.fill_height());
+    if live {
+        // Scroll tells: a hairline under the fixed header once
+        // content is above, one above the rail while content remains below.
+        let edges = cx.scroll_edges(&scroll_key).unwrap_or_default();
+        let hairline = |on: bool| {
+            el().left(0.0)
+                .right(0.0)
+                .height(1.0)
+                .fill(paint(extras.hairline))
+                .opacity(if on { 1.0 } else { 0.0 })
+                .animate_look(HAIRLINE_FADE)
+                .pass_through()
+                .decorative()
+        };
+        region = region.child(hairline(edges.before).top(0.0)).child(hairline(edges.after).bottom(0.0));
+    }
     column()
         .width(width)
         .fill_height()
         .child(column().fill_width().padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0]).gap(SECTION_GAP).child(content).child(grid))
-        .child(body)
+        .child(region)
 }
+
+/// The hairlines' fade: 120ms, as a spring without bounce.
+const HAIRLINE_FADE: secant::motion::Spring = secant::motion::Spring::new(super::anim::FADE_MS / 1000.0, 0.0);
 
 /// The new-space draft as a column of the sheet.
 fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::DraftModel, host: &Rc<Host>) -> El {
@@ -1021,7 +1046,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         let seed = cx.theme().seed();
         let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
         for space in &model.spaces {
-            let icon = if space.icon.is_empty() { SpaceIcon::Glyph(Glyph::Globe) } else { SpaceIcon::Emoji(space.icon.clone()) };
+            let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
             rail = rail.space(space.name.clone(), icon, seed);
         }
         rail
@@ -1054,7 +1079,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0 };
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline };
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
             SheetColumn::Space(space, theme) => {

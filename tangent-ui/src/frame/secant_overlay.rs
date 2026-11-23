@@ -19,10 +19,11 @@
 //! transitions, commands, host events, page-versus-chrome hit regions, focus,
 //! keys and accessibility names for scripted input.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -33,7 +34,7 @@ use secant::Rounding;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::host_now;
-use super::secant_host::{HostLayer, Schedule, Tick, host_frame, paint};
+use super::secant_host::{HostLayer, Schedule, Tick, host_frame, paint, report};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
 use super::secant_sidebar::{self, SidebarHost};
 use super::palette::PaletteProjection;
@@ -168,6 +169,7 @@ impl OverlayPaint {
             rename: state.rename().cloned().map(|rename| super::secant_rename::RenameModel::capture(rename, theme)),
             sheet: facts.sheet.and_then(|motion| secant_sidebar::SheetModel::capture(state, motion, facts.draft_open)),
             scroll_visit: facts.scroll_visit,
+            hairline: theme.border,
         };
         let rebind = if state.fullscreen {
             None
@@ -222,9 +224,131 @@ pub(crate) fn agent_element(agent: &AgentOverlayPaint) -> El {
     layer.child(stack().left(x).top(y).size(w, h).clip().pass_through().children(agent.marks.iter().map(mark_element)))
 }
 
+/// The captured page and where it lands: `page` is the page view's rect in
+/// the window, `buffer` where the whole buffer paints so its content falls
+/// exactly on it (points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageBackdrop {
+    pub texture: ExternalTexture,
+    pub page: [f32; 4],
+    pub buffer: [f32; 4],
+}
+
+/// The page under the glass this frame: `Some` only while a glass panel is
+/// on screen. With none, nothing is painted and the real page shows through.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PageUnderGlass(pub Option<PageBackdrop>);
+
+/// One captured frame as [`PageSlot`] reads it: the identities of its buffer
+/// and its `IOSurface`, and where it lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageFacts {
+    frame: usize,
+    surface: usize,
+    size: (u32, u32),
+    page: [f32; 4],
+    buffer: [f32; 4],
+}
+
+impl PageFacts {
+    fn of(frame: &crate::state::ContentFrame) -> Self {
+        let rect = |bounds: gpui::Bounds<gpui::Pixels>| {
+            [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)]
+        };
+        let surface = objc2_core_video::CVPixelBufferGetIOSurface(Some(&frame.buffer))
+            .map_or(0, |surface| objc2_core_foundation::CFRetained::as_ptr(&surface).as_ptr() as usize);
+        Self {
+            frame: objc2_core_foundation::CFRetained::as_ptr(&frame.buffer).as_ptr() as usize,
+            surface,
+            size: (objc2_core_video::CVPixelBufferGetWidth(&frame.buffer) as u32, objc2_core_video::CVPixelBufferGetHeight(&frame.buffer) as u32),
+            page: rect(frame.bounds),
+            buffer: rect(frame.buffer_bounds(frame.bounds)),
+        }
+    }
+}
+
+/// Which captured frame the surface has bound. A new `IOSurface` is bound
+/// once; a new frame on the same one needs only a present. A surface the GPU
+/// cannot sample (an HDR format) is said once, and the last good frame stays,
+/// at the place it was captured for.
+#[derive(Default)]
+struct PageSlot {
+    frame: usize,
+    surface: usize,
+    refused: usize,
+    page: Option<PageBackdrop>,
+}
+
+impl PageSlot {
+    /// Take this tick's frame. Returns whether what the page shows changed.
+    fn sync(
+        &mut self,
+        next: Option<PageFacts>,
+        bind: impl FnOnce(&ExternalTexture, usize) -> Result<ExternalTexture, String>,
+        remove: impl FnOnce(&ExternalTexture),
+    ) -> bool {
+        let Some(next) = next else {
+            let Some(page) = self.page.take() else {
+                return false;
+            };
+            remove(&page.texture);
+            (self.frame, self.surface) = (0, 0);
+            return true;
+        };
+        if next.frame == self.frame {
+            return false;
+        }
+        self.frame = next.frame;
+        let bound = self.page.as_ref().filter(|_| next.surface == self.surface).map(|page| page.texture);
+        let texture = match bound {
+            Some(texture) => texture,
+            None => {
+                let (width, height) = next.size;
+                let wanted = self.page.map_or_else(|| ExternalTexture::new(width, height).opaque(), |page| page.texture.with_size(width, height));
+                match bind(&wanted, next.surface) {
+                    Ok(texture) => {
+                        self.surface = next.surface;
+                        texture
+                    }
+                    Err(error) => {
+                        if std::mem::replace(&mut self.refused, next.surface) != next.surface {
+                            log::warn!("the captured page cannot back the glass: {error}");
+                        }
+                        return false;
+                    }
+                }
+            }
+        };
+        self.page = Some(PageBackdrop { texture, page: next.page, buffer: next.buffer });
+        true
+    }
+}
+
+/// The captured page under all chrome: painted across the page's own rect,
+/// clipped there so letterbox bars stay outside, for the glass to blur. A
+/// patch under the panel alone would show its seam against the live page
+/// while it scrolls. With no page this is an empty box, so every other
+/// surface keeps its place in the tree (and its focus) as a panel comes and
+/// goes.
+fn page_element(page: Option<PageBackdrop>) -> El {
+    let Some(PageBackdrop { texture: frame, page: [x, y, width, height], buffer: [bx, by, bw, bh] }) = page else {
+        return el().pass_through().decorative();
+    };
+    stack()
+        .key("captured-page")
+        .left(x)
+        .top(y)
+        .size(width, height)
+        .clip()
+        .pass_through()
+        .decorative()
+        .child(texture(&frame).left(bx - x).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
+}
+
 /// The root: every surface, in z-order.
 pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
-    let mut root = stack().fill_width().fill_height();
+    let page = cx.read::<PageUnderGlass>().0;
+    let mut root = stack().fill_width().fill_height().child(page_element(page));
     let host = cx.read::<SidebarHost>().0.clone();
     if let Some(host) = &host {
         // The top bar first: Tab walks it before the sidebar (they do not
@@ -522,6 +646,15 @@ pub(crate) struct OverlayRoot {
     swiping: bool,
     /// The space whose column takes input (`Some(None)`: the draft's).
     live_space: Option<Option<uuid::Uuid>>,
+    /// The captured page this root may show behind its glass.
+    page: Option<PageBackdrop>,
+    /// The page as last given to the tree: on screen only under glass.
+    page_shown: Option<PageBackdrop>,
+    /// The focused control when last laid out: a move shows on the next frame.
+    focus_seen: Option<String>,
+    /// The text an input method is composing, as it sent it. The field's own
+    /// reads redact a secure field, so this is what confirming commits.
+    composing: Option<String>,
 }
 
 /// secant-kit's command bar panel: its key and corner radius.
@@ -582,7 +715,7 @@ impl OverlayRoot {
     }
 
     fn with_ui(ui: Ui) -> Self {
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -637,24 +770,54 @@ impl OverlayRoot {
         }
     }
 
-    /// The frontmost glass panel shown.
+    /// The frontmost glass shown, and its radius: the command bar over the
+    /// bar's notice.
+    fn frontmost_glass(&self) -> Option<([f32; 4], f32)> {
+        self.ui
+            .rect_of_key(PALETTE_PANEL)
+            .map(|rect| (rect, PALETTE_RADIUS))
+            .or_else(|| self.ui.rect_of_key(super::secant_history::PANEL).map(|rect| (rect, super::secant_history::PANEL_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
+            .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, self.icon_picker_radius)))
+            .or_else(|| self.ui.rect_of_key(super::secant_theme_picker::PANEL).map(|rect| (rect, self.theme_picker_radius)))
+            .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
+            .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, crate::state::ISLAND_RADIUS)))
+    }
+
+    /// Tell the host where the frontmost glass panel is.
     fn publish_glass(&self) {
         if let Some((cell, bridge)) = &self.glass {
-            // The frontmost glass shown: the command bar over the bar's
-            // notice, as GPUI's last-recorded probe is.
-            let panel = self
-                .ui
-                .rect_of_key(PALETTE_PANEL)
-                .map(|rect| (rect, PALETTE_RADIUS))
-                .or_else(|| self.ui.rect_of_key(super::secant_history::PANEL).map(|rect| (rect, super::secant_history::PANEL_RADIUS)))
-                .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
-                .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
-                .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, self.icon_picker_radius)))
-                .or_else(|| self.ui.rect_of_key(super::secant_theme_picker::PANEL).map(|rect| (rect, self.theme_picker_radius)))
-                .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
-                    .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
-                .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, crate::state::ISLAND_RADIUS)));
-            super::overlay_glass::publish(cell, bridge, panel);
+            super::overlay_glass::publish(cell, bridge, self.frontmost_glass());
+        }
+    }
+
+    /// The captured page this root may show behind its glass.
+    fn set_page(&mut self, page: Option<PageBackdrop>) {
+        self.page = page;
+    }
+
+    /// Whether a new captured frame shows: it is on screen, or a panel is
+    /// waiting for it.
+    fn page_shows(&self) -> bool {
+        self.page_shown.is_some() || self.frontmost_glass().is_some()
+    }
+
+    /// Decide this frame's page from this frame's layout, before it is
+    /// presented: the frame that opens the first panel has the page under
+    /// it, and the one that closes the last shows the live page again, with
+    /// no stale frame over it until the host's clear lands.
+    fn gate_page(&mut self, now: f64) {
+        if self.page.is_none() && self.page_shown.is_none() {
+            return;
+        }
+        let (width, height) = self.size;
+        host_frame(&mut self.ui, width as f64, height as f64, now);
+        let wanted = self.page.filter(|_| self.frontmost_glass().is_some());
+        if wanted != self.page_shown {
+            self.page_shown = wanted;
+            self.ui.provide(PageUnderGlass(wanted));
         }
     }
 
@@ -707,6 +870,16 @@ impl OverlayRoot {
 
     /// A frame ran: what it laid out is the geometry from now on.
     fn laid_out(&mut self) {
+        self.follow_layout();
+        // Focus moved, by this layout or the input before it: a field taking
+        // the keyboard shows on the next frame, and VoiceOver hears it there.
+        if self.ui.focused_key() != self.focus_seen.as_deref() {
+            self.focus_seen = self.ui.focused_key().map(str::to_string);
+            self.touched = true;
+        }
+    }
+
+    fn follow_layout(&mut self) {
         if let Some(zones) = &mut self.zones {
             zones.geometry = keyed_geometry(&self.ui);
         }
@@ -815,6 +988,11 @@ impl OverlayRoot {
         &mut self.ui
     }
 
+    /// The tree, to read: VoiceOver's and the input method's queries.
+    pub(crate) fn read_ui(&self) -> &Ui {
+        &self.ui
+    }
+
     /// Give the tree this tick's paint, and its theme when that changed.
     pub(crate) fn provide(&mut self, paint_spec: OverlayPaint) {
         if let Some(theme) = paint_spec.theme.filter(|theme| Some(*theme) != self.theme) {
@@ -920,11 +1098,13 @@ impl OverlayRoot {
     /// now, still inside the input's dispatch, so their state changes and
     /// host events belong to this input.
     fn settle(&mut self, handled: bool) -> bool {
-        self.touched = true;
         let (width, height) = self.size;
         // On the host clock, as the host's frames: input frames move the
         // clock too, never back.
         host_frame(&mut self.ui, width as f64, height as f64, host_now());
+        // Only what shows is owed a present: a pointer moving over nothing
+        // that reacts costs no frame.
+        self.touched |= self.ui.changed() || self.ui.wake_in() == Some(0.0);
         self.laid_out();
         handled
     }
@@ -947,9 +1127,57 @@ impl OverlayRoot {
         self.size = (width, height);
     }
 
-    /// Whether input arrived since the last call.
+    /// Whether input changed what shows since the last call.
     pub(crate) fn take_touched(&mut self) -> bool {
         std::mem::take(&mut self.touched)
+    }
+
+    /// Whether the last input needs the host's clock: it changed what shows,
+    /// or started something timed.
+    pub(crate) fn owes_frame(&self) -> bool {
+        self.touched || self.ui.wake_in().is_some()
+    }
+
+    /// An input method's final text, into the focused field.
+    pub(crate) fn commit_text(&mut self, text: &str) -> bool {
+        if self.ui.text_input_rect().is_none() {
+            return false;
+        }
+        self.composing = None;
+        let handled = self.ui.input(Input::Commit { text: text.to_string() }).yes();
+        self.settle(handled)
+    }
+
+    /// An input method's text in progress; `selection` in UTF-16 units of
+    /// `text`. Empty text cancels the composition.
+    pub(crate) fn compose_text(&mut self, text: &str, selection: Option<(usize, usize)>) -> bool {
+        if self.ui.text_input_rect().is_none() {
+            return false;
+        }
+        self.composing = (!text.is_empty()).then(|| text.to_string());
+        let selection = selection.and_then(|(location, length)| secant::macos_input::utf16_to_bytes(text, location, length));
+        let handled = self.ui.input(Input::Compose { text: text.to_string(), selection }).yes();
+        self.settle(handled)
+    }
+
+    /// The input method accepted what it was composing. Returns its length
+    /// in UTF-16 units; 0 when nothing was in progress.
+    pub(crate) fn confirm_composition(&mut self) -> u32 {
+        let composing = self.composing.take();
+        let Some(text) = composing.filter(|_| self.ui.focused_field_marked_utf16().is_some()) else {
+            return 0;
+        };
+        let length = text.encode_utf16().count() as u32;
+        let handled = self.ui.input(Input::Commit { text }).yes();
+        self.settle(handled);
+        length
+    }
+
+    /// Select a UTF-16 range of the focused field: the text sent next
+    /// replaces it.
+    pub(crate) fn select_text(&mut self, location: usize, length: usize) -> bool {
+        let selected = self.ui.focused_field_select_utf16(location, length);
+        self.settle(selected)
     }
 
     /// One host mouse event; whether a surface took it. A pointer over no
@@ -1158,14 +1386,23 @@ fn tick_root(
     if root.take_touched() {
         schedule.invalidate();
     }
+    // Input frames ran on the surface's clock since the last tick.
+    let (clock, wake_in) = (root.ui().now(), root.ui().wake_in());
+    schedule.rearm(clock, wake_in);
     if !schedule.wants(&paint_spec, now) {
         return Tick::Clean;
     }
     root.provide(paint_spec.clone());
+    root.gate_page(now);
     let presented = present(root.ui(), now);
     root.laid_out();
     let wake_in = root.ui().wake_in();
-    schedule.done(paint_spec, presented, now, wake_in)
+    let tick = schedule.done(paint_spec, presented, now, wake_in);
+    // This layout moved the keyboard: the next frame shows it.
+    if root.take_touched() {
+        schedule.invalidate();
+    }
+    tick
 }
 
 pub(crate) struct SecantOverlay {
@@ -1174,6 +1411,10 @@ pub(crate) struct SecantOverlay {
     layer: HostLayer,
     /// The view's other sublayers (GPUI's), hidden while this root shows.
     hidden: Vec<Retained<AnyObject>>,
+    page: PageSlot,
+    /// The frame `page` was last given, retained so its identity stays its
+    /// own for as long as it is compared against.
+    held_frame: Option<crate::state::ContentFrame>,
 }
 
 impl SecantOverlay {
@@ -1206,11 +1447,21 @@ impl SecantOverlay {
         }
         let mut root = OverlayRoot::new(scale);
         root.set_size(width as f32, height as f32);
-        Ok(Self { root, schedule: Schedule::default(), layer, hidden })
+        Ok(Self { root, schedule: Schedule::default(), layer, hidden, page: PageSlot::default(), held_frame: None })
     }
 
     pub(crate) fn root(&mut self) -> &mut OverlayRoot {
         &mut self.root
+    }
+
+    /// The tree, to read.
+    pub(crate) fn read_ui(&self) -> &Ui {
+        self.root.read_ui()
+    }
+
+    /// Device pixels per point.
+    fn scale(&self) -> f64 {
+        self.layer.scale() as f64
     }
 
     pub(crate) fn set_size_and_scale(&mut self, width: f64, height: f64, scale: f32) {
@@ -1226,9 +1477,36 @@ impl SecantOverlay {
     /// `now` is the host frame's time ([`host_now`]): the Secant clock
     /// runs on it, so every spring, fade and timer moves in the product,
     /// and a frame is drawn whenever the tree asked to wake by then.
-    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint, now: f64) -> Tick {
+    ///
+    /// `visible` is the host's occlusion fact: off screen nothing draws.
+    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
         let Self { root, schedule, layer, .. } = self;
-        tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now))
+        schedule.set_visible(visible);
+        let tick = tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now));
+        report(tick, schedule.demand(now))
+    }
+
+    /// Give the surface the window's captured page. New pixels in place are
+    /// not a scene change, so a frame shown under glass owes a present here.
+    pub(crate) fn sync_page(&mut self, frame: Option<&crate::state::ContentFrame>) {
+        let Self { root, schedule, layer, page, held_frame, .. } = self;
+        let mut gone = None;
+        let changed = page.sync(
+            frame.map(PageFacts::of),
+            // Safety: `frame` retains this IOSurface for the whole call.
+            |texture, surface| unsafe { layer.set_io_surface(texture, surface as *mut c_void) },
+            |texture| gone = Some(*texture),
+        );
+        if let Some(texture) = gone {
+            layer.remove_texture(&texture);
+        }
+        if changed {
+            root.set_page(page.page);
+            if root.page_shows() {
+                schedule.invalidate();
+            }
+        }
+        *held_frame = frame.cloned();
     }
 
     /// Show GPUI's layers again and take this one off (window teardown).
@@ -1243,9 +1521,68 @@ impl SecantOverlay {
     }
 }
 
+/// VoiceOver's view of one window's Secant root, on the chrome view. Kept
+/// outside the root's cell (see [`secant::a11y::macos`]): AppKit asks from
+/// anywhere, and while the root is busy the adapter shows a placeholder and
+/// the next frame sends the tree.
+pub(crate) struct OverlayAccess {
+    access: secant::a11y::macos::MacAccess,
+    /// Assistive technology asked for something a frame must carry out.
+    asked: Rc<Cell<bool>>,
+}
+
+impl OverlayAccess {
+    /// Subclass `view` so it answers from `overlay`'s tree, until this is
+    /// dropped.
+    ///
+    /// # Safety
+    /// `view` must be the live chrome NSView, holding no other adapter.
+    pub(crate) unsafe fn attach(view: NonNull<c_void>, overlay: &Rc<RefCell<SecantOverlay>>, wake: Arc<crate::frame_wake::FrameWake>) -> Self {
+        let root = Rc::downgrade(overlay);
+        // Never blocks and never wakes anything: a busy root lends nothing.
+        let lend = move |read: &mut dyn FnMut(&Ui, f64)| {
+            let Some(root) = root.upgrade() else { return };
+            let Ok(root) = root.try_borrow() else { return };
+            read(root.read_ui(), root.scale());
+        };
+        let asked = Rc::new(Cell::new(false));
+        let asking = asked.clone();
+        // Safety: the caller's contract.
+        let access = unsafe {
+            secant::a11y::macos::MacAccess::subclassing(view.as_ptr(), lend, move || {
+                asking.set(true);
+                wake.request();
+            })
+        };
+        Self { access, asked }
+    }
+
+    pub(crate) fn set_view_focused(&self, focused: bool) {
+        self.access.set_view_focused(focused);
+    }
+
+    /// Before a tick: carry out what assistive technology asked, and owe
+    /// the frame that shows it (or that sends the tree it is waiting for).
+    pub(crate) fn before_frame(&self, overlay: &mut SecantOverlay) {
+        self.access.apply_requests(overlay.root.ui());
+        if self.asked.take() {
+            overlay.schedule.invalidate();
+        }
+    }
+
+    /// After a drawn tick: send the adapter what changed.
+    pub(crate) fn after_frame(&self, overlay: &SecantOverlay) {
+        self.access.update(overlay.read_ui(), overlay.scale());
+    }
+
+    /// Post the queued notifications, with no borrow of the root held.
+    pub(crate) fn raise_events(&self) {
+        self.access.raise_events();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::rc::Rc;
 
     use super::*;
@@ -1435,6 +1772,116 @@ mod tests {
         }
         assert!(seen.iter().all(|(host, secant)| host == secant), "the Secant clock is the host's: {seen:?}");
         assert!(seen.windows(2).all(|pair| pair[1].1 > pair[0].1), "the Secant clock moves every frame: {seen:?}");
+    }
+
+    /// Nothing changed and nothing is timed: the tick draws nothing, and
+    /// tells the host neither Core Animation nor the next vsync is needed.
+    #[test]
+    fn an_idle_overlay_lets_the_clock_sleep() {
+        let mut root = OverlayRoot::with_tree(|| stack().fill_width().fill_height());
+        root.set_size(400.0, 300.0);
+        let mut schedule = Schedule::default();
+        let mut presents = 0;
+        let mut tick = |root: &mut OverlayRoot, schedule: &mut Schedule<OverlayPaint>, now: f64| {
+            let tick = tick_root(root, schedule, OverlayPaint::default(), now, |ui, now| {
+                host_frame(ui, 400.0, 300.0, now);
+                presents += 1;
+                true
+            });
+            report(tick, schedule.demand(now))
+        };
+        let first = tick(&mut root, &mut schedule, 1.0);
+        assert!(first.drew && first.next_vsync, "the first frame draws, and looks once more");
+        for now in [1.01, 1.02, 5.0] {
+            let idle = tick(&mut root, &mut schedule, now);
+            assert_eq!((idle.drew, idle.next_vsync, idle.wake_in_ms), (false, false, 0), "idle at {now}");
+        }
+        assert_eq!(presents, 1);
+    }
+
+    /// A pointer moving over nothing that reacts owes no present; a control
+    /// that reacts does, and asks the host for the frame.
+    #[test]
+    fn only_input_that_changes_the_scene_owes_a_frame() {
+        let mut root = OverlayRoot::with_tree(|| {
+            stack().fill_width().fill_height().child(
+                el().key("control").left(10.0).top(10.0).size(40.0, 40.0).role(Role::Button).label("control").on_press(|_| {}).hover(|s| s.fill(Paint::hsla(0.0, 1.0, 0.5, 1.0))),
+            )
+        });
+        root.layout(OverlayPaint::default(), 400.0, 300.0, 1.0);
+        root.take_touched();
+        root.handle_mouse(2, 300.0, 200.0, 0, 0, 0, 0.0, 0.0);
+        assert!(!root.take_touched(), "nothing under the pointer changed");
+        root.handle_mouse(2, 20.0, 20.0, 0, 0, 0, 0.0, 0.0);
+        assert!(root.owes_frame(), "the hover shows");
+    }
+
+    fn page_facts(frame: usize, surface: usize, x: f32) -> PageFacts {
+        PageFacts { frame, surface, size: (800, 600), page: [x, 0.0, 400.0, 300.0], buffer: [x, 0.0, 400.0, 300.0] }
+    }
+
+    /// One bind per `IOSurface`; a new frame on the same one is only a
+    /// present; a refused one keeps the last good frame where it was, and
+    /// is not retried; no frame lets the texture go.
+    #[test]
+    fn the_page_binds_each_surface_once_and_survives_a_refusal() {
+        let binds = Cell::new(0);
+        let bind = |texture: &ExternalTexture, _: usize| {
+            binds.set(binds.get() + 1);
+            Ok(*texture)
+        };
+        let mut slot = PageSlot::default();
+        assert!(slot.sync(Some(page_facts(1, 10, 0.0)), bind, |_| panic!("nothing to remove")));
+        assert_eq!(binds.get(), 1);
+        assert!(!slot.sync(Some(page_facts(1, 10, 0.0)), bind, |_| {}), "the same frame again");
+        assert!(slot.sync(Some(page_facts(2, 10, 5.0)), bind, |_| {}), "new pixels on the same surface");
+        assert_eq!(binds.get(), 1, "not bound again");
+        assert_eq!(slot.page.unwrap().page[0], 5.0);
+        let good = slot.page;
+        let refuse = |_: &ExternalTexture, _: usize| Err("an HDR format".to_string());
+        assert!(!slot.sync(Some(page_facts(3, 20, 9.0)), refuse, |_| {}));
+        assert_eq!(slot.page, good, "the last good frame, at its own place");
+        assert!(!slot.sync(Some(page_facts(3, 20, 9.0)), |_, _| panic!("not retried"), |_| {}));
+        let removed = Cell::new(false);
+        assert!(slot.sync(None, bind, |_| removed.set(true)));
+        assert!(removed.get() && slot.page.is_none());
+        assert!(!slot.sync(None, bind, |_| panic!("already gone")));
+    }
+
+    /// The page shows only while a glass panel does, decided by the frame
+    /// that is about to be presented; with no panel the overlay stays
+    /// transparent over the live page.
+    #[test]
+    fn the_captured_page_shows_only_under_glass() {
+        let panel = Rc::new(Cell::new(false));
+        let open = panel.clone();
+        let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+            let page = cx.read::<PageUnderGlass>().0;
+            let mut tree = stack().fill_width().fill_height().child(page_element(page));
+            if open.get() {
+                tree = tree.child(el().key(PALETTE_PANEL).left(50.0).top(50.0).size(100.0, 100.0));
+            }
+            tree
+        }));
+        root.layout(OverlayPaint::default(), 400.0, 300.0, 1.0);
+        let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [10.0, 10.0, 300.0, 200.0], buffer: [10.0, 10.0, 300.0, 200.0] };
+        root.set_page(Some(page));
+        let mut schedule = Schedule::default();
+        let mut tick = |root: &mut OverlayRoot, now: f64| {
+            schedule.invalidate();
+            tick_root(root, &mut schedule, OverlayPaint::default(), now, |ui, now| {
+                host_frame(ui, 400.0, 300.0, now);
+                ui.rect_of_key("captured-page").is_some()
+            })
+        };
+        // `present` reports whether the page is in the frame it presents.
+        assert_eq!(tick(&mut root, 1.1), Tick::Skipped, "no glass: nothing over the live page");
+        panel.set(true);
+        root.ui().update::<PageUnderGlass>(|_| {});
+        assert_eq!(tick(&mut root, 1.2), Tick::Presented, "the opening frame has the page under it");
+        panel.set(false);
+        root.ui().update::<PageUnderGlass>(|_| {});
+        assert_eq!(tick(&mut root, 1.3), Tick::Skipped, "the closing frame already shows the live page");
     }
 
     #[test]

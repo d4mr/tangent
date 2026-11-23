@@ -793,11 +793,12 @@ impl SidebarView {
         let id = row.id;
         let mut controls = div().flex_none().flex().items_center().gap(px(2.0));
         for command in row.commands() {
-            let (glyph, verb) = match command {
-                DownloadCommand::Pause => (crate::icons::PAUSE, "Pause"),
-                DownloadCommand::Resume => (crate::icons::PLAY, "Resume"),
-                DownloadCommand::Retry => (crate::icons::ROTATE_CW, "Retry"),
-                DownloadCommand::Cancel => (crate::icons::X, "Cancel"),
+            let verb = download_verb(command);
+            let glyph = match command {
+                DownloadCommand::Pause => crate::icons::PAUSE,
+                DownloadCommand::Resume => crate::icons::PLAY,
+                DownloadCommand::Retry => crate::icons::ROTATE_CW,
+                DownloadCommand::Cancel => crate::icons::X,
             };
             let control = components::row_control(
                 theme,
@@ -1032,9 +1033,11 @@ pub(crate) struct LibraryProjection {
     /// The kinds to filter by, `None` (All) first, when more than one is
     /// present.
     pub filter: Option<Vec<Option<DownloadKind>>>,
-    /// The live download: its name, kind, fraction and subtitle.
-    pub live: Option<(String, DownloadKind, Option<f32>, String)>,
+    /// Every live download, above the day groups.
+    pub live: Vec<LiveDownload>,
     pub items: Vec<LibraryItem>,
+    /// "Show more", while the host holds matches this window has no row for.
+    pub show_more: Option<String>,
     /// What an empty section says: a search with no match, or what the
     /// section is for (title, body, the fanned kinds).
     pub empty: Option<LibraryEmpty>,
@@ -1045,10 +1048,34 @@ pub(crate) struct LibraryProjection {
 pub(crate) enum LibraryItem {
     /// A day header, and whether it is the first.
     Header(String, bool),
-    /// A download row: id, name, subtitle, kind, armed, thumbnail.
-    Row { id: u32, filename: String, subtitle: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
+    /// A download row: id, name, subtitle, kind, armed, thumbnail, the
+    /// commands the host accepts for it now, and whether it may be removed.
+    Row {
+        id: u32,
+        filename: String,
+        subtitle: String,
+        kind: DownloadKind,
+        armed: bool,
+        icon: Option<crate::state::Png>,
+        commands: Vec<DownloadCommand>,
+        removable: bool,
+    },
     /// A Media tile: id, name, kind, armed, thumbnail.
     Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
+}
+
+/// One in-flight download as the Secant panel shows it.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveDownload {
+    pub id: u32,
+    pub filename: String,
+    pub kind: DownloadKind,
+    pub fraction: Option<f32>,
+    pub status: String,
+    pub paused: bool,
+    pub icon: Option<crate::state::Png>,
+    pub commands: Vec<DownloadCommand>,
 }
 
 #[cfg(feature = "secant-overlay")]
@@ -1074,6 +1101,10 @@ pub(crate) enum LibraryPress {
     Filter(Option<DownloadKind>),
     Open(u32),
     Remove(u32),
+    /// A download control: what the host is asked to do with this download.
+    Command(u32, DownloadCommand),
+    /// The next page of rows.
+    ShowMore,
     /// A key the panel routes (`downloads_key`).
     Key(String, bool),
 }
@@ -1087,11 +1118,14 @@ impl SidebarView {
         let e = eased_out_cubic(lib.leg_progress(anim::PANEL_ENTER_MS));
         let shift = panel_width * if lib.closing.is_some() { 1.0 - e } else { e };
         let panel = self.downloads_panel.clone().unwrap_or_default();
-        let downloads = state.downloads_list.clone();
+        // A live download is shown once, above the day groups, and the filter
+        // counts only what settled.
+        let downloads = settled_downloads(&state.downloads_list, &state.active_downloads);
+        let show_more = show_more_label(state.downloads_list.len(), state.downloads_total);
         let now = local_now();
         let mut items = Vec::new();
         let mut filter = None;
-        let mut live = None;
+        let mut live = Vec::new();
         let mut empty = None;
         match lib.section {
             LibrarySection::Downloads => {
@@ -1104,18 +1138,27 @@ impl SidebarView {
                 if counts.len() > 1 {
                     filter = Some(std::iter::once(None).chain(counts.iter().map(|(k, _)| Some(*k))).collect());
                 }
-                live = state.active_downloads.first().map(|dl| {
-                    let fraction = dl.fraction();
-                    let subtitle = download_status(dl).unwrap_or_else(|| "Downloading…".into());
-                    (dl.filename.clone(), DownloadKind::of(dl), fraction, subtitle)
-                });
+                live = state
+                    .active_downloads
+                    .iter()
+                    .map(|dl| LiveDownload {
+                        id: dl.id,
+                        filename: dl.filename.clone(),
+                        kind: DownloadKind::of(dl),
+                        fraction: dl.fraction(),
+                        status: download_status(dl).unwrap_or_default(),
+                        paused: dl.state == DownloadState::Paused,
+                        icon: dl.icon_png.clone().filter(|_| DownloadKind::of(dl) == DownloadKind::Image),
+                        commands: dl.commands().collect(),
+                    })
+                    .collect();
                 let mut last_group = None;
                 for (ix, row) in visible_downloads(&downloads, panel.kind).enumerate() {
                     let when = LocalTime::of(row.time_unix_sec);
                     let group = DayGroup::of(&when, &now);
                     if last_group != Some(group) {
                         last_group = Some(group);
-                        items.push(LibraryItem::Header(group.label(&now), ix == 0));
+                        items.push(LibraryItem::Header(group.label(&now), ix == 0 && live.is_empty()));
                     }
                     let kind = DownloadKind::of(row);
                     let host = row.host.trim_start_matches("www.");
@@ -1123,13 +1166,15 @@ impl SidebarView {
                     items.push(LibraryItem::Row {
                         id: row.id,
                         filename: row.filename.clone(),
-                        subtitle: format!("{} · {place}", kind_label(kind, &row.kind)),
+                        subtitle: download_status(row).unwrap_or_else(|| format!("{} · {place}", kind_label(kind, &row.kind))),
                         kind,
                         armed: panel.selection == ix + 1,
                         icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
+                        commands: row.commands().collect(),
+                        removable: row.removable(),
                     });
                 }
-                if items.is_empty() && live.is_none() {
+                if items.is_empty() && live.is_empty() && show_more.is_none() {
                     empty = Some(if panel.input.is_empty() {
                         LibraryEmpty::Nothing {
                             kinds: [DownloadKind::Image, DownloadKind::Archive, DownloadKind::Pdf],
@@ -1142,7 +1187,7 @@ impl SidebarView {
                 }
             }
             LibrarySection::Media => {
-                for (ix, row) in media_rows(&downloads).enumerate() {
+                for (ix, row) in media_rows(&state.downloads_list).enumerate() {
                     let kind = DownloadKind::of(row);
                     items.push(LibraryItem::Tile {
                         id: row.id,
@@ -1152,7 +1197,7 @@ impl SidebarView {
                         icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
                     });
                 }
-                if items.is_empty() {
+                if items.is_empty() && show_more.is_none() {
                     empty = Some(if panel.input.is_empty() {
                         LibraryEmpty::Nothing {
                             kinds: [DownloadKind::Image, DownloadKind::Video, DownloadKind::Image],
@@ -1177,6 +1222,7 @@ impl SidebarView {
             filter,
             live,
             items,
+            show_more: show_more.filter(|_| lib.section != LibrarySection::Spaces),
             empty,
         })
     }
@@ -1194,6 +1240,8 @@ impl SidebarView {
                 self.bridge.emit(HostEvent::DownloadsRemove { id });
                 cx.notify();
             }
+            LibraryPress::Command(id, command) => self.send_download_command(id, command, cx),
+            LibraryPress::ShowMore => self.show_more_downloads(cx),
             LibraryPress::Key(key, platform) => self.downloads_key(&key, platform, window, cx),
         }
     }
@@ -1561,6 +1609,16 @@ fn settled_downloads(listed: &[DownloadRow], active: &[DownloadRow]) -> Vec<Down
         .filter(|row| !active.iter().any(|live| live.id == row.id))
         .cloned()
         .collect()
+}
+
+/// What a download control is called.
+pub(crate) fn download_verb(command: DownloadCommand) -> &'static str {
+    match command {
+        DownloadCommand::Pause => "Pause",
+        DownloadCommand::Resume => "Resume",
+        DownloadCommand::Retry => "Retry",
+        DownloadCommand::Cancel => "Cancel",
+    }
 }
 
 /// A download's status line, or `None` once it completed (the caller shows

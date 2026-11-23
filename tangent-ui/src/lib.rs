@@ -2726,6 +2726,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
                     frame::reread_reduce_motion();
                 }
                 handle.window.set_active(active);
+                #[cfg(feature = "secant-overlay")]
+                frame::overlay_view_focused(&handle, active);
             }
         },
     )
@@ -3001,6 +3003,190 @@ ffi_window_setter! {
         state.content_frame = frame;
         true
     }
+}
+
+// -----------------------------------------------------------------------------
+// NSTextInputClient for the window's chrome. The focused field is the
+// authority: the host asks, and holds no copy. Inert in
+// a build without the overlay.
+// -----------------------------------------------------------------------------
+
+#[cfg(feature = "secant-overlay")]
+use frame::secant_text_input as text_input;
+
+#[cfg(not(feature = "secant-overlay"))]
+mod text_input {
+    use super::WindowEntry;
+
+    pub(crate) fn supported(_: &WindowEntry) -> bool {
+        false
+    }
+    pub(crate) fn rect(_: &WindowEntry) -> Option<[f32; 4]> {
+        None
+    }
+    pub(crate) fn secure(_: &WindowEntry) -> bool {
+        false
+    }
+    pub(crate) fn range(_: &WindowEntry, _: u32) -> Option<(u32, u32)> {
+        None
+    }
+    pub(crate) fn substring(_: &WindowEntry, _: u32, _: u32) -> Option<Vec<u16>> {
+        None
+    }
+    pub(crate) fn select(_: &WindowEntry, _: u32, _: u32) -> bool {
+        false
+    }
+    pub(crate) fn commit(_: &WindowEntry, _: &str) -> bool {
+        false
+    }
+    pub(crate) fn compose(_: &WindowEntry, _: &str, _: Option<(u32, u32)>) -> bool {
+        false
+    }
+    pub(crate) fn confirm(_: &WindowEntry) -> u32 {
+        0
+    }
+}
+
+/// A host string for the input method's text. Text is never logged here.
+fn text_input_string(text: *const c_char) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: non-null, a NUL-terminated string the host owns for this call.
+    unsafe { std::ffi::CStr::from_ptr(text) }.to_str().ok().map(str::to_string)
+}
+
+/// Whether this window's chrome takes text through the host's input client.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_supported(handle: *mut c_void) -> bool {
+    ffi_guard("tangent_gpui_window_text_input_supported", || false, || window_from(handle).is_some_and(|entry| text_input::supported(&entry)))
+}
+
+/// Where an input method's candidates belong, in window points. False while
+/// no chrome field holds the keyboard.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_rect(handle: *mut c_void, x: *mut f64, y: *mut f64, width: *mut f64, height: *mut f64) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_text_input_rect",
+        || false,
+        || {
+            if x.is_null() || y.is_null() || width.is_null() || height.is_null() {
+                return false;
+            }
+            let Some([rx, ry, rw, rh]) = window_from(handle).and_then(|entry| text_input::rect(&entry)) else {
+                return false;
+            };
+            // SAFETY: non-null out-pointers the host owns for this call.
+            unsafe {
+                *x = f64::from(rx);
+                *y = f64::from(ry);
+                *width = f64::from(rw);
+                *height = f64::from(rh);
+            }
+            true
+        },
+    )
+}
+
+/// Whether the focused field is a password, which no input method may see.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_secure(handle: *mut c_void) -> bool {
+    ffi_guard("tangent_gpui_window_text_input_secure", || false, || window_from(handle).is_some_and(|entry| text_input::secure(&entry)))
+}
+
+/// A range of the focused field, in UTF-16 units. which: 0 the selection,
+/// 1 the composition, 2 the whole text. False when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_range(handle: *mut c_void, which: u32, location: *mut u32, length: *mut u32) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_text_input_range",
+        || false,
+        || {
+            if location.is_null() || length.is_null() {
+                return false;
+            }
+            let Some((start, count)) = window_from(handle).and_then(|entry| text_input::range(&entry, which)) else {
+                return false;
+            };
+            // SAFETY: non-null out-pointers the host owns for this call.
+            unsafe {
+                *location = start;
+                *length = count;
+            }
+            true
+        },
+    )
+}
+
+/// The focused field's text in a UTF-16 range, as shown (a secure field's
+/// bullets). Writes at most `capacity` units and returns how many; -1 when
+/// the range is not in the text.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_substring(handle: *mut c_void, location: u32, length: u32, out: *mut u16, capacity: u32) -> i32 {
+    ffi_guard(
+        "tangent_gpui_window_text_input_substring",
+        || -1,
+        || {
+            let Some(units) = window_from(handle).and_then(|entry| text_input::substring(&entry, location, length)) else {
+                return -1;
+            };
+            let count = units.len().min(capacity as usize).min(i32::MAX as usize);
+            if count > 0 {
+                if out.is_null() {
+                    return -1;
+                }
+                // SAFETY: the host owns `capacity` writable units at `out`,
+                // and `count` is no more than that.
+                unsafe { std::ptr::copy_nonoverlapping(units.as_ptr(), out, count) };
+            }
+            count as i32
+        },
+    )
+}
+
+/// Select a UTF-16 range of the focused field: the text sent next replaces it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_select(handle: *mut c_void, location: u32, length: u32) -> bool {
+    ffi_guard("tangent_gpui_window_text_input_select", || false, || window_from(handle).is_some_and(|entry| text_input::select(&entry, location, length)))
+}
+
+/// An input method's final text (UTF-8), into the focused field.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_commit(handle: *mut c_void, text: *const c_char) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_text_input_commit",
+        || false,
+        || {
+            let Some(text) = text_input_string(text) else {
+                return false;
+            };
+            window_from(handle).is_some_and(|entry| text_input::commit(&entry, &text))
+        },
+    )
+}
+
+/// An input method's text in progress (UTF-8); the selection is in UTF-16
+/// units of it, location UINT32_MAX for none. Empty text cancels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_compose(handle: *mut c_void, text: *const c_char, selection_location: u32, selection_length: u32) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_text_input_compose",
+        || false,
+        || {
+            let Some(text) = text_input_string(text) else {
+                return false;
+            };
+            let selection = (selection_location != u32::MAX).then_some((selection_location, selection_length));
+            window_from(handle).is_some_and(|entry| text_input::compose(&entry, &text, selection))
+        },
+    )
+}
+
+/// Accept the composition as typed. Returns its length in UTF-16 units; 0
+/// when nothing was being composed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_text_input_confirm(handle: *mut c_void) -> u32 {
+    ffi_guard("tangent_gpui_window_text_input_confirm", || 0, || window_from(handle).map_or(0, |entry| text_input::confirm(&entry)))
 }
 
 /// Open the command palette. mode: 0 = navigate, 1 = new tab.
@@ -3587,8 +3773,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xbbff_b862_b7a9_d5ed,
     0x8720_fc34_8ff3_5d1f,
-    0x01ca_1315_0158_b5a1,
-    0x3fc4_fe39_9584_8d59,
+    0x27c8_6dcb_d2f2_f249,
+    0xef9a_5788_b4cf_8ade,
 ];
 
 #[cfg(test)]

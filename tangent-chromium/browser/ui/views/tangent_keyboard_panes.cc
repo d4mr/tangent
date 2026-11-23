@@ -85,6 +85,25 @@ void TangentChromePane::OnBlur() {
 BEGIN_METADATA(TangentChromePane)
 END_METADATA
 
+TangentGpuiKeyHost::TangentGpuiKeyHost(
+    base::RepeatingCallback<void(bool focused)> on_focus)
+    : on_focus_(std::move(on_focus)) {}
+
+TangentGpuiKeyHost::~TangentGpuiKeyHost() = default;
+
+void TangentGpuiKeyHost::OnFocus() {
+  views::View::OnFocus();
+  on_focus_.Run(true);
+}
+
+void TangentGpuiKeyHost::OnBlur() {
+  views::View::OnBlur();
+  on_focus_.Run(false);
+}
+
+BEGIN_METADATA(TangentGpuiKeyHost)
+END_METADATA
+
 TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page)
     : focus_page_(std::move(focus_page)) {
   SetFocusBehavior(FocusBehavior::ALWAYS);

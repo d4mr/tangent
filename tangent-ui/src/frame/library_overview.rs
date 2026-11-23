@@ -131,7 +131,7 @@ pub(crate) struct OverviewProjection {
 pub(crate) struct OverviewColumnProjection {
     pub id: Uuid,
     pub name: String,
-    /// An emoji; none for a Phosphor icon (the kit draws text marks only).
+    /// The space's stored icon: an emoji or `phosphor:<name>`.
     pub icon: Option<String>,
     pub profile: String,
     pub current: bool,
@@ -177,8 +177,7 @@ impl SpacesOverview {
             .columns()
             .into_iter()
             .map(|column| {
-                let icon = column_icon(&column.space);
-                let icon = matches!(crate::space_icon::parse(&icon), crate::space_icon::SpaceIconValue::Emoji(_)).then_some(icon);
+                let icon = Some(column_icon(&column.space));
                 OverviewColumnProjection {
                     id: column.space.id,
                     name: column.space.name.clone(),

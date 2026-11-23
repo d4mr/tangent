@@ -25,8 +25,8 @@ const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xbbff_b862_b7a9_d5ed;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8720_fc34_8ff3_5d1f;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x01ca_1315_0158_b5a1;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x3fc4_fe39_9584_8d59;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x27c8_6dcb_d2f2_f249;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xef9a_5788_b4cf_8ade;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {

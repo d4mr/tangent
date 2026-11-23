@@ -160,6 +160,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_peek_scrim_view.h",
   "//tangent/browser/ui/views/tangent_saved_tabs_controller.cc",
   "//tangent/browser/ui/views/tangent_saved_tabs_controller.h",
+  "//tangent/browser/ui/views/tangent_secant_text_input_mac.h",
+  "//tangent/browser/ui/views/tangent_secant_text_input_mac.mm",
   "//tangent/browser/ui/views/tangent_site_controls.cc",
   "//tangent/browser/ui/views/tangent_site_controls.h",
   "//tangent/browser/ui/views/tangent_stock_surfaces.cc",

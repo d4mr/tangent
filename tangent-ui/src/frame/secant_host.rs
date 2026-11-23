@@ -71,6 +71,31 @@ pub(crate) enum Tick {
     Skipped,
 }
 
+/// What a surface still needs from the host's clock after a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Demand {
+    /// Nothing moves on its own: the clock may sleep.
+    Idle,
+    /// A frame is owed now.
+    NextVsync,
+    /// The surface's clock next moves something in this many milliseconds.
+    After(u32),
+}
+
+/// One surface's tick, as the host's clock reads it. A drawn tick asks for
+/// one more: what it showed may be a fact that moves with time (a transient's
+/// age), and only a tick that finds nothing new lets the clock sleep.
+pub(crate) fn report(tick: Tick, demand: Demand) -> super::SurfaceReport {
+    super::SurfaceReport {
+        drew: tick == Tick::Presented,
+        next_vsync: tick != Tick::Clean || demand == Demand::NextVsync,
+        wake_in_ms: match demand {
+            Demand::After(ms) => ms,
+            _ => 0,
+        },
+    }
+}
+
 /// The dirty edge, independent of any surface: which facts were last put on
 /// screen, and whether a present is owed: draw when the capture differs from
 /// the last one presented or the last present was skipped; commit the capture
@@ -82,17 +107,51 @@ pub(crate) struct Schedule<F> {
     /// fade, a timer, the caret), on the host clock: a frame is owed then
     /// even with unchanged facts.
     wake_at: Option<f64>,
+    /// The window is off screen: nothing is drawn, and what changed is owed
+    /// once it shows.
+    hidden: bool,
 }
 
 impl<F> Default for Schedule<F> {
     fn default() -> Self {
-        Self { shown: None, owed: false, wake_at: None }
+        Self { shown: None, owed: false, wake_at: None, hidden: false }
+    }
+}
+
+impl<F> Schedule<F> {
+    /// The host's occlusion fact, read at the top of each tick.
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        if self.hidden && visible {
+            self.owed = true;
+        }
+        self.hidden = !visible;
+    }
+
+    /// An input frame ran since the last tick: the surface's clock is what
+    /// that frame (at `at`) left it, not what the last drawn frame did.
+    pub(crate) fn rearm(&mut self, at: f64, wake_in: Option<f32>) {
+        self.wake_at = wake_in.map(|wait| at + wait as f64);
+    }
+
+    /// What the host's clock must do for this surface after a tick at `now`.
+    pub(crate) fn demand(&self, now: f64) -> Demand {
+        if self.hidden {
+            return Demand::Idle;
+        }
+        if self.owed {
+            return Demand::NextVsync;
+        }
+        match self.wake_at {
+            None => Demand::Idle,
+            Some(at) if now >= at => Demand::NextVsync,
+            Some(at) => Demand::After((((at - now) * 1000.0).ceil() as u32).max(1)),
+        }
     }
 }
 
 impl<F: PartialEq> Schedule<F> {
     pub(crate) fn wants(&self, facts: &F, now: f64) -> bool {
-        self.owed || self.shown.as_ref() != Some(facts) || self.wake_at.is_some_and(|at| now >= at)
+        !self.hidden && (self.owed || self.shown.as_ref() != Some(facts) || self.wake_at.is_some_and(|at| now >= at))
     }
 
     /// `wake_in`: the surface's [`secant::Ui::wake_in`] after this frame,
@@ -195,6 +254,28 @@ impl HostLayer {
         self.surface.present(scene, scale)
     }
 
+    /// A host `IOSurface` as `texture`, zero-copy; see
+    /// [`Surface::set_io_surface`]. On `Err` the previous frame stays bound.
+    ///
+    /// # Safety
+    /// `surface` must be null (an error) or a live `IOSurfaceRef` for the
+    /// length of this call.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) unsafe fn set_io_surface(
+        &mut self,
+        texture: &secant::prelude::ExternalTexture,
+        surface: *mut c_void,
+    ) -> Result<secant::prelude::ExternalTexture, String> {
+        // Safety: forwarded from the caller.
+        unsafe { self.surface.set_io_surface(texture, surface) }
+    }
+
+    /// Forget a host texture and its hold on the `IOSurface`.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn remove_texture(&mut self, texture: &secant::prelude::ExternalTexture) {
+        self.surface.remove_texture(texture);
+    }
+
     /// Take the layer off the host view (the window is going away).
     pub(crate) fn detach(self) {
         let Self { surface, layer, .. } = self;
@@ -204,6 +285,12 @@ impl HostLayer {
         unsafe {
             let _: () = msg_send![&*layer, removeFromSuperlayer];
         }
+    }
+
+    /// Device pixels per point.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn scale(&self) -> f32 {
+        self.size.2
     }
 
     /// The `CALayer` itself, to tell it from its siblings.
@@ -236,5 +323,50 @@ mod tests {
         tick(&mut schedule, 9.0, None); // still
         use Tick::*;
         assert_eq!(log, [Presented, Clean, Presented, Presented, Presented, Clean]);
+    }
+
+    /// The clock sleeps exactly when nothing is owed: an idle surface asks
+    /// for nothing, a timer for a delayed wake, a spring for the next vsync.
+    #[test]
+    fn the_schedule_tells_the_clock_what_it_needs() {
+        let mut schedule = Schedule::<u32>::default();
+        schedule.done(0, true, 10.0, None);
+        assert_eq!(schedule.demand(10.0), Demand::Idle);
+        schedule.done(0, true, 10.0, Some(0.25));
+        assert_eq!(schedule.demand(10.0), Demand::After(250));
+        assert_eq!(schedule.demand(10.2499), Demand::After(1), "never a zero-length wait");
+        assert_eq!(schedule.demand(10.25), Demand::NextVsync, "due");
+        schedule.done(0, true, 10.0, Some(0.0));
+        assert_eq!(schedule.demand(10.0), Demand::NextVsync, "animating");
+        schedule.done(0, false, 10.0, None);
+        assert_eq!(schedule.demand(10.0), Demand::NextVsync, "a skipped present is owed");
+    }
+
+    /// A hidden window draws nothing and asks for nothing, and owes one
+    /// frame when it shows again, whatever changed meanwhile.
+    #[test]
+    fn a_hidden_surface_neither_draws_nor_ticks() {
+        let mut schedule = Schedule::<u32>::default();
+        schedule.done(0, true, 0.0, Some(0.0));
+        schedule.set_visible(false);
+        assert!(!schedule.wants(&1, 1.0), "changed, but hidden");
+        assert_eq!(schedule.demand(1.0), Demand::Idle);
+        schedule.set_visible(true);
+        assert!(schedule.wants(&0, 2.0), "shown: a frame is owed even for the same facts");
+        assert_eq!(schedule.demand(2.0), Demand::NextVsync);
+    }
+
+    /// An idle tick tells the host nothing happened and nothing is coming;
+    /// only a drawn tick touches Core Animation.
+    #[test]
+    fn an_idle_tick_reports_no_mutation_and_no_vsync() {
+        let idle = report(Tick::Clean, Demand::Idle);
+        assert_eq!((idle.drew, idle.next_vsync, idle.wake_in_ms), (false, false, 0));
+        let timed = report(Tick::Clean, Demand::After(40));
+        assert_eq!((timed.drew, timed.next_vsync, timed.wake_in_ms), (false, false, 40));
+        let drawn = report(Tick::Presented, Demand::Idle);
+        assert_eq!((drawn.drew, drawn.next_vsync), (true, true), "one more tick to see it settled");
+        let skipped = report(Tick::Skipped, Demand::NextVsync);
+        assert_eq!((skipped.drew, skipped.next_vsync), (false, true));
     }
 }

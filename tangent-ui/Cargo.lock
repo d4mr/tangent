@@ -5082,6 +5082,7 @@ name = "secant"
 version = "0.0.1"
 dependencies = [
  "accesskit",
+ "accesskit_macos",
  "block2 0.6.2",
  "bytemuck",
  "objc2 0.6.5",

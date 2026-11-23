@@ -245,6 +245,11 @@ impl EmbeddedWindowInner {
             return false;
         }
         let _guard = crate::frame::DispatchGuard::enter();
+        // As `fire_frame`: what is requested from here on is demand for a
+        // later frame. Left pending, the wake read as demand on every tick
+        // and the clock could never sleep.
+        self.wake.take_pending();
+        self.deliver_visibility();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
             self.poison("unseen frame panicked");
             return false;
@@ -482,6 +487,13 @@ impl EmbeddedWindowInner {
         self.wake.set_target(None);
         *self.callbacks.borrow_mut() = Callbacks::default();
         // Restores the view's own class and releases it.
+        drop(self.a11y.borrow_mut().take());
+    }
+
+    /// Another root's tree serves VoiceOver from now on: give the view its
+    /// own class back (AccessKit allows one adapter per view).
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn release_a11y(&self) {
         drop(self.a11y.borrow_mut().take());
     }
 

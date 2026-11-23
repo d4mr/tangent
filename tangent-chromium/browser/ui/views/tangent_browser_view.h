@@ -74,6 +74,7 @@ struct GpuiSiteControls;
 class TangentBrowserViewLayout;
 class TangentChromePane;
 class TangentPagePane;
+class TangentSecantTextInput;
 class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentSiteControls;
@@ -577,6 +578,9 @@ class TangentBrowserView : public BrowserView,
 
   // TangentChromePane's keyboard edges, pushed to GPUI.
   void OnChromeKeyboard(bool held);
+  // A chrome stop took or lost views focus: the window's text-input client
+  // is the Secant chrome's while one holds it.
+  void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
 
@@ -834,6 +838,10 @@ class TangentBrowserView : public BrowserView,
   // chrome's node in Chromium's accessibility tree (tangent_keyboard_panes.h).
   raw_ptr<TangentChromePane> chrome_pane_ = nullptr;
   raw_ptr<TangentPagePane> page_pane_ = nullptr;
+
+  // The window's NSTextInputClient while the chrome is the Secant overlay;
+  // null otherwise. Detached and destroyed before the bridge goes.
+  std::unique_ptr<TangentSecantTextInput> secant_text_input_;
 
   // The native Peek scrim layer (owned by the view tree; see peek_scrim()).
   // Created in AddedToWidget after the transplant and dock endpoints.
