@@ -156,7 +156,6 @@ fn the_top_bar_is_a_toolbar_of_labelled_controls() {
 
 /// The address reads as the whole URL, not the trimmed host the pill shows.
 #[test]
-#[ignore = "known gap in the Secant top bar: the address's value is the trimmed host"]
 fn the_address_reads_as_the_whole_url() {
     let mut cx = mount();
     let tree = tree(&mut cx);
@@ -168,17 +167,16 @@ fn the_address_reads_as_the_whole_url() {
 
 /// Copy link is a control like its neighbours, so the keyboard reaches it.
 #[test]
-#[ignore = "known gap in the Secant top bar: Copy link is not a keyboard stop"]
+#[ignore = "needs secant-kit: `.focusable()` on the pill's `copy` row in kit/src/chrome/bars.rs; then add \"Copy link\" after \"Address\" in STOPS"]
 fn copy_link_is_a_keyboard_stop() {
     let mut cx = mount();
     focus_chrome(&mut cx);
-    keys(&mut cx, "tab tab");
+    keys(&mut cx, "tab tab tab");
     assert_eq!(focused_label(&mut cx), "Copy link");
 }
 
 /// The system's Reduce Motion reaches the tree that draws the chrome.
 #[test]
-#[ignore = "known gap: nothing hands Reduce Motion to the Secant Ui"]
 fn the_chrome_tree_follows_reduce_motion() {
     let mut cx = mount();
     assert!(cx.tree_reduces_motion());
@@ -360,7 +358,6 @@ fn the_host_keyboard_leaving_takes_focus_off_the_chrome() {
 }
 
 #[test]
-#[ignore = "known gap in the Secant root: the host keyboard leaving blurs the palette field too"]
 fn the_host_keyboard_leaving_keeps_the_palette_field() {
     let mut cx = mount();
     cx.push_frame(|frame| frame.open_palette(PaletteMode::Navigate));

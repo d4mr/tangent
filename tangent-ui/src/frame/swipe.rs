@@ -1,9 +1,8 @@
 //! Continuous space-swipe: the root-owned gesture state machine.
 //!
 //! One trackpad gesture arrives on the sidebar wrapper's scroll listener as
-//! `TouchPhase::Started`, then `Moved` updates (fingers down,
-//! `scroll_is_momentum == false`), then `Ended`; if macOS momentum follows,
-//! `Moved` updates with `scroll_is_momentum == true` arrive, closed by a
+//! `TouchPhase::Started`, then `Moved` updates (fingers down), then `Ended`;
+//! if macOS momentum follows, `Moved` updates marked momentum arrive, closed by a
 //! SECOND zero-delta `Ended`. Momentum never moves the sheet, and an `Ended`
 //! with no drag in flight is a no-op — which is exactly what makes the second
 //! `Ended` harmless. Mouse wheels emit pure `Moved` streams with no

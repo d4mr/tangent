@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Tangent's Rust/GPUI chrome with the repo-pinned Rust toolchain.
+# Build Tangent's Rust chrome with the repo-pinned Rust toolchain.
 # Any arguments are forwarded to `cargo build`; the default is --release.
 set -euo pipefail
 
@@ -28,7 +28,7 @@ TANGENT_RUNNING_PIDS="$(
 )"
 if [ -n "$TANGENT_RUNNING_PIDS" ]; then
     echo "ERROR: Tangent is running (PID(s): ${TANGENT_RUNNING_PIDS//$'\n'/, })." >&2
-    echo "       Quit it before building: rebuilding/re-signing its mmapped GPUI dylib can SIGBUS the live process." >&2
+    echo "       Quit it before building: rebuilding/re-signing its mmapped chrome dylib can SIGBUS the live process." >&2
     exit 1
 fi
 

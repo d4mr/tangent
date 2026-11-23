@@ -1,8 +1,7 @@
-//! Today and saved reorders, driven through the product's Secant root: a
-//! drop asks the host, and the host's order is what shows. The room's
-//! springs and the seat's fold are the kit's own
-//! (`a_dragged_row_opens_a_room_and_folds_its_seat`); the two ignored tests
-//! hold the product to them once its lists turn that motion on.
+//! Today and saved reorders, driven through the product's root: a drop asks the
+//! host, and the host's order is what shows. The room's springs and the seat's
+//! fold are the kit's own (`a_dragged_row_opens_a_room_and_folds_its_seat`);
+//! these hold the product's lists to them.
 
 use super::super::behaviour_gate::{Keystroke, SecantDriver};
 use super::super::test_frame::{tab, take_events};
@@ -76,7 +75,6 @@ fn the_drop_asks_the_host_and_its_order_is_what_shows() {
 }
 
 #[test]
-#[ignore = "known gap: the product's Today list never calls the kit's RowList::motion, so no room opens"]
 fn rows_make_room_where_the_drag_will_land() {
     let mut cx = SecantDriver::mount_product(seed);
     let labels = today();
@@ -120,7 +118,6 @@ fn a_cancelled_drag_puts_every_row_back() {
 }
 
 #[test]
-#[ignore = "known gap: the product's saved list never calls the kit's RowList::motion, so no room opens"]
 fn saved_rows_make_room_where_a_today_tab_will_land() {
     fn seeded(state: &mut WindowState) {
         seed(state);

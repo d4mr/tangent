@@ -213,6 +213,21 @@ pub(super) fn kit_marker(marker: SiteMarker) -> KitMarker {
 
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
+/// How long a load runs before the kit's bar turns Reload into Stop (its
+/// private `RELOAD_TAIL`).
+const STOP_SHOWS_AFTER: f64 = 0.56;
+
+/// The kit's bar picks Reload or Stop when it builds, and stops asking for
+/// frames once its glint has faded in, before the turn is due. With nothing
+/// else moving (Reduce Motion, a load no press started) Stop would wait for
+/// an unrelated rebuild, so ask for frames until it is due.
+fn keep_frames_until_stop_shows(cx: &mut Cx, loading: bool) {
+    let now = cx.now();
+    let began = cx.state("load-began", || Rc::new(std::cell::Cell::new(None::<f64>))).get(cx);
+    began.set(loading.then(|| began.get().unwrap_or(now)));
+    cx.animate_while(began.get().is_some_and(|at| now - at < STOP_SHOWS_AFTER));
+}
+
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     let mut bar = top_bar(cx).loading(model.loading);
     if model.sidebar_collapsed {
@@ -249,7 +264,10 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         if !model.address.is_empty() {
             pill = pill.on_copy(ask(host, RootRequest::Command(Command::CopyCurrentUrl)));
         }
-        bar = bar.address(El::from(pill).key(probe_keys::URL_PILL));
+        // The pill shows the short label; VoiceOver reads the whole URL.
+        let pill = El::from(pill);
+        let pill = if model.address.is_empty() { pill } else { pill.value(model.address.clone()) };
+        bar = bar.address(pill.key(probe_keys::URL_PILL));
     }
     if model.page_actions_visible {
         if model.zoom != 100 {
@@ -279,6 +297,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.trailing(pill);
     }
     let bar = bar.motion(cx);
+    keep_frames_until_stop_shows(cx, model.loading);
     let width = model.right - model.left;
     let r = CARD_RADIUS;
     // The strip is the page card's cap: the page's own opaque fill (an

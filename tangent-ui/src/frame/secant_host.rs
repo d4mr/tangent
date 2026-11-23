@@ -36,8 +36,7 @@ pub(crate) fn slice_fill(slice: &crate::theme::FrameSlice) -> secant::prelude::F
 }
 
 thread_local! {
-    /// One device for every Secant surface in the process (the GPUI side
-    /// keeps its own; wgpu 29 and 30 cannot share one).
+    /// One device for every Secant surface in the process.
     static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -273,20 +272,6 @@ impl HostLayer {
         }
     }
 
-    /// Present as `sibling`, another layer on the host's view, does. The
-    /// overlay attaches after the host set the mode on the layers it found.
-    pub(crate) fn present_like(&self, sibling: &AnyObject) {
-        // Safety: both are live CALayers; the property is read only from a
-        // CAMetalLayer, and written on this layer, which is one.
-        unsafe {
-            let metal: bool = msg_send![sibling, isKindOfClass: class!(CAMetalLayer)];
-            if metal {
-                let with_transaction: bool = msg_send![sibling, presentsWithTransaction];
-                let _: () = msg_send![&*self.layer, setPresentsWithTransaction: with_transaction];
-            }
-        }
-    }
-
     /// A host `IOSurface` as `texture`, zero-copy; see
     /// [`Surface::set_io_surface`]. On `Err` the previous frame stays bound.
     ///
@@ -321,11 +306,6 @@ impl HostLayer {
     /// Device pixels per point.
     pub(crate) fn scale(&self) -> f32 {
         self.size.2
-    }
-
-    /// The `CALayer` itself, to tell it from its siblings.
-    pub(crate) fn layer(&self) -> &AnyObject {
-        &self.layer
     }
 }
 

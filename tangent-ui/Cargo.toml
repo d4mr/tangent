@@ -6,7 +6,7 @@ rust-version = "1.98.1"
 publish = false
 license = "MIT"
 repository = "https://github.com/d4mr/tangent"
-description = "Tangent's GPUI browser chrome and Chromium FFI bridge"
+description = "Tangent's Secant browser chrome and Chromium FFI bridge"
 build = "build.rs"
 
 [lib]
@@ -14,44 +14,29 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 name = "tangent_ui"
 
 [dependencies]
-gpui = { path = "../gpui-fork/crates/gpui" }
-
-# Reads the system Reduce Motion setting into `App::reduce_motion`.
-gpui-base = { path = "../gpui-component/crates/base" }
-gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
-# The embedded chrome surface's VoiceOver adapter; the same version
-# gpui_macos uses for its own windows.
-accesskit_macos = "0.26"
-gpui_wgpu = { path = "../gpui-fork/crates/gpui_wgpu" }
-raw-window-handle = "0.6"
-anyhow = "1"
 libc = "0.2"
-futures = "0.3"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
 
-# The renderer of the window's overlay and underlay. Secant lives beside this
-# repository for now.
+# The UI framework: the window's overlay and underlay. A checkout of Secant
+# sits beside this repository's.
 secant = { path = "../../secant", features = ["macos-embed"] }
 # The browser-chrome parts the Secant overlay is built from.
 secant-kit = { path = "../../secant/kit" }
 
-[dev-dependencies]
-gpui = { path = "../gpui-fork/crates/gpui", features = ["test-support"] }
-
 [target.'cfg(target_os = "macos")'.dependencies]
 # Captured web-content frames arrive over FFI as IOSurfaceRefs and are wrapped
-# into CVPixelBuffers for gpui's surface element. Versions track gpui-fork.
+# into CVPixelBuffers. Versions track Secant's.
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
 objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "objc2-core-foundation"] }
-# Tangent's own system alerts are real NSAlert sheets that GPUI presents in
-# its own words. Versions track gpui-fork.
+# Tangent's own system alerts are real NSAlert sheets, presented in its own
+# words. Versions track Secant's.
 objc2 = "=0.6.5"
 block2 = "=0.6.2"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSGeometry", "NSString"] }

@@ -16,7 +16,7 @@ const WHOLE: u32 = 2;
 
 /// Whether the host should make a text-input client for this window.
 pub(crate) fn supported(entry: &WindowEntry) -> bool {
-    entry.secant_overlay_wanted()
+    entry.secant_overlay().is_some()
 }
 
 /// Ask the live tree. A busy root (a call from inside its own frame) answers

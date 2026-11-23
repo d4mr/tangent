@@ -18,8 +18,6 @@ pub mod alerts;
 pub mod commands;
 pub mod components;
 pub mod devtools_dock;
-pub mod embedded_platform;
-pub mod embedded_window;
 #[cfg(target_os = "macos")]
 pub mod extension_refusal_alert;
 pub mod extension_refusals;
@@ -303,7 +301,8 @@ unsafe fn parse_saved_row(tab: &SavedTabInfo) -> Option<SavedTab> {
     }
 }
 
-/// Wrap a captured IOSurface in a CVPixelBuffer for gpui's surface element.
+/// Wrap a captured IOSurface in a CVPixelBuffer, the form the window's
+/// content frame holds it in.
 /// The buffer retains the surface, so the host's borrow may end after this.
 fn pixel_buffer_over_io_surface(
     surface: &objc2_io_surface::IOSurfaceRef,
@@ -2262,13 +2261,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
             // receipt resolves an inert draft-exit snapshot back to the current
             // space instead of leaving it presented indefinitely.
             if let Some(new_id) = new_id {
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.on_active_space_pushed(old_id, new_id)
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.on_active_space_pushed(old_id, new_id)
                 });
             }
             // Repaint even on a same-space push.
@@ -2332,16 +2326,11 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_selection_request_result(
                     return;
                 };
                 let outcome = SpaceSelectionRequestOutcome::from_ffi(outcome);
-                let gpui_window = handle.gpui_window;
                 // The frame update may emit SpaceDraftOpened on rejection; the
-                // host-call gateway keeps that callback queued until every
-                // AppCell/RefCell borrow below has been released.
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.on_space_selection_request_result(target, outcome)
-                        })
-                        .ok();
+                // host-call gateway keeps that callback queued until the
+                // frame's borrow has been released.
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.on_space_selection_request_result(target, outcome)
                 });
             },
         )
@@ -2364,13 +2353,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_draft_result(
                     return;
                 };
                 let error = (!error.is_null()).then(|| c_str_to_string(error));
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.finish_space_draft(generation, error)
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.finish_space_draft(generation, error)
                 });
             },
         )
@@ -2395,15 +2379,10 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
                 if space_id.is_empty() {
                     return;
                 }
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.open_profile_creation(
-                                frame::ProfileCreationTarget::Rebind { space_id },
-                            )
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.open_profile_creation(
+                        frame::ProfileCreationTarget::Rebind { space_id },
+                    )
                 });
             },
         )
@@ -2433,18 +2412,13 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
                 let profile_key = (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
                 let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
                 let error = (!error.is_null()).then(|| c_str_to_string(error));
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.finish_profile_creation(
-                                generation,
-                                profile_key,
-                                profile_name,
-                                error,
-                            )
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.finish_profile_creation(
+                        generation,
+                        profile_key,
+                        profile_name,
+                        error,
+                    )
                 });
             },
         )
@@ -2587,10 +2561,9 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 // Window events from the host
 // =============================================================================
 
-/// Drive one GPUI frame; call at display cadence. Returns false once the
-/// window is dead (a panic unwound through any gpui update of it — a draw, an
-/// input handler, a host push — and gpui dropped it): the host should stop
-/// its frame timer for this window.
+/// Drive one chrome frame; call at display cadence. Returns false once the
+/// window is dead (a panic unwound through its frame: a draw, a host push): the
+/// host should stop its frame timer for this window.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bool {
     // SAFETY: the same opaque handle, validated by the registry lookup.
@@ -2615,9 +2588,8 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame_ex(handle: *mut c_void) ->
             };
             frame::agent_overlay::follow_endpoint();
             // A host frame can arrive through a nested native run loop while
-            // GPUI foreground work owns the AppCell: tick_window skips that
-            // frame instead of re-entering (which would panic and poison this
-            // window), and reports the demand as still unmet.
+            // a dispatch holds the frame: tick_window skips that frame instead
+            // of re-entering it, and reports the demand as still unmet.
             let tick = frame::tick_window(&handle);
             FrameTickResult {
                 alive: tick.alive,
@@ -2722,30 +2694,20 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
     )
 }
 
-/// Light/dark appearance changed.
+/// Light/dark appearance changed. Part of the ABI; the chrome's colours are
+/// its space theme's, so it has nothing to do with the system's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
-    ffi_guard(
-        "tangent_gpui_window_set_appearance",
-        || (),
-        || {
-            if let Some(handle) = window_from(handle) {
-                frame::set_window_appearance(&handle, dark);
-            }
-        },
-    )
+    let _ = (handle, dark);
 }
 
 /// Mouse event kinds: 0 = down, 1 = up, 2 = move, 3 = scroll (plain wheel
 /// tick / fingers-down trackpad update), 4 = exited, 5 = scroll gesture began
 /// (fingers down), 6 = scroll gesture ended/cancelled (fingers lifted),
-/// 7 = momentum scroll update (system-generated fling tick). Kinds 5/6/7
-/// dispatch the same ScrollEvent as 3 with touch_phase
-/// Started/Ended/Moved; kind 7 additionally raises the
-/// `WindowState::scroll_is_momentum` side-channel for the dispatch.
+/// 7 = momentum scroll update (system-generated fling tick).
 /// Modifier bits: 1 = control, 2 = alt, 4 = shift, 8 = command, 16 = function.
 /// Coordinates are view-local logical points, origin top-left.
-/// Returns true when GPUI consumed the event.
+/// Returns true when the chrome consumed the event.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
     handle: *mut c_void,
@@ -2766,7 +2728,7 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                 return false;
             };
             if kind == 4 {
-                // The pointer left the GPUI-forwarded frame region (into web
+                // The pointer left the forwarded frame region (into web
                 // content): retract a peeked auto-hidden sidebar HERE, at the
                 // one seam that reliably observes the exit. The render-side
                 // retract listeners only see moves INSIDE the frame, so a
@@ -2781,35 +2743,23 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                     frame::notify_window(&handle);
                 }
             }
-            // Under the Secant overlay switch the window's one hit-test tree
-            // is Secant's: GPUI's root is not seen and takes no input.
-            if let Some(overlay) = handle.secant_overlay() {
-                let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
-                    overlay.root().handle_mouse(kind, x, y, button, modifiers, click_count, delta_x, delta_y)
-                });
-                frame::run_overlay_requests(&handle, &overlay);
-                return took;
-            }
-
-            let Some(input) = platform_mouse_input(kind, x, y, button, modifiers, click_count, delta_x, delta_y) else {
+            // The window's one hit-test tree. A dead window takes no input.
+            let Some(overlay) = handle.secant_overlay() else {
                 return false;
             };
-            if matches!(kind, 3 | 5 | 6 | 7) {
-                // Momentum side-channel: written here, BEFORE the dispatch
-                // below, and only read by scroll listeners DURING it — the
-                // borrow ends at this statement, so it never spans the
-                // dispatch (see WindowState::scroll_is_momentum).
-                handle.state.borrow_mut().scroll_is_momentum = kind == 7;
-            }
-            handle.window.dispatch_input(input)
+            let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
+                overlay.root().handle_mouse(kind, x, y, button, modifiers, click_count, delta_x, delta_y)
+            });
+            frame::run_overlay_requests(&handle, &overlay);
+            took
         },
     )
 }
 
-/// Forward a key event. `key` is the gpui key name ("a", "enter", "escape",
+/// Forward a key event. `key` is the key's name ("a", "enter", "escape",
 /// "backspace", "left", ...); `key_char` is the text the key would type
 /// (null when none, e.g. for cmd-chords or named keys).
-/// Returns true when GPUI consumed the event.
+/// Returns true when the chrome consumed the event.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     handle: *mut c_void,
@@ -2819,6 +2769,7 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     modifiers: u32,
     is_held: bool,
 ) -> bool {
+    let _ = is_held;
     unsafe {
         ffi_guard(
             "tangent_gpui_window_handle_key",
@@ -2830,35 +2781,17 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
                 if key.is_null() {
                     return false;
                 }
-                if let Some(overlay) = handle.secant_overlay() {
-                    let name = c_str_to_string(key);
-                    let text = (!key_char.is_null()).then(|| c_str_to_string(key_char));
-                    let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
-                        overlay.root().handle_key(is_down, &name, text.as_deref(), modifiers)
-                    });
-                    frame::run_overlay_requests(&handle, &overlay);
-                    return took;
-                }
-
-                let keystroke = gpui::Keystroke {
-                    modifiers: modifiers_from_bits(modifiers),
-                    key: c_str_to_string(key),
-                    key_char: (!key_char.is_null()).then(|| c_str_to_string(key_char)),
+                // A dead window takes no input.
+                let Some(overlay) = handle.secant_overlay() else {
+                    return false;
                 };
-                if is_down {
-                    // Key-downs go through dispatch_keystroke, never a raw
-                    // PlatformInput::KeyDown: the embedded window has no AppKit
-                    // IME, so gpui's simulated-IME fallback in dispatch_keystroke
-                    // is the only route from unbound printable keys to text
-                    // insertion. (`is_held` is dropped — repeats arrive as
-                    // separate keystrokes, which is what text editing wants.)
-                    let _ = is_held;
-                    frame::dispatch_keystroke(&handle, keystroke).unwrap_or(false)
-                } else {
-                    handle
-                        .window
-                        .dispatch_input(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }))
-                }
+                let name = c_str_to_string(key);
+                let text = (!key_char.is_null()).then(|| c_str_to_string(key_char));
+                let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
+                    overlay.root().handle_key(is_down, &name, text.as_deref(), modifiers)
+                });
+                frame::run_overlay_requests(&handle, &overlay);
+                took
             },
         )
     }
@@ -3155,12 +3088,7 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
                 1 => PaletteMode::NewTab,
                 _ => PaletteMode::Navigate,
             };
-            let gpui_window = handle.gpui_window;
-            frame::update_app_later(move |cx| {
-                gpui_window
-                    .update(cx, |frame, _, _| frame.open_palette(mode))
-                    .ok();
-            });
+            frame::update_frame_later(&handle, move |frame| frame.open_palette(mode));
         },
     )
 }
@@ -3221,12 +3149,7 @@ pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, co
             // handler must not run it either.
             return true;
         };
-        let gpui_window = handle.gpui_window;
-        frame::update_app_later(move |cx| {
-            gpui_window
-                .update(cx, |frame, _, _| frame.run_command(command))
-                .ok();
-        });
+        frame::update_frame_later(&handle, move |frame| frame.run_command(command));
         true
     })
 }
@@ -3241,12 +3164,7 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            let gpui_window = handle.gpui_window;
-            frame::update_app_later(move |cx| {
-                gpui_window
-                    .update(cx, |frame, _, _| frame.close_palette())
-                    .ok();
-            });
+            frame::update_frame_later(&handle, move |frame| frame.close_palette());
         },
     )
 }
@@ -3268,12 +3186,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
             };
             let page = (width > 0.0 && height > 0.0)
                 .then(|| crate::ui_types::size(crate::ui_types::px(width), crate::ui_types::px(height)));
-            let gpui_window = handle.gpui_window;
-            frame::update_app_later(move |cx| {
-                gpui_window
-                    .update(cx, |frame, _, _| frame.set_extension_popup(page))
-                    .ok();
-            });
+            frame::update_frame_later(&handle, move |frame| frame.set_extension_popup(page));
         },
     )
 }
@@ -3321,15 +3234,10 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
                 let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
                     return;
                 };
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.open_icon_picker(
-                                crate::state::IconPickerTarget::Space(space_id),
-                            )
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.open_icon_picker(
+                        crate::state::IconPickerTarget::Space(space_id),
+                    )
                 });
             },
         )
@@ -3362,15 +3270,10 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                 else {
                     return;
                 };
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.open_icon_picker(
-                                crate::state::IconPickerTarget::SavedFolder(folder_target),
-                            )
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.open_icon_picker(
+                        crate::state::IconPickerTarget::SavedFolder(folder_target),
+                    )
                 });
             },
         )
@@ -3522,13 +3425,8 @@ pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
                 let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
                     return;
                 };
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.open_theme_picker_for_space(space_id)
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.open_theme_picker_for_space(space_id)
                 });
             },
         )
@@ -3673,7 +3571,7 @@ ffi_window_setter! {
 /// away, also release its inline input's keyboard claim. This is hand-written
 /// rather than using `ffi_window_setter!` because the entity update must happen
 /// only after the `WindowState` RefCell borrow is dropped and must go through
-/// `update_app_later` at the host→GPUI boundary.
+/// `update_frame_later` at the host→frame boundary.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
     ffi_guard(
@@ -3693,13 +3591,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
                 frame::notify_window(&handle);
             }
             if !empty {
-                let gpui_window = handle.gpui_window;
-                frame::update_app_later(move |cx| {
-                    gpui_window
-                        .update(cx, |frame, _, _| {
-                            frame.release_landing_input()
-                        })
-                        .ok();
+                frame::update_frame_later(&handle, move |frame| {
+                    frame.release_landing_input()
                 });
             }
         },
@@ -4770,78 +4663,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
             hash
         },
     )
-}
-
-/// One host mouse event (`tangent_gpui_window_handle_mouse`'s arguments)
-/// as the GPUI input it dispatches; `None` for a kind the host does not
-/// send. The behavioural gate drives GPUI through this same mapping.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn platform_mouse_input(
-    kind: u32,
-    x: f64,
-    y: f64,
-    button: u32,
-    modifiers: u32,
-    click_count: u32,
-    delta_x: f64,
-    delta_y: f64,
-) -> Option<gpui::PlatformInput> {
-    let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
-    let modifiers = modifiers_from_bits(modifiers);
-    Some(match kind {
-        0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-            button: mouse_button_from_index(button),
-            position,
-            modifiers,
-            click_count: click_count.max(1) as usize,
-            first_mouse: false,
-        }),
-        1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            button: mouse_button_from_index(button),
-            position,
-            modifiers,
-            click_count: click_count.max(1) as usize,
-        }),
-        2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-            position,
-            pressed_button: (button != u32::MAX && click_count > 0).then(|| mouse_button_from_index(button)),
-            modifiers,
-        }),
-        // Scroll transport (include/tangent_gpui.h): 3 = plain wheel /
-        // fingers-down update, 5 = gesture began, 6 = gesture
-        // ended/cancelled, 7 = momentum (fling) tick.
-        3 | 5 | 6 | 7 => gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(delta_x as f32), gpui::px(delta_y as f32))),
-            modifiers,
-            touch_phase: match kind {
-                5 => gpui::TouchPhase::Started,
-                6 => gpui::TouchPhase::Ended,
-                _ => gpui::TouchPhase::Moved,
-            },
-            source: gpui::ScrollSource::Pointer,
-        }),
-        4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent { position, pressed_button: None, modifiers }),
-        _ => return None,
-    })
-}
-
-fn modifiers_from_bits(bits: u32) -> gpui::Modifiers {
-    gpui::Modifiers {
-        control: bits & 1 != 0,
-        alt: bits & 2 != 0,
-        shift: bits & 4 != 0,
-        platform: bits & 8 != 0,
-        function: bits & 16 != 0,
-    }
-}
-
-fn mouse_button_from_index(index: u32) -> gpui::MouseButton {
-    match index {
-        1 => gpui::MouseButton::Right,
-        2 => gpui::MouseButton::Middle,
-        _ => gpui::MouseButton::Left,
-    }
 }
 
 // =============================================================================

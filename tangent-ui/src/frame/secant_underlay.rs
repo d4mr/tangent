@@ -71,6 +71,7 @@ pub(crate) fn new_ui(scale: f32) -> Ui {
     // The theme only resolves roles; every paint here is a raw colour.
     let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, root);
     ui.set_rounding(Rounding::DevicePixels { scale });
+    ui.set_reduced_motion(super::anim::reduce_motion());
     ui
 }
 
@@ -110,6 +111,7 @@ impl SecantUnderlay {
     /// screen and the facts changed or a present is owed.
     pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
         self.schedule.set_visible(visible);
+        self.ui.set_reduced_motion(super::anim::reduce_motion());
         let tick = if self.schedule.wants(&facts, now) {
             self.ui.provide(paint_spec);
             let presented = self.layer.present(&mut self.ui, now);

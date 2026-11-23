@@ -4,19 +4,12 @@
 //! The numeric semantics are load-bearing. Theme derivation, the OKLCH manifold
 //! and the underlay's tests compare these values bit for bit, so the color
 //! conversions, clamps, orderings and hashes here must not drift.
-//!
-//! Everything that still crosses into the GPUI host views lives in the one
-//! `gpui_compat` submodule. Removing GPUI removes that file and its `mod` line.
 
 use std::cmp::Ordering;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::iter::Sum;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign};
-
-mod gpui_compat;
-
-pub use gpui_compat::{gpui_image, gpui_shadows};
 
 // --- Colors -------------------------------------------------------------------
 

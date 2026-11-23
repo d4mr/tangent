@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{FOOTER_GAP, SECTION_GAP, SIDEBAR_INSET};
-use secant_kit::chrome::{Audio, PressOn, RowEnd, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_X, WINDOW_INSET, action_row, favorite, favorites, folder_row, row_list, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_X, WINDOW_INSET, action_row, favorite, favorites, folder_row, row_list, space_rail, tab_row, SpaceIcon};
 use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
@@ -950,6 +950,10 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         let drop = host.clone();
         saved.on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, starts.get(slot).copied().unwrap_or(0)))
     };
+    // Only the column taking input, and only at rest: the kit's list motion
+    // reads a list built afresh as still.
+    let steady = live && extras.sheet.is_none();
+    let saved = list_in_motion(cx, "saved-rows", model, steady, saved);
 
     // Keyed: the Reading List coming and going above it never moves its
     // place in the tree (a focused New Tab keeps focus).
@@ -985,7 +989,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
         })
     };
-    let today = El::from(today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
+    let today = list_in_motion(cx, "today-rows", model, steady, today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
     // The space's name is edited over the content's top: a child of the
     // zero-height probe, so nothing in the column moves while it is open.
@@ -1036,6 +1040,15 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
 
 /// The hairlines' fade: 120ms, as a spring without bounce.
 const HAIRLINE_FADE: secant::motion::Spring = secant::motion::Spring::new(super::anim::FADE_MS / 1000.0, 0.0);
+
+/// A list of `model`'s space, in a scope of its own (the kit's motion keeps
+/// its memory per scope, and each space's rows are their own), with that
+/// motion on while `steady`: rows arriving and leaving, and the room a drag
+/// opens where it will land.
+fn list_in_motion(cx: &mut Cx, name: &str, model: &SidebarModel, steady: bool, list: RowList) -> El {
+    let space = model.space.map_or_else(String::new, |space| space.to_string());
+    cx.scope(format!("{name}/{space}"), |cx| if steady { list.motion(cx).into() } else { list.into() })
+}
 
 /// The new-space draft as a column of the sheet.
 fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::DraftModel, host: &Rc<Host>) -> El {

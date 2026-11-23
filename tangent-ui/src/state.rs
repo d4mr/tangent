@@ -1292,17 +1292,6 @@ pub struct WindowState {
     /// A snapshot of it would go stale on a resize mid-draft and leave the
     /// draft under its own clip.
     space_draft_layout_lease: bool,
-    /// True while the scroll-wheel event currently being dispatched is a
-    /// system momentum (fling) tick — FFI mouse kind 7 — false for
-    /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
-    ///
-    /// Synchronous side-channel: `window_handle_mouse` writes it
-    /// immediately BEFORE `dispatch_input`, and scroll listeners read it
-    /// DURING that dispatch — set-before, read-within one dispatch, no borrow
-    /// ever spans the write and the read, so no reentrancy hazard. Outside a
-    /// scroll dispatch its value is the last scroll's phase and means
-    /// nothing.
-    pub scroll_is_momentum: bool,
     /// Set when this viewport's committed presentation is RemoteActive. The
     /// frame renders a bring-it-here card over the empty content island.
     pub ghost: Option<RemoteActiveOverlay>,
@@ -1462,7 +1451,6 @@ impl WindowState {
             sidebar_peek: false,
             sidebar_resizing: false,
             space_draft_layout_lease: false,
-            scroll_is_momentum: false,
             ghost: None,
             peek: None,
             peek_recede: 0.0,

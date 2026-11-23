@@ -1,34 +1,29 @@
-//! The per-window GPUI view (sidebar, URL bar, command palette) and the
-//! window registry.
+//! The per-window browser chrome and the window registry.
 //!
 //! Rendering reads the global [`BrowserState`] plus this window's
 //! [`WindowState`]; any FFI mutation calls [`notify_window`]/[`notify_all_windows`]
-//! so GPUI redraws on the next host frame tick.
+//! so Secant redraws on the next host frame tick.
 //!
-//! Compositing model: a window has TWO GPUI
-//! surfaces around Chromium's one views compositor. This module's
-//! [`BrowserFrame`] is the OVERLAY — the frontmost layer, the only input
-//! target — and paints what sits in front of pages: sidebar, top bar, Peek
-//! card, palette, menus, pickers, drag ghost. [`underlay::UnderlayFrame`] is
-//! the UNDERLAY — behind every page — and paints what sits behind them: the
-//! full-window frame fill and the island's plate + shadow. Effects BETWEEN
-//! two pages (the Peek scrim, the original page's recede) and the Peek
-//! page's own motion
-//! are native
-//! layer effects the host applies from the per-tick
-//! [`WindowState::report_peek_presentation`]
-//! report; GPUI stays the animation authority (it owns the clocks), the
-//! host applies and never interprets. Nothing in either surface is tiled
-//! around a page any more: a page is not a hole in the chrome, it is a layer
-//! between two chrome surfaces.
+//! Compositing model: a window has TWO
+//! Secant surfaces around Chromium's one views compositor. The OVERLAY
+//! ([`secant_overlay`]) is the frontmost layer and the only input target; it
+//! paints what sits in front of pages: sidebar, top bar, Peek card, palette,
+//! menus, pickers, drag ghost. The UNDERLAY ([`secant_underlay`]) sits behind
+//! every page and paints the full-window frame fill and the island's plate +
+//! shadow. Effects BETWEEN two pages (the Peek scrim, the original page's
+//! recede) and the Peek page's own motion (its native layer ABOVE this overlay:
+//! the scale-to-fill growth/melt and the link snapshot's fade) are native layer
+//! effects the host applies from the per-tick
+//! [`WindowState::report_peek_presentation`] report; [`BrowserFrame`] stays the
+//! animation authority (it owns the clocks), the host applies and never
+//! interprets. A page is not a hole in the chrome, it is a layer between two
+//! chrome surfaces.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use crate::embedded_platform::TangentPlatform;
-use crate::embedded_window::EmbeddedWindowInner;
 use crate::host_event::HostEvent;
 use crate::state::{
     BROWSER, PageLayoutCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
@@ -44,6 +39,8 @@ pub(crate) mod capture;
 mod devtools_divider;
 mod drag;
 mod drag_regions;
+pub(crate) mod frame_stats;
+mod host_window;
 pub(crate) mod extension_popup;
 mod history;
 mod landing;
@@ -111,22 +108,18 @@ pub(crate) use anim::{
 pub(crate) use space_ftux::ProfileCreationTarget;
 pub(crate) use underlay::UnderlayFacts;
 
+use host_window::HostWindow;
 use sidebar::SidebarState;
 
 thread_local! {
-    /// One GPUI application per process, created lazily on the host's UI
-    /// thread and kept alive for the process lifetime.
-    static GPUI_APP: RefCell<Option<(gpui::ApplicationHandle, Rc<TangentPlatform>)>> =
-        const { RefCell::new(None) };
-
     /// Live windows, keyed by generational handle (fan-out + FFI lookup).
     static WINDOWS: RefCell<WindowRegistry> = const { RefCell::new(WindowRegistry::new()) };
 
-    /// Nonzero while a host->GPUI dispatch (frame tick, input, resize) is on
-    /// the stack. GPUI's app state is a RefCell; re-entering `app.update`
-    /// from an event callback (GPUI input -> host event -> host calls FFI)
-    /// double-borrows and panics. Work needing the app while dispatching is
-    /// queued and drained when the outermost dispatch unwinds.
+    /// Nonzero while a dispatch (frame tick, input, resize, frame update) is
+    /// on the stack: a window's frame may be borrowed. Re-entering it from an
+    /// event callback (input -> host event -> host calls FFI) would
+    /// double-borrow, so work needing a frame while dispatching is queued and
+    /// drained when the outermost dispatch unwinds.
     static DISPATCH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Which outermost dispatch is on the stack: bumped on every 0 -> 1 entry.
     /// Events carry it, so a panicked dispatch discards exactly its own.
@@ -142,21 +135,75 @@ thread_local! {
         const { RefCell::new(std::collections::VecDeque::new()) };
 }
 
-/// One queued item: work that needs GPUI's app, or a call into the host.
-/// Neither may run while any borrow of GPUI's AppCell is live (see
-/// [`app_is_free`]); both kinds share one FIFO so they run in exactly the
-/// order they were produced.
-/// Queued host->GPUI work (see [`Deferred::App`]).
-type AppWork = Box<dyn FnOnce(&mut gpui::App)>;
-
+/// One queued item: an update of a window's frame, or a call into the host.
+/// Neither may run while a dispatch is on the stack (see [`frames_are_free`]);
+/// both kinds share one FIFO so they run in exactly the order they were
+/// produced.
 enum Deferred {
-    /// Host->GPUI work: a fact or receipt the projection must still observe
-    /// (a space-selection outcome, a profile-creation result, a window
-    /// removal). It survives a panic and runs at the next clean dispatch exit
-    /// — never during unwind, where a second panic aborts the process.
-    App(AppWork),
+    /// A fact or receipt the frame must still observe (a space-selection
+    /// outcome, a profile-creation result). It survives a panic and runs at
+    /// the next clean dispatch exit — never during unwind, where a second
+    /// panic aborts the process.
+    Frame(FrameUpdate),
     /// Rust->host call, tagged with the outermost dispatch that produced it.
     Host { epoch: u64, call: HostCall },
+}
+
+/// Host->frame work for one window. The window is held weakly: one destroyed
+/// meanwhile simply has nothing left to update.
+struct FrameUpdate {
+    frame: Weak<RefCell<BrowserFrame>>,
+    window: Weak<HostWindow>,
+    work: Box<dyn FnOnce(&mut BrowserFrame)>,
+}
+
+impl FrameUpdate {
+    fn new<R>(
+        frame: &Rc<RefCell<BrowserFrame>>,
+        window: &Rc<HostWindow>,
+        work: impl FnOnce(&mut BrowserFrame) -> R + 'static,
+    ) -> Self {
+        Self {
+            frame: Rc::downgrade(frame),
+            window: Rc::downgrade(window),
+            work: Box::new(move |frame| {
+                work(frame);
+            }),
+        }
+    }
+
+    /// Run the update and ask for the frame that shows it; hands it back when
+    /// the frame is busy so it can stay queued. A panic poisons this window.
+    fn run(self) -> Result<(), Self> {
+        let (Some(frame), Some(window)) = (self.frame.upgrade(), self.window.upgrade()) else {
+            return Ok(());
+        };
+        if window.is_poisoned() {
+            return Ok(());
+        }
+        // Held across the update so a host push re-entered from inside it
+        // defers. The frame's borrow is released before this guard drains.
+        let _guard = DispatchGuard::enter();
+        let Ok(mut borrowed) = frame.try_borrow_mut() else {
+            return Err(self);
+        };
+        let _poison = PoisonOnUnwind(&window);
+        (self.work)(&mut borrowed);
+        window.frame_wake().request();
+        Ok(())
+    }
+}
+
+/// Marks a window dead if a panic unwinds through the scope holding this:
+/// what its frame was in the middle of writing cannot be trusted again.
+struct PoisonOnUnwind<'a>(&'a HostWindow);
+
+impl Drop for PoisonOnUnwind<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.poison("a frame update panicked");
+        }
+    }
 }
 
 /// Every Rust->host callback, as data. The window is resolved at delivery,
@@ -218,21 +265,11 @@ impl HostCall {
     }
 }
 
-/// True when nothing on this thread holds GPUI's AppCell: no tangent dispatch
-/// is on the stack and GPUI's own foreground work (a task's update that
-/// pumped a nested native run loop) is not mid-update either. Host callbacks
-/// and app work run only then; otherwise they queue.
-fn app_is_free() -> bool {
-    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
-        return false;
-    }
-    GPUI_APP.with(|slot| match slot.try_borrow() {
-        Ok(slot) => slot
-            .as_ref()
-            .is_none_or(|(app, _)| app.try_update(|_| ()).is_ok()),
-        // create_window holds the slot while it opens the first window.
-        Err(_) => false,
-    })
+/// True when no dispatch is on the stack, so no window's frame is borrowed.
+/// Host callbacks and frame updates run only then; otherwise they
+/// queue.
+fn frames_are_free() -> bool {
+    DISPATCH_DEPTH.with(|depth| depth.get()) == 0
 }
 
 /// Called from the panic hook: taint the dispatch on the stack, if any, so its
@@ -282,24 +319,23 @@ impl Drop for DispatchGuard {
     }
 }
 
-/// Run queued items in order while the app is free. Items may queue more
-/// (each app item runs under its own guard), so loop. Stops at the first item
-/// that cannot run yet — GPUI's own work holds the app — leaving it and
-/// everything after it for the next dispatch exit: the host frame tick is
-/// one every vsync.
+/// Run queued items in order while no dispatch is live. Items may queue more
+/// (each frame update runs under its own guard), so loop. Stops at the first
+/// item that cannot run yet, leaving it and everything after it for the next
+/// dispatch exit: the host frame tick is one every vsync.
 fn drain_deferred() {
     loop {
-        if !app_is_free() {
+        if !frames_are_free() {
             return;
         }
         let Some(item) = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop_front()) else {
             return;
         };
         match item {
-            Deferred::App(work) => {
-                if let Err(work) = try_with_app(work) {
+            Deferred::Frame(update) => {
+                if let Err(update) = update.run() {
                     DEFERRED_HOST_WORK
-                        .with(|queue| queue.borrow_mut().push_front(Deferred::App(work)));
+                        .with(|queue| queue.borrow_mut().push_front(Deferred::Frame(update)));
                     return;
                 }
             }
@@ -315,7 +351,7 @@ fn discard_host_calls_of_current_dispatch() {
         let before = queue.len();
         queue.retain(|item| match item {
             Deferred::Host { epoch, call } => *epoch != current || call.survives_panic(),
-            Deferred::App(_) => true,
+            Deferred::Frame(_) => true,
         });
         before - queue.len()
     });
@@ -326,25 +362,33 @@ fn discard_host_calls_of_current_dispatch() {
     }
 }
 
-/// Update GPUI's app now when it is free, else queue the update until the
-/// app is free at a dispatch exit. Every host->GPUI push that needs the app
-/// goes through here (or [`with_app`] when it needs an answer now).
-pub(crate) fn update_app_later(work: impl FnOnce(&mut gpui::App) + 'static) {
-    let work: AppWork = Box::new(work);
-    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
-        if let Err(work) = try_with_app(work) {
-            DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
-            crate::frame_wake::wake_all();
+/// Update this window's frame now when no dispatch is live, else queue the
+/// update for the next dispatch exit. Every host->frame push goes through
+/// here, and the window is woken to show what it changed.
+pub(crate) fn update_frame_later<R>(
+    entry: &WindowEntry,
+    work: impl FnOnce(&mut BrowserFrame) -> R + 'static,
+) {
+    queue_frame_update(FrameUpdate::new(&entry.frame, &entry.window, work));
+}
+
+fn queue_frame_update(update: FrameUpdate) {
+    let update = if frames_are_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+        match update.run() {
+            Ok(()) => return,
+            Err(update) => update,
         }
     } else {
-        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
-        crate::frame_wake::wake_all();
-    }
+        update
+    };
+    DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::Frame(update)));
+    // The queue drains at a dispatch exit; a sleeping clock has none.
+    crate::frame_wake::wake_all();
 }
 
 /// The one gateway for every Rust->host callback: delivered now when
-/// nothing holds GPUI's app and nothing is queued ahead of it, else queued
-/// (FIFO with app work) until a dispatch exits with the app free.
+/// no dispatch is live and nothing is queued ahead of it, else queued (FIFO
+/// with frame updates) until a dispatch exits.
 pub(crate) fn call_host(call: HostCall) {
     if let HostCall::ViewportGeometry { state } = &call {
         let Some(state) = state.upgrade() else {
@@ -356,7 +400,7 @@ pub(crate) fn call_host(call: HostCall) {
         }
         state.viewport_geometry_queued = true;
     }
-    if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
+    if frames_are_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
         call.deliver();
     } else {
         let epoch = DISPATCH_EPOCH.with(|epoch| epoch.get());
@@ -369,105 +413,46 @@ pub(crate) fn call_host(call: HostCall) {
 
 #[derive(Clone)]
 pub struct WindowEntry {
-    /// The OVERLAY's embedded window: the frontmost surface and the only
-    /// input target (every `dispatch_input` lands here).
-    pub window: Rc<EmbeddedWindowInner>,
-    pub gpui_window: gpui::WindowHandle<BrowserFrame>,
+    /// What the host has told us about this window.
+    pub(crate) window: Rc<HostWindow>,
+    /// The chrome's state and motion. Every borrow of it is under a
+    /// [`DispatchGuard`], so nothing it does reaches the host mid-borrow.
+    frame: Rc<RefCell<BrowserFrame>>,
     pub state: Rc<RefCell<WindowState>>,
-    /// The resolved theme the overlay root writes at the top of every render
-    /// and every child entity — and the underlay — reads. Held here so
-    /// [`attach_underlay`] can hand it to the underlay root.
+    /// The resolved theme the frame writes every tick and the overlay and
+    /// underlay read. Held here so [`attach_underlay`] can hand it over.
     theme_shared: Rc<RefCell<Theme>>,
     /// The paint-only UNDERLAY, attached by the host after
     /// creation; `None` until then and `None` again after destroy. Shared
     /// across the entry's clones (the registry hands out clones).
     underlay: Rc<RefCell<Option<UnderlaySurface>>>,
-    pending_repaint: PendingRepaint,
-    /// The Secant overlay root (P2): waiting to attach, live or failed;
-    /// `None` once the window is destroyed.
-    secant_overlay: Rc<RefCell<Option<SecantOverlaySlot>>>,
+    /// The overlay, attached with the window; `None` once it is destroyed.
+    secant_overlay: Rc<RefCell<Option<LiveOverlay>>>,
 }
 
-/// A window's Secant overlay: waiting out the host's one-time layer pruning
-/// after creation, live, or failed to attach (logged once, not retried).
-enum SecantOverlaySlot {
-    Waiting { view: NonNull<c_void>, ticks: u32, size: (f64, f64, f32) },
-    /// The root, and VoiceOver's view of it. The access lives outside the
-    /// root's cell: VoiceOver asks from inside AppKit, even mid-frame.
-    Live(Rc<RefCell<secant_overlay::SecantOverlay>>, Rc<secant_overlay::OverlayAccess>),
-    Failed,
-}
-
-/// Host ticks before the Secant overlay attaches: the host prunes all but
-/// the last sublayer of the chrome view once, right after creation, and a
-/// layer added before that would displace GPUI's.
-const SECANT_OVERLAY_ATTACH_AFTER_TICKS: u32 = 30;
+/// The overlay root, and VoiceOver's view of it. The access lives outside
+/// the root's cell: VoiceOver asks from inside AppKit, even mid-frame.
+type LiveOverlay = (Rc<RefCell<secant_overlay::SecantOverlay>>, Rc<secant_overlay::OverlayAccess>);
 
 impl WindowEntry {
-    /// The live Secant overlay root, when this window has one: the host's
-    /// input goes to it alone.
+    /// The Secant overlay root: the host's input goes to it alone. `None`
+    /// once the window is destroyed or a panic ended it.
     pub(crate) fn secant_overlay(&self) -> Option<Rc<RefCell<secant_overlay::SecantOverlay>>> {
-        match self.secant_overlay.borrow().as_ref() {
-            Some(SecantOverlaySlot::Live(overlay, _)) => Some(overlay.clone()),
-            _ => None,
+        if self.window.is_poisoned() {
+            return None;
         }
+        self.secant_overlay.borrow().as_ref().map(|(overlay, _)| overlay.clone())
     }
 
     /// VoiceOver's view of the live Secant overlay.
     fn secant_access(&self) -> Option<Rc<secant_overlay::OverlayAccess>> {
-        match self.secant_overlay.borrow().as_ref() {
-            Some(SecantOverlaySlot::Live(_, access)) => Some(access.clone()),
-            _ => None,
-        }
-    }
-
-    /// Whether this window's chrome is, or is about to be, the Secant root:
-    /// the host's text-input client is for those windows only.
-    pub(crate) fn secant_overlay_wanted(&self) -> bool {
-        matches!(self.secant_overlay.borrow().as_ref(), Some(SecantOverlaySlot::Waiting { .. } | SecantOverlaySlot::Live(..)))
+        self.secant_overlay.borrow().as_ref().map(|(_, access)| access.clone())
     }
 }
 
 /// One window's underlay surface, drawn by Secant from one
 /// [`UnderlayFacts`] capture per tick.
 type UnderlaySurface = Rc<RefCell<secant_underlay::SecantUnderlay>>;
-
-/// A coalescing, lossless repaint request shared by every clone of a window
-/// entry. Host state setters can run while GPUI foreground work already owns
-/// the app's `RefCell`; recording intent here avoids re-entering that borrow.
-///
-/// A host push costs ONE render: it used to arm a 64-frame tail, so
-/// every push during a page load re-rendered the whole chrome for half a
-/// second. Animations keep themselves alive (their `AnimClock` timers notify
-/// per tick). The tail survives only at window creation, the case it was
-/// added for: render-time animations reaching their stable frame when the
-/// embedded executor misses its first cold-start timer wakeup.
-#[derive(Clone)]
-struct PendingRepaint(Rc<std::cell::Cell<u8>>);
-
-impl PendingRepaint {
-    // The host ticks at 120 Hz. 64 accepted frames cover 533 ms, longer than
-    // the chrome's longest startup animation (400 ms).
-    const COLD_START_FRAMES: u8 = 64;
-
-    fn for_new_window() -> Self {
-        Self(Rc::new(std::cell::Cell::new(Self::COLD_START_FRAMES)))
-    }
-
-    fn request(&self) {
-        self.0.set(self.0.get().max(1));
-    }
-
-    fn is_pending(&self) -> bool {
-        self.0.get() != 0
-    }
-
-    fn finish_attempt(&self, accepted: bool) {
-        if accepted {
-            self.0.set(self.0.get().saturating_sub(1));
-        }
-    }
-}
 
 /// Registry of live windows behind generational handles. The opaque value the
 /// host holds is `(generation << 32) | (slot + 1)`; destroying a window bumps
@@ -560,97 +545,47 @@ pub(crate) fn alert_window() -> Option<(u64, WindowEntry)> {
     })
 }
 
-/// Synchronously dispatch a host key-down as a full keystroke. This MUST go
-/// through gpui's `Window::dispatch_keystroke` (not a raw `KeyDown` platform
-/// event): the embedded window has no AppKit IME, and `dispatch_keystroke`'s
-/// simulated-IME fallback is the only path that turns unbound printable keys
-/// into text insertion. Returns whether GPUI consumed the key; `None` when a
-/// dispatch is already on the stack (a key arriving while a nested run loop
-/// pumps falls through to host-default handling — correct for a modal).
-pub(crate) fn dispatch_keystroke(entry: &WindowEntry, keystroke: gpui::Keystroke) -> Option<bool> {
-    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
-        return None;
-    }
-    // AnyWindowHandle::update, NOT WindowHandle::<BrowserFrame>::update: the
-    // typed update leases the root view entity, and any key listener that
-    // then updates BrowserFrame (all of them do, via cx.listener) would
-    // double-lease and panic mid-dispatch.
-    let gpui_window: gpui::AnyWindowHandle = entry.gpui_window.into();
-    with_app(|cx| {
-        gpui_window
-            .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
-            .ok()
-    })
-    .flatten()
-}
-
-/// Re-read the system's Reduce Motion setting into the app. gpui-base reads
-/// it once at init and macOS posts it nowhere a windowless reader can hear,
-/// but the switch lives in System Settings, which takes focus from Tangent:
-/// a window coming back to the front is when a change can have happened.
-/// An app-owned override (`set_reduce_motion`) is left alone by gpui-base.
+/// Re-read the system's Reduce Motion setting. macOS posts it nowhere a
+/// windowless reader can hear, but the switch lives in System Settings, which
+/// takes focus from Tangent: a window coming back to the front is when a
+/// change can have happened. Every motion reads the one mirror in [`anim`];
+/// each Secant surface follows it on its next tick.
 pub(crate) fn reread_reduce_motion() {
-    update_app_later(gpui_base::apply_system_reduce_motion);
-}
-
-/// Update GPUI's app now and return the answer, or `None` when there is no
-/// app or something on this thread already holds it (a nested native run
-/// loop inside GPUI work): never a re-entrant borrow. Callers that need no
-/// answer use [`update_app_later`], which queues instead of dropping.
-pub(crate) fn with_app<R>(f: impl FnOnce(&mut gpui::App) -> R) -> Option<R> {
-    // Hold a DispatchGuard across the update so DISPATCH_DEPTH > 0 for its
-    // whole duration: a host push re-entered from inside it (a send that
-    // made the host call another push FFI) defers and drains after this
-    // update unwinds. The GPUI_APP borrow is released before the guard
-    // drops, so the drain re-borrows GPUI_APP cleanly.
-    let _guard = DispatchGuard::enter();
-    GPUI_APP.with(|slot| {
-        let slot = slot.try_borrow().ok()?;
-        let (app, _) = slot.as_ref()?;
-        app.try_update(f).ok()
-    })
-}
-
-/// `with_app` for queued work: hands the work back when the app is busy so it
-/// can stay queued.
-fn try_with_app(work: AppWork) -> Result<(), AppWork> {
-    let _guard = DispatchGuard::enter();
-    GPUI_APP.with(|slot| {
-        let Ok(slot) = slot.try_borrow() else {
-            return Err(work);
-        };
-        // No app: nothing to update, and nothing ever will be.
-        let Some((app, _)) = slot.as_ref() else {
-            return Ok(());
-        };
-        let mut work = Some(work);
-        match app.try_update(|cx| {
-            if let Some(work) = work.take() {
-                work(cx);
-            }
-        }) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(work.take().expect("try_update did not run the work")),
-        }
-    })
-}
-
-/// The options both embedded windows (chrome and underlay) open with: a
-/// hidden-titlebar child of the host's view that never takes focus itself.
-fn embedded_window_options(width: f64, height: f64) -> gpui::WindowOptions {
-    gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-            gpui::Point::default(),
-            gpui::Size {
-                width: gpui::px(width as f32),
-                height: gpui::px(height as f32),
-            },
-        ))),
-        titlebar: None,
-        focus: false,
-        show: true,
-        ..Default::default()
+    let Some(reduced) = system_reduce_motion() else {
+        return;
+    };
+    if reduced != anim::reduce_motion() {
+        anim::set_reduce_motion(reduced);
+        notify_all_windows();
     }
+}
+
+/// `NSWorkspace.accessibilityDisplayShouldReduceMotion`.
+#[cfg(not(test))]
+fn system_reduce_motion() -> Option<bool> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+    let Some(class) = AnyClass::get(c"NSWorkspace") else {
+        log::error!("reduce motion: AppKit is not loaded; the setting was not read");
+        return None;
+    };
+    // Safety: both are AppKit's documented signatures, called on the UI
+    // thread; the shared workspace is checked before it is messaged.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
+        if workspace.is_null() {
+            return None;
+        }
+        let reduced: Bool = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+        Some(reduced.as_bool())
+    }
+}
+
+/// Tests set the mirror themselves and never read the machine's setting.
+#[cfg(test)]
+fn system_reduce_motion() -> Option<bool> {
+    None
 }
 
 /// Attach the window's paint-only UNDERLAY: a Secant surface
@@ -687,7 +622,7 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
 }
 
 /// The host clock, in seconds: the time a host frame is stamped with, read
-/// from the same monotonic clock GPUI's animation clocks read
+/// from the same monotonic clock the frame's animation clocks read
 /// (`Instant::now`). Secant is embed-first: its springs, fades and timers
 /// run on this, never on a clock of their own.
 pub(crate) fn host_now() -> f64 {
@@ -695,28 +630,18 @@ pub(crate) fn host_now() -> f64 {
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
-/// Drive one host frame for BOTH of a window's surfaces: the overlay first
-/// (GPUI's draw, or under the Secant overlay the same frame facts advanced
-/// with no draw: [`BrowserFrame::advance_unseen`]), then the underlay — drawn only when a fact it paints
-/// changed since its last draw ([`UnderlayFacts`], the same capture its
-/// render reads) or its renderer still owes a presentation. Returns the
-/// OVERLAY's liveness: a poisoned underlay logs and is simply not drawn
-/// again, it must not stop the host's frame timer for the window that
-/// still carries the chrome.
 /// What one host tick did and what it still needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowTick {
     pub alive: bool,
     pub mutated_ca: bool,
     pub wants_next_vsync: bool,
-    /// Milliseconds until timed work needs a frame; 0 for none. GPUI's own
-    /// timers run on its executor and wake through the frame waker; a Secant
-    /// surface's (a caret, a tooltip's delay) are reported here.
+    /// Milliseconds until timed work needs a frame; 0 for none. A Secant
+    /// surface's timers (a caret, a tooltip's delay) are reported here.
     pub wake_in_ms: u32,
 }
 
-/// What a Secant surface's tick did and needs, for the host's clock. GPUI
-/// surfaces report through their own draw and wake instead.
+/// What a Secant surface's tick did and needs, for the host's clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SurfaceReport {
     /// It reached Core Animation this tick.
@@ -751,7 +676,8 @@ impl WindowTick {
 pub fn tick_window(entry: &WindowEntry) -> WindowTick {
     match prepare_window_frame(entry) {
         FrameGate::Dead => WindowTick::DEAD,
-        // GPUI holds the app, so the demand behind this tick is still unmet.
+        // A dispatch holds the frame, so the demand behind this tick is
+        // still unmet.
         FrameGate::Skip => WindowTick {
             alive: true,
             mutated_ca: false,
@@ -759,21 +685,16 @@ pub fn tick_window(entry: &WindowEntry) -> WindowTick {
             wake_in_ms: 0,
         },
         FrameGate::Draw => {
-            let (alive, surfaces) = fire_window_frame(entry);
-            if !alive {
+            let Some(surfaces) = fire_window_frame(entry) else {
                 return WindowTick::DEAD;
-            }
-            let mutated_ca = entry.window.take_drew_this_tick() || surfaces.drew;
-            let demand = entry.window.frame_wake().is_pending()
-                || entry.window.present_pending()
-                || surfaces.next_vsync;
-            let wants_next_vsync = demand
-                || entry.pending_repaint.is_pending()
+            };
+            let wants_next_vsync = entry.window.frame_wake().is_pending()
+                || surfaces.next_vsync
                 || DEFERRED_HOST_WORK.with(|queue| !queue.borrow().is_empty())
                 || agent_pairing::is_waiting();
             WindowTick {
                 alive: true,
-                mutated_ca,
+                mutated_ca: surfaces.drew,
                 wants_next_vsync,
                 wake_in_ms: if wants_next_vsync { 0 } else { surfaces.wake_in_ms },
             }
@@ -790,123 +711,48 @@ pub fn set_window_wake(
     entry.window.frame_wake().set_target(target);
 }
 
-/// The host's occlusion fact. GPUI hears it now when its app is free, else on
-/// the next frame; the Secant surfaces read it on each tick.
+/// The host's occlusion fact; the Secant surfaces read it on each tick.
 pub fn set_window_visible(entry: &WindowEntry, visible: bool) {
     entry.window.set_visible(visible);
-    if app_is_free() {
-        entry.window.deliver_visibility();
-    }
 }
 
-pub(crate) fn fire_window_frame(entry: &WindowEntry) -> (bool, SurfaceReport) {
-    crate::embedded_window::frame_stats::observe_host_tick();
+/// Drive one host frame: the root's facts advance, then the underlay and the
+/// overlay draw what those facts say. This is the window's panic firewall:
+/// an unwind from any of it poisons this window alone and returns `None`, so
+/// the host stops this window's clock and every other window carries on.
+pub(crate) fn fire_window_frame(entry: &WindowEntry) -> Option<SurfaceReport> {
+    frame_stats::observe_host_tick();
     // The frame's time, on the one monotonic clock: the Secant surfaces run
     // their own clocks on it (embed-first: the host owns the clock).
     let now = host_now();
-    // The root's facts advance on every tick, attached or not. GPUI's window
-    // draws nothing; until the overlay is live it still takes its frame, so
-    // its presentation contract with the host is unchanged until P3B-3.
-    let (alive, root) = if entry.secant_overlay().is_some() || entry.window.fire_frame() {
-        advance_unseen_frame(entry)
-    } else {
-        (false, SurfaceReport::default())
-    };
-    let report = tick_underlay(entry, now).join(tick_secant_overlay(entry, now)).join(root);
-    (alive, report)
-}
-
-/// One host frame of the root's facts: every motion advances and no GPUI
-/// frame is drawn. A tick that re-enters a live dispatch skips, as
-/// `fire_frame` does; a panic poisons the window, as a draw's does. Returns
-/// whether it is alive, and what the root's motion still needs of the clock.
-fn advance_unseen_frame(entry: &WindowEntry) -> (bool, SurfaceReport) {
-    let gpui_window = entry.gpui_window;
-    let mut report = SurfaceReport::default();
-    let alive = entry.window.run_unseen_frame(|| {
-        report = with_app(|cx| {
-            // GPUI still reads the system setting until P3B-3; every motion
-            // reads this one mirror of it.
-            anim::set_reduce_motion(cx.reduce_motion());
-            gpui_window.update(cx, |frame, _, _| frame.advance_unseen()).ok()
-        })
-        .flatten()
-        .unwrap_or_default();
-    });
-    (alive, report)
+    let _guard = DispatchGuard::enter();
+    // Whatever is requested from here on is demand for a later frame. Left
+    // pending, the wake would read as demand on every tick and the clock
+    // could never sleep.
+    entry.window.frame_wake().take_pending();
+    let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let root = entry.frame.borrow_mut().advance_unseen();
+        tick_underlay(entry, now).join(tick_secant_overlay(entry, now)).join(root)
+    }));
+    match fired {
+        Ok(report) => Some(report),
+        Err(_) => {
+            entry.window.poison("a frame panicked");
+            None
+        }
+    }
 }
 
 /// The Secant overlay's tick, after the root advanced this frame's facts
-/// (the shared theme, the clocks, the zones' gate): attach once the wait is over, then
-/// draw what the window's state and theme say the ported surfaces paint.
+/// (the shared theme, the clocks, the zones' gate): draw what the window's
+/// state and theme say the chrome paints.
 fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
     let visible = entry.window.is_visible();
-    let attach = {
-        let mut slot = entry.secant_overlay.borrow_mut();
-        match slot.as_mut() {
-            Some(SecantOverlaySlot::Waiting { view, ticks, size }) => {
-                *ticks += 1;
-                (*ticks >= SECANT_OVERLAY_ATTACH_AFTER_TICKS).then_some((*view, *size))
-            }
-            _ => None,
-        }
-    };
-    if let Some((view, (width, height, scale))) = attach {
-        // Safety: the chrome view outlives its window entry; destroy
-        // detaches the overlay before the host releases the view.
-        let next = match unsafe { secant_overlay::SecantOverlay::attach(view, width, height, scale) } {
-            Ok(mut overlay) => {
-                // GPUI's layers are hidden: it keeps drawing frames for what
-                // they report, but renders none.
-                entry.window.set_unseen(true);
-                // The drag zones are cut from what is shown: this root's
-                // layout, no longer GPUI's.
-                let gpui_window = entry.gpui_window;
-                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.drag_regions.clone()).ok()).flatten() {
-                    Some(cell) => overlay.root().take_over_drag_zones(cell, HostBridge::for_window(entry.state.clone())),
-                    None => log::error!("the Secant overlay could not take the drag zones over; GPUI keeps them"),
-                }
-                // So is the panel glass: the shown panel's rect, not GPUI's.
-                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.overlay_glass.clone()).ok()).flatten() {
-                    Some(cell) => overlay.root().take_over_glass(cell, HostBridge::for_window(entry.state.clone())),
-                    None => log::error!("the Secant overlay could not take the panel glass over; GPUI keeps it"),
-                }
-                // And the prompt cards' input claims: the shown cards'.
-                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.surfaces_ui.clone()).ok()).flatten() {
-                    Some(cell) => overlay.root().take_over_claims(cell, HostBridge::for_window(entry.state.clone())),
-                    None => log::error!("the Secant overlay could not take the input claims over; GPUI keeps them"),
-                }
-                // And the extension popup's placement: the shown panel's.
-                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.extension_popup_placed.clone()).ok()).flatten() {
-                    Some(cell) => overlay.root().take_over_popup(cell, HostBridge::for_window(entry.state.clone())),
-                    None => log::error!("the Secant overlay could not take the popup's placement over; GPUI keeps it"),
-                }
-                overlay.root().attach_sidebar(entry.state.clone(), HostBridge::for_window(entry.state.clone()));
-                let overlay = Rc::new(RefCell::new(overlay));
-                // VoiceOver reads the shown tree now: GPUI's adapter gives
-                // the view back first (a view holds one).
-                entry.window.release_a11y();
-                // Safety: the chrome view is live, as for the attach above,
-                // and destroy drops this access before the host releases it.
-                let access = unsafe { secant_overlay::OverlayAccess::attach(view, &overlay, entry.window.frame_wake().clone()) };
-                access.set_view_focused(entry.window.is_active());
-                SecantOverlaySlot::Live(overlay, Rc::new(access))
-            }
-            Err(error) => {
-                log::error!("the Secant overlay did not attach: {error}");
-                SecantOverlaySlot::Failed
-            }
-        };
-        *entry.secant_overlay.borrow_mut() = Some(next);
-    }
     let Some(overlay) = entry.secant_overlay() else {
-        // Still waiting to attach, it counts ticks: the clock must not sleep.
-        let waiting = matches!(entry.secant_overlay.borrow().as_ref(), Some(SecantOverlaySlot::Waiting { .. }));
-        return SurfaceReport { next_vsync: waiting && visible, ..SurfaceReport::default() };
+        return SurfaceReport::default();
     };
-    // What only the GPUI root holds, read before any borrow of the state.
-    let gpui_window = entry.gpui_window;
-    let facts = with_app(|cx| gpui_window.read(cx).map(|frame| frame.root_facts()).ok()).flatten().unwrap_or_default();
+    // What only the root holds, read before any borrow of the state.
+    let facts = entry.frame.borrow().root_facts();
     let (paint_spec, content_frame) = {
         let state = entry.state.borrow();
         let theme = entry.theme_shared.borrow();
@@ -954,7 +800,7 @@ pub(crate) fn overlay_view_focused(entry: &WindowEntry, focused: bool) {
     }
 }
 
-/// After one input to the Secant overlay: run what it asked of the GPUI
+/// After one input to the Secant overlay: run what it asked of the
 /// root, and wake the clock if it changed what is shown or started
 /// something timed (a tooltip's delay, a caret).
 pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
@@ -968,25 +814,18 @@ pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant
     run_root_requests(entry, requests);
 }
 
-/// Run requests on the GPUI root, as the run-command FFI does. What they
-/// change is shown on a frame the clock is asked for after they ran.
+/// Run requests on the root, as the run-command FFI does. What they change
+/// is shown on a frame the clock is asked for after they ran.
 fn run_root_requests(entry: &WindowEntry, requests: Vec<secant_sidebar::RootRequest>) {
     if requests.is_empty() {
         return;
     }
-    let gpui_window = entry.gpui_window;
     let window = entry.window.clone();
-    let wake = entry.window.frame_wake().clone();
     // One input's requests are one dispatch: no frame can be drawn between
     // them.
-    update_app_later(move |cx| {
-        gpui_window
-            .update(cx, |frame, _, _| {
-                frame.window_active = window.is_active();
-                frame.run_root_requests(requests);
-            })
-            .ok();
-        wake.request();
+    update_frame_later(entry, move |frame| {
+        frame.window_active = window.is_active();
+        frame.run_root_requests(requests);
     });
 }
 
@@ -1014,7 +853,7 @@ fn tick_underlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
 /// Host size/scale push, fanned out to both surfaces: the underlay's Metal
 /// layer must track the window exactly or its frame fill tears at the edge.
 pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, scale_factor: f32) {
-    entry.window.set_size_and_scale(width, height, scale_factor);
+    entry.window.set_scale_factor(scale_factor);
     let underlay = entry.underlay.borrow().clone();
     if let Some(underlay) = underlay {
         // Nothing the underlay runs calls back into the host, so the borrow
@@ -1024,33 +863,18 @@ pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, s
             Err(_) => log::error!("set_window_size_and_scale: the Secant underlay is busy; resize dropped"),
         }
     }
-    {
-        if let Some(SecantOverlaySlot::Waiting { size, .. }) = entry.secant_overlay.borrow_mut().as_mut() {
-            *size = (width, height, scale_factor);
-        }
-        if let Some(overlay) = entry.secant_overlay() {
-            match overlay.try_borrow_mut() {
-                Ok(mut overlay) => overlay.set_size_and_scale(width, height, scale_factor),
-                Err(_) => log::error!("set_window_size_and_scale: the Secant overlay is busy; resize dropped"),
-            }
+    if let Some(overlay) = entry.secant_overlay() {
+        match overlay.try_borrow_mut() {
+            Ok(mut overlay) => overlay.set_size_and_scale(width, height, scale_factor),
+            Err(_) => log::error!("set_window_size_and_scale: the Secant overlay is busy; resize dropped"),
         }
     }
 }
 
-/// Host light/dark appearance push. The Secant underlay paints no
-/// appearance-dependent colour of its own: its colours are the resolved theme's.
-pub fn set_window_appearance(entry: &WindowEntry, dark: bool) {
-    entry.window.set_appearance(dark);
-}
-
-/// Redraw one window on its next frame tick.
+/// Redraw one window on its next frame tick. Only records the demand: host
+/// setters can be reached from a nested native run loop, with a dispatch
+/// holding the frame.
 pub fn notify_window(entry: &WindowEntry) {
-    // Do not call ApplicationHandle::update here. Host setters can be reached
-    // from a nested native run loop while GPUI's foreground executor already
-    // holds the AppCell borrow. The old immediate update panicked, the FFI
-    // firewall swallowed it, and the dirty state was then never painted.
-    // The host's next frame tick consumes this latch once the app is free.
-    entry.pending_repaint.request();
     entry.window.frame_wake().request();
 }
 
@@ -1090,13 +914,12 @@ pub fn publish_spaces(spaces: Vec<crate::state::Space>) {
 pub fn notify_all_windows() {
     WINDOWS.with(|windows| {
         for entry in windows.borrow().entries() {
-            entry.pending_repaint.request();
             entry.window.frame_wake().request();
         }
     });
 }
 
-/// Whether the host routes this window's keys to GPUI: one per-window fact
+/// Whether the host routes this window's keys to the chrome: one per-window fact
 ///. Surfaces used to grab and release the host's keyboard one by
 /// one, so Landing losing focus released keys while the palette it handed
 /// off to was still open.
@@ -1274,7 +1097,7 @@ impl KeySurfaces {
         }
     }
 
-    /// Whether the host must route this window's keys to GPUI: every surface
+    /// Whether the host must route this window's keys to the chrome: every surface
     /// that takes typing.
     fn claims_keyboard(&self) -> bool {
         self.palette
@@ -1465,70 +1288,30 @@ mod key_routing_tests {
 /// What one host tick may do with a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameGate {
-    /// GPUI foreground work owns the app: skip this tick, the window is alive.
+    /// A dispatch holds the frame (a nested run loop): skip this tick, the
+    /// window is alive.
     Skip,
-    /// The window answered: fire its frame.
+    /// Fire its frame.
     Draw,
     /// The window is dead; the host must stop its frame clock.
     Dead,
 }
 
 impl FrameGate {
-    /// `probe` is `None` when the app was borrowed, else whether the gpui
-    /// window answered an update.
-    fn from_probe(probe: Option<bool>) -> Self {
-        match probe {
-            None => FrameGate::Skip,
-            Some(true) => FrameGate::Draw,
-            Some(false) => FrameGate::Dead,
+    fn read(poisoned: bool, frame_busy: bool) -> Self {
+        match (poisoned, frame_busy) {
+            (true, _) => FrameGate::Dead,
+            (false, true) => FrameGate::Skip,
+            (false, false) => FrameGate::Draw,
         }
     }
 }
 
-/// Probe one gpui window while the app is free: `Some(answered)`, or `None`
-/// when GPUI foreground work owns the app. With the app free no update is in
-/// progress, so no window is legitimately out of its slot: a window that
-/// cannot be updated now is gone for good — removed, or taken by an update a
-/// panic unwound through (gpui puts it back only on the normal return path).
-fn probe_window(window: gpui::WindowHandle<BrowserFrame>) -> Option<bool> {
-    GPUI_APP.with(|slot| {
-        let slot = slot.borrow();
-        let (app, _) = slot.as_ref()?;
-        app.try_update(|cx| window.update(cx, |_, _, _| ()).is_ok()).ok()
-    })
-}
-
-/// Prepare one host-driven frame without ever re-entering GPUI's AppCell, and
-/// decide from the window's observable liveness what the tick does.
-///
-/// The liveness is probed every tick, not inferred from where a panic was
-/// caught: a panic in an input handler, a resize, or a host push kills the
-/// gpui window exactly like a panicking draw, and none of those paths can
-/// tell which window an unwind went through. A dead window is poisoned here,
-/// once, and the host stops its frame clock instead of ticking a corpse.
-///
-/// A pending repaint is cleared only once the window answered, so contention
-/// cannot lose the dirty edge.
+/// Decide what this host tick does, without ever re-entering a live borrow of
+/// the frame. A skipped tick keeps its wake pending, so contention cannot
+/// lose the demand behind it.
 pub fn prepare_window_frame(entry: &WindowEntry) -> FrameGate {
-    if entry.window.is_poisoned() {
-        return FrameGate::Dead;
-    }
-    let pending_repaint = entry.pending_repaint.clone();
-    // Cover the app update with the same dispatch guard as every other
-    // host->GPUI entry. The AppCell borrow made by try_update is released
-    // before this guard drops and drains any re-entrant host work.
-    let gate = {
-        let _guard = DispatchGuard::enter();
-        FrameGate::from_probe(probe_window(entry.gpui_window))
-    };
-    match gate {
-        FrameGate::Draw => pending_repaint.finish_attempt(true),
-        FrameGate::Dead => entry
-            .window
-            .poison("prepare_window_frame: overlay gpui window gone"),
-        FrameGate::Skip => {}
-    }
-    gate
+    FrameGate::read(entry.window.is_poisoned(), entry.frame.try_borrow_mut().is_err())
 }
 
 impl BrowserFrame {
@@ -1706,64 +1489,68 @@ pub fn create_window(
     } else {
         Theme::default_dark()
     };
-    // The shared theme cell outlives the root's closure: the entry keeps a
-    // clone so the underlay (attached later) reads the same resolved tokens.
+    // The theme cell is shared with both surfaces.
     let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
-    let theme_shared_for_entry = theme_shared.clone();
-
-    // The window's first render runs inside `open_window`, under the AppCell
-    // borrow and the GPUI_APP slot's borrow: any host call it makes (an
-    // event, a geometry report) must queue. The guard spans the whole
-    // function and drops after both borrows are released, delivering them.
+    // Any host call made while the window is built (a geometry report) must
+    // queue: the guard spans the whole function and drops once the window is
+    // registered, delivering them.
     let _guard = DispatchGuard::enter();
-    let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
-        let mut app_slot = app_slot.borrow_mut();
-        if app_slot.is_none() {
-            let platform = TangentPlatform::new();
-            let app = gpui::Application::with_platform(platform.clone())
-                .run_embedded(gpui_base::apply_system_reduce_motion);
-            *app_slot = Some((app, platform));
-        }
-        let (app, platform) = app_slot.as_ref().expect("initialized above");
-
-        platform.set_next_parent_view(parent_view, scale_factor);
-
-        let state_for_view = state.clone();
-        let opened = app.try_update(|cx: &mut gpui::App| {
-            use gpui::AppContext as _;
-            cx.open_window(embedded_window_options(width, height), move |_, cx| {
-                cx.new(|_| BrowserFrame::new(state_for_view, theme_shared, initial_theme))
-            })
-            .map_err(|e| format!("failed to open embedded window: {e:?}"))
-        });
-        // A host that creates a window from inside GPUI's own work (a nested
-        // native run loop) gets a recoverable error, not a re-entrant borrow.
-        let gpui_window =
-            opened.map_err(|_| "GPUI app is busy; window not created".to_string())??;
-
-        let window = platform
-            .take_last_window()
-            .ok_or_else(|| "platform did not record the opened window".to_string())?;
-
-        Ok(WindowEntry {
-            window,
-            gpui_window,
-            state,
-            theme_shared: theme_shared_for_entry,
-            underlay: Rc::new(RefCell::new(None)),
-            pending_repaint: PendingRepaint::for_new_window(),
-            secant_overlay: Rc::new(RefCell::new(Some(SecantOverlaySlot::Waiting {
-                view: parent_view,
-                ticks: 0,
-                size: (width, height, scale_factor),
-            }))),
-        })
-    })?;
+    // The setting may have changed since the last window opened, and the
+    // first one has not read it yet.
+    reread_reduce_motion();
+    let frame = Rc::new(RefCell::new(BrowserFrame::new(state.clone(), theme_shared.clone(), initial_theme)));
+    let window = Rc::new(HostWindow::new(parent_view, scale_factor));
+    // The chrome's one CAMetalLayer goes on the view now, so the window's
+    // first tick already draws it. The host's sublayer pruning right after
+    // this returns keeps the last sublayer, which is this one.
+    let overlay = attach_overlay(&window, &frame, &state, width, height, scale_factor)?;
+    let entry = WindowEntry {
+        window,
+        frame,
+        state,
+        theme_shared,
+        underlay: Rc::new(RefCell::new(None)),
+        secant_overlay: Rc::new(RefCell::new(Some(overlay))),
+    };
 
     let handle = WINDOWS.with(|windows| windows.borrow_mut().insert(entry.clone()));
 
     WindowState::report_viewport_geometry(&entry.state);
     Ok(handle)
+}
+
+/// The window's overlay on its chrome view, holding the frame's shared cells:
+/// the drag zones, the panel glass, the input claims and the popup's place
+/// are cut from what this root shows.
+fn attach_overlay(
+    window: &Rc<HostWindow>,
+    frame: &Rc<RefCell<BrowserFrame>>,
+    state: &Rc<RefCell<WindowState>>,
+    width: f64,
+    height: f64,
+    scale_factor: f32,
+) -> Result<LiveOverlay, String> {
+    let view = window.ns_view();
+    // Safety: the chrome view outlives its window entry; destroy detaches
+    // the overlay before the host releases the view.
+    let mut overlay = unsafe { secant_overlay::SecantOverlay::attach(view, width, height, scale_factor) }
+        .map_err(|error| format!("the Secant overlay did not attach: {error}"))?;
+    let bridge = || HostBridge::for_window(state.clone());
+    {
+        let frame = frame.borrow();
+        let root = overlay.root();
+        root.take_over_drag_zones(frame.drag_regions.clone(), bridge());
+        root.take_over_glass(frame.overlay_glass.clone(), bridge());
+        root.take_over_claims(frame.surfaces_ui.clone(), bridge());
+        root.take_over_popup(frame.extension_popup_placed.clone(), bridge());
+        root.attach_sidebar(state.clone(), bridge());
+    }
+    let overlay = Rc::new(RefCell::new(overlay));
+    // Safety: the chrome view is live, as for the attach above, and destroy
+    // drops this access before the host releases it.
+    let access = unsafe { secant_overlay::OverlayAccess::attach(view, &overlay, window.frame_wake().clone()) };
+    access.set_view_focused(window.is_active());
+    Ok((overlay, Rc::new(access)))
 }
 
 /// Tear down a window. A stale or already-destroyed handle is a no-op — the
@@ -1774,7 +1561,7 @@ pub fn destroy_window(handle: u64) {
         return;
     };
     entry.state.borrow_mut().clear_callbacks();
-    entry.window.clear_callbacks();
+    entry.window.frame_wake().set_target(None);
     // The window's refusal alerts go with it: the user saw each notice, so
     // each settles, and its call stays quiet for the session.
     let held = entry.state.borrow().extension_alerts().to_vec();
@@ -1786,9 +1573,8 @@ pub fn destroy_window(handle: u64) {
     notify_all_windows();
     // A pairing sheet on this window is asked again in another.
     agent_pairing::window_destroyed(handle);
-    // The Secant overlay goes first, while the chrome view is alive: its
-    // layer comes off and GPUI's layers show again.
-    if let Some(SecantOverlaySlot::Live(overlay, access)) = entry.secant_overlay.borrow_mut().take() {
+    // The Secant overlay goes first, while the chrome view is alive.
+    if let Some((overlay, access)) = entry.secant_overlay.borrow_mut().take() {
         // Gives the view its own class back while it is alive.
         drop(access);
         match Rc::try_unwrap(overlay) {
@@ -1805,16 +1591,6 @@ pub fn destroy_window(handle: u64) {
             Err(_) => log::error!("destroy_window: the Secant underlay is still borrowed; its layer stays"),
         }
     }
-
-    // Removal needs the app; when the host destroys a window from inside a
-    // GPUI dispatch or GPUI's own work, it queues instead of being dropped
-    // (a dropped removal leaked the gpui window and its renderer).
-    let target = entry.gpui_window;
-    update_app_later(move |cx| {
-        target
-            .update(cx, |_, window, _| window.remove_window())
-            .ok();
-    });
 }
 
 /// The chrome→host event pipe, cloneable so child entities can emit without
@@ -1841,14 +1617,13 @@ impl HostBridge {
     }
 
     fn send_event(&self, event_json: &str) {
-        // Never invoke the host synchronously from inside a GPUI dispatch:
+        // Never invoke the host synchronously from inside a dispatch:
         // the host may react by re-entering FFI setters (tab_selected ->
         // ActivateTabAt -> observer -> set_active_tab) or by pumping a NESTED
-        // run loop (native menus), which drains GPUI's executor queue while
-        // the AppCell borrow is still held — an abort. Deferring to the
-        // outermost DispatchGuard drop (FIFO, so event order is preserved)
-        // makes host re-entry structurally impossible mid-borrow; outside a
-        // dispatch the event still fires immediately.
+        // run loop (native menus) while the frame is still borrowed. Deferring
+        // to the outermost DispatchGuard drop (FIFO, so event order is
+        // preserved) makes host re-entry structurally impossible mid-borrow;
+        // outside a dispatch the event still fires immediately.
         let Ok(c_str) = std::ffi::CString::new(event_json) else {
             // Length only: payloads can carry what a user typed (HTTP auth).
             log::warn!(
@@ -1865,7 +1640,6 @@ impl HostBridge {
 }
 
 /// One window's browser chrome: the plain state behind the Secant overlay.
-/// The GPUI window hosts it, empty, until P3B-3 removes that window.
 pub struct BrowserFrame {
     state: Rc<RefCell<WindowState>>,
     /// The tab-drag machine (drag.rs), shared with the sidebar's drop zones.
@@ -2471,7 +2245,7 @@ impl BrowserFrame {
         };
         let background = snapshot_background(bitmap.width() as usize, bitmap.height() as usize, bitmap.pixels())
             .unwrap_or(crate::ui_types::black());
-        if crate::embedded_window::frame_stats::enabled() {
+        if frame_stats::enabled() {
             log::info!(
                 "peek link snapshot decoded: {}x{} px from {} PNG bytes in {:.2}ms",
                 bitmap.width(),
@@ -3350,7 +3124,7 @@ impl BrowserFrame {
         };
         if closing
             && let Some(presented) = presentation.presented
-            && crate::embedded_window::frame_stats::enabled()
+            && frame_stats::enabled()
         {
             let settled = self.state.borrow().peek_card_rect();
             let card = peeks.map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
@@ -3535,14 +3309,6 @@ fn format_url(url: &str) -> String {
             host.strip_prefix("www.").unwrap_or(host).to_string()
         })
         .unwrap_or_else(|| url.to_string())
-}
-
-/// The GPUI window still hosts this root until P3B-3 removes it; nothing
-/// is drawn through it. The Secant overlay is the chrome.
-impl gpui::Render for BrowserFrame {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui::div()
-    }
 }
 
 #[cfg(test)]
@@ -3965,67 +3731,14 @@ mod peek_presentation_tests {
 }
 
 #[cfg(test)]
-mod repaint_tests {
-    use super::PendingRepaint;
-
-    fn settled() -> PendingRepaint {
-        let repaint = PendingRepaint::for_new_window();
-        for _ in 0..PendingRepaint::COLD_START_FRAMES {
-            repaint.finish_attempt(true);
-        }
-        assert!(!repaint.is_pending());
-        repaint
-    }
-
-    #[test]
-    fn repaint_request_is_shared_coalesced_and_retained_until_accepted() {
-        let producer = settled();
-        let frame_tick = producer.clone();
-
-        producer.request();
-        producer.request();
-        assert!(frame_tick.is_pending());
-
-        // A busy AppCell leaves the request untouched; one accepted frame
-        // consumes both coalesced requests.
-        frame_tick.finish_attempt(false);
-        assert!(frame_tick.is_pending());
-        frame_tick.finish_attempt(true);
-        assert!(!producer.is_pending());
-    }
-
-    /// a host push used to arm 64 full re-renders.
-    #[test]
-    fn a_host_push_costs_one_render() {
-        let repaint = settled();
-        repaint.request();
-        repaint.finish_attempt(true);
-        assert!(!repaint.is_pending());
-    }
-
-    #[test]
-    fn a_new_window_settles_its_startup_animations() {
-        let repaint = PendingRepaint::for_new_window();
-        repaint.request();
-        for _ in 1..PendingRepaint::COLD_START_FRAMES {
-            repaint.finish_attempt(true);
-            assert!(repaint.is_pending());
-        }
-        repaint.finish_attempt(true);
-        assert!(!repaint.is_pending());
-    }
-}
-
-#[cfg(test)]
 mod deferred_queue_tests {
     //! the host-call gateway under panics, window teardown and
     //! dispatches. Calls go through the production entry points
     //! (`HostBridge::send_event`, `WindowState::report_*`) to recording host
-    //! callbacks. No GPUI app exists in unit tests, so "the app is free"
-    //! reduces to "no dispatch is on the stack".
-    use super::{DEFERRED_HOST_WORK, DispatchGuard, HostBridge, note_panic, update_app_later};
+    //! callbacks.
+    use super::{DEFERRED_HOST_WORK, DispatchGuard, FrameUpdate, HostBridge, HostWindow, note_panic, queue_frame_update, test_frame};
     use crate::state::WindowState;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, c_char, c_void};
     use std::rc::Rc;
 
@@ -4041,7 +3754,7 @@ mod deferred_queue_tests {
             .into_owned();
         DELIVERED.with(|delivered| delivered.borrow_mut().push(json.clone()));
         if json == "nest" {
-            // The host reacts to this event by driving GPUI again: a second
+            // The host reacts to this event by driving the chrome again: a second
             // dispatch, which panics after emitting (a host callback cannot
             // unwind, so the hook's taint stands in for the caught panic).
             let target = NEST_TARGET.with(|target| target.borrow().clone()).unwrap();
@@ -4082,6 +3795,12 @@ mod deferred_queue_tests {
         )))
     }
 
+    fn frame_and_host() -> (Rc<RefCell<super::BrowserFrame>>, Rc<HostWindow>) {
+        let (frame, _) = test_frame::mount(|_| {});
+        // Never dereferenced: no test here reaches AppKit.
+        (Rc::new(RefCell::new(frame)), Rc::new(HostWindow::new(std::ptr::NonNull::dangling(), 1.0)))
+    }
+
     fn send(state: &Rc<RefCell<WindowState>>, json: &str) {
         HostBridge {
             state: state.clone(),
@@ -4092,10 +3811,13 @@ mod deferred_queue_tests {
     #[test]
     fn a_panic_unwinding_through_a_dispatch_runs_nothing_and_drops_its_events() {
         let state = window();
+        let (frame, host) = frame_and_host();
+        let ran = Rc::new(Cell::new(false));
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = DispatchGuard::enter();
             send(&state, "unpin");
-            update_app_later(|_| {});
+            let ran = ran.clone();
+            queue_frame_update(FrameUpdate::new(&frame, &host, move |_| ran.set(true)));
             panic!("synthetic panic mid-gesture");
         }));
         assert!(caught.is_err());
@@ -4103,10 +3825,58 @@ mod deferred_queue_tests {
         // unwind: the host fact is still queued.
         assert_eq!(delivered(), Vec::<String>::new());
         assert_eq!(queued(), 1);
+        assert!(!ran.get());
         // It runs at the next clean dispatch exit; the event stays discarded.
         drop(DispatchGuard::enter());
         assert_eq!(queued(), 0);
+        assert!(ran.get());
         assert_eq!(delivered(), Vec::<String>::new());
+    }
+
+    /// A panic in one window's update ends that window, cleanly: its frame
+    /// is not left borrowed, its later updates do not run on half-written
+    /// state, and another window's update still does.
+    #[test]
+    fn a_panicking_frame_update_poisons_only_its_own_window() {
+        let (frame, host) = frame_and_host();
+        let (other_frame, other_host) = frame_and_host();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            queue_frame_update(FrameUpdate::new(&frame, &host, |_| panic!("synthetic update panic")));
+        }));
+        assert!(caught.is_err());
+        assert!(host.is_poisoned());
+        assert!(frame.try_borrow_mut().is_ok(), "the unwind released the frame");
+        assert_eq!(
+            super::FrameGate::read(host.is_poisoned(), frame.try_borrow_mut().is_err()),
+            super::FrameGate::Dead
+        );
+
+        let ran = Rc::new(Cell::new(false));
+        let late = ran.clone();
+        queue_frame_update(FrameUpdate::new(&frame, &host, move |_| late.set(true)));
+        assert!(!ran.get(), "a dead window takes no more updates");
+
+        let late = ran.clone();
+        queue_frame_update(FrameUpdate::new(&other_frame, &other_host, move |_| late.set(true)));
+        assert!(ran.get());
+        assert!(!other_host.is_poisoned());
+    }
+
+    /// A push from the host while a dispatch holds the frame waits for the
+    /// dispatch's exit instead of double-borrowing it.
+    #[test]
+    fn a_frame_update_during_a_dispatch_waits_for_its_exit() {
+        let (frame, host) = frame_and_host();
+        let ran = Rc::new(Cell::new(false));
+        {
+            let _guard = DispatchGuard::enter();
+            let _held = frame.borrow_mut();
+            let late = ran.clone();
+            queue_frame_update(FrameUpdate::new(&frame, &host, move |_| late.set(true)));
+            assert!(!ran.get());
+        }
+        assert!(ran.get());
+        assert_eq!(queued(), 0);
     }
 
     #[test]
@@ -4183,7 +3953,7 @@ mod deferred_queue_tests {
             send(&state, "first");
             WindowState::report_viewport_geometry(&state);
             send(&state, "last");
-            // nothing reaches the host while the dispatch holds GPUI.
+            // nothing reaches the host while a dispatch is live.
             assert_eq!(delivered(), Vec::<String>::new());
         }
         let delivered = delivered();
@@ -4226,13 +3996,13 @@ mod deferred_queue_tests {
 mod frame_gate_tests {
     use super::FrameGate;
 
-    /// a window that does not answer while the app is free is dead —
-    /// not "alive, notify not accepted, retry forever" — while a borrowed app
-    /// is only a skipped tick.
+    /// a poisoned window is dead — not "alive, retry forever" — while a
+    /// frame held by a live dispatch is only a skipped tick.
     #[test]
-    fn an_unanswering_window_with_a_free_app_is_dead_and_contention_is_a_skip() {
-        assert_eq!(FrameGate::from_probe(None), FrameGate::Skip);
-        assert_eq!(FrameGate::from_probe(Some(true)), FrameGate::Draw);
-        assert_eq!(FrameGate::from_probe(Some(false)), FrameGate::Dead);
+    fn a_poisoned_window_is_dead_and_contention_is_a_skip() {
+        assert_eq!(FrameGate::read(false, true), FrameGate::Skip);
+        assert_eq!(FrameGate::read(false, false), FrameGate::Draw);
+        assert_eq!(FrameGate::read(true, false), FrameGate::Dead);
+        assert_eq!(FrameGate::read(true, true), FrameGate::Dead);
     }
 }
