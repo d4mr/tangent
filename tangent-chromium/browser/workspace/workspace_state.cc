@@ -656,6 +656,95 @@ Status WorkspaceState::ReorderSpace(const SpaceId& space_id, size_t to_index) {
   return Status::kOk;
 }
 
+Status WorkspaceState::ReorderSpaceBefore(
+    const SpaceId& space_id,
+    const std::optional<SpaceId>& before) {
+  const SpaceRecord* space = FindSpace(space_id);
+  if (!space) {
+    return Status::kNotFound;
+  }
+  if (space->lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
+  }
+  if (before) {
+    const SpaceRecord* anchor = FindSpace(*before);
+    if (!anchor) {
+      return Status::kNotFound;
+    }
+    if (anchor->lifetime == SpaceLifetime::kEphemeral) {
+      return Status::kInvalidArgument;
+    }
+    if (*before == space_id) {
+      return Status::kOk;
+    }
+  }
+  std::vector<SpaceId> reordered = space_order_;
+  std::erase(reordered, space_id);
+  // An append stays in front of any ephemeral space, which always sorts last.
+  const auto at = before ? std::ranges::find(reordered, *before)
+                         : std::ranges::find_if(
+                               reordered, [this](const SpaceId& id) {
+                                 return FindSpace(id)->lifetime ==
+                                        SpaceLifetime::kEphemeral;
+                               });
+  reordered.insert(at, space_id);
+  if (reordered == space_order_) {
+    return Status::kOk;
+  }
+  space_order_ = std::move(reordered);
+  BumpRevision();
+  return Status::kOk;
+}
+
+std::optional<WorkspaceState::SpaceMoveAnchor>
+WorkspaceState::SpaceMoveLeftAnchor(const SpaceId& space_id) const {
+  const SpaceRecord* space = FindSpace(space_id);
+  if (!space || space->lifetime == SpaceLifetime::kEphemeral) {
+    return std::nullopt;
+  }
+  const SpaceId* previous = nullptr;
+  for (const SpaceId& id : space_order_) {
+    if (id == space_id) {
+      break;
+    }
+    if (FindSpace(id)->lifetime != SpaceLifetime::kEphemeral) {
+      previous = &id;
+    }
+  }
+  if (!previous) {
+    return std::nullopt;
+  }
+  return SpaceMoveAnchor{*previous};
+}
+
+std::optional<WorkspaceState::SpaceMoveAnchor>
+WorkspaceState::SpaceMoveRightAnchor(const SpaceId& space_id) const {
+  const SpaceRecord* space = FindSpace(space_id);
+  if (!space || space->lifetime == SpaceLifetime::kEphemeral) {
+    return std::nullopt;
+  }
+  // Moving right lands in front of the space two places along.
+  bool seen = false;
+  bool passed_next = false;
+  for (const SpaceId& id : space_order_) {
+    if (id == space_id) {
+      seen = true;
+      continue;
+    }
+    if (!seen || FindSpace(id)->lifetime == SpaceLifetime::kEphemeral) {
+      continue;
+    }
+    if (passed_next) {
+      return SpaceMoveAnchor{id};
+    }
+    passed_next = true;
+  }
+  if (!passed_next) {
+    return std::nullopt;
+  }
+  return SpaceMoveAnchor{std::nullopt};
+}
+
 Status WorkspaceState::BindHost(const SpaceId& space_id,
                                 const ProfileKey& profile_key,
                                 HostHandle host) {
@@ -959,6 +1048,14 @@ const PeekRecord* WorkspaceState::FindPeek(const PeekTarget& target) const {
                  record->peek_tab_id == target.peek_tab_id
              ? record
              : nullptr;
+}
+
+bool WorkspaceState::IsPeekTab(const ProfileKey& profile_key,
+                               const TabId& tab_id) const {
+  return std::ranges::any_of(peeks_, [&](const auto& entry) {
+    return entry.first.profile_key == profile_key &&
+           entry.second.peek_tab_id == tab_id;
+  });
 }
 
 Status WorkspaceState::CommitPeekLive(const PeekTarget& target) {

@@ -178,6 +178,84 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
   ExpectValid(state);
 }
 
+namespace {
+
+std::vector<SpaceId> SpaceOrder(const WorkspaceState& state) {
+  std::vector<SpaceId> order;
+  for (const auto& space : state.Snapshot().spaces) {
+    order.push_back(space.id);
+  }
+  return order;
+}
+
+}  // namespace
+
+TEST(WorkspaceStateTest, ReorderSpaceBeforeLandsInFrontOfItsAnchor) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog(
+                {Seed(1, 1, "One"), Seed(2, 1, "Two"), Seed(3, 1, "Three")}),
+            Status::kOk);
+
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(3), Space(1)), Status::kOk);
+  EXPECT_EQ(SpaceOrder(state),
+            (std::vector<SpaceId>{Space(3), Space(1), Space(2)}));
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(3), std::nullopt), Status::kOk);
+  EXPECT_EQ(SpaceOrder(state),
+            (std::vector<SpaceId>{Space(1), Space(2), Space(3)}));
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, ReorderSpaceBeforeRefusesAVanishedAnchor) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog({Seed(1, 1, "One"), Seed(2, 1, "Two")}),
+            Status::kOk);
+  const uint64_t revision = state.revision();
+
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(2), Space(9)), Status::kNotFound);
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(9), Space(1)), Status::kNotFound);
+  EXPECT_EQ(SpaceOrder(state), (std::vector<SpaceId>{Space(1), Space(2)}));
+  EXPECT_EQ(state.revision(), revision);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, ReorderSpaceBeforeThatChangesNothingKeepsRevision) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog({Seed(1, 1, "One"), Seed(2, 1, "Two")}),
+            Status::kOk);
+  const uint64_t revision = state.revision();
+
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(1), Space(1)), Status::kOk);
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(1), Space(2)), Status::kOk);
+  EXPECT_EQ(state.ReorderSpaceBefore(Space(2), std::nullopt), Status::kOk);
+  EXPECT_EQ(state.revision(), revision);
+}
+
+TEST(WorkspaceStateTest, SpaceMoveAnchorsStepOnePlaceAndStopAtTheEnds) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog(
+                {Seed(1, 1, "One"), Seed(2, 1, "Two"), Seed(3, 1, "Three")}),
+            Status::kOk);
+
+  EXPECT_FALSE(state.SpaceMoveLeftAnchor(Space(1)));
+  EXPECT_FALSE(state.SpaceMoveRightAnchor(Space(3)));
+  EXPECT_FALSE(state.SpaceMoveLeftAnchor(Space(9)));
+
+  const auto left = state.SpaceMoveLeftAnchor(Space(2));
+  ASSERT_TRUE(left);
+  EXPECT_EQ(left->before, Space(1));
+  const auto right = state.SpaceMoveRightAnchor(Space(1));
+  ASSERT_TRUE(right);
+  EXPECT_EQ(right->before, Space(3));
+  // One place right of the second-to-last space is the end.
+  const auto to_end = state.SpaceMoveRightAnchor(Space(2));
+  ASSERT_TRUE(to_end);
+  EXPECT_EQ(to_end->before, std::nullopt);
+
+  ASSERT_EQ(state.ReorderSpaceBefore(Space(2), to_end->before), Status::kOk);
+  EXPECT_EQ(SpaceOrder(state),
+            (std::vector<SpaceId>{Space(1), Space(3), Space(2)}));
+}
+
 TEST(WorkspaceStateTest, InvalidThemeShapesAreRejectedWithoutMutation) {
   const auto expect_initialize_rejected = [](SpaceSeed seed) {
     WorkspaceState candidate;
@@ -1213,6 +1291,10 @@ TEST(WorkspaceStateTest, PeekLifecyclePlacementAndPromotionAreAnchorScoped) {
   const PeekTarget current{Profile(1), TabId("anchor"), 41, TabId("peek")};
   ASSERT_EQ(state.InstallOpeningPeek(opening), Status::kOk);
   ASSERT_EQ(state.Snapshot().peeks, (std::vector<PeekRecord>{opening}));
+  // The discard policy's Peek question: scoped to the profile, by page id.
+  EXPECT_TRUE(state.IsPeekTab(Profile(1), TabId("peek")));
+  EXPECT_FALSE(state.IsPeekTab(Profile(2), TabId("peek")));
+  EXPECT_FALSE(state.IsPeekTab(Profile(1), TabId("anchor")));
   EXPECT_EQ(state.PlacementForPeek(opening.anchor),
             (PeekPlacement{Viewport(1)}));
   EXPECT_EQ(state.CommitPeekLive(

@@ -316,9 +316,11 @@ pub(crate) fn update_app_later(work: impl FnOnce(&mut App) + 'static) {
     if app_is_free() && DEFERRED_HOST_WORK.with(|queue| queue.borrow().is_empty()) {
         if let Err(work) = try_with_app(work) {
             DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+            crate::frame_wake::wake_all();
         }
     } else {
         DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push_back(Deferred::App(work)));
+        crate::frame_wake::wake_all();
     }
 }
 
@@ -342,6 +344,8 @@ pub(crate) fn call_host(call: HostCall) {
         let epoch = DISPATCH_EPOCH.with(|epoch| epoch.get());
         DEFERRED_HOST_WORK
             .with(|queue| queue.borrow_mut().push_back(Deferred::Host { epoch, call }));
+        // The queue drains at a dispatch exit; a sleeping clock has none.
+        crate::frame_wake::wake_all();
     }
 }
 
@@ -738,6 +742,10 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
         log::error!("attach_underlay: platform did not record the opened underlay window");
         return;
     };
+    // A host that installed its wake before this attach must hear this
+    // surface too, and the surface must match an already-hidden window.
+    window.frame_wake().share_target_of(entry.window.frame_wake());
+    window.set_visible(entry.window.is_visible());
     *entry.underlay.borrow_mut() = Some(Underlay {
         window,
         gpui_window,
@@ -754,6 +762,91 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
 /// OVERLAY's liveness: a poisoned underlay logs and is simply not drawn
 /// again, it must not stop the host's frame timer for the window that
 /// still carries the chrome.
+/// What one host tick did and what it still needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTick {
+    pub alive: bool,
+    pub mutated_ca: bool,
+    pub wants_next_vsync: bool,
+    /// Milliseconds until timed work needs a frame; 0 for none. GPUI's own
+    /// timers run on its executor and wake through the frame waker, so nothing
+    /// sets this yet.
+    pub wake_in_ms: u32,
+}
+
+impl WindowTick {
+    const DEAD: Self = Self {
+        alive: false,
+        mutated_ca: false,
+        wants_next_vsync: false,
+        wake_in_ms: 0,
+    };
+}
+
+/// One host frame tick for a window.
+pub fn tick_window(entry: &WindowEntry) -> WindowTick {
+    match prepare_window_frame(entry) {
+        FrameGate::Dead => WindowTick::DEAD,
+        // GPUI holds the app, so the demand behind this tick is still unmet.
+        FrameGate::Skip => WindowTick {
+            alive: true,
+            mutated_ca: false,
+            wants_next_vsync: true,
+            wake_in_ms: 0,
+        },
+        FrameGate::Draw => {
+            if !fire_window_frame(entry) {
+                return WindowTick::DEAD;
+            }
+            let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+            let mut mutated_ca = entry.window.take_drew_this_tick();
+            let mut demand = entry.window.frame_wake().is_pending()
+                || entry.window.present_pending();
+            if let Some(underlay) = underlay {
+                mutated_ca |= underlay.take_drew_this_tick();
+                demand |= underlay.frame_wake().is_pending() || underlay.present_pending();
+            }
+            WindowTick {
+                alive: true,
+                mutated_ca,
+                wants_next_vsync: demand
+                    || entry.pending_repaint.is_pending()
+                    || DEFERRED_HOST_WORK.with(|queue| !queue.borrow().is_empty())
+                    || agent_pairing::is_waiting(),
+                wake_in_ms: 0,
+            }
+        }
+    }
+}
+
+/// The host's wake target. The overlay's wake is the window's: the underlay
+/// forwards its demand there, so the host holds one callback per window.
+pub fn set_window_wake(
+    entry: &WindowEntry,
+    target: Option<(crate::frame_wake::FrameWakeCallback, *mut std::ffi::c_void)>,
+) {
+    if let Some(underlay) = entry.underlay.borrow().as_ref() {
+        underlay.window.frame_wake().set_target(target);
+    }
+    entry.window.frame_wake().set_target(target);
+}
+
+/// The host's occlusion fact, for both of the window's surfaces. GPUI hears
+/// it now when its app is free, else on the next frame.
+pub fn set_window_visible(entry: &WindowEntry, visible: bool) {
+    let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+    entry.window.set_visible(visible);
+    if let Some(underlay) = &underlay {
+        underlay.set_visible(visible);
+    }
+    if app_is_free() {
+        entry.window.deliver_visibility();
+        if let Some(underlay) = &underlay {
+            underlay.deliver_visibility();
+        }
+    }
+}
+
 pub fn fire_window_frame(entry: &WindowEntry) -> bool {
     crate::embedded_window::frame_stats::observe_host_tick();
     let alive = entry.window.fire_frame();
@@ -778,7 +871,9 @@ fn tick_underlay(entry: &WindowEntry) {
         UnderlayFacts::capture(&state, &theme)
     };
     let dirty = last_facts.borrow().as_ref() != Some(&facts);
-    if !dirty && !window.present_pending() {
+    // A pending wake is the underlay's own GPUI demand: serve it, or it would
+    // read as demand on every tick and keep the clock from ever sleeping.
+    if !dirty && !window.present_pending() && !window.frame_wake().is_pending() {
         return;
     }
     if window.is_poisoned() {
@@ -829,8 +924,9 @@ pub fn notify_window(entry: &WindowEntry) {
     // from a nested native run loop while GPUI's foreground executor already
     // holds the AppCell borrow. The old immediate update panicked, the FFI
     // firewall swallowed it, and the dirty state was then never painted.
-    // The 120 Hz host frame tick consumes this latch once the app is free.
+    // The host's next frame tick consumes this latch once the app is free.
     entry.pending_repaint.request();
+    entry.window.frame_wake().request();
 }
 
 /// The host's keyboard focus moved onto or off a window's chrome
@@ -868,6 +964,7 @@ pub fn notify_all_windows() {
     WINDOWS.with(|windows| {
         for entry in windows.borrow().entries() {
             entry.pending_repaint.request();
+            entry.window.frame_wake().request();
         }
     });
 }

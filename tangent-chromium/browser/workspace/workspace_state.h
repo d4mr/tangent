@@ -450,6 +450,21 @@ class WorkspaceState {
                        int appearance,
                        double translucency);
   Status ReorderSpace(const SpaceId& space_id, size_t to_index);
+  // Moves a durable space in front of the durable space `before`, or behind
+  // every durable space when it is null. The anchor is an identity, resolved
+  // here: one that has vanished refuses the move (kNotFound) rather than
+  // landing the space somewhere the user never pointed.
+  Status ReorderSpaceBefore(const SpaceId& space_id,
+                            const std::optional<SpaceId>& before);
+  // The anchor that moves `space_id` one place along the durable spaces;
+  // nullopt when it is already at that end (or is not a durable space).
+  struct SpaceMoveAnchor {
+    std::optional<SpaceId> before;
+  };
+  std::optional<SpaceMoveAnchor> SpaceMoveLeftAnchor(
+      const SpaceId& space_id) const;
+  std::optional<SpaceMoveAnchor> SpaceMoveRightAnchor(
+      const SpaceId& space_id) const;
 
   Status BindHost(const SpaceId& space_id,
                   const ProfileKey& profile_key,
@@ -574,6 +589,9 @@ class WorkspaceState {
                                 std::nullopt);
   const PeekRecord* FindPeek(const ProfileScopedAnchor& anchor) const;
   const PeekRecord* FindPeek(const PeekTarget& target) const;
+  // Whether `tab_id` is the page of a logical Peek in `profile_key`, in any
+  // phase and whether placed or parked.
+  bool IsPeekTab(const ProfileKey& profile_key, const TabId& tab_id) const;
   std::optional<PeekPlacement> PlacementForPeek(
       const ProfileScopedAnchor& anchor) const;
   // The Live Peek placed in `viewport_id`: the Peek keyed to the favourite

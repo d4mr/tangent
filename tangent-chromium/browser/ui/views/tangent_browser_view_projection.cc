@@ -42,6 +42,7 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
   if (displayed && displayed->IsBeingDestroyed()) {
     displayed = nullptr;
   }
+  SyncDisplayedFullscreenToGpui();
   if (displayed_loading_observer_->web_contents() == displayed) {
     return;
   }

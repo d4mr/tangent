@@ -65,6 +65,8 @@ using gpui_bridge_internal::g_page_push_callback_for_testing;
 using gpui_bridge_internal::g_profile_deletion_refused_push_callback_for_testing;
 using gpui_bridge_internal::g_profiles_push_callback_for_testing;
 using gpui_bridge_internal::g_run_command_callback_for_testing;
+using gpui_bridge_internal::g_active_downloads_push_callback_for_testing;
+using gpui_bridge_internal::g_downloads_list_push_callback_for_testing;
 using gpui_bridge_internal::g_saved_tabs_push_callback_for_testing;
 using gpui_bridge_internal::g_seal_push_callback_for_testing;
 using gpui_bridge_internal::g_site_controls_push_callback_for_testing;
@@ -492,14 +494,6 @@ void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen) {
   CallWindow(handle, &TangentGpuiApi::window_set_fullscreen, fullscreen);
 }
 
-void WindowSetDownloadGpuiMac(uintptr_t handle,
-                              const std::string& filename,
-                              float progress,
-                              uint8_t state) {
-  CallWindow(handle, &TangentGpuiApi::window_set_download, filename.c_str(),
-             progress, state);
-}
-
 void WindowSetMediaGpuiMac(uintptr_t handle,
                            const std::array<uint8_t, 16>* tab_id,
                            const std::string& profile_key,
@@ -895,17 +889,16 @@ void SetHistoryGpuiMac(uintptr_t handle,
                            generation);
 }
 
-void SetDownloadsListGpuiMac(uintptr_t handle,
-                             const std::vector<GpuiDownloadRowInfo>& rows) {
-  if (!handle) {
-    return;
-  }
-  // Strings point into `rows`, which outlives the call (Rust copies during
-  // it). Each row's file-type icon resolves to 32x32 PNG bytes host-side
-  // (NSWorkspace is AppKit-only), kept in `icon_pngs` so the FFI structs point
-  // into stable storage across the call. DownloadRowIconPng caches per
-  // extension, so a 200-row push renders only a handful of distinct icons.
-  std::vector<std::vector<uint8_t>> icon_pngs;
+namespace {
+
+// Strings point into `rows`, which outlives the call (Rust copies during it).
+// Each row's file-type icon resolves to 32x32 PNG bytes host-side (NSWorkspace
+// is AppKit-only), kept in `icon_pngs` so the FFI structs point into stable
+// storage across the call. DownloadRowIconPng caches per extension, so a
+// 200-row push renders only a handful of distinct icons.
+std::vector<TangentDownloadRowInfo> FfiDownloadRows(
+    const std::vector<GpuiDownloadRowInfo>& rows,
+    std::vector<std::vector<uint8_t>>& icon_pngs) {
   icon_pngs.reserve(rows.size());
   std::vector<TangentDownloadRowInfo> ffi_rows;
   ffi_rows.reserve(rows.size());
@@ -921,11 +914,44 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
     ffi_row.icon_png =
         icon_pngs.back().empty() ? nullptr : icon_pngs.back().data();
     ffi_row.icon_png_len = icon_pngs.back().size();
+    ffi_row.received_bytes = row.received_bytes;
+    ffi_row.total_bytes = row.total_bytes;
+    ffi_row.state = static_cast<uint8_t>(row.state);
+    ffi_row.actions = row.actions;
     ffi_rows.push_back(ffi_row);
   }
+  return ffi_rows;
+}
+
+}  // namespace
+
+void SetDownloadsListGpuiMac(uintptr_t handle,
+                             const std::vector<GpuiDownloadRowInfo>& rows,
+                             size_t total) {
+  if (!handle) {
+    return;
+  }
+  RunTestHook(g_downloads_list_push_callback_for_testing, rows, total);
+  std::vector<std::vector<uint8_t>> icon_pngs;
+  const std::vector<TangentDownloadRowInfo> ffi_rows =
+      FfiDownloadRows(rows, icon_pngs);
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
                              ffi_rows.empty() ? nullptr : ffi_rows.data(),
-                             ffi_rows.size());
+                             ffi_rows.size(), total);
+}
+
+void SetActiveDownloadsGpuiMac(uintptr_t handle,
+                               const std::vector<GpuiDownloadRowInfo>& rows) {
+  if (!handle) {
+    return;
+  }
+  RunTestHook(g_active_downloads_push_callback_for_testing, rows);
+  std::vector<std::vector<uint8_t>> icon_pngs;
+  const std::vector<TangentDownloadRowInfo> ffi_rows =
+      FfiDownloadRows(rows, icon_pngs);
+  g_api.window_set_active_downloads(
+      reinterpret_cast<void*>(handle),
+      ffi_rows.empty() ? nullptr : ffi_rows.data(), ffi_rows.size());
 }
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;

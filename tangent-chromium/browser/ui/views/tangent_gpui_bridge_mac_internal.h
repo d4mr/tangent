@@ -85,6 +85,10 @@ extern TestHook<void(double)> g_backing_scale_callback_for_testing;
 extern TestHook<void(size_t)> g_tabs_push_callback_for_testing;
 extern TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
+extern TestHook<void(const std::vector<GpuiDownloadRowInfo>&, size_t)>
+    g_downloads_list_push_callback_for_testing;
+extern TestHook<void(const std::vector<GpuiDownloadRowInfo>&)>
+    g_active_downloads_push_callback_for_testing;
 extern TestHook<void(size_t)> g_spaces_push_callback_for_testing;
 extern TestHook<void(size_t)> g_profiles_push_callback_for_testing;
 extern TestHook<void(const std::string&, ProfileDeletionRefusal)>

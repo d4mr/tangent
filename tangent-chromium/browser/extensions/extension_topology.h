@@ -286,6 +286,11 @@ class ExtensionTopology : public ProfileObserver {
   void FlushBatch(EventBatch batch);
 
   void ReconcileLifetimeObservers();
+  // The logical tab's contents is being replaced by a discard. Re-keys the
+  // index and emits nothing.
+  void OnTabContentsReplaced(const ProfileScopedTabId& tab_id,
+                             content::WebContents* old_contents,
+                             content::WebContents* new_contents);
   void OnTabWebContentsDestroyed(ProfileScopedTabId tab_id);
   void RemoveFinishedTabLifetimeObserver(ProfileScopedTabId tab_id);
 

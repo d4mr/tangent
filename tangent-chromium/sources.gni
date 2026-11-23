@@ -170,6 +170,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_tabs_projection.h",
   "//tangent/browser/ui/views/tangent_test_input.cc",
   "//tangent/browser/ui/views/tangent_test_input.h",
+  "//tangent/browser/workspace/tangent_discard_protection.cc",
+  "//tangent/browser/workspace/tangent_discard_protection.h",
   "//tangent/browser/workspace/tangent_workspace_service.cc",
   "//tangent/browser/workspace/tangent_workspace_service.h",
   "//tangent/browser/workspace/windowless_open.cc",
@@ -180,6 +182,7 @@ tangent_ui_deps = [
   # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
   # lives in :impl, which //chrome/browser/ui already links.
   "//chrome/browser/ui/login",
+  "//tangent/browser/ui/views:frame_clock_policy",
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/workspace:workspace_core",
 ]

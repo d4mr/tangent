@@ -673,10 +673,10 @@ pub struct HistoryPanel {
     pub selection: usize,
 }
 
-/// One row in the Downloads library panel (per-profile DownloadManager,
-/// pushed newest-first for the current query). `kind` is the host's
-/// human-readable label ("Zip Archive", "PDF", ...); `id` is the stable
-/// DownloadItem id echoed back in open/remove events.
+/// One download (per-profile DownloadManager): a Library row, or an entry of
+/// the in-flight set. `kind` is the host's human-readable label ("Zip
+/// Archive", "PDF", ...); `id` is the stable DownloadItem id echoed back in
+/// open/remove/command events.
 #[derive(Clone, Debug)]
 pub struct DownloadRow {
     pub filename: String,
@@ -687,6 +687,67 @@ pub struct DownloadRow {
     /// The file's rendered type icon (32px PNG from NSWorkspace), None until
     /// the host push carries it.
     pub icon_png: Option<Png>,
+    pub received_bytes: i64,
+    /// Expected size; `None` when the host does not know it.
+    pub total_bytes: Option<i64>,
+    pub state: DownloadState,
+    /// The commands the host accepts for this download right now. Controls
+    /// are drawn from this alone; the host refuses anything else.
+    pub actions: DownloadActions,
+}
+
+impl DownloadRow {
+    /// Completion as `0.0..=1.0`, or `None` when the size is unknown.
+    pub fn fraction(&self) -> Option<f32> {
+        self.total_bytes
+            .map(|total| (self.received_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// The command each control would send, in the order controls are drawn.
+    pub fn commands(&self) -> impl Iterator<Item = crate::host_event::DownloadCommand> + '_ {
+        use crate::host_event::DownloadCommand as C;
+        [C::Pause, C::Resume, C::Retry, C::Cancel]
+            .into_iter()
+            .filter(|command| self.actions.allows(*command))
+    }
+
+    /// Whether the row may leave the list. A download that offers Cancel is
+    /// still running: removing it would cancel it unasked. The host applies
+    /// the same rule to `downloads_remove`.
+    pub fn removable(&self) -> bool {
+        !self.actions.cancel
+    }
+}
+
+/// A download's host state (`TANGENT_DOWNLOAD_STATE_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    InProgress,
+    Paused,
+    Complete,
+    Cancelled,
+    Interrupted,
+}
+
+/// The commands the host accepts for one download (`TANGENT_DOWNLOAD_ACTION_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadActions {
+    pub pause: bool,
+    pub resume: bool,
+    pub cancel: bool,
+    pub retry: bool,
+}
+
+impl DownloadActions {
+    pub fn allows(self, command: crate::host_event::DownloadCommand) -> bool {
+        use crate::host_event::DownloadCommand as C;
+        match command {
+            C::Pause => self.pause,
+            C::Resume => self.resume,
+            C::Cancel => self.cancel,
+            C::Retry => self.retry,
+        }
+    }
 }
 
 /// Which catalog the space identity picker is browsing. Icons are the default:
@@ -842,11 +903,6 @@ impl DownloadKind {
         Self::classify(&row.filename, &row.kind)
     }
 
-    /// A file known only by its name (the live download).
-    pub fn of_name(filename: &str) -> Self {
-        Self::classify(filename, "")
-    }
-
     fn classify(filename: &str, host_label: &str) -> Self {
         let ext = filename
             .rsplit_once('.')
@@ -932,19 +988,6 @@ pub struct PaletteSuggestion {
     /// Exact destination URL to navigate to when chosen.
     pub url: String,
     pub kind: PaletteSuggestionKind,
-}
-
-#[derive(Clone, Debug)]
-pub struct DownloadStatus {
-    /// Display filename (host `DownloadItem::GetFileNameToReportUser()`); the
-    /// pill clips it with `overflow_hidden`, matching tab-title truncation.
-    pub filename: String,
-    /// Completion fraction `0.0..=1.0`, or `-1.0` when indeterminate (the host
-    /// couldn't determine the total size).
-    pub progress: f32,
-    /// 0 in-progress, 1 complete, 2 cancelled. (State 3 clears to `None` and
-    /// never reaches here.)
-    pub state: u8,
 }
 
 /// Latest controllable media session across Tangent's permanent tab hosts.
@@ -1169,8 +1212,15 @@ pub struct WindowState {
     /// Start of local today (unix secs), for the panel's TODAY/YESTERDAY/date
     /// grouping without timezone logic here.
     pub history_midnight_unix_sec: i64,
-    /// Downloads library (host pushes newest-first for the current query).
+    /// Downloads library (host pushes newest-first for the current query, one
+    /// or more pages of it).
     pub downloads_list: Vec<DownloadRow>,
+    /// How many downloads match the Library query; more than
+    /// `downloads_list.len()` while the host holds further pages.
+    pub downloads_total: usize,
+    /// Every in-progress or paused download of this window's profile, newest
+    /// first, unfiltered. The Library leads with these.
+    pub active_downloads: Vec<DownloadRow>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
     /// The space this window is showing.
@@ -1300,7 +1350,6 @@ pub struct WindowState {
     /// (overlay and underlay) and the reported content rect fills the whole
     /// window.
     pub fullscreen: bool,
-    pub download: Option<DownloadStatus>,
     /// Mini-player directly above the fixed spaces rail.
     pub media: Option<MediaStatus>,
     pub width: f64,
@@ -1409,6 +1458,8 @@ impl WindowState {
             history: Vec::new(),
             history_midnight_unix_sec: 0,
             downloads_list: Vec::new(),
+            downloads_total: 0,
+            active_downloads: Vec::new(),
             library: None,
             active_space_id: None,
             space_slide: None,
@@ -1443,7 +1494,6 @@ impl WindowState {
             peek_recede: 0.0,
             empty_state: false,
             fullscreen: false,
-            download: None,
             media: None,
             width,
             height,

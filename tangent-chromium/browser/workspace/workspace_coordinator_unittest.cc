@@ -1857,6 +1857,31 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, ReorderSpaceBeforeRefusesAVanishedAnchor) {
+  coordinator.InitializeCatalog({SpaceSeed{Space(1), Profile(1), "One", "1"},
+                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}},
+                                CatalogOrigin::kLoaded);
+  projections.persistence_candidates.clear();
+  projections.snapshots.clear();
+  std::vector<Status> results;
+  const auto record = [&results]() {
+    return base::BindOnce(
+        [](std::vector<Status> *out, Status status) { out->push_back(status); },
+        &results);
+  };
+
+  coordinator.ReorderSpaceBefore(Space(2), Space(9), record());
+  EXPECT_EQ(results, (std::vector<Status>{Status::kNotFound}));
+  EXPECT_TRUE(projections.persistence_candidates.empty());
+  EXPECT_TRUE(projections.snapshots.empty());
+
+  coordinator.ReorderSpaceBefore(Space(2), Space(1), record());
+  EXPECT_EQ(results, (std::vector<Status>{Status::kNotFound, Status::kOk}));
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(projections.snapshots.back().spaces[0].id, Space(2));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, UnchangedCatalogMetadataWritesNothing) {
   coordinator.InitializeCatalog({SpaceSeed{Space(1), Profile(1), "One", "1"},
                                  SpaceSeed{Space(2), Profile(1), "Two", "2"}}, CatalogOrigin::kLoaded);

@@ -54,6 +54,11 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
 }
 
 TangentBrowserView::~TangentBrowserView() {
+  // GPUI's wake holds the clock's context: clear it first. Once this returns
+  // no wake is running.
+  if (frame_clock_) {
+    SetFrameWakeGpuiMac(gpui_handle_, nullptr, nullptr);
+  }
   frame_clock_.reset();
   // Cancel every pending weak callback (selection/refresh completions,
   // deferred syncs) before the workspace service retires this viewport:
@@ -830,11 +835,12 @@ void TangentBrowserView::OnTabStripModelChanged(
     // on the old contents, so without migration every durable reference —
     // the saved/favorites rows' tangent.tab_uuid binding, the workspace
     // coordinator's displayed_tab_id, SelectTab resolution — permanently
-    // dangles after a discard. Migrate the identity onto the replacement
+    // dangles after a discard. TangentTabId itself migrates on Chromium's
+    // first discard hook (AboutToBeDiscarded). This is the idempotent
+    // fallback for a replacement that skipped that hook, and it still runs
     // BEFORE the base class (and before OnTabChangedAt's synchronous
-    // SyncTabsToAllWindows, which would otherwise stamp a brand-new uuid via
-    // GetOrCreate). The old contents is still alive during this notification
-    // (its deleter runs after DiscardWebContents returns).
+    // SyncTabsToAllWindows). The old contents is still alive during this
+    // notification (its deleter runs after DiscardWebContents returns).
     if (const TabStripModelChange::Replace* replace = change.GetReplace()) {
       const bool migrated =
           TangentTabId::Migrate(replace->old_contents, replace->new_contents);
@@ -1149,8 +1155,8 @@ bool TangentBrowserView::InitGpuiBridge() {
       VLOG(1) << "TangentBrowserView: test-input harness active";
     }
 #endif
-    // Vsync-phase ticks from the display link (timer fallback); GPUI
-    // internally skips frames with no dirty state.
+    // Vsync-phase ticks from the display link (timer fallback), only while
+    // GPUI reports demand.
     StartFrameClock();
     RestoreDevToolsDockToGpui();
     displayed_loading_observer_ =

@@ -778,6 +778,14 @@ void TangentBrowserView::DisplayedLoadingObserver::DidStopLoading() {
   view_->OnDisplayedLoadingChanged(false, false);
 }
 
+// content reports every tab-fullscreen edge here, on entry and again when an
+// exit completes, after the delegate's state has moved.
+void TangentBrowserView::DisplayedLoadingObserver::DidToggleFullscreenModeForTab(
+    bool entered_fullscreen,
+    bool will_cause_resize) {
+  view_->SyncDisplayedFullscreenToGpui();
+}
+
 void TangentBrowserView::DisplayedLoadingObserver::WebContentsDestroyed() {
   ObserveDisplayedContents(nullptr);
   view_->OnDisplayedLoadingChanged(false, false);

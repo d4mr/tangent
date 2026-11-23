@@ -3,6 +3,9 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
+#include "base/check_is_test.h"
+#include "base/command_line.h"
+#include "content/public/common/content_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
@@ -682,50 +685,95 @@ void TangentBrowserView::StartFrameClock() {
                          : display::kInvalidDisplayId;
             },
             weak_factory_.GetWeakPtr()),
-        base::BindRepeating(&TangentBrowserView::OnFrameTick,
+        base::BindRepeating(
+            [](base::WeakPtr<TangentBrowserView> self)
+                -> TangentFrameClock::TickResult {
+              return self ? self->OnFrameTick()
+                          : TangentFrameClock::TickResult{.alive = false};
+            },
+            weak_factory_.GetWeakPtr()));
+    SetFrameWakeGpuiMac(gpui_handle_, &TangentFrameClock::OnFrameWake,
+                        frame_clock_->frame_wake_context());
+    ObserveWindowVisibilityGpuiMac(
+        gpui_handle_,
+        base::BindRepeating(&TangentBrowserView::OnWindowVisibilityChanged,
                             weak_factory_.GetWeakPtr()));
   }
   frame_clock_->Start();
 }
 
-void TangentBrowserView::OnFrameTick() {
-  if (gpui_handle_) {
-    // HTML5 fullscreen: drive GPUI's chrome-hide off the EFFECTIVE active
-    // tab's fullscreen state (own tab, or the transplanted foreign tab).
-    // Polling here (a cheap bool) avoids intercepting the Browser fullscreen
-    // delegate / FullscreenController state machine.
-    content::WebContents* active = EffectivePageWebContents();
-    bool fs = active && active->IsFullscreen();
-    if (fs != last_fullscreen_) {
-      last_fullscreen_ = fs;
-      WindowSetFullscreenGpuiMac(gpui_handle_, fs);
-    }
-    // DidStart/DidStop on the displayed-contents observer preserves fast load
-    // edges. Keep a cheap sample as a lifecycle-safe fallback, but project the
-    // scalar directly instead of reserializing every space-host tab row.
-    content::WebContents* loading_contents =
-        displayed_loading_observer_
-            ? displayed_loading_observer_->web_contents()
-            : nullptr;
-    bool loading = loading_contents && loading_contents->IsLoading();
-    if (loading != last_loading_) {
-      OnDisplayedLoadingChanged(loading, false);
-    }
-    if (!FrameTickGpuiMac(gpui_handle_)) {
-      // The GPUI window is dead (a draw panicked and gpui dropped it).
-      // Stop burning ticks on it; the log carries the Rust backtrace.
-      LOG(ERROR) << "TangentBrowserView: GPUI window reported dead; "
-                    "stopping frame clock";
-      frame_clock_->Stop();
-    }
-    // ONE commit per tick: everything this tick wrote into
-    // Core Animation's implicit transaction — the Peek page layer's geometry
-    // and plate, the island recede transform (from GPUI's presentation
-    // report during the render above) AND the overlay's Metal drawable (its
-    // CAMetalLayer presents with the transaction) — goes to the render
-    // server now, together, instead of whenever the run loop next idles.
+void TangentBrowserView::OnWindowVisibilityChanged(bool visible) {
+  if (window_visibility_forced_for_testing_) {
+    return;
+  }
+  // Browser tests run in windows that real ones may cover, and declare that
+  // occlusion must not background them.
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          ::switches::kDisableBackgroundingOccludedWindowsForTesting)) {
+    visible = true;
+  }
+  ApplyWindowVisibility(visible);
+}
+
+void TangentBrowserView::SetWindowVisibleForTesting(bool visible) {
+  CHECK_IS_TEST();
+  window_visibility_forced_for_testing_ = true;
+  ApplyWindowVisibility(visible);
+}
+
+void TangentBrowserView::ApplyWindowVisibility(bool visible) {
+  if (visible == window_visible_) {
+    return;
+  }
+  window_visible_ = visible;
+  // GPUI first: a show moves any held present back before the clock's
+  // immediate frame.
+  WindowSetVisibleGpuiMac(gpui_handle_, visible);
+  if (frame_clock_) {
+    frame_clock_->SetVisible(visible);
+  }
+}
+
+void TangentBrowserView::SyncDisplayedFullscreenToGpui() {
+  if (!gpui_handle_) {
+    return;
+  }
+  // HTML5 fullscreen: drive GPUI's chrome-hide off the EFFECTIVE active tab's
+  // state (own tab, or the transplanted foreign tab).
+  content::WebContents* active = EffectivePageWebContents();
+  const bool fullscreen = active && active->IsFullscreen();
+  if (fullscreen == last_fullscreen_) {
+    return;
+  }
+  last_fullscreen_ = fullscreen;
+  WindowSetFullscreenGpuiMac(gpui_handle_, fullscreen);
+}
+
+FrameClockPolicy::TickReport TangentBrowserView::OnFrameTick() {
+  if (!gpui_handle_) {
+    return {.alive = false};
+  }
+  const TangentFrameTickResult result = FrameTickGpuiMac(gpui_handle_);
+  if (!result.alive) {
+    // The GPUI window is dead (a draw panicked and gpui dropped it). The
+    // clock stops on this report; the log carries the Rust backtrace.
+    LOG(ERROR) << "TangentBrowserView: GPUI window reported dead; "
+                  "stopping frame clock";
+  }
+  // ONE commit per tick that wrote anything: the Peek page layer's geometry and
+  // plate, the island recede transform (from GPUI's presentation report during
+  // the render above) AND the overlay's Metal drawable (its CAMetalLayer
+  // presents with the transaction) go to the render server now, together,
+  // instead of whenever the run loop next idles. A clean tick has nothing to
+  // commit.
+  if (result.mutated_ca || core_animation_mutated_) {
+    ++core_animation_flushes_;
     FlushCoreAnimationGpuiMac();
   }
+  core_animation_mutated_ = false;
+  return {.alive = result.alive,
+          .wants_next_vsync = result.wants_next_vsync,
+          .wake_in_ms = result.wake_in_ms};
 }
 
 }  // namespace tangent

@@ -192,6 +192,14 @@ public:
                      StatusCallback callback = {});
   void ReorderSpace(const std::string &space_id, size_t to_index,
                     StatusCallback callback = {});
+  void ReorderSpaceBefore(const std::string &space_id,
+                          std::optional<std::string> before_space_id,
+                          StatusCallback callback = {});
+  // Where "Move Left"/"Move Right" would land, read from the live order.
+  std::optional<workspace::WorkspaceState::SpaceMoveAnchor> SpaceMoveLeftAnchor(
+      const std::string &space_id) const;
+  std::optional<workspace::WorkspaceState::SpaceMoveAnchor>
+  SpaceMoveRightAnchor(const std::string &space_id) const;
 
   // Window-free gateways. They name no viewport and never select, present or
   // focus anything: agent work happens in spaces nobody may be looking at, and
@@ -265,6 +273,10 @@ public:
                    TabSelectionCallback callback = {});
   void CloseSplit(const std::string &viewport_id, workspace::TabTarget target,
                   TabSelectionCallback callback = {});
+  // Whether `target` can join this viewport's single tab in a split: the
+  // gateway's own rule, plus a live non-favorite tab of the committed space.
+  bool CanCreateSplit(const std::string &viewport_id,
+                      const workspace::TabTarget &target) const;
 
   // Re-performs the committed presentation effect (e.g. after the committed
   // host's active tab changed, or a transplant was lost). Serialized with
@@ -341,6 +353,13 @@ public:
   // presents nothing (never the host's active tab, which another viewport may
   // present). DisplayingViewportId returns the viewport currently displaying
   // the profile-scoped runtime identity (`profile_key`, `tab_id`), or empty.
+  // Whether any viewport shows `contents`: every pane of every viewport's
+  // displayed presentation, or the page of a logical Peek. The one question
+  // Chromium's discard policy asks (tangent_discard_protection.h), because host
+  // activity and renderer visibility each answer it wrongly for a hidden host:
+  // a secondary split pane is not the host's active tab, and a background
+  // space's active tab is not on screen.
+  bool IsTabDisplayedInAnyViewport(content::WebContents *contents) const;
   std::string DisplayedTabId(const std::string &viewport_id) const;
   bool DisplayedTabIsFavorite(const std::string &viewport_id) const;
   content::WebContents *DisplayedContents(const std::string &viewport_id) const;

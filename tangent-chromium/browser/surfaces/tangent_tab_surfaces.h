@@ -52,6 +52,9 @@ class TangentTabSurfaces
   // Window projections observe every tab: a change anywhere names its
   // contents, and each window decides from its own displayed set whether it
   // cares. Facts only; observers must not call back into Register/Dispatch.
+  // `contents` is an identity to compare and is NEVER dereferenced: the last
+  // notification comes from this object's destructor, while the WebContents
+  // is already being destroyed.
   class Observer : public base::CheckedObserver {
    public:
     virtual void OnTabSurfacesChanged(content::WebContents* contents) = 0;

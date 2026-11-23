@@ -486,8 +486,13 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
                 "Image" | "Video" => thumbnail(n),
                 _ => favicon(n + 20),
             }),
+            received_bytes: 0,
+            total_bytes: None,
+            state: crate::state::DownloadState::Complete,
+            actions: crate::state::DownloadActions::default(),
         })
         .collect();
+    state.downloads_total = state.downloads_list.len();
     state.media = fixture
         .media_tab
         .and_then(|index| state.tabs.get(index))

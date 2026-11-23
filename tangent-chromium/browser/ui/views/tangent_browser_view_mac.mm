@@ -148,6 +148,10 @@ TestHook<void(double)> g_backing_scale_callback_for_testing;
 TestHook<void(size_t)> g_tabs_push_callback_for_testing;
 TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiDownloadRowInfo>&, size_t)>
+    g_downloads_list_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiDownloadRowInfo>&)>
+    g_active_downloads_push_callback_for_testing;
 TestHook<void(size_t)> g_spaces_push_callback_for_testing;
 TestHook<void(size_t)> g_profiles_push_callback_for_testing;
 TestHook<void(const std::string&, ProfileDeletionRefusal)>
@@ -182,6 +186,8 @@ using gpui_bridge_internal::g_page_push_callback_for_testing;
 using gpui_bridge_internal::g_profile_deletion_refused_push_callback_for_testing;
 using gpui_bridge_internal::g_profiles_push_callback_for_testing;
 using gpui_bridge_internal::g_run_command_callback_for_testing;
+using gpui_bridge_internal::g_active_downloads_push_callback_for_testing;
+using gpui_bridge_internal::g_downloads_list_push_callback_for_testing;
 using gpui_bridge_internal::g_saved_tabs_push_callback_for_testing;
 using gpui_bridge_internal::g_seal_push_callback_for_testing;
 using gpui_bridge_internal::g_site_controls_push_callback_for_testing;
@@ -396,8 +402,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xcf5d449590ff886aull, 0xbbf4521f47d727a3ull,
-        0x44f4338a1199d3a9ull, 0x68e7d145140683acull,
+        0xbbffb862b7a9d5edull, 0x8720fc348ff35d1full,
+        0x01ca13150158b5a1ull, 0x3fc4fe3995848d59ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -505,6 +511,10 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, id);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png_len);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, received_bytes);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, total_bytes);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, state);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, actions);
     TANGENT_ABI_STRUCT(TangentProfileInfo);
     TANGENT_ABI_FIELD(TangentProfileInfo, key);
     TANGENT_ABI_FIELD(TangentProfileInfo, name);
@@ -533,6 +543,11 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, modifiers);
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, menu);
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, title);
+    TANGENT_ABI_STRUCT(TangentFrameTickResult);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, alive);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, mutated_ca);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, wants_next_vsync);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, wake_in_ms);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
@@ -723,6 +738,7 @@ std::string GpuiKeyName(const ui::KeyEvent& event) {
 // GPUI window handle -> observer tokens re-pinning the traffic lights after
 // AppKit re-derives their frames (resize / key / fullscreen-exit passes).
 NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
+NSMutableDictionary<NSValue*, NSArray*>* g_window_visibility_observers = nil;
 
 // The traffic lights sit on the GPUI chrome's control axis: the top bar's
 // sidebar-collapse button is a 26px box at y = 5 — y-center 18. The left
@@ -1036,6 +1052,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     [NSNotificationCenter.defaultCenter removeObserver:token];
   }
   [g_traffic_light_observers removeObjectForKey:key];
+  for (id token in g_window_visibility_observers[key]) {
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+  }
+  [g_window_visibility_observers removeObjectForKey:key];
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
     [host_view.overlayGlassPanel removeFromSuperview];
@@ -1057,11 +1077,62 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
   }
 }
 
-bool FrameTickGpuiMac(uintptr_t handle) {
+TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle) {
   if (!handle) {
-    return false;
+    return TangentFrameTickResult{};
   }
-  return g_api.window_on_frame(reinterpret_cast<void*>(handle));
+  return g_api.window_on_frame_ex(reinterpret_cast<void*>(handle));
+}
+
+void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible) {
+  if (handle) {
+    g_api.window_set_visible(reinterpret_cast<void*>(handle), visible);
+  }
+}
+
+void SetFrameWakeGpuiMac(uintptr_t handle,
+                         TangentFrameWakeCallback callback,
+                         void* context) {
+  if (handle) {
+    g_api.window_set_wake_callback(reinterpret_cast<void*>(handle), callback,
+                                   context);
+  }
+}
+
+void ObserveWindowVisibilityGpuiMac(
+    uintptr_t handle,
+    base::RepeatingCallback<void(bool)> on_visibility_changed) {
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  NSWindow* ns_window = host_view.window;
+  if (!ns_window) {
+    return;
+  }
+  if (!g_window_visibility_observers) {
+    g_window_visibility_observers = [NSMutableDictionary dictionary];
+  }
+  NSMutableArray* tokens = [NSMutableArray array];
+  for (NSNotificationName name in @[
+         NSWindowDidChangeOcclusionStateNotification,
+         NSWindowDidMiniaturizeNotification,
+         NSWindowDidDeminiaturizeNotification
+       ]) {
+    id token = [NSNotificationCenter.defaultCenter
+        addObserverForName:name
+                    object:ns_window
+                     queue:nil
+                usingBlock:^(NSNotification* notification) {
+                  NSWindow* window = notification.object;
+                  if (!window) {
+                    return;
+                  }
+                  on_visibility_changed.Run(
+                      !window.miniaturized &&
+                      (window.occlusionState & NSWindowOcclusionStateVisible));
+                }];
+    [tokens addObject:token];
+  }
+  g_window_visibility_observers[[NSValue
+      valueWithPointer:reinterpret_cast<void*>(handle)]] = tokens;
 }
 
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
@@ -1189,6 +1260,20 @@ void SetSavedTabsPushCallbackForTesting(
     base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
         callback) {
   InstallTestHook(g_saved_tabs_push_callback_for_testing, std::move(callback));
+}
+
+void SetDownloadsListPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&,
+                                 size_t total)> callback) {
+  InstallTestHook(g_downloads_list_push_callback_for_testing,
+                  std::move(callback));
+}
+
+void SetActiveDownloadsPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&)>
+        callback) {
+  InstallTestHook(g_active_downloads_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetSpacesPushCallbackForTesting(

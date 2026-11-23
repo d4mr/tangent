@@ -684,6 +684,19 @@ void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSpaceReordered(const base::DictValue& event) {
+  const std::string* space_id = event.FindString("space_id");
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_space_id");
+  if (!space_id || !anchor) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->ReorderSpaceBefore(
+      *space_id, anchor->before ? std::optional<std::string>(
+                                      anchor->before->AsLowercaseString())
+                                : std::nullopt);
+}
+
 void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
   // Commit against the exact committed host and stable tab UUID (or erase it
   // when empty so the live page title is shown again).
@@ -1057,6 +1070,12 @@ void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
   SyncTabsToAllWindows();
 }
 
+void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleSplitCreate(std::move(*target));
+  }
+}
+
 void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
   if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
     HandleSplitClose(std::move(*target));
@@ -1152,14 +1171,15 @@ void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventDownloadsOpened(const base::DictValue&) {
-  // Downloads library panel opened: push the full list.
   if (downloads_controller_) {
-    downloads_controller_->HandleDownloadsQuery(std::string());
+    downloads_controller_->HandleDownloadsOpened();
   }
 }
 
 void TangentBrowserView::OnEventDownloadsClosed(const base::DictValue&) {
-  // GetAllDownloads is synchronous, so there is no in-flight query to cancel.
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsClosed();
+  }
 }
 
 void TangentBrowserView::OnEventDownloadsQuery(const base::DictValue& event) {
@@ -1180,6 +1200,27 @@ void TangentBrowserView::OnEventDownloadsRemove(const base::DictValue& event) {
   std::optional<int> id = event.FindInt("id");
   if (id && downloads_controller_) {
     downloads_controller_->HandleDownloadsRemove(static_cast<uint32_t>(*id));
+  }
+}
+
+void TangentBrowserView::OnEventDownloadsShowMore(const base::DictValue&) {
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsShowMore();
+  }
+}
+
+void TangentBrowserView::OnEventDownloadsCommand(const base::DictValue& event) {
+  std::optional<int> id = event.FindInt("id");
+  const std::string* name = event.FindString("command");
+  std::optional<TangentDownloadsController::Command> command =
+      name ? TangentDownloadsController::ParseCommand(*name) : std::nullopt;
+  if (!id || !command) {
+    LOG(ERROR) << "TangentBrowserView: malformed downloads_command";
+    return;
+  }
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsCommand(static_cast<uint32_t>(*id),
+                                                  *command);
   }
 }
 

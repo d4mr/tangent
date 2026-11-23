@@ -22,10 +22,12 @@ inline constexpr std::string_view kConfirmAnswered = "confirm_answered";
 inline constexpr std::string_view kDevtoolsDockCommitted = "devtools_dock_committed";
 inline constexpr std::string_view kDevtoolsDockMenu = "devtools_dock_menu";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
+inline constexpr std::string_view kDownloadsCommand = "downloads_command";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
 inline constexpr std::string_view kDownloadsQuery = "downloads_query";
 inline constexpr std::string_view kDownloadsRemove = "downloads_remove";
+inline constexpr std::string_view kDownloadsShowMore = "downloads_show_more";
 inline constexpr std::string_view kExtensionActionClicked = "extension_action_clicked";
 inline constexpr std::string_view kExtensionContextRequested = "extension_context_requested";
 inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled";
@@ -89,9 +91,11 @@ inline constexpr std::string_view kSpaceDraftOpened = "space_draft_opened";
 inline constexpr std::string_view kSpaceIconChanged = "space_icon_changed";
 inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
 inline constexpr std::string_view kSpaceRenamed = "space_renamed";
+inline constexpr std::string_view kSpaceReordered = "space_reordered";
 inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
 inline constexpr std::string_view kSplitClose = "split_close";
+inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
@@ -107,17 +111,19 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 90> kAll = {
+inline constexpr std::array<std::string_view, 94> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
     kDevtoolsDockCommitted,
     kDevtoolsDockMenu,
     kDownloadsClosed,
+    kDownloadsCommand,
     kDownloadsOpen,
     kDownloadsOpened,
     kDownloadsQuery,
     kDownloadsRemove,
+    kDownloadsShowMore,
     kExtensionActionClicked,
     kExtensionContextRequested,
     kExtensionPinToggled,
@@ -181,9 +187,11 @@ inline constexpr std::array<std::string_view, 90> kAll = {
     kSpaceIconChanged,
     kSpaceMenuRequested,
     kSpaceRenamed,
+    kSpaceReordered,
     kSpaceSelected,
     kSpaceThemeChanged,
     kSplitClose,
+    kSplitCreate,
     kSurfaceAction,
     kTabClosed,
     kTabContextRequested,

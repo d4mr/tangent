@@ -67,6 +67,19 @@ class ExtensionTopology::TabLifetimeObserver final
   }
   bool finished() const { return finished_; }
 
+  // A discard replaces the contents under one logical tab. Re-key before the
+  // old contents dies so its destruction is never read as a tab close: the
+  // ExtensionTabId survives and no onRemoved/onCreated pair is emitted. An
+  // in-place discard (kWebContentsDiscard) names this same contents.
+  void AboutToBeDiscarded(content::WebContents* new_contents) override {
+    content::WebContents* const old_contents = web_contents();
+    if (!new_contents || new_contents == old_contents) {
+      return;
+    }
+    owner_->OnTabContentsReplaced(tab_id_, old_contents, new_contents);
+    Observe(new_contents);
+  }
+
   void WebContentsDestroyed() override {
     // Stop observing before crossing into the model. The retirement path may
     // reconcile the observer map, but must not delete this object while this
@@ -717,6 +730,24 @@ void ExtensionTopology::ReconcileLifetimeObservers() {
                       this, tab_id, record.contents.get()));
     }
   }
+}
+
+void ExtensionTopology::OnTabContentsReplaced(
+    const ProfileScopedTabId& tab_id,
+    content::WebContents* old_contents,
+    content::WebContents* new_contents) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = tab_index_.find(tab_id);
+  if (it == tab_index_.end() ||
+      it->second.contents_key != reinterpret_cast<uintptr_t>(old_contents)) {
+    return;
+  }
+  // Index only: the logical tab did not change, so nothing is emitted.
+  TabIndexRecord& record = it->second;
+  tab_by_contents_.erase(record.contents_key);
+  record.contents = new_contents->GetWeakPtr();
+  record.contents_key = reinterpret_cast<uintptr_t>(new_contents);
+  tab_by_contents_[record.contents_key] = tab_id;
 }
 
 void ExtensionTopology::OnTabWebContentsDestroyed(

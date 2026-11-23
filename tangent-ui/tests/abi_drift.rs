@@ -23,10 +23,10 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xcf5d_4495_90ff_886a;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xbbf4_521f_47d7_27a3;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x44f4_338a_1199_d3a9;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x68e7_d145_1406_83ac;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xbbff_b862_b7a9_d5ed;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8720_fc34_8ff3_5d1f;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x01ca_1315_0158_b5a1;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x3fc4_fe39_9584_8d59;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -121,6 +121,7 @@ fn rust_struct_schema(src: &str) -> String {
         "SurfaceItemInfo",
         "SurfaceInfo",
         "CommandBindingInfo",
+        "FrameTickResult",
     ];
     names
         .iter()
@@ -287,6 +288,33 @@ fn command_constants_agree_across_the_boundary() {
         })
         .collect();
     assert!(header.len() >= 30, "parsed only {} header command constants", header.len());
+    assert_eq!(header, rust);
+}
+
+/// A download row's state and action bits: a value moved on one side
+/// only would draw Pause on a paused download, or a control the host
+/// refuses. Every header define must exist in lib.rs with the same value,
+/// and vice versa.
+#[test]
+fn download_constants_agree_across_the_boundary() {
+    let header: std::collections::BTreeMap<String, u32> = strip_c_comments(HEADER)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define TANGENT_DOWNLOAD_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            (format!("DOWNLOAD_{name}"), surface_constant_value(value))
+        })
+        .collect();
+    let rust: std::collections::BTreeMap<String, u32> = LIB_RS
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("const DOWNLOAD_"))
+        .map(|rest| {
+            let (name, value) = rest.split_once(':').expect("download const has a type");
+            let value = value.split_once('=').expect("download const has a value").1;
+            (format!("DOWNLOAD_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
+        })
+        .collect();
+    assert_eq!(header.len(), 9, "parsed {} header download constants", header.len());
     assert_eq!(header, rust);
 }
 
@@ -658,7 +686,8 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
+        PaletteSuggestionInfo,
         PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
         SpaceInfo, SurfaceInfo, SurfaceItemInfo,
@@ -752,10 +781,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentDownloadRowInfo
     assert_layout!(DownloadRowInfo {
-        size: 56, align: 8,
+        size: 80, align: 8,
         offsets: {
             filename: 0, kind: 8, host: 16, time_unix_sec: 24,
-            id: 32, icon_png: 40, icon_png_len: 48,
+            id: 32, icon_png: 40, icon_png_len: 48, received_bytes: 56,
+            total_bytes: 64, state: 72, actions: 73,
         }
     });
 
@@ -812,6 +842,12 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 16, align: 8,
         offsets: { command: 0, key_code: 4, modifiers: 6, menu: 7, title: 8 }
     });
+
+    // header: TangentFrameTickResult
+    assert_layout!(FrameTickResult {
+        size: 8, align: 4,
+        offsets: { alive: 0, mutated_ca: 1, wants_next_vsync: 2, wake_in_ms: 4 }
+    });
 }
 
 /// Every `#[repr(C)]` struct in lib.rs, discovered from the source rather than
@@ -858,6 +894,7 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "CommandBindingInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
+        "FrameTickResult",
         "HistoryEntryInfo",
         "PageLayoutInfo",
         "PaletteSuggestionInfo",

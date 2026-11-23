@@ -30,12 +30,15 @@ using browser_view_internal::kSpaceMenuAppearance;
 using browser_view_internal::kSpaceMenuChangeIcon;
 using browser_view_internal::kSpaceMenuChangeProfile;
 using browser_view_internal::kSpaceMenuDelete;
+using browser_view_internal::kSpaceMenuMoveLeft;
+using browser_view_internal::kSpaceMenuMoveRight;
 using browser_view_internal::kSpaceMenuNewFolder;
 using browser_view_internal::kSpaceMenuNewProfile;
 using browser_view_internal::kSpaceMenuProfileBase;
 using browser_view_internal::kSpaceMenuRename;
 using browser_view_internal::kTabMenuClose;
 using browser_view_internal::kTabMenuCopyLink;
+using browser_view_internal::kTabMenuOpenInSplit;
 using browser_view_internal::kTabMenuRemoveFavorite;
 using browser_view_internal::kTabMenuRename;
 
@@ -99,6 +102,22 @@ void TangentContextMenus::ShowSpaceContextMenu(const std::string& space_id) {
   space_profile_menu_model_ = std::move(profile_submenu);
   model->AddSubMenu(kSpaceMenuChangeProfile, u"Change Profile",
                     space_profile_menu_model_.get());
+
+  // Order. Each item appears only when the move can happen.
+  TangentWorkspaceService* const service =
+      TangentWorkspaceService::GetInstance();
+  const bool can_move_left = service->SpaceMoveLeftAnchor(space_id).has_value();
+  const bool can_move_right =
+      service->SpaceMoveRightAnchor(space_id).has_value();
+  if (can_move_left || can_move_right) {
+    model->AddSeparator(ui::NORMAL_SEPARATOR);
+    if (can_move_left) {
+      model->AddItem(kSpaceMenuMoveLeft, u"Move Left");
+    }
+    if (can_move_right) {
+      model->AddItem(kSpaceMenuMoveRight, u"Move Right");
+    }
+  }
 
   // Saved-tab folders: this menu is the saved section's context menu (the
   // space header's three-dots AND its right-click), so folder creation lives
@@ -185,10 +204,15 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
   if (!target) {
     return;
   }
+  const bool can_split = TangentWorkspaceService::GetInstance()->CanCreateSplit(
+      view_->viewport_id(), command);
   menu_target_tab_ = std::move(command);
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kTabMenuRename, u"Rename…");
   model->AddItem(kTabMenuCopyLink, u"Copy Link");
+  if (can_split) {
+    model->AddItem(kTabMenuOpenInSplit, u"Open in Split View");
+  }
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kTabMenuClose, u"Close Tab");
   if (target.is_favorite) {
@@ -399,6 +423,12 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
         view_->HandleTabClosed(*menu_target_tab_);
       }
       return;
+    case kTabMenuOpenInSplit:
+      // The gateway re-validates against the state when the command runs.
+      if (menu_target_tab_) {
+        view_->HandleSplitCreate(*menu_target_tab_);
+      }
+      return;
     case kTabMenuRemoveFavorite: {
       const auto target = resolve_menu_tab();
       if (target && target.is_favorite) {
@@ -422,6 +452,23 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       view_->profile_sheet_rebind_space_id_ = menu_target_space_id_;
       WindowOpenProfileCreationGpuiMac(view_->gpui_handle_, menu_target_space_id_);
       return;
+    case kSpaceMenuMoveLeft:
+    case kSpaceMenuMoveRight: {
+      // Re-read the anchor: the order may have changed while the menu was up.
+      TangentWorkspaceService* const service =
+          TangentWorkspaceService::GetInstance();
+      const auto anchor =
+          command_id == kSpaceMenuMoveLeft
+              ? service->SpaceMoveLeftAnchor(menu_target_space_id_)
+              : service->SpaceMoveRightAnchor(menu_target_space_id_);
+      if (anchor) {
+        service->ReorderSpaceBefore(
+            menu_target_space_id_,
+            anchor->before ? std::optional<std::string>(anchor->before->value())
+                           : std::nullopt);
+      }
+      return;
+    }
     case kSpaceMenuNewFolder:
       view_->saved_tabs_->CreateFolder(menu_target_space_profile_key_,
                                        menu_target_space_id_);

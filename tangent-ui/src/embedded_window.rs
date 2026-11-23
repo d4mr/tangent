@@ -23,6 +23,8 @@ use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use raw_window_handle as rwh;
 use raw_window_handle::HasWindowHandle;
 
+use crate::frame_wake::FrameWake;
+
 /// Which of a browser window's two GPUI surfaces an embedded window is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -81,6 +83,7 @@ struct Callbacks {
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<AppearanceCallback>,
     hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
 }
 
 /// Restores any taken callback during both normal return and panic unwind.
@@ -127,6 +130,18 @@ pub struct EmbeddedWindowInner {
     /// dirty, so a skipped present would blank the window forever. Force
     /// render+present on subsequent ticks until one sticks.
     present_failed: Cell<bool>,
+    /// The host's occlusion fact. While false the host sends no ticks.
+    visible: Cell<bool>,
+    /// A present is owed but the window is not on screen: held here rather
+    /// than in `present_failed`, whose retry would spin at the tick rate
+    /// against a surface that cannot present.
+    needs_present_on_show: Cell<bool>,
+    /// A visibility change GPUI has not heard yet (its app was busy).
+    visibility_undelivered: Cell<bool>,
+    /// Whether this tick's frame reached the renderer, and so wrote into Core
+    /// Animation's transaction.
+    drew_this_tick: Cell<bool>,
+    wake: Arc<FrameWake>,
     /// Set once this surface's gpui window is dead. gpui's `update_window`
     /// takes the window out of its slot and only puts it back on the normal
     /// return path, so a panic inside ANY update of it (a draw, an input
@@ -182,7 +197,10 @@ impl EmbeddedWindowInner {
             t.set(t.get() + 1);
             t.get()
         });
+        // Whatever is requested from here on is demand for a later frame.
+        self.wake.take_pending();
         if let Some(mut callback) = taken {
+            self.deliver_visibility();
             let retry = self.present_failed.get();
             if retry && tick % 60 == 1 {
                 log::debug!("fire_frame #{tick} retrying present");
@@ -283,6 +301,72 @@ impl EmbeddedWindowInner {
         self.present_failed.get()
     }
 
+    /// This surface's wake, for the host's callback and for host pushes.
+    pub(crate) fn frame_wake(&self) -> &Arc<FrameWake> {
+        &self.wake
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    /// Consumes "this tick reached the renderer".
+    pub(crate) fn take_drew_this_tick(&self) -> bool {
+        self.drew_this_tick.replace(false)
+    }
+
+    /// Host reports whether the window is on screen. An owed present moves
+    /// aside while hidden and comes back on show, with a wake to serve it.
+    pub fn set_visible(&self, visible: bool) {
+        if self.visible.replace(visible) == visible {
+            return;
+        }
+        if visible {
+            if self.needs_present_on_show.take() {
+                self.present_failed.set(true);
+            }
+            self.wake.request();
+        } else if self.present_failed.replace(false) {
+            self.needs_present_on_show.set(true);
+        }
+        self.visibility_undelivered.set(true);
+    }
+
+    /// Tells GPUI about a visibility change. Callers hold no GPUI borrow; if
+    /// the callback slot is busy, the next frame delivers it.
+    pub(crate) fn deliver_visibility(&self) {
+        if !self.visibility_undelivered.get() {
+            return;
+        }
+        let _guard = crate::frame::DispatchGuard::enter();
+        let Ok(mut callbacks) = self.callbacks.try_borrow_mut() else {
+            return;
+        };
+        let taken = callbacks.visibility_change.take();
+        drop(callbacks);
+        self.visibility_undelivered.set(false);
+        if let Some(callback) = taken {
+            let visibility = self.current_visibility();
+            let mut restore = CallbackRestore {
+                callbacks: &self.callbacks,
+                callback: Some(callback),
+                slot: |callbacks| &mut callbacks.visibility_change,
+            };
+            restore
+                .callback
+                .as_mut()
+                .expect("visibility callback is held until guard drop")(visibility);
+        }
+    }
+
+    fn current_visibility(&self) -> WindowVisibility {
+        if self.visible.get() {
+            WindowVisibility::Visible
+        } else {
+            WindowVisibility::Hidden
+        }
+    }
+
     /// Host reports a new logical size and/or scale factor.
     pub fn set_size_and_scale(&self, width: f64, height: f64, scale_factor: f32) {
         let new_size = size(px(width as f32), px(height as f32));
@@ -366,6 +450,7 @@ impl EmbeddedWindowInner {
     /// Drop registered callbacks before teardown so no re-entrant calls hit a
     /// half-destroyed window.
     pub fn clear_callbacks(&self) {
+        self.wake.set_target(None);
         *self.callbacks.borrow_mut() = Callbacks::default();
         // Restores the view's own class and releases it.
         drop(self.a11y.borrow_mut().take());
@@ -511,6 +596,11 @@ impl TangentEmbeddedWindow {
             pending_physical_size: Cell::new(None),
             // Force the very first tick to render+present.
             present_failed: Cell::new(true),
+            visible: Cell::new(true),
+            needs_present_on_show: Cell::new(false),
+            visibility_undelivered: Cell::new(false),
+            drew_this_tick: Cell::new(false),
+            wake: FrameWake::register(),
             poisoned: Cell::new(false),
             surface,
             a11y: RefCell::new(None),
@@ -614,9 +704,7 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn visibility(&self) -> WindowVisibility {
-        // The host owns occlusion and drives every frame through `fire_frame`,
-        // so from GPUI's side the embedded surface is always presentable.
-        WindowVisibility::Visible
+        self.inner.current_visibility()
     }
 
     fn is_hovered(&self) -> bool {
@@ -643,6 +731,15 @@ impl PlatformWindow for TangentEmbeddedWindow {
         false
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let wake = self.inner.wake.clone();
+        Some(Rc::new(move || wake.request()))
+    }
+
+    fn schedule_frame(&self) {
+        self.inner.wake.request();
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.inner.callbacks.borrow_mut().request_frame = Some(callback);
     }
@@ -655,8 +752,8 @@ impl PlatformWindow for TangentEmbeddedWindow {
         self.inner.callbacks.borrow_mut().active_status_change = Some(callback);
     }
 
-    fn on_visibility_change(&self, _callback: Box<dyn FnMut(WindowVisibility)>) {
-        // `visibility` is constant; there is never a change to report.
+    fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>) {
+        self.inner.callbacks.borrow_mut().visibility_change = Some(callback);
     }
 
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
@@ -726,8 +823,13 @@ impl PlatformWindow for TangentEmbeddedWindow {
         }
         let presented = self.inner.state.borrow_mut().renderer.draw(scene);
         let was_failed = self.inner.present_failed.replace(!presented);
-        // Present failures are normal while the window is occluded (the
-        // present-retry loop redraws at tick rate); log only streak edges.
+        self.inner.drew_this_tick.set(true);
+        if !presented && !self.inner.visible.get() {
+            self.inner.present_failed.set(false);
+            self.inner.needs_present_on_show.set(true);
+        }
+        // Present failures are normal while the window is occluded; log only
+        // streak edges.
         if draws <= 3 || presented == was_failed {
             log::info!("draw #{draws}: renderer.draw presented={presented}");
         }

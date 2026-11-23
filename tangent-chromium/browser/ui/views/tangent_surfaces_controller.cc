@@ -8,8 +8,11 @@
 #include <variant>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
+#include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
@@ -289,7 +292,9 @@ void TangentSurfacesController::Refresh() {
     return;
   }
   std::vector<GpuiSurfaceInfo> rows;
+  last_projected_contents_.clear();
   for (const Projected& projected : ProjectedContents()) {
+    last_projected_contents_.push_back(projected.contents->GetWeakPtr());
     for (const surfaces::Surface& surface : ShownSurfaces(projected)) {
       GpuiSurfaceInfo row;
       row.id = surface.id.value();
@@ -364,6 +369,28 @@ void TangentSurfacesController::HandleSurfaceAction(
 
 void TangentSurfacesController::OnTabSurfacesChanged(
     content::WebContents* contents) {
+  // A contents this window last pushed has died. Refresh after the
+  // destruction unwinds rather than re-entering the projection from inside a
+  // WebContents destructor; one pending task covers any burst.
+  if (std::ranges::any_of(
+          last_projected_contents_,
+          [](const base::WeakPtr<content::WebContents>& last) {
+            return !last;
+          })) {
+    if (!refresh_pending_) {
+      refresh_pending_ = true;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(
+                         [](base::WeakPtr<TangentSurfacesController> self) {
+                           if (self) {
+                             self->refresh_pending_ = false;
+                             self->Refresh();
+                           }
+                         },
+                         weak_factory_.GetWeakPtr()));
+    }
+    return;
+  }
   if (std::ranges::any_of(ProjectedContents(),
                           [contents](const Projected& projected) {
                             return projected.contents == contents;

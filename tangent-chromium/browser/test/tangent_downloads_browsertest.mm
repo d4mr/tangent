@@ -1,0 +1,401 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// Downloads: the profile's DownloadManager is the authority, and the window's
+// downloads controller only projects it and executes commands on it. These
+// tests drive the controller the way GPUI does (downloads_* events) and read
+// the answer from the DownloadItems themselves, or from the two pushes GPUI
+// receives:
+//   - pause, resume, cancel and retry act on the download;
+//   - a command the download does not offer right now is refused;
+//   - a running download cannot be removed out from under its Cancel;
+//   - every in-flight download is pushed, each with its own controls;
+//   - a closed Library receives no download pushes;
+//   - the Library reaches every match a page at a time.
+//
+// Downloads come from content::SlowDownloadHttpResponse, which sends a first
+// chunk and then holds the response open, so a download stays in progress
+// for as long as a test needs it.
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/json/json_writer.h"
+#include "base/memory/raw_ptr.h"
+#include "base/run_loop.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/test/bind.h"
+#include "base/test/run_until.h"
+#include "base/test/test_future.h"
+#include "base/time/time.h"
+#include "base/uuid.h"
+#include "base/values.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/download/public/common/download_item.h"
+#include "components/download/public/common/download_url_parameters.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/test/browser_test.h"
+#include "content/public/test/slow_download_http_response.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "tangent/browser/tangent_profile_domain.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_downloads_controller.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/views/view_utils.h"
+#include "url/gurl.h"
+
+namespace tangent {
+namespace {
+
+using download::DownloadItem;
+
+std::string CommandEvent(uint32_t id, std::string command) {
+  base::DictValue event;
+  event.Set("type", "downloads_command");
+  event.Set("id", static_cast<int>(id));
+  event.Set("command", std::move(command));
+  std::string json;
+  CHECK(base::JSONWriter::Write(event, &json));
+  return json;
+}
+
+std::string TypedEvent(std::string type) {
+  base::DictValue event;
+  event.Set("type", std::move(type));
+  std::string json;
+  CHECK(base::JSONWriter::Write(event, &json));
+  return json;
+}
+
+std::string QueryEvent(std::string query) {
+  base::DictValue event;
+  event.Set("type", "downloads_query");
+  event.Set("query", std::move(query));
+  std::string json;
+  CHECK(base::JSONWriter::Write(event, &json));
+  return json;
+}
+
+class TangentDownloadsTest : public TangentBrowserTestBase {
+ protected:
+  void SetUpOnMainThread() override {
+    TangentBrowserTestBase::SetUpOnMainThread();
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
+    ASSERT_TRUE(embedded_test_server()->Start());
+
+    view_ = views::AsViewClass<TangentBrowserView>(
+        BrowserView::GetBrowserViewForBrowser(browser()));
+    ASSERT_NE(view_, nullptr);
+    view_->InitializeWorkspaceViewportForTesting();
+    ASSERT_TRUE(view_->has_gpui_bridge());
+
+    // The controller follows the profile of the space the window displays.
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    const std::string profile_key = ProfileRuntimeKey(browser()->GetProfile());
+    service->EnsureCatalogInitialized(profile_key);
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    base::test::TestFuture<workspace::Status> created;
+    service->CreateDetachedSpace(space_id, profile_key, "Downloads",
+                                 "phosphor:planet", created.GetCallback());
+    ASSERT_EQ(created.Get(), workspace::Status::kOk);
+    base::test::TestFuture<workspace::SelectionOutcome> selected;
+    service->SelectSpace(view_->viewport_id(), space_id,
+                         selected.GetCallback());
+    ASSERT_EQ(selected.Get(), workspace::SelectionOutcome::kCommitted);
+    ASSERT_EQ(view_->DisplayedProfile(), browser()->GetProfile());
+  }
+
+  void TearDownOnMainThread() override {
+    SetActiveDownloadsPushCallbackForTesting({});
+    SetDownloadsListPushCallbackForTesting({});
+    for (DownloadItem* item : Downloads()) {
+      if (item->GetState() == DownloadItem::IN_PROGRESS) {
+        item->Cancel(/*user_cancel=*/false);
+      }
+    }
+    view_ = nullptr;
+    TangentBrowserTestBase::TearDownOnMainThread();
+  }
+
+  content::DownloadManager* manager() {
+    return browser()->GetProfile()->GetDownloadManager();
+  }
+
+  std::vector<DownloadItem*> Downloads() {
+    content::DownloadManager::DownloadVector items;
+    manager()->GetAllDownloads(&items);
+    return std::vector<DownloadItem*>(items.begin(), items.end());
+  }
+
+  // Starts one slow download and waits until it holds its first chunk, so
+  // its target is chosen and Pause / Cancel are real transitions.
+  DownloadItem* StartSlowDownload() {
+    std::set<uint32_t> before_ids;
+    for (DownloadItem* existing : Downloads()) {
+      before_ids.insert(existing->GetId());
+    }
+    manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+        embedded_test_server()->GetURL(
+            content::SlowDownloadHttpResponse::kUnknownSizeUrl),
+        TRAFFIC_ANNOTATION_FOR_TESTS));
+    DownloadItem* started = nullptr;
+    CHECK(base::test::RunUntil([&] {
+      for (DownloadItem* item : Downloads()) {
+        if (before_ids.contains(item->GetId())) {
+          continue;
+        }
+        started = item;
+        return started->GetState() == DownloadItem::IN_PROGRESS &&
+               !started->GetTargetFilePath().empty() &&
+               started->GetReceivedBytes() > 0;
+      }
+      return false;
+    }));
+    return started;
+  }
+
+  void Command(DownloadItem* item, std::string command) {
+    view_->OnGpuiEvent(CommandEvent(item->GetId(), std::move(command)));
+  }
+
+  raw_ptr<TangentBrowserView> view_ = nullptr;
+};
+
+// GPUI can pause, resume and cancel a download.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       PauseResumeAndCancelActOnTheDownload) {
+  DownloadItem* item = StartSlowDownload();
+
+  Command(item, "pause");
+  EXPECT_TRUE(item->IsPaused());
+  EXPECT_EQ(item->GetState(), DownloadItem::IN_PROGRESS);
+
+  Command(item, "resume");
+  EXPECT_FALSE(item->IsPaused());
+  EXPECT_EQ(item->GetState(), DownloadItem::IN_PROGRESS);
+
+  Command(item, "cancel");
+  EXPECT_EQ(item->GetState(), DownloadItem::CANCELLED);
+}
+
+// Retry downloads the same URL again; the cancelled download stays listed.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       RetryDownloadsACancelledDownloadAgain) {
+  DownloadItem* item = StartSlowDownload();
+  const GURL url = item->GetURL();
+  Command(item, "cancel");
+  ASSERT_EQ(item->GetState(), DownloadItem::CANCELLED);
+
+  Command(item, "retry");
+  ASSERT_TRUE(base::test::RunUntil([&] { return Downloads().size() == 2u; }));
+  DownloadItem* again = Downloads()[0] == item ? Downloads()[1] : Downloads()[0];
+  EXPECT_EQ(again->GetURL(), url);
+  EXPECT_NE(again->GetState(), DownloadItem::CANCELLED);
+  EXPECT_EQ(item->GetState(), DownloadItem::CANCELLED);
+}
+
+// The gateway re-checks the live download: a control drawn from a stale row
+// (or a forged event) does nothing.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       ACommandTheDownloadDoesNotOfferIsRefused) {
+  DownloadItem* item = StartSlowDownload();
+
+  // Running: no resume, no retry.
+  Command(item, "resume");
+  Command(item, "retry");
+  EXPECT_FALSE(item->IsPaused());
+  EXPECT_EQ(item->GetState(), DownloadItem::IN_PROGRESS);
+
+  // Paused: no second pause.
+  Command(item, "pause");
+  ASSERT_TRUE(item->IsPaused());
+  Command(item, "pause");
+  EXPECT_TRUE(item->IsPaused());
+
+  // Cancelled: nothing but retry.
+  Command(item, "cancel");
+  ASSERT_EQ(item->GetState(), DownloadItem::CANCELLED);
+  Command(item, "pause");
+  Command(item, "resume");
+  Command(item, "cancel");
+  EXPECT_EQ(item->GetState(), DownloadItem::CANCELLED);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(Downloads().size(), 1u);
+
+  // An unknown command or an unknown download is malformed, not a crash.
+  Command(item, "delete");
+  view_->OnGpuiEvent(CommandEvent(item->GetId() + 1000, "cancel"));
+  EXPECT_EQ(Downloads().size(), 1u);
+}
+
+// Every in-flight download is pushed, newest first, each carrying the controls
+// the host accepts for it.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       EveryInFlightDownloadIsPushedWithItsControls) {
+  std::vector<GpuiDownloadRowInfo> pushed;
+  SetActiveDownloadsPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& rows) { pushed = rows; }));
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  auto row_of = [&](DownloadItem* item) -> std::optional<GpuiDownloadRowInfo> {
+    auto it = std::find_if(pushed.begin(), pushed.end(),
+                           [&](const GpuiDownloadRowInfo& row) {
+                             return row.id == item->GetId();
+                           });
+    return it == pushed.end() ? std::nullopt
+                              : std::optional<GpuiDownloadRowInfo>(*it);
+  };
+
+  DownloadItem* first = StartSlowDownload();
+  DownloadItem* second = StartSlowDownload();
+  ASSERT_TRUE(base::test::RunUntil([&] { return pushed.size() == 2u; }));
+  for (DownloadItem* item : {first, second}) {
+    const std::optional<GpuiDownloadRowInfo> row = row_of(item);
+    ASSERT_TRUE(row);
+    EXPECT_EQ(row->state, GpuiDownloadState::kInProgress);
+    EXPECT_EQ(row->actions,
+              kGpuiDownloadActionPause | kGpuiDownloadActionCancel);
+    EXPECT_GT(row->received_bytes, 0);
+  }
+
+  Command(first, "pause");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<GpuiDownloadRowInfo> row = row_of(first);
+    return row && row->state == GpuiDownloadState::kPaused;
+  }));
+  EXPECT_EQ(row_of(first)->actions,
+            kGpuiDownloadActionResume | kGpuiDownloadActionCancel);
+  EXPECT_EQ(row_of(second)->state, GpuiDownloadState::kInProgress);
+
+  // A cancelled download leaves the in-flight set (it stays in the Library,
+  // where it offers Retry).
+  Command(first, "cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return pushed.size() == 1u; }));
+  EXPECT_FALSE(row_of(first));
+  EXPECT_TRUE(row_of(second));
+  Command(second, "cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return pushed.empty(); }));
+}
+
+// Remove on a running download would cancel it. The row hides the control and
+// the gateway refuses a stale or forged event by the same rule.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       ARunningDownloadCannotBeRemoved) {
+  DownloadItem* item = StartSlowDownload();
+  const uint32_t id = item->GetId();
+
+  base::DictValue remove;
+  remove.Set("type", "downloads_remove");
+  remove.Set("id", static_cast<int>(id));
+  std::string json;
+  ASSERT_TRUE(base::JSONWriter::Write(remove, &json));
+
+  view_->OnGpuiEvent(json);
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(manager()->GetDownload(id), item);
+  EXPECT_EQ(item->GetState(), DownloadItem::IN_PROGRESS);
+
+  // Once cancelled it offers Retry, not Cancel, and may leave the list.
+  Command(item, "cancel");
+  ASSERT_EQ(item->GetState(), DownloadItem::CANCELLED);
+  item = nullptr;
+  view_->OnGpuiEvent(json);
+  EXPECT_EQ(manager()->GetDownload(id), nullptr);
+}
+
+// Only the open Library draws these rows, so a download behind a closed one
+// pushes nothing and wakes no frames; opening it pushes the live truth.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       AClosedLibraryReceivesNoDownloadPushes) {
+  int active_pushes = 0;
+  int list_pushes = 0;
+  std::vector<GpuiDownloadRowInfo> active;
+  SetActiveDownloadsPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& rows) {
+        ++active_pushes;
+        active = rows;
+      }));
+  SetDownloadsListPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>&, size_t) { ++list_pushes; }));
+
+  DownloadItem* item = StartSlowDownload();
+  Command(item, "pause");
+  ASSERT_TRUE(item->IsPaused());
+  // Longer than the Library's 400ms debounce, so a stray push would land.
+  base::RunLoop run_loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, run_loop.QuitClosure(), base::Milliseconds(600));
+  run_loop.Run();
+  EXPECT_EQ(active_pushes, 0);
+  EXPECT_EQ(list_pushes, 0);
+
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  EXPECT_EQ(active_pushes, 1);
+  EXPECT_EQ(list_pushes, 1);
+  ASSERT_EQ(active.size(), 1u);
+  EXPECT_EQ(active[0].id, item->GetId());
+  EXPECT_EQ(active[0].state, GpuiDownloadState::kPaused);
+
+  view_->OnGpuiEvent(TypedEvent("downloads_closed"));
+  const int active_after_close = active_pushes;
+  Command(item, "resume");
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(active_pushes, active_after_close);
+}
+
+// The Library says how many match, and pages to them.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       TheLibraryReachesEveryMatchPageByPage) {
+  std::vector<GpuiDownloadRowInfo> rows;
+  size_t total = 0;
+  SetDownloadsListPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& pushed_rows,
+          size_t pushed_total) {
+        rows = pushed_rows;
+        total = pushed_total;
+      }));
+  view_->downloads_controller_for_testing()->SetPageSizeForTesting(2);
+  for (int i = 0; i < 3; ++i) {
+    StartSlowDownload();
+  }
+
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  EXPECT_EQ(rows.size(), 2u);
+  EXPECT_EQ(total, 3u);
+
+  view_->OnGpuiEvent(TypedEvent("downloads_show_more"));
+  EXPECT_EQ(rows.size(), 3u);
+  EXPECT_EQ(total, 3u);
+
+  // A new search starts over at one page, and counts only its matches.
+  view_->OnGpuiEvent(QueryEvent("no-such-download"));
+  EXPECT_TRUE(rows.empty());
+  EXPECT_EQ(total, 0u);
+  view_->OnGpuiEvent(QueryEvent(""));
+  EXPECT_EQ(rows.size(), 2u);
+  EXPECT_EQ(total, 3u);
+
+  // Closing the Library drops its search and its pages: reopening starts
+  // over on the first page of every download.
+  view_->OnGpuiEvent(TypedEvent("downloads_show_more"));
+  view_->OnGpuiEvent(QueryEvent("no-such-download"));
+  ASSERT_TRUE(rows.empty());
+  view_->OnGpuiEvent(TypedEvent("downloads_closed"));
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  EXPECT_EQ(rows.size(), 2u);
+  EXPECT_EQ(total, 3u);
+}
+
+}  // namespace
+}  // namespace tangent

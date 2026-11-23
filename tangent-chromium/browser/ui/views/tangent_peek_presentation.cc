@@ -20,6 +20,7 @@ void TangentPeekPresentation::SetPresentation(float recede,
                                               SkColor plate) {
   presentation_ =
       PresentationReceipt{recede, scrim, presented, snapshot_alpha, plate};
+  view_->NoteCoreAnimationMutated();
   // Apply, never interpret: GPUI owns the clocks and reports per tick; each
   // fact lands on exactly one native layer effect. No relayout and no
   // WebContents resize on this path — the recede is a layer transform, the
@@ -53,6 +54,7 @@ void TangentPeekPresentation::SetBounds(const gfx::Rect& bounds,
     return;
   }
   geometry_ = GeometryReceipt{bounds, corner_radius};
+  view_->NoteCoreAnimationMutated();
   // The receipt is the live authority for where the Peek's page shows; a
   // store-only receipt froze the native view at attach-time geometry, so a
   // window resize or sidebar change moved GPUI's card and scrim hole while the

@@ -82,9 +82,21 @@ void DestroyGpuiBridgeMac(uintptr_t handle);
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden);
 
 // Drive one GPUI frame (call at display cadence).
-/* Returns false once the GPUI window is dead (a draw panicked); the caller
- * should stop the frame timer for this window. */
-bool FrameTickGpuiMac(uintptr_t handle);
+/* `alive` is false once the GPUI window is dead (a draw panicked); the caller
+ * should stop the frame clock for this window. */
+TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle);
+
+// The window's on-screen fact, for GPUI's visibility and present retry.
+void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible);
+// Installs (or, with null, clears) the callback GPUI uses to ask for a frame.
+void SetFrameWakeGpuiMac(uintptr_t handle,
+                         TangentFrameWakeCallback callback,
+                         void* context);
+// Reports the NSWindow going on or off screen (occlusion, miniaturize) until
+// DestroyGpuiBridgeMac.
+void ObserveWindowVisibilityGpuiMac(
+    uintptr_t handle,
+    base::RepeatingCallback<void(bool)> on_visibility_changed);
 
 // Forward input events (view-local logical coordinates). Return true when
 // GPUI consumed the event.
@@ -484,6 +496,27 @@ struct GpuiHistoryEntryInfo {
   int64_t visit_time_unix_sec = 0;  // seconds since the Unix epoch
 };
 
+// A download row's state (TANGENT_DOWNLOAD_STATE_*): the DownloadItem state,
+// with a paused in-progress download as its own value.
+enum class GpuiDownloadState : uint8_t {
+  kInProgress = TANGENT_DOWNLOAD_STATE_IN_PROGRESS,
+  kPaused = TANGENT_DOWNLOAD_STATE_PAUSED,
+  kComplete = TANGENT_DOWNLOAD_STATE_COMPLETE,
+  kCancelled = TANGENT_DOWNLOAD_STATE_CANCELLED,
+  kInterrupted = TANGENT_DOWNLOAD_STATE_INTERRUPTED,
+};
+
+// GpuiDownloadRowInfo::actions bits (TANGENT_DOWNLOAD_ACTION_*): the
+// downloads_command values the controller accepts for the row right now.
+inline constexpr uint8_t kGpuiDownloadActionPause =
+    TANGENT_DOWNLOAD_ACTION_PAUSE;
+inline constexpr uint8_t kGpuiDownloadActionResume =
+    TANGENT_DOWNLOAD_ACTION_RESUME;
+inline constexpr uint8_t kGpuiDownloadActionCancel =
+    TANGENT_DOWNLOAD_ACTION_CANCEL;
+inline constexpr uint8_t kGpuiDownloadActionRetry =
+    TANGENT_DOWNLOAD_ACTION_RETRY;
+
 struct GpuiDownloadRowInfo {
   std::string filename;
   std::string kind;
@@ -495,6 +528,10 @@ struct GpuiDownloadRowInfo {
   // is resolved host-side (NSWorkspace) in SetDownloadsListGpuiMac's
   // marshalling.
   std::vector<uint8_t> icon_png;
+  int64_t received_bytes = 0;
+  int64_t total_bytes = 0;  // <= 0 when unknown
+  GpuiDownloadState state = GpuiDownloadState::kInProgress;
+  uint8_t actions = 0;  // kGpuiDownloadAction* bits
 };
 
 // One owned surface for the window projection (TangentSurfacesController),
@@ -655,12 +692,6 @@ void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour);
 void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba);
 // HTML5 fullscreen: GPUI hides all chrome and the content fills the window.
 void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen);
-// Download indicator pill: filename + progress (0..1, or -1 indeterminate) +
-// state (0 in-progress / 1 complete / 2 cancelled / 3 none/clear).
-void WindowSetDownloadGpuiMac(uintptr_t handle,
-                              const std::string& filename,
-                              float progress,
-                              uint8_t state);
 void WindowSetMediaGpuiMac(uintptr_t handle,
                            const std::array<uint8_t, 16>* tab_id,
                            const std::string& profile_key,
@@ -784,12 +815,23 @@ void SetHistoryGpuiMac(uintptr_t handle,
                        int64_t local_midnight_unix_sec,
                        uint64_t generation);
 // Push the Downloads library panel's row set (newest-first, already filtered by
-// the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
-// trailing time scalars — the panel buckets relative to now from each row's
-// time_unix_sec. Note the plural symbol `..._set_downloads` (this panel push)
-// vs the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
+// the panel's search text, as many pages as the panel asked for). `total` is
+// how many downloads match the query. The panel buckets relative to now from
+// each row's time_unix_sec.
 void SetDownloadsListGpuiMac(uintptr_t handle,
-                             const std::vector<GpuiDownloadRowInfo>& rows);
+                             const std::vector<GpuiDownloadRowInfo>& rows,
+                             size_t total);
+// Push every in-flight (in-progress or paused) download of the window's
+// profile, newest first, unfiltered.
+void SetActiveDownloadsGpuiMac(uintptr_t handle,
+                               const std::vector<GpuiDownloadRowInfo>& rows);
+// Browser-test receipts for the two download pushes above.
+void SetDownloadsListPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&,
+                                 size_t total)> callback);
+void SetActiveDownloadsPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&)>
+        callback);
 
 // Push the window's live surfaces (TangentSurfacesController::Refresh).
 void SetSurfacesGpuiMac(uintptr_t handle,

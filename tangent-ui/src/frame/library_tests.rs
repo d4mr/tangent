@@ -11,7 +11,92 @@ fn row(id: u32, filename: &str, kind: &str) -> DownloadRow {
         time_unix_sec: 0,
         id,
         icon_png: None,
+        received_bytes: 0,
+        total_bytes: None,
+        state: DownloadState::Complete,
+        actions: crate::state::DownloadActions::default(),
     }
+}
+
+fn in_flight(id: u32, state: DownloadState) -> DownloadRow {
+    DownloadRow {
+        state,
+        actions: crate::state::DownloadActions {
+            pause: state == DownloadState::InProgress,
+            resume: state == DownloadState::Paused,
+            cancel: true,
+            retry: false,
+        },
+        ..row(id, "file.zip", "Zip Archive")
+    }
+}
+
+/// The active set is the one source of in-flight rows. The list's copy of a
+/// live download (possibly a push behind) never doubles it.
+#[test]
+fn a_live_download_is_never_listed_twice() {
+    let active = [in_flight(10, DownloadState::Paused)];
+    let listed = [
+        in_flight(10, DownloadState::InProgress),
+        row(1, "a.pdf", "PDF"),
+        row(2, "b.zip", "Zip Archive"),
+    ];
+    let settled = settled_downloads(&listed, &active);
+    assert_eq!(settled.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(settled_downloads(&listed, &[]).len(), 3);
+}
+
+#[test]
+fn controls_are_exactly_the_hosts_actions_in_a_fixed_order() {
+    use crate::state::DownloadActions as A;
+    use DownloadCommand as C;
+    let mut download = row(1, "a.zip", "Zip Archive");
+    assert_eq!(download.commands().count(), 0);
+    download.actions = A { pause: true, resume: false, cancel: true, retry: false };
+    assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Pause, C::Cancel]);
+    download.actions = A { pause: false, resume: true, cancel: true, retry: false };
+    assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Resume, C::Cancel]);
+    download.actions = A { pause: false, resume: false, cancel: false, retry: true };
+    assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Retry]);
+}
+
+/// Removing a running download would cancel it unasked; it offers Cancel.
+#[test]
+fn only_a_download_that_cannot_be_cancelled_is_removable() {
+    assert!(!in_flight(1, DownloadState::InProgress).removable());
+    assert!(!in_flight(1, DownloadState::Paused).removable());
+    assert!(row(1, "a.zip", "Zip Archive").removable());
+}
+
+#[test]
+fn status_reads_the_transfer_and_the_state() {
+    let mut download = in_flight(1, DownloadState::InProgress);
+    download.received_bytes = 12_345_678;
+    download.total_bytes = Some(40_000_000);
+    assert_eq!(download_status(&download).as_deref(), Some("12.3 MB of 40.0 MB"));
+    assert_eq!(download.fraction(), Some(12_345_678.0 / 40_000_000.0));
+    download.total_bytes = None;
+    assert_eq!(download_status(&download).as_deref(), Some("12.3 MB"));
+    assert_eq!(download.fraction(), None);
+    download.state = DownloadState::Paused;
+    assert_eq!(download_status(&download).as_deref(), Some("Paused · 12.3 MB"));
+    download.state = DownloadState::Cancelled;
+    assert_eq!(download_status(&download).as_deref(), Some("Cancelled"));
+    download.state = DownloadState::Interrupted;
+    assert_eq!(download_status(&download).as_deref(), Some("Failed"));
+    download.state = DownloadState::Complete;
+    assert_eq!(download_status(&download), None);
+    assert_eq!(format_bytes(999), "999 B");
+    assert_eq!(format_bytes(1_000), "1.0 KB");
+    assert_eq!(format_bytes(2_500_000_000), "2.5 GB");
+}
+
+/// Rows past the 200 cap stay reachable, through "Show more".
+#[test]
+fn the_library_offers_the_rows_it_does_not_hold() {
+    assert_eq!(show_more_label(200, 200), None);
+    assert_eq!(show_more_label(3, 2), None);
+    assert_eq!(show_more_label(200, 950).as_deref(), Some("Show more · 750 not shown"));
 }
 
 /// With a kind chip on, Enter on the first armed row opens the first row shown,

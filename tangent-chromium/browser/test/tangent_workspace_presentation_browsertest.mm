@@ -39,8 +39,11 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "content/public/common/content_features.h"
+#include "tangent/browser/workspace/tangent_discard_protection.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -5457,6 +5460,175 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(TangentPresenterManager::GetInstance()->ResolvePeekHost(
                 live.peek_host_incarnation),
             nullptr);
+  ExpectSystemInvariants();
+}
+
+// Both panes of a split are displayed, including the one that is not the
+// host's active tab; a tab in the same host that no pane shows is not.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DiscardProtectionCoversEverySplitPane) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first_tab = AddTab(host, /*foreground=*/true);
+  const std::string second_tab = AddTab(host, /*foreground=*/false);
+  const std::string idle_tab = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first_tab);
+
+  base::test::TestFuture<TabSelectionOutcome> split_result;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(second_tab),
+                        split_result.GetCallback());
+  ASSERT_EQ(split_result.Get(), TabSelectionOutcome::kSelected);
+
+  const auto contents_of = [&](const std::string &tab) {
+    return TangentTabId::FindInModel(host->tab_strip_model(),
+                                     base::Uuid::ParseLowercase(tab));
+  };
+  EXPECT_TRUE(service_->IsTabDisplayedInAnyViewport(contents_of(first_tab)));
+  EXPECT_TRUE(service_->IsTabDisplayedInAnyViewport(contents_of(second_tab)));
+  EXPECT_FALSE(service_->IsTabDisplayedInAnyViewport(contents_of(idle_tab)));
+  EXPECT_EQ(DiscardProtectionFor(contents_of(second_tab)),
+            DiscardProtection::kDisplayed);
+  EXPECT_EQ(DiscardProtectionFor(contents_of(idle_tab)),
+            DiscardProtection::kUndisplayedHostTab);
+  ExpectSystemInvariants();
+}
+
+// "Open in Split View" offers exactly what the gateway would accept.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SplitMenuEligibilityMatchesTheGateway) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first_tab = AddTab(host, /*foreground=*/true);
+  const std::string second_tab = AddTab(host, /*foreground=*/false);
+  const std::string third_tab = AddTab(host, /*foreground=*/false);
+  const std::string other_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *other_host = AddBoundSpace(other_space_id);
+  ASSERT_NE(other_host, nullptr);
+  const std::string other_space_tab = AddTab(other_host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(first_tab);
+
+  const std::string viewport = view_->viewport_id();
+  EXPECT_TRUE(service_->CanCreateSplit(viewport, TabTarget(second_tab)));
+  // The tab on screen cannot split with itself, and a tab of another space
+  // cannot join this one.
+  EXPECT_FALSE(service_->CanCreateSplit(viewport, TabTarget(first_tab)));
+  EXPECT_FALSE(service_->CanCreateSplit(viewport, TabTarget(other_space_tab)));
+
+  base::test::TestFuture<TabSelectionOutcome> split_result;
+  service_->CreateSplit(viewport, TabTarget(second_tab),
+                        split_result.GetCallback());
+  ASSERT_EQ(split_result.Get(), TabSelectionOutcome::kSelected);
+  // Already split: nothing more can join.
+  EXPECT_FALSE(service_->CanCreateSplit(viewport, TabTarget(third_tab)));
+  ExpectSystemInvariants();
+}
+
+class TangentWorkspaceReplacementDiscardTest
+    : public TangentWorkspacePresentationTest {
+ public:
+  TangentWorkspaceReplacementDiscardTest() {
+    scoped_feature_list_.InitAndDisableFeature(features::kWebContentsDiscard);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// A discard of the Peek's page replaces its contents and must not read as the
+// resource being lost: the logical Peek survives with its identity.
+IN_PROC_BROWSER_TEST_F(TangentWorkspaceReplacementDiscardTest,
+                       PeekSurvivesDiscardOfItsContents) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  const GURL anchor_url("http://anchor.example/");
+  const std::string anchor_tab =
+      AddTab(space_host, /*foreground=*/true, anchor_url);
+  content::WebContents *anchor_contents = TangentTabId::FindInModel(
+      space_host->tab_strip_model(), base::Uuid::ParseLowercase(anchor_tab));
+  ASSERT_NE(anchor_contents, nullptr);
+  content::NavigateToURLBlockUntilNavigationsComplete(anchor_contents,
+                                                      anchor_url, 1);
+  SelectSpace(space_id);
+  SelectTab(anchor_tab);
+
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  const base::Uuid saved_id =
+      bridge
+          ->AddRow(base::Uuid::ParseLowercase(space_id), "Test space",
+                   anchor_url, u"Peek anchor", std::nullopt,
+                   base::Uuid::ParseLowercase(anchor_tab))
+          .value();
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(SavedTarget(space_id, saved_id.AsLowercaseString()),
+                        anchor_tab, /*favorite=*/true, favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+  SelectTab(anchor_tab);
+
+  workspace::PeekOpenIntent intent;
+  intent.source_viewport_id = workspace::ViewportId(view_->viewport_id());
+  intent.profile_key = workspace::ProfileKey(profile_key_);
+  intent.anchor_saved_id = workspace::SavedId(saved_id.AsLowercaseString());
+  intent.anchor_tab_id = workspace::TabId(anchor_tab);
+  intent.trigger.favorite_row_url = anchor_url;
+  intent.trigger.source_last_committed_url =
+      anchor_contents->GetLastCommittedURL();
+  intent.trigger.destination_url = GURL("http://offsite.example/");
+  intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+  intent.trigger.source_is_primary_main_frame = true;
+  intent.trigger.source_is_exact_displayed_favorite = true;
+  intent.trigger.renderer_initiated = true;
+  intent.trigger.initiated_by_link_click = true;
+  intent.trigger.has_transient_user_activation = true;
+  base::test::TestFuture<workspace::PeekOpenOutcome> opened;
+  service_->OpenPeek(std::move(intent), opened.GetCallback());
+  ASSERT_EQ(opened.Get(), workspace::PeekOpenOutcome::kOpened);
+  const workspace::PeekRecord opening =
+      service_->CatalogSnapshot().peeks.front();
+  service_->CompletePeekOpening(opening.target(),
+                                PeekResponseDecision::kCommitLive);
+  Browser *peek_host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
+      opening.peek_host_incarnation);
+  ASSERT_NE(peek_host, nullptr);
+  const base::Uuid peek_uuid =
+      base::Uuid::ParseLowercase(opening.peek_tab_id.value());
+  content::WebContents *peek_contents =
+      TangentTabId::FindInModel(peek_host->tab_strip_model(), peek_uuid);
+  ASSERT_NE(peek_contents, nullptr);
+  EXPECT_TRUE(service_->IsTabDisplayedInAnyViewport(peek_contents));
+  EXPECT_EQ(DiscardProtectionFor(peek_contents), DiscardProtection::kDisplayed);
+
+  // Chromium's FinishDiscard, in its order.
+  std::unique_ptr<content::WebContents> replacement =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(browser()->GetProfile()));
+  content::WebContents *replacement_ptr = replacement.get();
+  peek_contents->AboutToBeDiscarded(replacement_ptr);
+  replacement_ptr->GetController().CopyStateFrom(&peek_contents->GetController(),
+                                                 /*needs_reload=*/false);
+  replacement_ptr->SetWasDiscarded(true);
+  std::unique_ptr<content::WebContents> old_contents =
+      peek_host->tab_strip_model()->DiscardWebContents(peek_contents,
+                                                       std::move(replacement));
+  old_contents.reset();
+  base::RunLoop().RunUntilIdle();
+
+  const workspace::PeekRecord *live =
+      service_->state().FindPeek(opening.target());
+  ASSERT_NE(live, nullptr);
+  EXPECT_EQ(live->phase, workspace::PeekPhase::kLive);
+  EXPECT_EQ(TangentTabId::FindInModel(peek_host->tab_strip_model(), peek_uuid),
+            replacement_ptr);
   ExpectSystemInvariants();
 }
 

@@ -9,20 +9,117 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/logging.h"
+#include "base/task/sequenced_task_runner.h"
 
 namespace tangent {
 
+namespace {
+
+constexpr base::TimeDelta kFallbackInterval = base::Hertz(120);
+
+}  // namespace
+
+struct TangentFrameClock::WakeRelay {
+  scoped_refptr<base::SequencedTaskRunner> task_runner;
+  base::WeakPtr<TangentFrameClock> clock;
+};
+
 TangentFrameClock::TangentFrameClock(
     base::RepeatingCallback<int64_t()> display_id,
-    base::RepeatingClosure tick)
-    : display_id_(std::move(display_id)), tick_(std::move(tick)) {}
+    base::RepeatingCallback<TickResult()> tick)
+    : display_id_(std::move(display_id)), tick_(std::move(tick)) {
+  wake_relay_ = std::make_unique<WakeRelay>(
+      base::SequencedTaskRunner::GetCurrentDefault(),
+      weak_factory_.GetWeakPtr());
+}
 
 TangentFrameClock::~TangentFrameClock() {
   Stop();
 }
 
+// static
+void TangentFrameClock::OnFrameWake(void* context) {
+  const auto* relay = static_cast<const WakeRelay*>(context);
+  relay->task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce(&TangentFrameClock::RequestFrame, relay->clock));
+}
+
 void TangentFrameClock::Start() {
+  Apply(policy_.Start(base::TimeTicks::Now()));
+}
+
+void TangentFrameClock::Stop() {
+  Apply(policy_.Stop());
+}
+
+void TangentFrameClock::RequestFrame() {
+  Apply(policy_.OnDemand(base::TimeTicks::Now()));
+}
+
+void TangentFrameClock::SetVisible(bool visible) {
+  Apply(policy_.OnVisibilityChanged(visible, base::TimeTicks::Now()));
+}
+
+void TangentFrameClock::Apply(const FrameClockPolicy::Effects& effects) {
+  if (effects.wants_vsync) {
+    if (!vsync_callback_ && !frame_timer_.IsRunning()) {
+      BindVSyncSource();
+    }
+  } else {
+    ReleaseVSyncSource();
+  }
+  if (effects.wake_after) {
+    wake_timer_.Start(FROM_HERE, *effects.wake_after, this,
+                      &TangentFrameClock::OnWakeTimer);
+  } else {
+    wake_timer_.Stop();
+  }
+  if (effects.run_tick) {
+    RunTick();
+  }
+}
+
+void TangentFrameClock::RunTick() {
+  // Follow the window's display: re-resolve it about once a second (cheap;
+  // a display change mid-animation costs at most that long of the old
+  // cadence) and re-arm the clock when it moved.
+  if (++ticks_since_display_check_ >= 120) {
+    ticks_since_display_check_ = 0;
+    BindVSyncSource();
+  }
+  ++ticks_run_;
+  const base::WeakPtr<TangentFrameClock> self = weak_factory_.GetWeakPtr();
+  const TickResult result = tick_.Run();
+  if (self) {
+    Apply(policy_.OnTickFinished(result, base::TimeTicks::Now()));
+  }
+}
+
+void TangentFrameClock::OnVSync(ui::VSyncParamsMac params) {
+  base::TimeDelta interval =
+      params.callback_times_valid
+          ? params.callback_interval
+          : (display_link_ ? display_link_->GetRefreshInterval()
+                           : kFallbackInterval);
+  if (interval <= base::TimeDelta()) {
+    interval = kFallbackInterval;
+  }
+  policy_.set_min_frame_interval(interval);
+  Apply(policy_.OnVSync(base::TimeTicks::Now(), interval));
+}
+
+void TangentFrameClock::OnFallbackTimer() {
+  Apply(policy_.OnVSync(base::TimeTicks::Now(), kFallbackInterval));
+}
+
+void TangentFrameClock::OnWakeTimer() {
+  Apply(policy_.OnWakeTimer(base::TimeTicks::Now()));
+}
+
+void TangentFrameClock::BindVSyncSource() {
   const int64_t display_id = display_id_.Run();
   if (display_id != display::kInvalidDisplayId &&
       display_id == display_link_display_id_ && vsync_callback_) {
@@ -53,49 +150,24 @@ void TangentFrameClock::Start() {
   }
   if (vsync_callback_) {
     frame_timer_.Stop();
+    policy_.set_min_frame_interval(display_link_->GetRefreshInterval());
     VLOG(1) << "TangentBrowserView: frame clock = display link, display "
             << display_id << " interval "
             << display_link_->GetRefreshInterval().InMicroseconds() << "us";
   } else if (!frame_timer_.IsRunning()) {
     LOG(WARNING) << "TangentBrowserView: no display link for display "
                  << display_id << "; frame clock = 120Hz timer";
-    frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
-                       &TangentFrameClock::Tick);
+    policy_.set_min_frame_interval(kFallbackInterval);
+    frame_timer_.Start(FROM_HERE, kFallbackInterval, this,
+                       &TangentFrameClock::OnFallbackTimer);
   }
 }
 
-void TangentFrameClock::Stop() {
+void TangentFrameClock::ReleaseVSyncSource() {
   frame_timer_.Stop();
   vsync_callback_.reset();
   display_link_.reset();
-}
-
-void TangentFrameClock::OnVSync(ui::VSyncParamsMac params) {
-  const base::TimeTicks now = base::TimeTicks::Now();
-  base::TimeDelta interval = params.callback_times_valid
-                                 ? params.callback_interval
-                                 : (display_link_ ? display_link_->GetRefreshInterval()
-                                                  : base::Hertz(120));
-  if (interval <= base::TimeDelta()) {
-    interval = base::Hertz(120);
-  }
-  // One frame per backlog (see last_vsync_frame_).
-  if (!last_vsync_frame_.is_null() && now - last_vsync_frame_ < interval / 2) {
-    return;
-  }
-  last_vsync_frame_ = now;
-  Tick();
-}
-
-void TangentFrameClock::Tick() {
-  // Follow the window's display: re-resolve it about once a second (cheap;
-  // a display change mid-animation costs at most that long of the old
-  // cadence) and re-arm the clock when it moved.
-  if (++ticks_since_display_check_ >= 120) {
-    ticks_since_display_check_ = 0;
-    Start();
-  }
-  tick_.Run();
+  display_link_display_id_ = display::kInvalidDisplayId;
 }
 
 }  // namespace tangent

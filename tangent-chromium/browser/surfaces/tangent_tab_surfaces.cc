@@ -67,7 +67,16 @@ void ScopedSurface::Reset() {
 TangentTabSurfaces::TangentTabSurfaces(content::WebContents* contents)
     : content::WebContentsUserData<TangentTabSurfaces>(*contents) {}
 
-TangentTabSurfaces::~TangentTabSurfaces() = default;
+TangentTabSurfaces::~TangentTabSurfaces() {
+  if (entries_.empty()) {
+    return;
+  }
+  // Disarm every ScopedSurface first: an observer's refresh could otherwise
+  // reach Unregister for an entry this destructor already dropped.
+  weak_factory_.InvalidateWeakPtrs();
+  entries_.clear();
+  NotifyChanged();
+}
 
 // static
 void TangentTabSurfaces::AddObserver(Observer* observer) {

@@ -798,6 +798,8 @@ public:
                      StatusCallback callback = {});
   void ReorderSpace(SpaceId space_id, size_t to_index,
                     StatusCallback callback = {});
+  void ReorderSpaceBefore(SpaceId space_id, std::optional<SpaceId> before,
+                          StatusCallback callback = {});
   // Physical host lifecycle notifications enter through the same serialized
   // reducer queue as selection. Bind is used after checked creation/restore;
   // unbind is incarnation-safe via `expected_host`.
@@ -852,6 +854,11 @@ public:
   TrySelectTabSynchronously(ViewportId viewport_id, TabTarget target);
   void CreateSplit(ViewportId viewport_id, TabTarget target,
                    TabSelectionCallback callback = {});
+  // Why CreateSplit would refuse this right now; nullopt when it would run.
+  // The reducer and the "Open in Split View" menu item share this one rule.
+  std::optional<TabSelectionOutcome> CreateSplitRefusal(
+      const ViewportId& viewport_id,
+      const TabTarget& target) const;
   void CloseSplit(ViewportId viewport_id, TabTarget target,
                   TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
@@ -991,6 +998,9 @@ private:
   void ReduceSetSpaceTheme(SpaceId space_id, std::vector<std::string> colors,
                            double grain, int appearance, double translucency,
                            StatusCallback callback);
+  void ReduceReorderSpaceBefore(SpaceId space_id,
+                                std::optional<SpaceId> before,
+                                StatusCallback callback);
   void ReduceReorderSpace(SpaceId space_id, size_t to_index,
                           StatusCallback callback);
   void ReduceBindHost(SpaceId space_id, ProfileKey profile_key, HostHandle host,

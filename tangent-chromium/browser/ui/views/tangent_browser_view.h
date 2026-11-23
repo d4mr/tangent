@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
+#include "tangent/browser/ui/views/tangent_frame_clock_policy.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_extension_popup.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
@@ -345,10 +346,24 @@ class TangentBrowserView : public BrowserView,
   // True once the GPUI bridge for this window is live (a handle exists).
   // Gates the no-NTP empty-state keep-open so a bridgeless window still closes.
   bool has_gpui_bridge() const { return gpui_handle_ != 0; }
+  TangentDownloadsController* downloads_controller_for_testing() {
+    return downloads_controller_.get();
+  }
+  TangentFrameClock* frame_clock_for_testing() { return frame_clock_.get(); }
+  uint64_t core_animation_flushes_for_testing() const {
+    return core_animation_flushes_;
+  }
+  // Puts the window on or off screen as far as GPUI and the clock know. Real
+  // occlusion notifications stop counting from the first call: browser tests
+  // force those to "visible".
+  void SetWindowVisibleForTesting(bool visible);
   // Opaque GPUI window handle for the *GpuiMac push wrappers; 0 until the
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
+  // A native layer changed: the next frame commits it even if GPUI drew
+  // nothing.
+  void NoteCoreAnimationMutated() { core_animation_mutated_ = true; }
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -565,8 +580,14 @@ class TangentBrowserView : public BrowserView,
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
 
-  // Drives one GPUI frame; called by frame_clock_ at display cadence.
-  void OnFrameTick();
+  // Drives one GPUI frame; called by frame_clock_ when a frame is needed.
+  FrameClockPolicy::TickReport OnFrameTick();
+  // The one gateway for the window going on or off screen.
+  void OnWindowVisibilityChanged(bool visible);
+  void ApplyWindowVisibility(bool visible);
+  // Re-reads the effective page's HTML5 fullscreen state into GPUI. Runs on
+  // the page's toggle and on every displayed-contents change.
+  void SyncDisplayedFullscreenToGpui();
 
   // Rebinds loading observation to the workspace service's DISPLAYED
   // WebContents (space or favorites host), mirroring SyncZoomToGpui's
@@ -713,6 +734,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventReadingListRemove(const base::DictValue& event);
   void OnEventReadingListMarkRead(const base::DictValue& event);
   void OnEventSpaceRenamed(const base::DictValue& event);
+  void OnEventSpaceReordered(const base::DictValue& event);
   void OnEventTabRenamed(const base::DictValue& event);
   void OnEventSpaceIconChanged(const base::DictValue& event);
   void OnEventSidebarResizeStarted(const base::DictValue& event);
@@ -748,6 +770,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
+  void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
@@ -768,6 +791,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsQuery(const base::DictValue& event);
   void OnEventDownloadsOpen(const base::DictValue& event);
   void OnEventDownloadsRemove(const base::DictValue& event);
+  void OnEventDownloadsShowMore(const base::DictValue& event);
+  void OnEventDownloadsCommand(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);
   // GPUI recomputed the window-drag dead zones (rects of chrome with no
   // interactive element, pushed deduped on change); stores them on the GPUI
@@ -877,9 +902,17 @@ class TangentBrowserView : public BrowserView,
   // palette); the palette is retired on the transition back to non-empty.
   bool empty_state_ = false;
 
-  // Last-pushed HTML5 fullscreen state of the effective active tab (polled on
-  // the frame tick; drives GPUI's chrome-hide).
+  // Last-pushed HTML5 fullscreen state of the effective active tab (drives
+  // GPUI's chrome-hide).
   bool last_fullscreen_ = false;
+
+  // Whether the window is on screen, as last told to GPUI and the clock.
+  bool window_visible_ = true;
+  bool window_visibility_forced_for_testing_ = false;
+  // A native layer write since the last frame's commit; that frame must
+  // flush it even when GPUI itself drew nothing.
+  bool core_animation_mutated_ = false;
+  uint64_t core_animation_flushes_ = 0;
 
   // False while Chromium is constructing/restoring the physical viewport.
   // Tangent observers must not project or persist that transient topology;
@@ -902,9 +935,9 @@ class TangentBrowserView : public BrowserView,
   void StartFrameClock();
 
   // Loading observation is re-pointed to DisplayedContents on every coherent
-  // presentation/tab sync. The frame tick remains a cheap fallback sampler,
-  // while DidStartNavigation authoritatively classifies primary-main-frame
-  // reloads before DidStartLoading pushes the matching load edge.
+  // presentation/tab sync. DidStartNavigation authoritatively classifies
+  // primary-main-frame reloads before DidStartLoading pushes the matching
+  // load edge.
   bool last_loading_ = false;
   class DisplayedLoadingObserver;
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
