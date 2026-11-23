@@ -72,6 +72,7 @@ fn mount(cx: &mut TestAppContext) -> &mut VisualTestContext {
                 is_muted: false,
                 split_group: 0,
                 space_id: SPACE,
+                capture_flags: 0,
             })
             .collect();
         state.active_tab_id = Some(tab_key(2));

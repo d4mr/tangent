@@ -1,0 +1,204 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/surfaces/tangent_protected_media.h"
+
+#include <array>
+#include <cstddef>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/timer/timer.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/url_formatter/elide_url.h"
+#include "content/public/browser/document_service.h"
+#include "content/public/browser/page.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
+#include "tangent/browser/surfaces/protected_media.mojom.h"
+#include "tangent/browser/surfaces/tangent_surface.h"
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "url/origin.h"
+
+namespace tangent::surfaces {
+
+namespace {
+
+constexpr size_t kMaxKeySystemBytes = 64;
+// Bounds what one tab remembers; past it a dismissed origin can ask again.
+constexpr size_t kMaxDismissedOrigins = 32;
+constexpr std::array<std::string_view, 3> kProtectedKeySystems = {
+    "com.widevine.alpha",
+    "com.microsoft.playready",
+    "com.apple.fps",
+};
+
+class ProtectedMediaNotice
+    : public content::WebContentsUserData<ProtectedMediaNotice>,
+      public content::WebContentsObserver,
+      public SurfaceClient {
+ public:
+  ProtectedMediaNotice(const ProtectedMediaNotice&) = delete;
+  ProtectedMediaNotice& operator=(const ProtectedMediaNotice&) = delete;
+  ~ProtectedMediaNotice() override = default;
+
+  void OnRefused(const url::Origin& origin) {
+    if (phase_ != Phase::kWatching) {
+      return;
+    }
+    if (dismissed_.contains(origin)) {
+      phase_ = Phase::kSettled;
+      return;
+    }
+    phase_ = Phase::kWaitingForPlayback;
+    origin_ = origin;
+    grace_.Start(FROM_HERE, kProtectedMediaPlaybackGrace,
+                 base::BindOnce(&ProtectedMediaNotice::ShowCard,
+                                base::Unretained(this)));
+  }
+
+  // content::WebContentsObserver:
+  void PrimaryPageChanged(content::Page&) override { Reset(Phase::kWatching); }
+  void MediaStartedPlaying(const MediaPlayerInfo&,
+                           const content::MediaPlayerId&) override {
+    OnPlaybackStarted();
+  }
+
+  // Whatever the page probed for, it can play.
+  void OnPlaybackStarted() { Reset(Phase::kSettled); }
+
+  // SurfaceClient: the card only informs, so closing it is the one answer.
+  bool OnSurfaceAction(const SurfaceAnswer& answer) override {
+    if (answer.action != SurfaceAction::kDismiss || phase_ != Phase::kShown) {
+      return false;
+    }
+    if (dismissed_.size() < kMaxDismissedOrigins) {
+      dismissed_.insert(origin_);
+    }
+    Reset(Phase::kSettled);
+    return true;
+  }
+
+ private:
+  friend class content::WebContentsUserData<ProtectedMediaNotice>;
+
+  // One page's progress; a new primary page starts again at kWatching.
+  enum class Phase { kWatching, kWaitingForPlayback, kShown, kSettled };
+
+  explicit ProtectedMediaNotice(content::WebContents* contents)
+      : content::WebContentsUserData<ProtectedMediaNotice>(*contents),
+        content::WebContentsObserver(contents) {}
+
+  void ShowCard() {
+    // This object exists only since the first refusal, so playback that began
+    // before it never reached MediaStartedPlaying. Ask the tab.
+    if (GetWebContents().GetCurrentlyPlayingVideoCount() > 0 ||
+        GetWebContents().IsCurrentlyAudible()) {
+      phase_ = Phase::kSettled;
+      return;
+    }
+    phase_ = Phase::kShown;
+    InfoBarFacts facts;
+    facts.title = "Protected content isn't supported yet";
+    facts.message = base::StrCat(
+        {base::UTF16ToUTF8(url_formatter::FormatOriginForSecurityDisplay(
+             origin_, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC)),
+         " asked to play DRM-protected media, as services like Netflix and "
+         "Spotify do. Tangent can't play it yet."});
+    facts.closeable = true;
+    surface_ = TangentTabSurfaces::Register(&GetWebContents(), this,
+                                            std::move(facts));
+  }
+
+  void Reset(Phase phase) {
+    grace_.Stop();
+    surface_ = ScopedSurface();
+    phase_ = phase;
+  }
+
+  Phase phase_ = Phase::kWatching;
+  url::Origin origin_;
+  std::set<url::Origin> dismissed_;
+  base::OneShotTimer grace_;
+  ScopedSurface surface_;
+
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(ProtectedMediaNotice);
+
+// Lives as long as its document's pipe, which is one message.
+class ProtectedMediaReporter final
+    : public content::DocumentService<mojom::ProtectedMediaReporter> {
+ public:
+  ProtectedMediaReporter(
+      content::RenderFrameHost& frame,
+      mojo::PendingReceiver<mojom::ProtectedMediaReporter> receiver)
+      : DocumentService(frame, std::move(receiver)) {}
+
+  void KeySystemRefused(const std::string& key_system) override {
+    content::RenderFrameHost& frame = render_frame_host();
+    content::WebContents* contents =
+        content::WebContents::FromRenderFrameHost(&frame);
+    // A prerendered or cached page is not what the user is looking at, and a
+    // contents that is not a tab has no window to draw the card.
+    if (!frame.IsActive() || !frame.GetPage().IsPrimary() ||
+        !tabs::TabInterface::MaybeGetFromContents(contents)) {
+      return;
+    }
+    ReportKeySystemRefused(contents, origin(), key_system);
+  }
+};
+
+void BindReporter(
+    content::RenderFrameHost* frame,
+    mojo::PendingReceiver<mojom::ProtectedMediaReporter> receiver) {
+  // Owns itself: DocumentService deletes it with the document or the pipe.
+  new ProtectedMediaReporter(*frame, std::move(receiver));
+}
+
+}  // namespace
+
+void AddProtectedMediaBinder(
+    mojo::BinderMapWithContext<content::RenderFrameHost*>* map) {
+  map->Add<mojom::ProtectedMediaReporter>(&BindReporter);
+}
+
+bool IsProtectedKeySystem(std::string_view key_system) {
+  if (key_system.size() > kMaxKeySystemBytes) {
+    return false;
+  }
+  for (std::string_view family : kProtectedKeySystems) {
+    if (key_system == family ||
+        base::StartsWith(key_system, base::StrCat({family, "."}))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ReportKeySystemRefused(content::WebContents* contents,
+                            const url::Origin& origin,
+                            std::string_view key_system) {
+  if (!contents || origin.opaque() || !IsProtectedKeySystem(key_system)) {
+    return;
+  }
+  ProtectedMediaNotice::CreateForWebContents(contents);
+  ProtectedMediaNotice::FromWebContents(contents)->OnRefused(origin);
+}
+
+void SimulatePlaybackStartedForTesting(content::WebContents* contents) {
+  if (auto* notice = ProtectedMediaNotice::FromWebContents(contents)) {
+    notice->OnPlaybackStarted();
+  }
+}
+
+}  // namespace tangent::surfaces

@@ -8018,4 +8018,80 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ReorderTabMovesThroughTheGatewayAndRefusesBadIndexes) {
+  const std::string space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  const std::string third = AddTab(host, /*foreground=*/false);
+  TabStripModel *model = host->tab_strip_model();
+  const int first_index = model->GetIndexOfWebContents(
+      service_->Resolve(TabTarget(first)).contents);
+  const int last_index = model->count() - 1;
+  content::WebContents *active = model->GetActiveWebContents();
+
+  EXPECT_EQ(service_->ReorderTab(TabTarget(first), last_index), last_index);
+  EXPECT_EQ(model->GetIndexOfWebContents(
+                service_->Resolve(TabTarget(first)).contents),
+            last_index);
+  EXPECT_EQ(model->GetActiveWebContents(), active)
+      << "a reorder does not change which tab is active";
+  EXPECT_EQ(service_->ReorderTab(TabTarget(first), last_index), last_index)
+      << "already there";
+
+  EXPECT_EQ(service_->ReorderTab(TabTarget(second), -1), std::nullopt);
+  EXPECT_EQ(service_->ReorderTab(TabTarget(second), model->count()),
+            std::nullopt);
+  const std::string missing =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  EXPECT_EQ(service_->ReorderTab(TabTarget(missing), first_index),
+            std::nullopt);
+  EXPECT_NE(model->GetIndexOfWebContents(
+                service_->Resolve(TabTarget(third)).contents),
+            TabStripModel::kNoTab);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ActivatingInAHiddenSpaceRefusesASpaceOnScreen) {
+  const std::string shown_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string hidden_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *shown_host = AddBoundSpace(shown_space);
+  Browser *hidden_host = AddBoundSpace(hidden_space);
+  ASSERT_NE(shown_host, nullptr);
+  ASSERT_NE(hidden_host, nullptr);
+  const std::string shown_first = AddTab(shown_host, /*foreground=*/true);
+  const std::string shown_second = AddTab(shown_host, /*foreground=*/false);
+  AddTab(hidden_host, /*foreground=*/true);
+  const std::string hidden_other = AddTab(hidden_host, /*foreground=*/false);
+  SelectSpace(shown_space);
+  SelectTab(shown_first);
+
+  content::WebContents *hidden_contents =
+      service_->Resolve(TabTarget(hidden_other)).contents;
+  ASSERT_NE(hidden_host->tab_strip_model()->GetActiveWebContents(),
+            hidden_contents);
+  EXPECT_TRUE(service_->ActivateTabInUnpresentedSpace(TabTarget(hidden_other)));
+  EXPECT_EQ(hidden_host->tab_strip_model()->GetActiveWebContents(),
+            hidden_contents);
+
+  content::WebContents *shown_active =
+      shown_host->tab_strip_model()->GetActiveWebContents();
+  EXPECT_FALSE(service_->ActivateTabInUnpresentedSpace(TabTarget(shown_second)))
+      << "a viewport's selection owns what its committed space shows";
+  EXPECT_EQ(shown_host->tab_strip_model()->GetActiveWebContents(),
+            shown_active);
+
+  const std::string missing =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  EXPECT_FALSE(service_->ActivateTabInUnpresentedSpace(TabTarget(missing)));
+  ExpectSystemInvariants();
+}
+
 } // namespace tangent

@@ -3,6 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,7 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
   profile_key_ = profile_key;
   query_profile_key_.clear();
   history_query_text_.clear();
+  pager_.BeginQuery(/*keep_depth=*/false);
   if (view_->gpui_handle()) {
     SetHistoryGpuiMac(view_->gpui_handle(), {},
                       base::Time::Now().LocalMidnight().ToTimeT(),
@@ -53,23 +55,37 @@ void TangentHistoryController::HandleHistoryQuery(const std::string& text,
     return;
   }
   RebindProfile(profile);
+  // Retain the query so a subsequent history_delete can re-run it to reconcile
+  // the panel (the reading-list unsave discipline: mutate, then re-push truth).
+  const std::u16string query = base::UTF8ToUTF16(text);
+  // The same search again is a re-read (a delete): it keeps what was loaded.
+  const bool keep_depth =
+      query == history_query_text_ && query_profile_key_ == profile_key_;
+  history_query_text_ = query;
+  query_profile_key_ = profile_key_;
+  RunQuery(profile, pager_.BeginQuery(keep_depth), generation);
+}
+
+void TangentHistoryController::HandleHistoryLoadMore(uint64_t generation) {
+  Profile* profile = view_->DisplayedProfile();
+  if (!profile || generation != query_generation_ ||
+      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_ ||
+      history_task_tracker_.HasTrackedTasks()) {
+    return;
+  }
+  if (std::optional<history::QueryOptions> next = pager_.NextPage()) {
+    RunQuery(profile, std::move(*next), generation);
+  }
+}
+
+void TangentHistoryController::RunQuery(Profile* profile,
+                                        history::QueryOptions options,
+                                        uint64_t generation) {
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!history) {
     return;
   }
-  // Retain the query so a subsequent history_delete can re-run it to reconcile
-  // the panel (the reading-list unsave discipline: mutate, then re-push truth).
-  history_query_text_ = base::UTF8ToUTF16(text);
-  query_profile_key_ = profile_key_;
-
-  history::QueryOptions options;
-  // Cap the push (empty text = most recent visits, newest first by default).
-  options.max_count = 100;
-  // chrome://history's rule: one entry per (url, day), keeping the latest
-  // visit — so GPUI's `id("hist-{days_ago}-{url}")` stays unique per bucket.
-  options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
-
   // This browse query is independent of the palette autocomplete stack; cancel
   // only the prior browse query (both this and the next post to the same
   // sequenced history backend runner, so a delete-then-query pair is ordered).
@@ -85,19 +101,20 @@ void TangentHistoryController::OnHistoryQueryComplete(
     uint64_t generation,
     history::QueryResults results) {
   Profile* profile = view_->DisplayedProfile();
-  if (!view_->gpui_handle() || !profile ||
+  if (!view_->gpui_handle() || !profile || generation != query_generation_ ||
       profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
     return;
   }
+  pager_.AcceptPage(results);
   std::vector<GpuiHistoryEntryInfo> entries;
-  entries.reserve(results.size());
-  for (const history::URLResult& result : results) {
+  entries.reserve(pager_.rows().size());
+  for (const TangentHistoryPager::Row& row : pager_.rows()) {
     GpuiHistoryEntryInfo info;
-    info.url = result.url().spec();
-    info.title = base::UTF16ToUTF8(result.title());
+    info.url = row.url.spec();
+    info.title = base::UTF16ToUTF8(row.title);
     // GURL::host() returns std::string_view in 150 — construct explicitly.
-    info.host = std::string(result.url().host());
-    info.visit_time_unix_sec = result.visit_time().ToTimeT();
+    info.host = std::string(row.url.host());
+    info.visit_time_unix_sec = row.visit_time.ToTimeT();
     entries.push_back(std::move(info));
   }
   // Local-time scalars for GPUI's TODAY/YESTERDAY/weekday bucketing (host owns

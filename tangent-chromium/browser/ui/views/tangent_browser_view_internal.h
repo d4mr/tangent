@@ -334,8 +334,6 @@ TangentWorkspaceService::ResolvedTabTarget FindProfileLiveTab(
     Profile* profile,
     const base::Uuid& tab_id);
 
-std::map<std::string, std::u16string>& TabCustomTitles();
-
 // 16 UUID bytes from a lowercase UUID string. Zeroed on malformed input.
 std::array<uint8_t, 16> UuidBytesFromString(const std::string& uuid_string);
 

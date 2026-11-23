@@ -19,11 +19,22 @@ source_set("sb_config") {
 source_set("unit_tests") {
   testonly = true
 
-  sources = [ "tangent_sb_config_unittest.cc" ]
+  sources = [
+    "tangent_outbound_defaults_unittest.cc",
+    "tangent_sb_config_unittest.cc",
+  ]
 
   deps = [
     ":sb_config",
     "//base",
+    "//build:branding_buildflags",
+    "//components/autofill/core/common:features",
+    "//components/network_time",
+    "//components/prefs:test_support",
+    "//components/safe_browsing/core/browser:client_side_detection_service_base",
+    "//components/safe_browsing/core/browser/password_protection",
+    "//components/safe_browsing/core/common:safe_browsing_prefs",
+    "//google_apis",
     "//components/safe_browsing/core/browser/db:sb_protocol_config",
     "//components/safe_browsing/core/browser/db:sb_protocol_manager_util",
     "//components/safe_browsing/core/browser/db:v5_search_hashes_util",

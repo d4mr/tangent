@@ -10,6 +10,7 @@ source_set("unit_tests") {
 
   sources = [
     "tangent_session_restore_attempt_unittest.cc",
+    "tangent_tab_custom_title_unittest.cc",
     "tangent_tab_restore_scope_unittest.cc",
     "tangent_window_tag_controller_unittest.cc",
   ]
@@ -19,9 +20,15 @@ source_set("unit_tests") {
     "//chrome/browser/sessions",
     "//chrome/browser/ui",
     "//chrome/browser/ui/browser_window:create_browser_window",
+    "//chrome/test:test_support",
     "//chrome/test:test_support_unit",
     "//components/sessions",
     "//content/test:test_support",
     "//testing/gtest",
   ]
+
+  if (is_mac) {
+    sources += [ "tangent_keychain_identity_unittest.cc" ]
+    deps += [ "//components/os_crypt/common:keychain_password_mac" ]
+  }
 }

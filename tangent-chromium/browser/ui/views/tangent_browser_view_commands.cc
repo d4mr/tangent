@@ -578,22 +578,8 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
 }
 
 void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const auto target = service->Resolve(command);
-  if (!target) {
-    return;
-  }
-  TabStripModel* model = target.host->tab_strip_model();
-  const int index = model->GetIndexOfWebContents(target.contents);
-  if (index == TabStripModel::kNoTab) {
-    return;
-  }
-  // Detach before destruction. The host's deferred TabStripModel observer is
-  // responsible for the single authoritative reconciliation onto the next
-  // active tab or Landing; close commands do not duplicate that state machine.
-  model->CloseWebContentsAt(index,
-                            TabCloseTypes::CLOSE_USER_GESTURE |
-                                TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  // A target that no longer resolves is a stale command: nothing to close.
+  TangentWorkspaceService::GetInstance()->CloseTab(command);
 }
 
 void TangentBrowserView::HandleTabMovedToSpace(workspace::TabTarget command,
@@ -712,13 +698,13 @@ void TangentBrowserView::HandleTabReordered(
     if (anchor_index == TabStripModel::kNoTab) {
       return;
     }
-    // MoveWebContentsAt takes the FINAL index: in front of an anchor that
-    // sits after the tab is one lower once the tab leaves its slot.
+    // ReorderTab takes the FINAL index: in front of an anchor that sits after
+    // the tab is one lower once the tab leaves its slot.
     to_index = anchor_index > from_index ? anchor_index - 1 : anchor_index;
   }
-  if (to_index != from_index) {
-    model->MoveWebContentsAt(from_index, to_index,
-                             /*select_after_move=*/false);
+  if (to_index != from_index && !service->ReorderTab(command, to_index)) {
+    // The old order stands, and the projection below shows it.
+    VLOG(1) << "Tangent: tab reorder refused";
   }
   SyncTabsToAllWindows();
 }

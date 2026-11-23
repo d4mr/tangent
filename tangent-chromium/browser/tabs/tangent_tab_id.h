@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_TABS_TANGENT_TAB_ID_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -35,6 +36,13 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
                      public content::WebContentsObserver {
  public:
   static constexpr std::string_view kExtraDataKey = "tangent.tab_uuid";
+  // The user's name for this tab (Rename tab). Rides beside the UUID in
+  // `SessionTab::extra_data`, so every path that carries the identity (session
+  // restore, reopen closed tab, a host move, a discard) carries the name. An
+  // empty value in the command log records a cleared name.
+  static constexpr std::string_view kCustomTitleExtraDataKey =
+      "tangent.custom_title";
+  static constexpr size_t kMaxCustomTitleBytes = 1024;
 
   TangentTabId(const TangentTabId&) = delete;
   TangentTabId& operator=(const TangentTabId&) = delete;
@@ -72,6 +80,18 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
                       content::WebContents* new_contents);
 
   static const base::Uuid* Get(content::WebContents* contents);
+
+  // The user's name for this tab; empty when it has none. A carrier released
+  // by a discard keeps answering until it dies, so the row cannot flash the
+  // page title between the discard hook and the model's swap.
+  static std::u16string CustomTitle(content::WebContents* contents);
+  // The one write path for the name: stores it on the live carrier and appends
+  // it to the session's command log. An empty `title` clears it. Returns false,
+  // changing nothing, for contents with no live identity or a title that is
+  // not valid UTF-8 or exceeds kMaxCustomTitleBytes (GPUI input is hostile).
+  static bool SetCustomTitle(content::WebContents* contents,
+                             std::string_view title);
+
   // Resolves identity only inside an already-chosen authoritative model.
   // Callers must resolve the space host first; this API deliberately cannot
   // scan BrowserList or infer ownership from a profile.
@@ -112,6 +132,7 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
   const std::string profile_key_;
   const raw_ptr<content::WebContents> contents_;
   const base::Uuid value_;
+  std::u16string custom_title_;
   // True once the identity moved to a replacement contents. This object then
   // only marks the dying carrier; it is out of the live registry.
   bool released_ = false;

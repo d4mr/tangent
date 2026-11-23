@@ -231,21 +231,10 @@ void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
     // presents it) resolves to nothing after the removal and the deferred
     // refresh falls back per the resolution chain. Favorite resolution is
     // favorites-host only; there is no space-host fallback.
-    Browser* favorites_host =
-        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-            resolved.profile);
-    TabStripModel* favorites_model =
-        favorites_host ? favorites_host->tab_strip_model() : nullptr;
-    content::WebContents* instance =
-        favorites_model ? TangentTabId::FindInModel(favorites_model, tab_id)
-                        : nullptr;
-    const int index = favorites_model
-                          ? favorites_model->GetIndexOfWebContents(instance)
-                          : TabStripModel::kNoTab;
-    if (instance && index != TabStripModel::kNoTab) {
-      favorites_model->CloseWebContentsAt(
-          index, TabCloseTypes::CLOSE_USER_GESTURE |
-                     TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+    const workspace::TabTarget instance{
+        target.profile_key, workspace::TabId(tab_id.AsLowercaseString())};
+    if (service->Resolve(instance).is_favorite) {
+      service->CloseTab(instance);
     }
     return;
   }

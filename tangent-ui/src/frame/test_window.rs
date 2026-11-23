@@ -38,6 +38,7 @@ pub(super) fn tab(n: usize) -> Tab {
         is_muted: false,
         split_group: 0,
         space_id: SPACE,
+        capture_flags: 0,
     }
 }
 

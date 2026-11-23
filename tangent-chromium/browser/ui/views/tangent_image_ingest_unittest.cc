@@ -91,7 +91,7 @@ TEST(TangentImageIngestTest, EncodeRefusesGuardedRejects) {
       EncodeBitmapForIngest(no_pixels, ImageIngestKind::kMediaArtwork).empty());
 }
 
-TEST(TangentImageIngestTest, CustomTitleKeysIncludeTheProfileNamespace) {
+TEST(TangentImageIngestTest, ProjectionKeysIncludeTheProfileNamespace) {
   EXPECT_NE(
       ProfileScopedProjectionKey(
           "Profile A", "11111111-1111-4111-8111-111111111111"),

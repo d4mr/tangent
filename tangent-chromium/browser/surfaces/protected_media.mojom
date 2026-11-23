@@ -1,0 +1,12 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+module tangent.mojom;
+
+// Bound per document through the frame's BrowserInterfaceBroker.
+interface ProtectedMediaReporter {
+  // requestMediaKeySystemAccess() was refused for `key_system`. A fact from a
+  // renderer, so untrusted: the browser validates the name and decides whether
+  // it means anything (tangent_protected_media.h).
+  KeySystemRefused(string key_system);
+};

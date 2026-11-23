@@ -3620,13 +3620,57 @@ bool TangentWorkspaceService::CloseTab(const TabTarget &command) {
   if (index == TabStripModel::kNoTab) {
     return false;
   }
-  // Detach before destruction, exactly as HandleTabClosed does: the host's
-  // deferred TabStripModel observer owns reconciling any viewport that was
-  // displaying the tab onto the next active tab or Landing.
+  // Detach before destruction: the host's deferred TabStripModel observer
+  // owns reconciling any viewport that was displaying the tab onto the next
+  // active tab or Landing.
   model->CloseWebContentsAt(index,
                             TabCloseTypes::CLOSE_USER_GESTURE |
                                 TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
   return true;
+}
+
+std::optional<int> TangentWorkspaceService::ReorderTab(const TabTarget &command,
+                                                       int final_index) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ResolvedTabTarget target = Resolve(command);
+  if (!target ||
+      !coordinator_->CanEditHostNow(target.space_id, command.profile_key)) {
+    return std::nullopt;
+  }
+  TabStripModel *model = target.host->tab_strip_model();
+  const int from_index = model->GetIndexOfWebContents(target.contents);
+  if (from_index == TabStripModel::kNoTab || final_index < 0 ||
+      final_index >= model->count()) {
+    return std::nullopt;
+  }
+  if (final_index == from_index) {
+    return from_index;
+  }
+  return model->MoveWebContentsAt(from_index, final_index,
+                                  /*select_after_move=*/false);
+}
+
+bool TangentWorkspaceService::ActivateTabInUnpresentedSpace(
+    const TabTarget &command) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ResolvedTabTarget target = Resolve(command);
+  if (!target || !target.space_id ||
+      !coordinator_->CanEditHostNow(target.space_id, command.profile_key)) {
+    return false;
+  }
+  for (const ViewportRecord &viewport :
+       coordinator_->state().Snapshot().viewports) {
+    if (viewport.committed_space_id == target.space_id) {
+      return false;
+    }
+  }
+  TabStripModel *model = target.host->tab_strip_model();
+  const int index = model->GetIndexOfWebContents(target.contents);
+  if (index == TabStripModel::kNoTab) {
+    return false;
+  }
+  model->ActivateTabAt(index);
+  return model->active_index() == index;
 }
 
 void TangentWorkspaceService::EnsureSpaceHost(const std::string &space_id,

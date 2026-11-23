@@ -23,7 +23,6 @@ using browser_view_internal::IsSessionRestoredViewport;
 using browser_view_internal::PeekCommandTargetIn;
 using browser_view_internal::PreferredRestoredViewport;
 using browser_view_internal::RestoredViewportViews;
-using browser_view_internal::TabCustomTitles;
 using browser_view_internal::TabTargetForContents;
 using browser_view_internal::kSavedFolderMenuDeleteWithContents;
 using browser_view_internal::kSavedFolderMenuSetIcon;
@@ -192,9 +191,9 @@ void TangentBrowserView::CloseTabContextTargetForTesting(
 
 std::u16string TangentBrowserView::CustomTabTitleForTesting(
     workspace::TabTarget target) {
-  const auto it = TabCustomTitles().find(ProfileScopedProjectionKey(
-      target.profile_key.value(), target.tab_id.value()));
-  return it == TabCustomTitles().end() ? std::u16string() : it->second;
+  return TangentTabId::CustomTitle(TangentTabId::FindLive(
+      target.profile_key.value(),
+      base::Uuid::ParseLowercase(target.tab_id.value())));
 }
 
 void TangentBrowserView::HandleSavedTabActivatedForTesting(
@@ -943,23 +942,6 @@ void TangentBrowserView::OnTabStripModelChanged(
                !pip_manager->GetWebContents()) {
       content::MediaSession::Get(selection.old_contents)
           ->EnterPictureInPicture();
-    }
-  }
-  // Drop custom-title overrides for tabs that are genuinely closing. A tab
-  // detaching for an explicit transfer reports kInsertedIntoOtherTabStrip (not
-  // WillDeleteTab), so its stable-UUID rename survives the move.
-  if (change.type() == TabStripModelChange::kRemoved) {
-    if (const TabStripModelChange::Remove* remove = change.GetRemove()) {
-      for (const TabStripModelChange::RemovedTab& removed : remove->contents) {
-        if (removed.contents &&
-            TabRemoveReasonUtils::WillDeleteTab(removed.remove_reason)) {
-          if (const base::Uuid* tab_id = TangentTabId::Get(removed.contents)) {
-            TabCustomTitles().erase(ProfileScopedProjectionKey(
-                ProfileRuntimeKey(browser()->GetProfile()),
-                tab_id->AsLowercaseString()));
-          }
-        }
-      }
     }
   }
   // No-NTP empty state, SPACE-aware (see UpdateSpaceEmptyState): the shared

@@ -402,7 +402,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xbbffb862b7a9d5edull, 0x8720fc348ff35d1full,
+        0x0b92c3904b3f824dull, 0x481803611aec4c69ull,
         0x27c86dcbd2f2f249ull, 0xef9a5788b4cf8adeull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -432,6 +432,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentTabInfo, split_group);
     TANGENT_ABI_FIELD(TangentTabInfo, space_id);
     TANGENT_ABI_FIELD(TangentTabInfo, profile_key);
+    TANGENT_ABI_FIELD(TangentTabInfo, capture_flags);
     TANGENT_ABI_STRUCT(TangentSpaceInfo);
     TANGENT_ABI_FIELD(TangentSpaceInfo, id);
     TANGENT_ABI_FIELD(TangentSpaceInfo, name);

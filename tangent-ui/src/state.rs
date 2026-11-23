@@ -405,6 +405,9 @@ pub struct Tab {
     /// the displayed profile's spaces' tabs; renders filter by this (see
     /// [`WindowState::tabs_for_space`]).
     pub space_id: Uuid,
+    /// `TANGENT_TAB_CAPTURE_*` bits (host: `MediaStreamCaptureIndicator`).
+    /// Carried as a fact; no surface draws it yet.
+    pub capture_flags: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -2435,6 +2438,7 @@ mod sealed_window_tests {
             is_muted: false,
             split_group: 0,
             space_id: Uuid::from_u128(0xB1),
+            capture_flags: 0,
         });
         // A durable saved row -- the surface a sealed window must never show.
         state.saved_tabs.push(SavedTab {
@@ -3151,6 +3155,7 @@ mod today_section_tests {
             is_muted: false,
             split_group: 0,
             space_id,
+            capture_flags: 0,
         }
     }
 
@@ -3837,6 +3842,7 @@ mod incognito_seal_tests {
             is_muted: false,
             split_group: 0,
             space_id,
+            capture_flags: 0,
         }
     }
 

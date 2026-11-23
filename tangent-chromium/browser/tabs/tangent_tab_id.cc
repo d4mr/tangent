@@ -11,7 +11,12 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
@@ -36,6 +41,11 @@ using LiveIdentityRegistry =
 LiveIdentityRegistry& GetLiveIdentityRegistry() {
   static base::NoDestructor<LiveIdentityRegistry> registry;
   return *registry;
+}
+
+bool IsValidCustomTitle(std::string_view title) {
+  return title.size() <= TangentTabId::kMaxCustomTitleBytes &&
+         base::IsStringUTF8(title);
 }
 
 std::string ProfileKeyFor(content::WebContents* contents) {
@@ -148,6 +158,7 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
   }
   // Copy before touching user data: both values live in user-data storage.
   const base::Uuid value = old_identity->value_;
+  const std::u16string custom_title = old_identity->custom_title_;
   if (TangentTabId* existing = FromWebContents(new_contents)) {
     if (existing->value_ == value) {
       LOG(ERROR) << "Tangent tab identity migration rejected duplicate "
@@ -166,6 +177,7 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
       ProfileScopedUuid{old_identity->profile_key_, value});
   old_identity->released_ = true;
   CreateForWebContents(new_contents, value);
+  FromWebContents(new_contents)->custom_title_ = custom_title;
   return true;
 }
 
@@ -181,6 +193,34 @@ void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
 const base::Uuid* TangentTabId::Get(content::WebContents* contents) {
   TangentTabId* identity = contents ? FromWebContents(contents) : nullptr;
   return identity && !identity->released_ ? &identity->value() : nullptr;
+}
+
+// static
+std::u16string TangentTabId::CustomTitle(content::WebContents* contents) {
+  const TangentTabId* identity = contents ? FromWebContents(contents) : nullptr;
+  return identity ? identity->custom_title_ : std::u16string();
+}
+
+// static
+bool TangentTabId::SetCustomTitle(content::WebContents* contents,
+                                  std::string_view title) {
+  TangentTabId* identity = contents ? FromWebContents(contents) : nullptr;
+  if (!identity || identity->released_ || !IsValidCustomTitle(title)) {
+    return false;
+  }
+  identity->custom_title_ = base::UTF8ToUTF16(title);
+  // Off the record there is no session service, so the name lives and dies
+  // with the tab, as everything else in that session does.
+  SessionService* session = SessionServiceFactory::GetForProfileIfExisting(
+      Profile::FromBrowserContext(contents->GetBrowserContext()));
+  const sessions::SessionTabHelper* tab =
+      sessions::SessionTabHelper::FromWebContents(contents);
+  if (session && tab) {
+    session->AddTabExtraData(tab->window_id(), tab->session_id(),
+                             kCustomTitleExtraDataKey.data(),
+                             std::string(title));
+  }
+  return true;
 }
 
 // static
@@ -220,6 +260,13 @@ void TangentTabId::PopulateExtraData(
   const base::Uuid& uuid = GetOrCreate(contents);
   extra_data->insert_or_assign(std::string(kExtraDataKey),
                                uuid.AsLowercaseString());
+  const std::u16string custom_title = CustomTitle(contents);
+  if (custom_title.empty()) {
+    extra_data->erase(std::string(kCustomTitleExtraDataKey));
+  } else {
+    extra_data->insert_or_assign(std::string(kCustomTitleExtraDataKey),
+                                 base::UTF16ToUTF8(custom_title));
+  }
 }
 
 // static
@@ -230,7 +277,21 @@ bool TangentTabId::RestoreFromExtraData(
   if (it == extra_data.end()) {
     return false;
   }
-  return Restore(contents, base::Uuid::ParseLowercase(it->second));
+  if (!Restore(contents, base::Uuid::ParseLowercase(it->second))) {
+    return false;
+  }
+  auto title = extra_data.find(std::string(kCustomTitleExtraDataKey));
+  if (title == extra_data.end() || title->second.empty()) {
+    return true;
+  }
+  // Session data is external input. A bad name is dropped; the identity it
+  // rode with is still good.
+  if (!IsValidCustomTitle(title->second)) {
+    LOG(ERROR) << "Tangent tab restore dropped a malformed custom title";
+    return true;
+  }
+  FromWebContents(contents)->custom_title_ = base::UTF8ToUTF16(title->second);
+  return true;
 }
 
 // static

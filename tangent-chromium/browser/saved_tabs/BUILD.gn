@@ -9,7 +9,10 @@
 source_set("unit_tests") {
   testonly = true
 
-  sources = [ "tangent_saved_tab_bridge_unittest.cc" ]
+  sources = [
+    "tangent_bookmark_import_unittest.cc",
+    "tangent_saved_tab_bridge_unittest.cc",
+  ]
 
   deps = [
     "//base",
@@ -18,6 +21,7 @@ source_set("unit_tests") {
     "//chrome/test:test_support_unit",
     "//components/bookmarks/browser",
     "//components/bookmarks/test",
+    "//components/user_data_importer/common",
     "//content/test:test_support",
     "//testing/gtest",
     "//url",

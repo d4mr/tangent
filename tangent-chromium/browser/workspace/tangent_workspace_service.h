@@ -218,6 +218,18 @@ public:
   // gesture takes, so saved rows and history stay consistent. False when
   // the target does not resolve to a workspace tab.
   bool CloseTab(const workspace::TabTarget &target);
+  // The one write path for a tab's order inside its own host (a sidebar drag,
+  // tabs.move within a window). `final_index` is where the tab should end up.
+  // Returns where the model put it, which a pinned boundary can constrain.
+  // Nullopt, with nothing moved, when the tab does not resolve, the index is
+  // out of range, or a transition is running over this host.
+  std::optional<int> ReorderTab(const workspace::TabTarget &target,
+                                int final_index);
+  // The one write path for the active tab of a space no viewport has
+  // committed: its hidden host is then the only authority for it. A committed
+  // space's active tab follows its focused viewport through SelectTab, so
+  // this refuses one. True when the tab is the host's active tab afterwards.
+  bool ActivateTabInUnpresentedSpace(const workspace::TabTarget &target);
 
   // Internal physical-host lifecycle seams. The presenter creates/registers
   // Browsers, but only these serialized coordinator operations may change

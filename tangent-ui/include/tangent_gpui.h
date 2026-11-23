@@ -54,7 +54,7 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 80, align 8. */
+ * Layout (64-bit): size 88, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -80,7 +80,16 @@ typedef struct {
                                  * Chromium Profile. Together with id this is
                                  * the only live-tab key. Appended LAST
                                  * (append-only ABI); copied during the call. */
+    uint8_t capture_flags;      /* TANGENT_TAB_CAPTURE_* bits: what the tab is
+                                 * capturing now, read from Chromium's
+                                 * MediaStreamCaptureIndicator. Appended LAST
+                                 * (append-only ABI). */
 } TangentTabInfo;
+
+#define TANGENT_TAB_CAPTURE_CAMERA 1
+#define TANGENT_TAB_CAPTURE_MICROPHONE 2
+#define TANGENT_TAB_CAPTURE_SCREEN 4   /* a tab, window or display */
+#define TANGENT_TAB_CAPTURE_MIRRORED 8 /* this tab is the captured source */
 
 /* Global space (workspace) info (Rust: SpaceInfo). Every space is pinned to
  * one Chrome profile; profiles give full isolation and independent

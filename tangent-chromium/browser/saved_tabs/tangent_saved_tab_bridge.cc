@@ -34,6 +34,7 @@ const char kFavoritesKey[] = "tangent.favorites";
 const char kSpaceUuidKey[] = "tangent.space_uuid";
 const char kTabUuidKey[] = "tangent.tab_uuid";
 const char kIconKey[] = "tangent.icon";
+const char kImportOverflowKey[] = "tangent.import_overflow";
 const char kFlagValue[] = "1";
 
 // UI-sequence-only count used by view-layer projection/reconcile gates. The
@@ -51,6 +52,28 @@ struct TraversedBookmarkNode {
   raw_ptr<const bookmarks::BookmarkNode> node;
   int depth = 0;
 };
+
+// Depth-first with no skipped level, so every item has a parent to land in.
+bool IsImportTree(
+    const std::vector<TangentSavedTabBridge::ImportedItem>& items) {
+  int max_depth = 0;
+  for (const TangentSavedTabBridge::ImportedItem& item : items) {
+    if (item.depth < 0 || item.depth > max_depth ||
+        (item.is_folder() ? item.title.empty() : !item.url.is_valid())) {
+      return false;
+    }
+    max_depth = item.is_folder() ? item.depth + 1 : item.depth;
+  }
+  return true;
+}
+
+bool IsFlatImport(
+    const std::vector<TangentSavedTabBridge::ImportedItem>& items) {
+  return std::ranges::all_of(
+      items, [](const TangentSavedTabBridge::ImportedItem& item) {
+        return !item.is_folder() && item.url.is_valid() && item.depth == 0;
+      });
+}
 
 bool CollectSubtreeDepthFirst(const bookmarks::BookmarkNode* root,
                               bool include_root,
@@ -913,6 +936,167 @@ bool TangentSavedTabBridge::UndoRowBetweenSpaces(
   model_->Remove(target, bookmarks::metrics::BookmarkEditSource::kUser,
                  FROM_HERE);
   return !NodeByUuid(receipt.target_parent_id);
+}
+
+std::optional<TangentSavedTabBridge::ImportReceipt>
+TangentSavedTabBridge::ImportBookmarks(
+    const base::Uuid& space_id,
+    const std::string& space_name,
+    const std::u16string& folder_title,
+    const std::vector<ImportedItem>& visible,
+    const std::vector<ImportedItem>& overflow) {
+  if (!ready() || !model_ || !space_id.is_valid() || folder_title.empty() ||
+      visible.empty() ||
+      visible.size() + overflow.size() > traversal_node_limit_ ||
+      !IsImportTree(visible) || !IsFlatImport(overflow)) {
+    return std::nullopt;
+  }
+  if (LookupRoot().state == LookupState::kConflict ||
+      LookupSpaceFolder(space_id).state == LookupState::kConflict ||
+      LookupTaggedChild(model_->other_node(), kImportOverflowKey, kFlagValue)
+              .state == LookupState::kConflict) {
+    return std::nullopt;
+  }
+
+  std::vector<base::Uuid> created;
+  std::optional<ImportReceipt> receipt;
+  BeginProjectionSuppression();
+  {
+    base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    receipt = WriteImport(space_id, space_name, folder_title, visible, overflow,
+                          &created);
+    if (!receipt) {
+      for (auto it = created.rbegin(); it != created.rend(); ++it) {
+        if (const bookmarks::BookmarkNode* node = NodeByUuid(*it)) {
+          model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kOther,
+                         FROM_HERE);
+        }
+      }
+      if (std::ranges::any_of(created, [this](const base::Uuid& uuid) {
+            return NodeByUuid(uuid) != nullptr;
+          })) {
+        LOG(ERROR) << "tangent-diag: bookmark import rollback was vetoed; "
+                      "part of the import remains";
+      }
+    }
+  }
+  EndProjectionSuppression();
+  return receipt;
+}
+
+std::optional<TangentSavedTabBridge::ImportReceipt>
+TangentSavedTabBridge::WriteImport(const base::Uuid& space_id,
+                                   const std::string& space_name,
+                                   const std::u16string& folder_title,
+                                   const std::vector<ImportedItem>& visible,
+                                   const std::vector<ImportedItem>& overflow,
+                                   std::vector<base::Uuid>* created) {
+  const bool root_existed = LookupRoot().state == LookupState::kFound;
+  const bool space_existed =
+      LookupSpaceFolder(space_id).state == LookupState::kFound;
+  const bookmarks::BookmarkNode* space =
+      EnsureSpaceFolder(space_id, space_name);
+  if (!space) {
+    return std::nullopt;
+  }
+  if (!root_existed) {
+    created->push_back(LookupRoot().node->uuid());
+  }
+  if (!space_existed) {
+    created->push_back(space->uuid());
+  }
+  const bookmarks::BookmarkNode* import_folder = model_->AddFolder(
+      space, space->children().size(), folder_title, /*meta_info=*/nullptr);
+  if (!import_folder) {
+    return std::nullopt;
+  }
+  created->push_back(import_folder->uuid());
+
+  const auto may_write = [this] {
+    if (!fail_import_after_items_) {
+      return true;
+    }
+    if (*fail_import_after_items_ == 0) {
+      fail_import_after_items_.reset();
+      return false;
+    }
+    --*fail_import_after_items_;
+    return true;
+  };
+
+  std::vector<const bookmarks::BookmarkNode*> parents = {import_folder};
+  for (const ImportedItem& item : visible) {
+    if (!may_write()) {
+      return std::nullopt;
+    }
+    parents.resize(static_cast<size_t>(item.depth) + 1);
+    const bookmarks::BookmarkNode* parent = parents.back();
+    if (item.is_folder()) {
+      const bookmarks::BookmarkNode* folder =
+          model_->AddFolder(parent, parent->children().size(), item.title,
+                            /*meta_info=*/nullptr);
+      if (!folder) {
+        return std::nullopt;
+      }
+      parents.push_back(folder);
+      continue;
+    }
+    bookmarks::BookmarkNode::MetaInfoMap meta_info;
+    meta_info[kTabUuidKey] = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    if (!model_->AddURL(parent, parent->children().size(), item.title, item.url,
+                        &meta_info)) {
+      return std::nullopt;
+    }
+  }
+
+  const bookmarks::BookmarkNode* overflow_folder = nullptr;
+  if (!overflow.empty()) {
+    const bookmarks::BookmarkNode* holder =
+        LookupTaggedChild(model_->other_node(), kImportOverflowKey, kFlagValue)
+            .node;
+    if (!holder) {
+      bookmarks::BookmarkNode::MetaInfoMap meta_info;
+      meta_info[kImportOverflowKey] = kFlagValue;
+      holder = model_->AddFolder(model_->other_node(),
+                                 model_->other_node()->children().size(),
+                                 u"Imported bookmarks", &meta_info);
+      if (!holder) {
+        return std::nullopt;
+      }
+      created->push_back(holder->uuid());
+    }
+    // A folder per import, so undoing one is one removal however large it is.
+    overflow_folder = model_->AddFolder(holder, holder->children().size(),
+                                        folder_title, /*meta_info=*/nullptr);
+    if (!overflow_folder) {
+      return std::nullopt;
+    }
+    created->push_back(overflow_folder->uuid());
+    for (const ImportedItem& item : overflow) {
+      if (!may_write() ||
+          !model_->AddURL(overflow_folder, overflow_folder->children().size(),
+                          item.title, item.url, /*meta_info=*/nullptr)) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  std::vector<TraversedBookmarkNode> written;
+  if (!CollectSubtreeDepthFirst(import_folder, /*include_root=*/false,
+                                /*first_depth=*/0, &written,
+                                traversal_node_limit_) ||
+      written.size() != visible.size() ||
+      (overflow_folder &&
+       overflow_folder->children().size() != overflow.size())) {
+    return std::nullopt;
+  }
+  return ImportReceipt{import_folder->uuid(), visible.size(), overflow.size()};
+}
+
+void TangentSavedTabBridge::FailNextImportAfterForTesting(size_t items) {
+  CHECK_IS_TEST();
+  fail_import_after_items_ = items;
 }
 
 bool TangentSavedTabBridge::BeginFavoriteTransactionProjectionSuppression() {

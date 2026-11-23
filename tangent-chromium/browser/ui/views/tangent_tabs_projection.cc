@@ -3,6 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
+#include "tangent/browser/surfaces/tangent_tab_capture.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
@@ -15,7 +16,6 @@ using browser_view_internal::LiveFaviconPng;
 using browser_view_internal::LoadedSpaceProfiles;
 using browser_view_internal::ResolveTabInHost;
 using browser_view_internal::SavedProjectionSources;
-using browser_view_internal::TabCustomTitles;
 using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::UuidBytesFromString;
 using browser_view_internal::VisibleSecurityLevel;
@@ -101,12 +101,9 @@ void TangentTabsProjection::SyncTabs() {
     // The owning space: GPUI filters its renders to the active space and
     // feeds the swipe's neighbor columns from the other tags.
     tab.space_id = space_id_bytes;
-    const std::map<std::string, std::u16string>& custom_titles =
-        TabCustomTitles();
-    auto custom_it = custom_titles.find(
-        ProfileScopedProjectionKey(profile_key, tab_uuid.AsLowercaseString()));
-    if (custom_it != custom_titles.end() && !custom_it->second.empty()) {
-      tab.title = base::UTF16ToUTF8(custom_it->second);
+    const std::u16string custom_title = TangentTabId::CustomTitle(contents);
+    if (!custom_title.empty()) {
+      tab.title = base::UTF16ToUTF8(custom_title);
     } else {
       tab.title = base::UTF16ToUTF8(contents->GetTitle());
       if (tab.title.empty() || tab.title == "about:blank") {
@@ -136,6 +133,9 @@ void TangentTabsProjection::SyncTabs() {
     // so no extra observer is needed here.
     tab.is_audible = contents->IsCurrentlyAudible();
     tab.is_muted = contents->IsAudioMuted();
+    // Camera, mic and screen capture. Each change fires INVALIDATE_TYPE_TAB,
+    // which reaches this sync the same way audibility does.
+    tab.capture_flags = surfaces::TabCaptureFlags(contents);
     // Favicon bitmap (bytes over the FFI, since the interface has no
     // HTTP client to fetch favicon URLs).
     tab.favicon_png = LiveFaviconPng(view_->favicon_controller_.get(), contents,

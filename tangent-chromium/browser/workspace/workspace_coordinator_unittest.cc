@@ -3255,6 +3255,41 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDemotionWaitsForARebindItCouldTarget) {
   ExpectValid();
 }
 
+// The synchronous tab-edit gateways ask this before touching a host. A rebind
+// blocks the space it moves and every space of the profile it leaves; a space
+// of another profile is unaffected.
+TEST_F(WorkspaceCoordinatorTest, AHostEditIsRefusedWhileARebindCouldTargetIt) {
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  Add(Space(3), Profile(3));
+  AddViewport(Viewport(1));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(6));
+  EXPECT_TRUE(coordinator.CanEditHostNow(Space(1), Profile(1)));
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult> *out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+
+  EXPECT_FALSE(coordinator.CanEditHostNow(Space(1), Profile(1)));
+  EXPECT_FALSE(coordinator.CanEditHostNow(Space(2), Profile(1)))
+      << "another space of the profile the rebind is leaving";
+  EXPECT_FALSE(coordinator.CanEditHostNow(std::nullopt, Profile(1)))
+      << "the favorites host of that profile";
+  EXPECT_TRUE(coordinator.CanEditHostNow(Space(3), Profile(3)));
+
+  CompleteRebindProfileLoads(true);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
+  ASSERT_TRUE(rebound);
+  EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_TRUE(coordinator.CanEditHostNow(Space(1), Profile(2)));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        FavoriteFolderDropWaitsForRebindAsOneAtomicPlacement) {
   Add(Space(1), Profile(1));

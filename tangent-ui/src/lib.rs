@@ -270,6 +270,7 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             is_muted: tab.is_muted,
             split_group: tab.split_group,
             space_id: bytes_to_uuid(tab.space_id),
+            capture_flags: tab.capture_flags,
         })
     }
 }
@@ -470,6 +471,9 @@ pub struct TabInfo {
     /// primitive profile half of live tab identity, not a conclusion derived
     /// from `space_id`. Appended LAST (append-only ABI).
     pub profile_key: *const c_char,
+    /// `TANGENT_TAB_CAPTURE_*` bits: what the tab is capturing now, read from
+    /// Chromium's capture indicator. Appended LAST (append-only ABI).
+    pub capture_flags: u8,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -3771,8 +3775,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xbbff_b862_b7a9_d5ed,
-    0x8720_fc34_8ff3_5d1f,
+    0x0b92_c390_4b3f_824d,
+    0x4818_0361_1aec_4c69,
     0x27c8_6dcb_d2f2_f249,
     0xef9a_5788_b4cf_8ade,
 ];
@@ -4498,7 +4502,19 @@ mod scoped_identity_ingress_tests {
             split_group: 0,
             space_id: *uuid::Uuid::from_u128(0x5).as_bytes(),
             profile_key: profile.as_ptr(),
+            capture_flags: 0,
         }
+    }
+
+    #[test]
+    fn tab_row_carries_capture_flags() {
+        let profile = c"Default";
+        let row = TabInfo {
+            capture_flags: 0b0101,
+            ..tab_row(profile, 0x7)
+        };
+        let tab = unsafe { parse_tab_row(&row) }.expect("valid row");
+        assert_eq!(tab.capture_flags, 0b0101);
     }
 
     /// One malformed row (empty profile key, nil UUID) is rejected on its own:
@@ -4683,6 +4699,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 split_group,
                 space_id,
                 profile_key,
+                capture_flags,
             });
             abi_struct!(SpaceInfo {
                 id,

@@ -3047,6 +3047,7 @@ mod row_title_role_tests {
             is_muted: false,
             split_group: 0,
             space_id: uuid::Uuid::nil(),
+            capture_flags: 0,
         });
         let loaded = crate::state::SavedTab {
             target: crate::state::SavedTarget::new(
