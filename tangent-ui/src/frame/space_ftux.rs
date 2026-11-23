@@ -19,7 +19,8 @@ const PRESET_ICONS: &[&str] = &[
     "phosphor:game-controller",
 ];
 
-const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.35;
+/// A new space's glass: the default frame's (`TANGENT_DEFAULT_TRANSLUCENCY`).
+const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.46;
 
 /// FTUX fields and primary actions share the menu-row's compact anatomy.
 #[cfg(test)]

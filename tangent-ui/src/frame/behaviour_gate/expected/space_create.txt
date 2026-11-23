@@ -52,7 +52,7 @@ step 6: click MenuItem "Work"
   names + Button "Profile" collapsed
 step 7: click Button "Create Space"
   took down false, up false
-  event {"type":"space_create_submitted","generation":1,"name":"Trip","icon":"phosphor:house","profile_key":"work","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.35}
+  event {"type":"space_create_submitted","generation":1,"name":"Trip","icon":"phosphor:house","profile_key":"work","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.46}
   names - Button "Choose Icon"
   names - Button "Profile" collapsed
   names - Button "Choose a Theme"

@@ -395,11 +395,17 @@ impl PaletteState {
             };
             PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None }
         }));
+        let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
         rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
             let row = crate::commands::row(command);
+            let title = if command == Command::ToggleWebKit && webkit_active {
+                String::from("Switch back to Chromium")
+            } else {
+                row.label_str().to_string()
+            };
             PaletteRowFact {
                 kind: PaletteRowKind::Command,
-                title: row.label_str().to_string(),
+                title,
                 detail: None,
                 shortcut: row.key.map(crate::commands::Key::glyphs),
             }

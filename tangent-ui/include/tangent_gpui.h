@@ -91,6 +91,12 @@ typedef struct {
 #define TANGENT_TAB_CAPTURE_SCREEN 4   /* a tab, window or display */
 #define TANGENT_TAB_CAPTURE_MIRRORED 8 /* this tab is the captured source */
 
+/* The Glass strength a fresh profile's first space starts at. The dark frame
+ * cover is 1 - 0.82 * translucency (theme.rs), so 0.46 is Secant's 62% cover.
+ * Only a newly seeded catalog uses it: a saved 0.0 is an intentional opaque
+ * choice and is never rewritten. */
+#define TANGENT_DEFAULT_TRANSLUCENCY 0.46f
+
 /* Global space (workspace) info (Rust: SpaceInfo). Every space is pinned to
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation

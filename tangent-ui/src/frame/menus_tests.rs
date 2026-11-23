@@ -25,7 +25,7 @@ fn facts(generation: u64) -> SiteControls {
     }
 }
 
-const CHROMIUM_PAGE: EngineContext = EngineContext { engine: PageEngine::Chromium, may_remember: true };
+const CHROMIUM_PAGE: EngineContext = EngineContext { engine: PageEngine::Chromium, can_enter_webkit: false, may_remember: true };
 
 #[test]
 fn each_opening_starts_its_own_session_and_writes_name_it() {
@@ -146,11 +146,37 @@ fn row_ids(frame: &BrowserFrame) -> Vec<String> {
 }
 
 #[test]
-fn a_chromium_page_has_no_engine_rows() {
-    let (mut frame, state) = mount(|_| {});
+fn a_non_web_chromium_page_has_no_engine_rows() {
+    let (mut frame, state) = mount(|state| {
+        state.url_text = "chrome://settings".into();
+        state.active_tab_id = Some(webkit_target());
+    });
     frame.toggle_site_menu();
     state.borrow_mut().site_controls = Some(SiteControls { engine_switchable: true, engine_remembered: true, ..facts(frame.site_menu.generation) });
     assert_eq!(row_ids(&frame), ["site-permission-0", "site-cookies", "site-zoom"]);
+}
+
+#[test]
+fn a_web_chromium_page_offers_the_webkit_toggle_and_switches_on_press() {
+    let (mut frame, state) = mount(|state| {
+        state.empty_state = false;
+        state.url_text = "https://www.netflix.com/".into();
+        state.active_tab_id = Some(webkit_target());
+    });
+    frame.toggle_site_menu();
+    state.borrow_mut().site_controls = Some(facts(frame.site_menu.generation));
+    take_events();
+    assert_eq!(row_ids(&frame), ["site-engine", "site-permission-0", "site-cookies", "site-zoom"]);
+    let rows = frame.site_menu_projection().unwrap().rows;
+    assert_eq!((rows[0].3.as_str(), rows[0].4.as_str(), rows[0].5), ("Play with WebKit", "For protected video (DRM)", Some(false)));
+    frame.site_menu_from_chrome(SitePress::Toggle("site-engine".into()));
+    let events = take_events();
+    let wanted = format!(
+        r#"{{"type":"page_engine_requested","target":{{"profile_key":"Default","tab_id":"{}"}},"engine":1}}"#,
+        uuid::Uuid::from_u128(7)
+    );
+    assert!(events.contains(&wanted), "{events:?}");
+    assert!(!frame.site_menu.is_open());
 }
 
 #[test]

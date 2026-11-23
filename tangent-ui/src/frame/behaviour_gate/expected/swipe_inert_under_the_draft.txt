@@ -27,12 +27,12 @@ step 2: scroll kind 5 by (0, 0)
 step 3: scroll kind 3 by (-100, 0)
   took scroll false
 step 4: read the frame facts
-  fact theme 0.659 0.391 0.094 0.713
+  fact theme 0.659 0.391 0.094 0.623
   fact drag zones gated
   fact peek report none
 step 5: scroll kind 6 by (0, 0)
   took scroll false
 step 6: read the frame facts
-  fact theme 0.659 0.391 0.094 0.713
+  fact theme 0.659 0.391 0.094 0.623
   fact drag zones gated
   fact peek report none

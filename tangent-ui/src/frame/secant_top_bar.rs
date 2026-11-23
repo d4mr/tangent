@@ -114,6 +114,9 @@ pub(crate) struct TopBarModel {
     /// The page plays in WebKit: the bar says so, and the chip opens the menu
     /// that switches it back.
     pub webkit: bool,
+    /// The page's own background / theme color (`WindowState::url_bar_color`),
+    /// tinting the strip cap and choosing dark vs light strip controls.
+    pub page_color: Option<crate::ui_types::Hsla>,
 }
 
 /// One pinned extension action as the bar shows it.
@@ -182,6 +185,7 @@ impl TopBarModel {
                 .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key))
                 .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
             webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
+            page_color: state.url_bar_color,
         }
     }
 }
@@ -233,15 +237,41 @@ pub(super) fn kit_marker(marker: SiteMarker) -> KitMarker {
     }
 }
 
+/// The theme and Oklab lightness a page-colored strip paints against: dark
+/// ink on light pages, light ink on dark pages (matching `Theme::strip_ink`).
+fn page_strip_theme(color: crate::ui_types::Hsla) -> (secant::theme::Theme, f32) {
+    let tone = crate::oklch::Oklch::from_hsla(color.alpha(1.0));
+    let light_lc = crate::oklch::worst_case_lc(tone.l, 1.0, crate::oklch::l_of_srgb_grey(0.95));
+    let dark_lc = crate::oklch::worst_case_lc(tone.l, 1.0, crate::oklch::l_of_srgb_grey(0.10));
+    let appearance = if dark_lc >= light_lc { Appearance::Light } else { Appearance::Dark };
+    let seed = Seed::project(secant::color::Oklch { l: tone.l, c: tone.c, h_deg: tone.h_deg });
+    (secant::theme::Theme::resolve(ThemeSpec { seed, appearance }), tone.l)
+}
+
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
+    let page_strip = (model.surface == StripSurface::Page).then_some(model.page_color).flatten().map(|color| {
+        let opaque = color.alpha(1.0);
+        let (theme, l) = page_strip_theme(opaque);
+        (opaque, theme, l)
+    });
     let mut bar = top_bar(cx).loading(model.loading);
+    if let Some((_, ref strip_theme, strip_l)) = page_strip {
+        bar = bar.strip_theme(strip_theme, strip_l);
+    }
+    let with_strip_theme = |cx: &mut Cx, build: &dyn Fn(&mut Cx) -> El| -> El {
+        match &page_strip {
+            Some((_, strip_theme, _)) => cx.themed(strip_theme, build),
+            None => build(cx),
+        }
+    };
     if model.sidebar_collapsed {
-        bar = bar.leading(
+        let toggle = with_strip_theme(cx, &|cx| {
             El::from(toolbar_button(cx, Glyph::Sidebar, "Show sidebar").on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))))
-                .key(probe_keys::NAV_CLUSTER),
-        );
+                .key(probe_keys::NAV_CLUSTER)
+        });
+        bar = bar.leading(toggle);
     }
     if model.back {
         bar = bar.on_back(nav(host, NavVerb::Back));
@@ -257,24 +287,27 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.on_reload(nav(host, NavVerb::Reload)).on_stop(nav(host, NavVerb::Stop));
     }
     if model.page_shown {
-        let at = model.copied_ago.map(|ago| cx.now() - ago);
-        let mut pill = url_pill(cx, model.shown.clone()).marker(model.marker).copied(cx, at);
-        if model.marker_interactive {
-            let host = host.clone();
-            pill = pill.on_page_info(move |_, [x, y, w, h]| {
-                host.emit(HostEvent::SiteSettingsRequested { page: Some(PageInfoSubject::Window), anchor: Some(AnchorRect { x, y, w, h }) });
-            });
-        }
-        if model.url_interactive {
-            pill = pill.on_press(ask(host, RootRequest::OpenPalette));
-        }
-        if !model.address.is_empty() {
-            pill = pill.on_copy(ask(host, RootRequest::Command(Command::CopyCurrentUrl)));
-        }
-        // The pill shows the short label; VoiceOver reads the whole URL.
-        let pill = El::from(pill);
-        let pill = if model.address.is_empty() { pill } else { pill.value(model.address.clone()) };
-        bar = bar.address(pill.key(probe_keys::URL_PILL));
+        let pill = with_strip_theme(cx, &|cx| {
+            let at = model.copied_ago.map(|ago| cx.now() - ago);
+            let mut pill = url_pill(cx, model.shown.clone()).marker(model.marker).copied(cx, at);
+            if model.marker_interactive {
+                let host = host.clone();
+                pill = pill.on_page_info(move |_, [x, y, w, h]| {
+                    host.emit(HostEvent::SiteSettingsRequested { page: Some(PageInfoSubject::Window), anchor: Some(AnchorRect { x, y, w, h }) });
+                });
+            }
+            if model.url_interactive {
+                pill = pill.on_press(ask(host, RootRequest::OpenPalette));
+            }
+            if !model.address.is_empty() {
+                pill = pill.on_copy(ask(host, RootRequest::Command(Command::CopyCurrentUrl)));
+            }
+            // The pill shows the short label; VoiceOver reads the whole URL.
+            let pill = El::from(pill);
+            let pill = if model.address.is_empty() { pill } else { pill.value(model.address.clone()) };
+            pill.key(probe_keys::URL_PILL)
+        });
+        bar = bar.address(pill);
     }
     if model.page_actions_visible {
         if model.zoom != 100 {
@@ -298,13 +331,24 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         }
     }
     if model.webkit {
-        bar = bar.trailing(webkit_chip(host));
+        bar = bar.trailing(with_strip_theme(cx, &|_| webkit_chip(host)));
     }
     // Whatever else the bar hides, a page that is capturing says so.
-    if model.page_shown
-        && let Some(pill) = capture::top_bar_pill(cx, model.capture)
-    {
-        bar = bar.trailing(pill);
+    if model.page_shown {
+        let capture_pill = match &page_strip {
+            Some((_, strip_theme, _)) => {
+                let mut pill = None;
+                let _ = cx.themed(strip_theme, |cx| {
+                    pill = capture::top_bar_pill(cx, model.capture);
+                    el()
+                });
+                pill
+            }
+            None => capture::top_bar_pill(cx, model.capture),
+        };
+        if let Some(pill) = capture_pill {
+            bar = bar.trailing(pill);
+        }
     }
     let bar = bar.motion(cx);
     let width = model.right - model.left;
@@ -313,18 +357,23 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     // empty space's is the frame's lightened plate; a draft has none), its
     // top corners rounded like the island's, riding a Peek's recede as the
     // bar's row does.
-    let cap = match model.surface {
+    let cap_fill = match model.surface {
+        StripSurface::Landing => Some(page_plate(cx)),
+        StripSurface::Page => Some(match &page_strip {
+            Some((color, _, _)) => super::secant_host::paint(*color),
+            None => page_fill(cx),
+        }),
         StripSurface::Draft => None,
-        surface => Some(
-            el().left(model.left)
-                .top(model.top + PEEK_RECEDE_INSET * model.recede.clamp(0.0, 1.0))
-                .size(width, TOOLBAR_HEIGHT)
-                .radii([r, r, 0.0, 0.0])
-                .squircle()
-                .fill(if surface == StripSurface::Landing { page_plate(cx) } else { page_fill(cx) })
-                .decorative()
-                .pass_through(),
-        ),
     };
+    let cap = cap_fill.map(|fill| {
+        el().left(model.left)
+            .top(model.top + PEEK_RECEDE_INSET * model.recede.clamp(0.0, 1.0))
+            .size(width, TOOLBAR_HEIGHT)
+            .radii([r, r, 0.0, 0.0])
+            .squircle()
+            .fill(fill)
+            .decorative()
+            .pass_through()
+    });
     stack().fill_width().fill_height().children(cap).child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
 }

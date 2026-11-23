@@ -59,6 +59,7 @@ step 2: command NewTab
   names + ListItem "Picture in Picture"
   names + ListItem "Settings"
   names + ListItem "Extensions"
+  names + ListItem "Play with WebKit"
   focus TextInput "Search or enter address"
 step 3: click the scrim below the panel (700, 800)
   took down false, up false
@@ -90,4 +91,5 @@ step 3: click the scrim below the panel (700, 800)
   names - ListItem "Picture in Picture"
   names - ListItem "Settings"
   names - ListItem "Extensions"
+  names - ListItem "Play with WebKit"
   focus Window

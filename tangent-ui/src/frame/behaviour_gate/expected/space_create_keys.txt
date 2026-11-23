@@ -43,7 +43,7 @@ step 5: key e
   took key true
 step 6: key enter
   took key true
-  event {"type":"space_create_submitted","generation":1,"name":"Home","icon":"phosphor:house","profile_key":"Default","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.35}
+  event {"type":"space_create_submitted","generation":1,"name":"Home","icon":"phosphor:house","profile_key":"Default","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.46}
   names - Button "Choose Icon"
   names - Button "Profile" collapsed
   names - Button "Choose a Theme"

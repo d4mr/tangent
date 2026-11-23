@@ -43,6 +43,7 @@ step 0: command NewTab
   names + ListItem "Picture in Picture"
   names + ListItem "Settings"
   names + ListItem "Extensions"
+  names + ListItem "Play with WebKit"
   focus TextInput "Search or enter address"
 step 1: key t
   took key true
@@ -70,6 +71,7 @@ step 2: key o
   names - ListItem "Actual Size"
   names - ListItem "Picture in Picture"
   names - ListItem "Extensions"
+  names - ListItem "Play with WebKit"
   names + ListItem "Toggle Sidebar" selected
 step 3: key g
   took key true

@@ -1865,6 +1865,16 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::ThemePicker(press) => self.theme_picker.from_chrome(press),
             secant_sidebar::RootRequest::Profile(press) => self.profile_sheet_from_chrome(press),
             secant_sidebar::RootRequest::Rename(press) => self.sidebar.rename_from_chrome(press),
+            secant_sidebar::RootRequest::ToggleSavedSection => {
+                let mut state = self.state.borrow_mut();
+                state.saved_section_collapsed = !state.saved_section_collapsed;
+            }
+            secant_sidebar::RootRequest::ToggleSavedFolder(key) => {
+                let mut state = self.state.borrow_mut();
+                if !state.collapsed_saved_folders.remove(&key) {
+                    state.collapsed_saved_folders.insert(key);
+                }
+            }
         }
     }
 
@@ -2104,6 +2114,33 @@ impl BrowserFrame {
             WindowCommand::History => self.open_history_panel(),
             WindowCommand::Downloads => {
                 self.open_library(crate::state::LibrarySection::Downloads)
+            }
+            WindowCommand::ToggleWebKit => {
+                let request = {
+                    let state = self.state.borrow();
+                    let next = match state.page_engine {
+                        crate::state::PageEngine::WebKit => Some(crate::state::PageEngine::Chromium),
+                        crate::state::PageEngine::Chromium
+                            if !state.empty_state
+                                && (state.url_text.starts_with("https://")
+                                    || state.url_text.starts_with("http://")) =>
+                        {
+                            Some(crate::state::PageEngine::WebKit)
+                        }
+                        crate::state::PageEngine::Chromium => None,
+                    };
+                    state
+                        .active_tab_id
+                        .clone()
+                        .zip(next)
+                        .map(|(target, engine)| HostEvent::PageEngineRequested {
+                            target,
+                            engine: engine.wire(),
+                        })
+                };
+                if let Some(event) = request {
+                    self.emit(event);
+                }
             }
         }
     }

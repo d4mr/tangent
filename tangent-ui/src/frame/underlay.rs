@@ -14,11 +14,10 @@
 //!
 //! What it paints, from back to front:
 //!
-//! 1. The full-window frame fill — the theme's window-space gradient
-//!    ([`Theme::frame_fill_stack`]) as ONE full-height stack. The overlay
-//!    paints no frame fill anywhere; with the frame behind the pages there is
-//!    no reason to slice it into gutter bands, and a translucent band painted
-//!    twice (once here, once above) would double its alpha.
+//! 1. The full-window frame fill, the theme's gradient and grain
+//!    ([`Theme::frame_paint`]) as ONE element. The overlay paints no frame fill
+//!    anywhere: a translucent fill painted twice (once here, once above) would
+//!    double its alpha.
 //! 2. The island's elevation: one rounded plate at the island rect
 //!    ([`crate::state::island_edges`] at the LIVE `peek_recede`; the host
 //!    applies the same value as a layer transform on the page, so the plate and
@@ -44,7 +43,7 @@
 use crate::ui_types::Hsla;
 
 use crate::state::{WindowState, island_edges};
-use crate::theme::Theme;
+use crate::theme::{FrameFinish, FramePaint, Theme};
 
 /// Every input of [`UnderlayPaint`], by value, comparable. The tick
 /// path compares consecutive captures to find the dirty edge; the render
@@ -70,6 +69,8 @@ pub(crate) struct UnderlayFacts {
     frame_stops: Vec<Hsla>,
     frame_offsets: Vec<f32>,
     frame_base: Hsla,
+    frame_finish: FrameFinish,
+    grain: f32,
     island_radius: f32,
 }
 
@@ -85,6 +86,8 @@ impl UnderlayFacts {
             frame_stops: theme.frame_stops.clone(),
             frame_offsets: theme.frame_offsets.clone(),
             frame_base: theme.frame_base,
+            frame_finish: theme.frame_finish,
+            grain: theme.grain,
             island_radius: theme.metrics.island_radius.into(),
         }
     }
@@ -107,18 +110,17 @@ impl UnderlayFacts {
     }
 }
 
-/// What the underlay paints, as plain numbers: the frame fill's slices and
-/// the island plate with its elevation, derived from one [`UnderlayFacts`]
-/// capture and the theme by the same calls [`UnderlayPaint`] makes.
-/// The Secant underlay (`secant_underlay.rs`) draws from this; it carries no
-/// framework type but the colors' `Hsla`.
+/// What the underlay paints, as plain numbers: the frame fill and the island
+/// plate with its elevation, derived from one [`UnderlayFacts`] capture and
+/// the theme. The Secant underlay (`secant_underlay.rs`) draws from this; it
+/// carries no framework type but the colors' `Hsla`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UnderlayPaint {
     pub(crate) width: f32,
     pub(crate) height: f32,
-    /// The full-window frame fill, top to bottom, `(slice, flex weight)`;
-    /// empty when nothing is painted (fullscreen).
-    pub(crate) frame: Vec<(crate::theme::FrameSlice, f32)>,
+    /// The full-window frame fill; `None` when nothing is painted
+    /// (fullscreen).
+    pub(crate) frame: Option<FramePaint>,
     pub(crate) plate: Option<UnderlayPlate>,
 }
 
@@ -143,11 +145,7 @@ pub(crate) struct UnderlayShadow {
 
 impl UnderlayPaint {
     pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme) -> Self {
-        let frame = if facts.paints_frame() {
-            theme.frame_fill_slices(0.0, facts.height, facts.height)
-        } else {
-            Vec::new()
-        };
+        let frame = facts.paints_frame().then(|| theme.frame_paint());
         let plate = facts.plate_rect().map(|(x, y, width, height)| {
             // As the GPUI render: opaque, sampled at the plate's midpoint.
             let mid = (y + height * 0.5) / facts.height.max(1.0);
@@ -267,5 +265,33 @@ mod tests {
         let mut light = Theme::default_dark();
         light.frame_base = crate::ui_types::white();
         assert_ne!(before, UnderlayFacts::capture(&state, &light));
+    }
+
+    /// Grain and the finish are painted, so a change to either alone must
+    /// redraw: the stored stops do not move when they do.
+    #[test]
+    fn grain_and_the_finish_are_painted_inputs() {
+        let state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        let before = facts_for(&state);
+        let mut grainy = Theme::default_dark();
+        grainy.grain = 0.05;
+        assert_ne!(before, UnderlayFacts::capture(&state, &grainy));
+        let mut drifted = Theme::default_dark();
+        drifted.frame_finish.drift_h += 1.0;
+        assert_ne!(before, UnderlayFacts::capture(&state, &drifted));
+        let mut floored = Theme::default_dark();
+        floored.frame_finish.floor_share = 0.5;
+        assert_ne!(before, UnderlayFacts::capture(&state, &floored));
+    }
+
+    /// Fullscreen carries no frame paint; a window carries the theme's.
+    #[test]
+    fn the_paint_is_the_themes_frame() {
+        let theme = Theme::default_dark();
+        let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        let paint = super::UnderlayPaint::new(&facts_for(&state), &theme);
+        assert_eq!(paint.frame, Some(theme.frame_paint()));
+        state.fullscreen = true;
+        assert_eq!(super::UnderlayPaint::new(&facts_for(&state), &theme).frame, None);
     }
 }

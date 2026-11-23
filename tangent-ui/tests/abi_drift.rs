@@ -22,6 +22,7 @@ use std::time::SystemTime;
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
+const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xfae3_5999_f172_e743;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xe4c9_7b36_7eeb_20d7;
@@ -262,6 +263,30 @@ fn surface_constants_agree_across_the_boundary() {
     let rust = rust_surface_constants(LIB_RS);
     assert!(header.len() >= 20, "parsed only {} header surface constants", header.len());
     assert_eq!(header, rust);
+}
+
+/// A fresh profile's first space (seeded by the host) and a drafted space
+/// (seeded here) start at the same Glass.
+#[test]
+fn default_translucency_agrees_across_the_boundary() {
+    let header = strip_c_comments(HEADER);
+    let host: f32 = header
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("#define TANGENT_DEFAULT_TRANSLUCENCY"))
+        .expect("the header defines the default translucency")
+        .trim()
+        .trim_end_matches('f')
+        .parse()
+        .expect("the default translucency is a float literal");
+    let draft: f32 = SPACE_FTUX_RS
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const DRAFT_DEFAULT_TRANSLUCENCY: f32 ="))
+        .expect("the draft has a default translucency")
+        .trim()
+        .trim_end_matches(';')
+        .parse()
+        .expect("the draft's default translucency is a float literal");
+    assert_eq!(host, draft);
 }
 
 /// The command table's ids, modifier bits and menus: the host

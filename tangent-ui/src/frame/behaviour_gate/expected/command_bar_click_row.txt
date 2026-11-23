@@ -43,6 +43,7 @@ step 0: command NewTab
   names + ListItem "Picture in Picture"
   names + ListItem "Settings"
   names + ListItem "Extensions"
+  names + ListItem "Play with WebKit"
   focus TextInput "Search or enter address"
 step 1: key g
   took key true
@@ -72,6 +73,7 @@ step 2: key a
   names - ListItem "Picture in Picture"
   names - ListItem "Settings"
   names - ListItem "Extensions"
+  names - ListItem "Play with WebKit"
 step 3: key m
   took key true
   event {"type":"palette_query","input":"gam","generation":3}

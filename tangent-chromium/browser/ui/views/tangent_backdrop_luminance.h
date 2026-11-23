@@ -13,35 +13,51 @@ namespace tangent {
 // [0.08, 0.50] for a dark one, the bands secant_kit::material::host_band
 // declares to the UI solving ink against them.
 //
-// `out = offset + gain * in`, per channel, in gamma-encoded sRGB: the space a
-// CABackdropLayer colorMatrix operates in (measured on macOS 27 against known
+// `out = offset + gain * S(saturation) * in`, in gamma-encoded sRGB: the space
+// a CABackdropLayer colorMatrix operates in (measured on macOS 27 against known
 // gray patches). The endpoints are the bands converted through
 // L -> linear Y = L^3 -> sRGB, rounded INTO the band:
 //   L 0.62 -> 0.525420, L 0.08 -> 0.006615, L 0.50 -> 0.388573.
+//
+// S is the Rec. 709 luma saturation matrix. It fixes neutrals, so the endpoints
+// above still hold. Dark uses 1.6 to give back the color lost when
+// StripBlurLayerColor removed AppKit's own saturation; without it the squeezed
+// wallpaper reads as gray. Light stays at 1.0, the identity. Saturated colors
+// leave [0, 1] before CoreAnimation clamps them, so the dark band over the
+// whole RGB cube is a swept fact (see the unit test), not a corollary of the
+// endpoints.
 struct BackdropLuminanceMap {
   float gain;
   float offset;
+  float saturation;
 };
 
-inline constexpr BackdropLuminanceMap kDarkBackdropLuminance{0.38195f,
-                                                             0.00662f};
-inline constexpr BackdropLuminanceMap kLightBackdropLuminance{0.47458f,
-                                                              0.52542f};
+inline constexpr BackdropLuminanceMap kDarkBackdropLuminance{0.38195f, 0.00662f,
+                                                             1.6f};
+inline constexpr BackdropLuminanceMap kLightBackdropLuminance{
+    0.47458f, 0.52542f, 1.0f};
 
 constexpr BackdropLuminanceMap BackdropLuminanceFor(bool is_light) {
   return is_light ? kLightBackdropLuminance : kDarkBackdropLuminance;
 }
 
-// The map as QuartzCore's CAColorMatrix (m11..m45, row order): equal gain and
-// offset on RGB so a neutral stays neutral, alpha untouched.
+// The map as QuartzCore's CAColorMatrix (m11..m45, row order). Each RGB row
+// sums to the gain, so a neutral stays neutral; alpha is untouched.
 constexpr std::array<float, 20> BackdropLuminanceMatrix(
     const BackdropLuminanceMap& map) {
-  const float g = map.gain;
-  const float o = map.offset;
-  return {g, 0, 0, 0, o,  //
-          0, g, 0, 0, o,  //
-          0, 0, g, 0, o,  //
-          0, 0, 0, 1, 0};
+  constexpr std::array<float, 3> kRec709Luma{0.2126f, 0.7152f, 0.0722f};
+  const float s = map.saturation;
+  std::array<float, 20> matrix{};
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      matrix[row * 5 + column] =
+          map.gain * ((1.0f - s) * kRec709Luma[column] +
+                      (row == column ? s : 0.0f));
+    }
+    matrix[row * 5 + 4] = map.offset;
+  }
+  matrix[18] = 1.0f;
+  return matrix;
 }
 
 }  // namespace tangent

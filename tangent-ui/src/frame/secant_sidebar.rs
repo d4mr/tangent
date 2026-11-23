@@ -133,6 +133,10 @@ pub(crate) enum RootRequest {
     CopyPeekUrl,
     /// A scroll on the sidebar, for the space swipe.
     SwipeScroll { dx: f32, dy: f32, phase: crate::ui_types::TouchPhase, momentum: bool },
+    /// Toggle whether the Saved section under the space header is collapsed.
+    ToggleSavedSection,
+    /// Toggle whether one saved folder is collapsed.
+    ToggleSavedFolder(crate::state::SavedKey),
 }
 
 impl Host {
@@ -986,10 +990,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                     .claims(false)
                     .on_toggle(move |_| {
                         if let EntryId::Saved(key) = &toggle_id {
-                            let mut state = toggle.state.borrow_mut();
-                            if !state.collapsed_saved_folders.remove(key) {
-                                state.collapsed_saved_folders.insert(key.clone());
-                            }
+                            toggle.request(RootRequest::ToggleSavedFolder(key.clone()));
                         }
                     })
                     .on_context_menu(move |_, _| {
@@ -1140,8 +1141,7 @@ fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host:
         let space_id = space.id.to_string();
         pill = pill
             .on_toggle(move |_| {
-                let mut state = toggle.state.borrow_mut();
-                state.saved_section_collapsed = !state.saved_section_collapsed;
+                toggle.request(RootRequest::ToggleSavedSection);
             })
             .on_menu(move |_, _| menu.emit(HostEvent::SpaceMenuRequested { space_id: space_id.clone() }))
             .on_drop::<EntryId>("Saved", move |_, dragged| drop.saved_dropped(&dragged, 0))

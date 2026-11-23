@@ -2,14 +2,10 @@
 //! and the island plate with its elevation, behind the page compositor, no
 //! input, no text, no accessibility.
 //!
-//! Exactness. Every input is one [`UnderlayFacts`] capture plus the shared
-//! resolved theme, turned into an [`UnderlayPaint`] by the same theme calls
-//! the GPUI render makes. The paints reproduce GPUI's pixels with the Secant
-//! capabilities added for the port: GPUI's Oklab gradient
-//! (`Interpolation::Gpui`), undithered; GPUI's shadow falloff
-//! (`Falloff::Gpui`) shown under the plate as GPUI shows it; GPUI's colour
-//! conversion (`Paint::hsla`); and GPUI's midpoint snapping. The parity gate
-//! is `underlay_parity_tests.rs`.
+//! Every input is one [`UnderlayFacts`] capture plus the shared resolved
+//! Every input is one [`UnderlayFacts`] capture plus the shared resolved theme,
+//! turned into an [`UnderlayPaint`]. The frame is one dithered gradient with
+//! Secant's grain over the whole window, so neither can seam.
 //!
 //! Timing. [`super::fire_window_frame`] runs the overlay first (its render
 //! Timing. [`super::fire_window_frame`] runs the overlay first (its tick writes
@@ -25,18 +21,15 @@ use secant::Rounding;
 use secant::prelude::*;
 
 pub(crate) use super::secant_host::Tick;
-use super::secant_host::{HostLayer, Schedule, paint, report, slice_fill};
+use super::secant_host::{HostLayer, Schedule, frame_fill, paint, report};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
 
-/// The underlay as a Secant tree. Mirrors `UnderlayFrame::render`: a
-/// full-size stack; the frame fill as a pinned column of bands, each growing
-/// by its weight from a zero basis; the plate pinned at its rect.
+/// The underlay as a Secant tree: a full-size stack, the frame as one
+/// element over all of it, and the plate pinned at its rect.
 pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
     let mut root = stack().fill_width().fill_height();
-    if !paint_spec.frame.is_empty() {
-        root = root.child(column().inset(0.0).children(paint_spec.frame.iter().map(|(slice, weight)| {
-            el().fill_width().grow_by(*weight).shrink(1.0).basis(0.0).fill(slice_fill(slice))
-        })));
+    if let Some(frame) = &paint_spec.frame {
+        root = root.child(el().inset(0.0).fill(frame_fill(frame)).grain(frame.grain));
     }
     if let Some(plate) = &paint_spec.plate {
         let (x, y, width, height) = plate.rect;
@@ -155,6 +148,41 @@ mod tests {
         assert_eq!(schedule.done(facts.clone(), true, 1.0, ui.wake_in()), Tick::Presented);
         assert!(!schedule.wants(&facts, 2.0), "still facts draw nothing");
         assert_eq!(schedule.demand(2.0), super::super::secant_host::Demand::Idle);
+    }
+
+    /// The frame is ONE dithered gradient quad over the whole window, with
+    /// the theme's grain on it, whatever the stop count: nothing to seam.
+    #[test]
+    fn the_frame_is_one_dithered_gradient_with_grain() {
+        use secant::scene::Prim;
+        for space in [
+            crate::theme::SpaceTheme { grain: 0.5, translucency: 0.46, ..crate::theme::SpaceTheme::default_dark() },
+            crate::theme::SpaceTheme {
+                seed_colors: vec![
+                    crate::oklch::constrain(0.22, 0.70, 288.0).to_hsla(),
+                    crate::oklch::constrain(0.27, 0.90, 235.0).to_hsla(),
+                    crate::oklch::constrain(0.28, 0.85, 152.0).to_hsla(),
+                ],
+                grain: 0.5,
+                translucency: 0.46,
+                ..crate::theme::SpaceTheme::default_dark()
+            },
+        ] {
+            let theme = Theme::resolve(&space);
+            let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+            state.empty_state = true; // no plate: the frame alone
+            let facts = UnderlayFacts::capture(&state, &theme);
+            let mut ui = new_ui(2.0);
+            ui.provide(UnderlayPaint::new(&facts, &theme));
+            let scene = super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
+            let quads: Vec<_> = scene.prims.iter().filter_map(|prim| if let Prim::Quad(quad) = prim { Some(quad) } else { None }).collect();
+            assert_eq!(quads.len(), 1, "one element paints the frame");
+            assert_eq!(quads[0].rect, [0.0, 0.0, 1280.0, 800.0]);
+            assert_eq!(quads[0].grain, theme.grain);
+            let gradient = quads[0].gradient.expect("the frame is a gradient");
+            assert!(gradient.dither, "the frame must not band");
+            assert_eq!(gradient.stops.len as usize, theme.frame_paint().stops.len());
+        }
     }
 
     /// A frame sequence through the dirty edge: the first frame draws, a

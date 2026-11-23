@@ -82,6 +82,8 @@ pub(crate) struct OverlayPaint {
     pub width: f32,
     /// The window's height in points (the Spaces stage's).
     pub height: f32,
+    /// Live sidebar resize drag: layout boxes snap instead of springing.
+    pub sidebar_resizing: bool,
     pub scrim: Option<StripScrim>,
     /// The Peek card, while it shows.
     pub peek: Option<super::secant_peek::PeekModel>,
@@ -185,7 +187,7 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
     }
 }
 
@@ -563,6 +565,9 @@ pub(crate) struct OverlayRoot {
     theme: Option<ThemeSpec>,
     /// The backdrop band last given to the tree.
     backdrop: Option<(f32, f32)>,
+    /// The persisted sidebar width last given to the tree: a change snaps
+    /// layout springs so tiles never wiggle or fly during resize.
+    sidebar_width: Option<f32>,
     /// The command bar's opening on screen, and the one its field was
     /// focused for.
     opening: Option<u64>,
@@ -722,7 +727,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1018,6 +1023,15 @@ impl OverlayRoot {
         if let Some((lo, hi)) = paint_spec.backdrop.filter(|band| Some(*band) != self.backdrop) {
             self.ui.set_host_backdrop(lo, hi);
             self.backdrop = Some((lo, hi));
+        }
+        let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
+        let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
+        let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
+        if paint_spec.sidebar_resizing || sidebar_resized || window_resized {
+            self.ui.instantly();
+        }
+        if let Some(width) = sidebar_width {
+            self.sidebar_width = Some(width);
         }
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
         self.popup_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.page_radius);
@@ -1646,6 +1660,7 @@ mod tests {
             theme_picker: None,
             width: s.width as f32,
             height: s.height as f32,
+            sidebar_resizing: false,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width().into(), s.width as f32, s.peek_recede),
             peek: None,
             peek_attached: false,

@@ -88,6 +88,7 @@
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/workspace/profile_restore_gate.h"
+#include "tangent_gpui.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/views/view_utils.h"
@@ -114,7 +115,9 @@ PlanCatalogInitialization(SpaceRegistry::LoadedCatalog loaded,
     const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
     plan.seeds.push_back(workspace::SpaceSeed{
         workspace::SpaceId(id), durable_profile->runtime_key(), "Personal",
-        "\xF0\x9F\x8F\xA0"}); // 🏠
+        "\xF0\x9F\x8F\xA0", // 🏠
+        /*theme_colors=*/{}, /*theme_grain=*/0.0, /*theme_appearance=*/0,
+        /*theme_translucency=*/TANGENT_DEFAULT_TRANSLUCENCY});
     plan.startup_active_space_id = id;
     return plan;
   }

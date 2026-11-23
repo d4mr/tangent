@@ -20,19 +20,18 @@ pub(crate) fn paint(color: Hsla) -> Paint {
     Paint::hsla(color.h, color.s, color.l, color.a)
 }
 
-/// One band of the frame fill, as GPUI paints it: its Oklab gradient
-/// (`Interpolation::Gpui`), undithered.
-pub(crate) fn slice_fill(slice: &crate::theme::FrameSlice) -> secant::prelude::Fill {
+/// The frame as one gradient: mixed the way the theme's CPU samples mix it
+/// (`Interpolation::Gpui`), and dithered so its long, dark ramp does not band
+/// over a bright wallpaper.
+pub(crate) fn frame_fill(frame: &crate::theme::FramePaint) -> secant::prelude::Fill {
     use secant::prelude::{Gradient, Interpolation};
-    match *slice {
-        crate::theme::FrameSlice::Solid(color) => paint(color).into(),
-        crate::theme::FrameSlice::Gradient([(color0, p0), (color1, p1)]) => Gradient::linear(180.0)
-            .interpolation(Interpolation::Gpui)
-            .undithered()
-            .stop(p0, paint(color0))
-            .stop(p1, paint(color1))
-            .into(),
-    }
+    frame
+        .stops
+        .iter()
+        .fold(Gradient::linear(frame.angle_deg).interpolation(Interpolation::Gpui), |gradient, (at, color)| {
+            gradient.stop(*at, paint(*color))
+        })
+        .into()
 }
 
 thread_local! {

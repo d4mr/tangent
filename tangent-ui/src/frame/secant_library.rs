@@ -17,7 +17,7 @@ use secant::prelude::*;
 use secant_kit::chrome::{Glyph, glyph};
 
 use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
-use super::secant_host::{paint, slice_fill};
+use super::secant_host::{frame_fill, paint};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::host_event::DownloadCommand;
 use crate::state::{DownloadKind, LibrarySection};
@@ -43,11 +43,11 @@ pub(crate) struct LibraryModel {
     pub strip_width: f32,
     /// The width the sidebar takes now (easing to the panel's): what shows.
     pub visible_width: f32,
-    /// The frame fill behind the strip while it slides, as an opaque card
-    /// (the full window-height slice, as GPUI's).
-    pub card: Vec<(crate::theme::FrameSlice, f32)>,
+    /// The frame behind the strip while it slides, as a card over the frame.
+    pub card: crate::theme::FramePaint,
+    /// The window's height, which the card's gradient spans.
+    pub height: f32,
     pub xs: f32,
-    pub sm: f32,
     pub md: f32,
     pub lg: f32,
     pub radius_md: f32,
@@ -65,7 +65,8 @@ impl LibraryModel {
             lib,
             strip_width,
             visible_width,
-            card: theme.frame_fill_slices(0.0, height, height),
+            card: theme.frame_card_paint(),
+            height,
             xs: theme.space.xs.into(),
             md: theme.space.md.into(),
             radius_md: theme.radius.md.into(),
@@ -106,8 +107,12 @@ pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host
     let shift = model.lib.shift;
     let mut card = stack().offset(shift, 0.0).width(model.strip_width).fill_height();
     if shift > 0.0 {
-        card = card.child(column().inset(0.0).decorative().children(
-            model.card.iter().map(|(slice, weight)| el().fill_width().grow_by(*weight).shrink(1.0).basis(0.0).fill(slice_fill(slice))),
+        // The gradient and grain stay locked to the window as the card
+        // moves: a full-window fill, held still inside the sliding clip, so
+        // the card shows exactly the part of the frame it lies on.
+        let window_width = cx.read::<super::secant_overlay::OverlayPaint>().width.max(model.strip_width);
+        card = card.child(stack().inset(0.0).clip().decorative().child(
+            el().left(-shift).top(0.0).size(window_width, model.height).fill(frame_fill(&model.card)).grain(model.card.grain),
         ));
     }
     let mut panel = element(cx, model, host);

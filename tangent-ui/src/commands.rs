@@ -97,6 +97,7 @@ pub enum Command {
     CopyCurrentUrl,
     History,
     Downloads,
+    ToggleWebKit,
     // Sent to the host as an event.
     PictureInPicture,
     Settings,
@@ -185,6 +186,7 @@ pub enum WindowCommand {
     CopyCurrentUrl,
     History,
     Downloads,
+    ToggleWebKit,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -482,6 +484,12 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["extensions"],
             crate::icons::PUZZLE,
         ),
+        CommandRow::new(C::ToggleWebKit).palette(
+            c"Play with WebKit",
+            "webkit widevine drm fairplay netflix video engine switch chromium",
+            &["webkit", "widevine", "play with webkit", "switch to webkit", "switch to chromium"],
+            crate::icons::PIP,
+        ),
         // Cmd+T opens the new-tab entry surface, Cmd+L the address palette.
         // Chromium's own menu items keep their titles and keys.
         CommandRow::new(C::NewTab).claims(&[COMMAND_IDC_NEW_TAB]),
@@ -567,6 +575,7 @@ impl Command {
             C::CopyCurrentUrl => Route::Window(W::CopyCurrentUrl),
             C::History => Route::Window(W::History),
             C::Downloads => Route::Window(W::Downloads),
+            C::ToggleWebKit => Route::Window(W::ToggleWebKit),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.
@@ -947,6 +956,9 @@ mod tests {
             ("downloads", Command::Downloads),
             ("settings", Command::Settings),
             ("extensions", Command::Extensions),
+            ("webkit", Command::ToggleWebKit),
+            ("widevine", Command::ToggleWebKit),
+            ("play with webkit", Command::ToggleWebKit),
             ("zoom in", Command::ZoomIn),
             ("find in page", Command::FindInPage),
         ] {

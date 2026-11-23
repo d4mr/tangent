@@ -8,21 +8,15 @@
 //!
 //! Derivation:
 //!   stored seeds -> per-seed manifold projection
-//!   (`SpaceTheme::manifold_seeds`) -> the frame surface: ONE seed paints a
-//!   FLAT frame (the seed IS the surface); N seeds paint a vertical gradient
-//!   through the seeds in listed order at implicit even offsets (no user
-//!   offset control) -> contrast-aware text ramp, white-or-black interaction
-//!   overlays picked by appearance, borders, shadows, and an OKLCH-derived
-//!   accent from the primary (first) seed.
+//!   (`SpaceTheme::manifold_seeds`) -> the frame surface: ONE seed is the
+//!   surface, painted with a subtle 135° drift ([`FrameFinish`]); N seeds
+//!   paint a vertical gradient through the seeds in listed order at implicit
+//!   even offsets (no user offset control) -> contrast-aware text ramp,
+//!   white-or-black interaction overlays picked by appearance, borders,
+//!   shadows, and an OKLCH-derived accent from the primary (first) seed.
 //!
-//! GPUI constraints that shaped this API (see patches/design.md for
-//! file:line evidence):
-//! - A renderer gradient carries exactly TWO color stops ([`FrameSlice`]).
-//!   Multi-seed gradients are
-//!   therefore exposed as [`Theme::sidebar_segments`]: N-1 stacked 2-stop
-//!   segments that compose an exact multi-stop vertical gradient.
-//! - Grain is a pre-generated noise PNG, tiled with its layer opacity
-//!   driven by [`Theme::grain`].
+//! The window paints the frame as ONE multi-stop gradient with Secant's GPU
+//! grain ([`Theme::frame_paint`]), in [`Theme::grain`]'s `.grain()` units.
 
 use crate::oklch::{self, Oklch};
 
@@ -496,14 +490,17 @@ pub struct Theme {
     /// single Hsla is required: the island corner ring, edge strips against
     /// a solid frame, fallbacks.
     pub frame_base: Hsla,
+    /// How the stops are painted: the line's angle, a single-seed frame's
+    /// drift, and the dark backdrop compensation. Travels with [`Theme::lerp`],
+    /// so a space switch has no midpoint pop.
+    pub frame_finish: FrameFinish,
     /// The URL strip when it reads as the TOP OF THE VIEWPORT: a neutral
     /// page-top color, not a frame color: white in light, a typical dark-page
     /// tone in dark.
     pub viewport_top_bg: Hsla,
-    /// RESOLVED noise-overlay strength (its layer multiplies it by the 0.30
-    /// legacy max): already through the perceptual
-    /// ramp — `(0.13/0.30)·g^1.4` — NOT the stored detent `g` (that lives in
-    /// [`SpaceTheme::grain`]). See [`GRAIN_LAYER_MAX`].
+    /// RESOLVED grain in Secant `.grain()` units: already through the
+    /// perceptual ramp, `0.13·g^1.4`, NOT the stored detent `g` (that lives
+    /// in [`SpaceTheme::grain`]). See [`GRAIN_LAYER_MAX`].
     pub grain: f32,
 
     // --- Panels & inputs ----------------------------------------------------
@@ -932,6 +929,7 @@ impl Theme {
             frame_stops,
             frame_offsets,
             frame_base,
+            frame_finish: FrameFinish::resolve(seeds.len(), dark),
             grain: resolved_grain(input.grain),
             palette_bg,
             input_bg: ink.alpha(input_a),
@@ -1035,6 +1033,7 @@ impl Theme {
             from.palette_tint_alpha + (to.palette_tint_alpha - from.palette_tint_alpha) * t;
         // Surfaces.
         out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
+        out.frame_finish = FrameFinish::lerp(from.frame_finish, to.frame_finish, t);
         out.viewport_top_bg = lerp_hsla(from.viewport_top_bg, to.viewport_top_bg, t);
         out.grain = from.grain + (to.grain - from.grain) * t;
         // Panels & inputs.
@@ -1179,6 +1178,50 @@ impl Theme {
             ((t - offsets[i]) / span).clamp(0.0, 1.0)
         };
         mix_oklab(self.frame_stops[i], self.frame_stops[i + 1], u)
+    }
+
+    /// The frame's stops along its gradient line, with the finish's drift
+    /// and before any backdrop compensation: what the frame should look like.
+    fn finished_stops(&self) -> Vec<(f32, Hsla)> {
+        let finish = self.frame_finish;
+        if !self.has_gradient() {
+            return vec![(0.0, self.frame_base), (1.0, finish.drifted(self.frame_base, 1.0))];
+        }
+        self.window_offsets()
+            .into_iter()
+            .zip(self.frame_stops.iter().copied())
+            .map(|(at, stop)| (at, finish.drifted(stop, at)))
+            .collect()
+    }
+
+    /// The full-window frame as the underlay paints it, directly over the
+    /// host's blurred backdrop: one gradient, its stops compensated for the
+    /// dark backdrop floor ([`FrameFinish::tint`]), and the grain.
+    pub fn frame_paint(&self) -> FramePaint {
+        let finish = self.frame_finish;
+        FramePaint {
+            angle_deg: finish.angle_deg,
+            stops: self
+                .finished_stops()
+                .into_iter()
+                .map(|(at, stop)| (at, finish.tint(stop)))
+                .collect(),
+            grain: self.grain,
+        }
+    }
+
+    /// The frame for a card painted OVER the frame (the Library's sliding
+    /// strip). Its backdrop is the frame itself, already at its target over
+    /// a black desktop, so it takes the target colors: the compensated tint
+    /// would composite a step lighter. Its grain is scaled by its cover so
+    /// that, on the frame's own noise lattice, the two layers add up to the
+    /// frame's grain rather than doubling it.
+    pub fn frame_card_paint(&self) -> FramePaint {
+        FramePaint {
+            angle_deg: self.frame_finish.angle_deg,
+            stops: self.finished_stops(),
+            grain: self.grain * self.frame_base.a,
+        }
     }
 
     /// The window-space frame gradient sliced to the horizontal band `[y0,
@@ -1446,6 +1489,106 @@ pub enum FrameSlice {
     Gradient([(Hsla, f32); 2]),
 }
 
+/// One full-window frame fill, as plain numbers: a gradient line at a CSS
+/// angle, its `(position, color)` stops, and the grain in Secant's units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FramePaint {
+    pub angle_deg: f32,
+    pub stops: Vec<(f32, Hsla)>,
+    pub grain: f32,
+}
+
+/// How a theme's frame stops are painted. Every field is a scalar so
+/// [`Theme::lerp`] can carry it continuously: a swipe between a dark and a
+/// light space, or between a flat and a multi-seed one, has no step at its
+/// midpoint even though the appearance itself flips there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameFinish {
+    /// The gradient line's CSS angle: 135 (top-left to bottom-right) for a
+    /// single seed, 180 (top to bottom) for the user's own multi-seed sweep.
+    pub angle_deg: f32,
+    /// Added to OKLCH L at the far end of the line.
+    pub drift_l: f32,
+    /// Multiplies OKLCH C at the far end of the line.
+    pub drift_c: f32,
+    /// Added to the OKLCH hue at the far end of the line, in degrees.
+    pub drift_h: f32,
+    /// How much of the dark backdrop floor [`FrameFinish::tint`] solves out:
+    /// 1 on a dark theme, 0 on a light one.
+    pub floor_share: f32,
+}
+
+impl FrameFinish {
+    fn resolve(seed_count: usize, dark: bool) -> Self {
+        let (angle_deg, drift_l, drift_c, drift_h) = match (seed_count, dark) {
+            (0 | 1, true) => (135.0, 0.012, 1.03, 14.0),
+            (0 | 1, false) => (135.0, -0.012, 1.03, 10.0),
+            _ => (180.0, 0.0, 1.0, 0.0),
+        };
+        Self { angle_deg, drift_l, drift_c, drift_h, floor_share: if dark { 1.0 } else { 0.0 } }
+    }
+
+    fn lerp(from: Self, to: Self, t: f32) -> Self {
+        if t <= 0.0 {
+            return from;
+        }
+        if t >= 1.0 {
+            return to;
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            angle_deg: mix(from.angle_deg, to.angle_deg),
+            drift_l: mix(from.drift_l, to.drift_l),
+            drift_c: mix(from.drift_c, to.drift_c),
+            drift_h: mix(from.drift_h, to.drift_h),
+            floor_share: mix(from.floor_share, to.floor_share),
+        }
+    }
+
+    /// `stop` drifted `along` (0..=1) the gradient line. The start of the
+    /// line and a finish with no drift return the stop bit-for-bit. Chroma
+    /// answers to the aesthetic budget, as every other frame knot does, but
+    /// never drops below the stop's own.
+    fn drifted(self, stop: Hsla, along: f32) -> Hsla {
+        if along <= 0.0 || (self.drift_l == 0.0 && self.drift_c == 1.0 && self.drift_h == 0.0) {
+            return stop;
+        }
+        let base = Oklch::from_hsla(stop);
+        let l = (base.l + self.drift_l * along).clamp(0.0, 1.0);
+        let h_deg = (base.h_deg + self.drift_h * along).rem_euclid(360.0);
+        let c = (base.c * (1.0 + (self.drift_c - 1.0) * along)).min(oklch::c_max(l, h_deg).max(base.c));
+        Oklch { l, c, h_deg }.to_hsla().alpha(stop.a)
+    }
+
+    /// The color to paint at `target.a` so that, over the dark host's backdrop
+    /// floor, the composite IS `target`.
+    ///
+    /// The host clamps a dark window's blurred backdrop up to a floor, so a raw
+    /// `target` at partial cover composites toward that near-black and the
+    /// frame grows darker and greyer as Glass rises. Solving the blend (`target
+    /// = cover·tint + (1 − cover)·floor`, per encoded sRGB channel, where the
+    /// compositor blends) keeps the depth exact on a black desktop and lets a
+    /// bright wallpaper warm it. Opaque and light frames are returned
+    /// untouched; `floor_share` fades the solve across a dark↔light travel.
+    fn tint(self, target: Hsla) -> Hsla {
+        let cover = target.a;
+        if self.floor_share <= 0.0 || cover >= 1.0 || cover <= 0.0 {
+            return target;
+        }
+        let floor = (1.0 - cover) * dark_backdrop_floor();
+        let solve = |c: f32| c + (((c - floor) / cover).clamp(0.0, 1.0) - c) * self.floor_share;
+        let (r, g, b) = hsl_to_rgb(target.h, target.s, target.l);
+        let (h, s, l) = rgb_to_hsl(solve(r), solve(g), solve(b));
+        Hsla { h, s, l, a: cover }
+    }
+}
+
+/// The dark host backdrop's floor as an encoded sRGB channel, from the band
+/// the host clamps to (`secant_kit::host_band`, Oklab L, so `L³` is linear).
+fn dark_backdrop_floor() -> f32 {
+    oklch::linear_to_srgb(secant_kit::host_band(true).0.powi(3))
+}
+
 // --- The identity ramp -------------------------------------------------------
 
 /// A space's four identity tones.
@@ -1568,21 +1711,15 @@ impl IdentityRamp {
 
 // --- Derivation helpers ------------------------------------------------------
 
-/// Max effective grain: layer opacity 0.13 × the texture's ~0.85 per-pixel
-/// alpha peak ≈ 0.11 — soft film grain, "paper, never static".
+/// The strongest grain, in Secant `.grain()` units: soft film grain, "paper,
+/// never static".
 pub const GRAIN_LAYER_MAX: f32 = 0.13;
 
-/// The grain layer's multiplier on [`Theme::grain`], which
-/// [`resolved_grain`] pre-divides by.
-const COMPONENTS_GRAIN_SCALE: f32 = 0.30;
-
-/// The perceptual grain ramp: layer opacity = `0.13 · g^1.4`,
-/// expressed in the layer's `grain × 0.30` units. The exponent spreads
-/// the visible change across all detents instead of cramming it into the
-/// first quarter; the ceiling drop (0.30 → 0.13) turns the old "way too
-/// strong" grain into paper.
+/// The perceptual grain ramp: `0.13 · g^1.4`, in Secant `.grain()`
+/// units. The exponent spreads the visible change across all detents instead
+/// of cramming it into the first quarter.
 fn resolved_grain(g: f32) -> f32 {
-    (GRAIN_LAYER_MAX / COMPONENTS_GRAIN_SCALE) * g.clamp(0.0, 1.0).powf(1.4)
+    GRAIN_LAYER_MAX * g.clamp(0.0, 1.0).powf(1.4)
 }
 
 /// Label ink for a fill of `accent`: black or white, whichever contrasts more.
@@ -2349,22 +2486,176 @@ mod tests {
         }
     }
 
-    /// §8: the grain ramp — resolved layer opacity is 0.13·g^1.4 (expressed
-    /// in components' grain×0.30 units), max effective ~0.11.
+    /// §8: the grain ramp, in Secant `.grain()` units: 0.13·g^1.4. Midnight
+    /// stays grain-free so existing spaces keep matching their preset chip.
     #[test]
     fn grain_ramp_is_perceptual() {
         let layer = |g: f32| {
             let mut theme = SpaceTheme::default_dark();
             theme.grain = g;
-            Theme::resolve(&theme).grain * 0.30
+            Theme::resolve(&theme).grain
         };
         assert_eq!(layer(0.0), 0.0);
         assert!((layer(0.25) - 0.019).abs() < 0.001);
         assert!((layer(0.50) - 0.049).abs() < 0.001);
         assert!((layer(0.75) - 0.087).abs() < 0.001);
         assert!((layer(1.00) - 0.130).abs() < 0.001);
-        // Effective (× the texture's 0.85 alpha peak) stays ≤ 0.11.
-        assert!(layer(1.0) * 0.85 <= 0.111);
+        assert_eq!(PRESETS[0].grain, 0.0);
+        assert_eq!(Theme::default_dark().frame_paint().grain, 0.0);
+    }
+
+    fn glass(theme: SpaceTheme, translucency: f32) -> Theme {
+        Theme::resolve(&SpaceTheme { translucency, ..theme })
+    }
+
+    /// `stop` composited over an encoded sRGB backdrop, as 0..=255 channels.
+    fn over(stop: Hsla, backdrop: [f32; 3]) -> [f32; 3] {
+        let (r, g, b) = hsl_to_rgb(stop.h, stop.s, stop.l);
+        let mix = |c: f32, under: f32| (stop.a * c + (1.0 - stop.a) * under) * 255.0;
+        [mix(r, backdrop[0]), mix(g, backdrop[1]), mix(b, backdrop[2])]
+    }
+
+    fn assert_channels(actual: [f32; 3], expected: [f32; 3], tolerance: f32, what: &str) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() <= tolerance, "{what}: {actual:?} vs {expected:?}");
+        }
+    }
+
+    /// A single seed drifts along a 135° line: a step lighter in dark and a
+    /// step darker in light, a little more chroma, and on in hue. The start
+    /// of the line is the seed itself.
+    #[test]
+    fn a_single_seed_frame_drifts_diagonally() {
+        for (space, dl, dh) in [
+            (SpaceTheme::default_dark(), 0.012, 14.0),
+            (SpaceTheme::preset_sand(), -0.012, 10.0),
+        ] {
+            let theme = Theme::resolve(&space);
+            assert!(!theme.has_gradient(), "the stored stops stay one flat seed");
+            let paint = theme.frame_paint();
+            assert_eq!(paint.angle_deg, 135.0);
+            assert_eq!(paint.stops.len(), 2);
+            assert_eq!(paint.stops[0], (0.0, theme.frame_base));
+            let (top, bottom) = (Oklch::from_hsla(theme.frame_base), Oklch::from_hsla(paint.stops[1].1));
+            assert_eq!(paint.stops[1].0, 1.0);
+            assert!((bottom.l - (top.l + dl)).abs() < 0.002, "L {} from {}", bottom.l, top.l);
+            assert!((oklch::hue_delta(bottom.h_deg, top.h_deg) - dh).abs() < 1.5, "hue {} from {}", bottom.h_deg, top.h_deg);
+            assert!(bottom.c >= top.c * 0.97 && bottom.c <= top.c * 1.05, "C {} from {}", bottom.c, top.c);
+        }
+    }
+
+    /// The user's own multi-seed sweep is untouched: vertical, every stop
+    /// exactly where the theme put it.
+    #[test]
+    fn a_multi_seed_frame_keeps_its_vertical_gradient() {
+        let theme = Theme::resolve(&three_seed_theme());
+        let paint = theme.frame_paint();
+        assert_eq!(paint.angle_deg, 180.0);
+        let expected: Vec<(f32, Hsla)> = theme.window_offsets().into_iter().zip(theme.frame_stops.iter().copied()).collect();
+        assert_eq!(paint.stops, expected);
+    }
+
+    /// The finish travels with the theme: no step anywhere along a
+    /// dark-to-light travel, including the midpoint where the appearance
+    /// flips, and both ends are the endpoints' own paint.
+    #[test]
+    fn the_frame_finish_has_no_pop_across_a_dark_to_light_travel() {
+        let from = glass(SpaceTheme::default_dark(), 0.46);
+        let to = glass(SpaceTheme::preset_sand(), 0.46);
+        assert_eq!(Theme::lerp(&from, &to, 0.0).frame_paint(), from.frame_paint());
+        assert_eq!(Theme::lerp(&from, &to, 1.0).frame_finish, to.frame_finish);
+
+        let channels = |t: f32| {
+            let paint = Theme::lerp(&from, &to, t).frame_paint();
+            paint.stops.iter().map(|(_, stop)| over(*stop, [0.0; 3])).collect::<Vec<_>>()
+        };
+        let (before, after) = (channels(0.4999), channels(0.5001));
+        for (a, b) in before.iter().zip(&after) {
+            assert_channels(*a, *b, 0.5, "the midpoint");
+        }
+        let steps = 400;
+        let mut previous = channels(0.0);
+        for step in 1..=steps {
+            let next = channels(step as f32 / steps as f32);
+            for (a, b) in previous.iter().zip(&next) {
+                assert_channels(*a, *b, 2.5, "a travel step");
+            }
+            previous = next;
+        }
+    }
+
+    /// A flat frame travelling to a multi-seed one starts as the flat
+    /// frame's diagonal and ends as the sweep's vertical.
+    #[test]
+    fn the_frame_finish_travels_between_flat_and_multi_seed() {
+        let flat = Theme::default_dark();
+        let multi = Theme::resolve(&three_seed_theme());
+        let start = Theme::lerp(&flat, &multi, 0.0).frame_paint();
+        assert_eq!(start.angle_deg, 135.0);
+        assert_close(start.stops[0].1, flat.frame_paint().stops[0].1);
+        assert_close(start.stops.last().unwrap().1, flat.frame_paint().stops[1].1);
+        let end = Theme::lerp(&flat, &multi, 1.0).frame_paint();
+        assert_eq!(end.angle_deg, 180.0);
+        assert_close(end.stops[0].1, multi.frame_paint().stops[0].1);
+        assert_close(end.stops.last().unwrap().1, multi.frame_paint().stops.last().unwrap().1);
+    }
+
+    /// The floor the tint solves against is the host's clamp, not a copy.
+    #[test]
+    fn the_dark_floor_is_the_hosts_clamp() {
+        assert!((dark_backdrop_floor() - 0.00662).abs() < 0.0001, "{}", dark_backdrop_floor());
+    }
+
+    /// Midnight at the default glass: exactly its own color over a black
+    /// desktop, and a warm espresso-plum over a saturated orange wallpaper
+    /// (as the host's clamp delivers it).
+    #[test]
+    fn the_dark_tint_reproduces_the_target_over_the_floor() {
+        let theme = glass(SpaceTheme::default_dark(), 0.46);
+        let cover = theme.frame_base.a;
+        assert!((cover - 0.6228).abs() < 1e-4);
+        assert_eq!(hsla_to_rgb_hex(theme.frame_base), "#0f0f21");
+        let tint = theme.frame_paint().stops[0].1;
+        assert_eq!(tint.a, cover, "the solve keeps the cover");
+
+        let floor = dark_backdrop_floor();
+        assert_channels(over(tint, [floor; 3]), [15.0, 15.0, 33.0], 0.5, "over black");
+        let orange = [99.0 / 255.0, 41.0 / 255.0, 0.0];
+        assert_channels(over(tint, orange), [0x34 as f32, 0x1e as f32, 0x20 as f32], 1.0, "over orange");
+    }
+
+    /// Opaque glass and light themes paint the target itself.
+    #[test]
+    fn opaque_and_light_frames_are_not_compensated() {
+        let opaque = Theme::default_dark();
+        assert_eq!(opaque.frame_paint().stops[0].1, opaque.frame_base);
+        let light = glass(SpaceTheme::preset_sand(), 0.46);
+        assert_eq!(light.frame_paint().stops[0].1, light.frame_base);
+    }
+
+    /// The Library's card lies over the frame, so it paints the target: over
+    /// a black desktop card-on-frame IS the frame. The compensated tint would
+    /// composite a visible step lighter.
+    #[test]
+    fn the_card_over_the_frame_matches_the_frame() {
+        let theme = glass(SpaceTheme::default_dark(), 0.46);
+        let floor = dark_backdrop_floor();
+        let frame = theme.frame_paint();
+        let card = theme.frame_card_paint();
+        assert_eq!(card.angle_deg, frame.angle_deg);
+        for ((_, under), (_, top)) in frame.stops.iter().zip(&card.stops) {
+            let shown = over(*under, [floor; 3]).map(|c| c / 255.0);
+            assert_channels(over(*top, shown), over(*under, [floor; 3]), 0.5, "card on frame");
+        }
+    }
+
+    /// The card's grain and the frame's, on one lattice, sum to the frame's.
+    #[test]
+    fn the_card_grain_does_not_double_the_frames() {
+        let theme = glass(SpaceTheme { grain: 0.5, ..SpaceTheme::default_dark() }, 0.46);
+        let (frame, card) = (theme.frame_paint().grain, theme.frame_card_paint().grain);
+        let cover = theme.frame_base.a;
+        assert!(((1.0 - cover) * frame + card - frame).abs() < 1e-6);
     }
 
     #[test]
@@ -2503,7 +2794,7 @@ mod tests {
     #[test]
     fn default_draft_glass_frame_ink_survives_a_bright_backdrop() {
         let input = SpaceTheme {
-            translucency: 0.35,
+            translucency: 0.46,
             ..SpaceTheme::default_dark()
         };
         let theme = Theme::resolve(&input);

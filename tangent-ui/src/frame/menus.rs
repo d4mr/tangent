@@ -89,6 +89,7 @@ pub(crate) enum RowControl {
 /// What a press on an engine row asks the host for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EnginePress {
+    SwitchToWebKit,
     BackToChromium,
     Remember(bool),
 }
@@ -97,21 +98,37 @@ pub(crate) enum EnginePress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EngineContext {
     engine: PageEngine,
+    /// True when the active Chromium page is a web page that can enter WebKit.
+    can_enter_webkit: bool,
     /// False in a window that keeps nothing (Incognito, a sealed space).
     may_remember: bool,
 }
 
 impl EngineContext {
     fn of(state: &crate::state::WindowState) -> Self {
-        Self { engine: state.page_engine, may_remember: !state.seal.refuses_durable() }
+        let can_enter_webkit = state.active_tab_id.is_some()
+            && !state.empty_state
+            && (state.url_text.starts_with("https://") || state.url_text.starts_with("http://"));
+        Self { engine: state.page_engine, can_enter_webkit, may_remember: !state.seal.refuses_durable() }
     }
 }
 
-/// A WebKit page's rows: the engine and the way back, the remember switch
-/// where the window may keep it, and what the tab does without.
+/// Engine rows: on a WebKit page, the switch back, the remember toggle
+/// where the window may keep it, and what the tab does without; on a web
+/// Chromium page, a manual switch into WebKit for protected video (DRM).
 fn engine_rows(facts: &SiteControls, context: EngineContext) -> Vec<SettingRow> {
     if context.engine != PageEngine::WebKit {
-        return Vec::new();
+        if !context.can_enter_webkit {
+            return Vec::new();
+        }
+        return vec![SettingRow {
+            id: "site-engine".into(),
+            kind: RowKind::Engine,
+            in_use: None,
+            title: "Play with WebKit".into(),
+            state: "For protected video (DRM)".into(),
+            control: RowControl::Engine { on: false, press: EnginePress::SwitchToWebKit },
+        }];
     }
     let control = if facts.engine_switchable { RowControl::Engine { on: true, press: EnginePress::BackToChromium } } else { RowControl::None };
     let mut rows = vec![SettingRow {
@@ -217,6 +234,12 @@ impl BrowserFrame {
 
     fn engine_press(&mut self, press: EnginePress) {
         match press {
+            EnginePress::SwitchToWebKit => {
+                let target = self.state.borrow().active_tab_id.clone();
+                if let Some(target) = target {
+                    self.leave_site_menu(HostEvent::PageEngineRequested { target, engine: PageEngine::WebKit.wire() });
+                }
+            }
             EnginePress::BackToChromium => {
                 let target = self.state.borrow().active_tab_id.clone();
                 if let Some(target) = target {
