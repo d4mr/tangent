@@ -13,10 +13,12 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "base/apple/bundle_locations.h"
 #include "base/check_is_test.h"
+#include "base/containers/span.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -36,6 +38,7 @@
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
 #import "ui/base/accelerators/platform_accelerator_cocoa.h"
@@ -56,7 +59,9 @@
 // exactly the moment an unpatched sorter would raise the underlay above the
 // pages). VLOG(1) only; a receipt, never a gate. ViewsCompositorSuperview is
 // private to remote_cocoa, so it is matched by class name.
-static void LogContentViewOrder(NSView* content_view, const char* tag) {
+namespace tangent::gpui_bridge_internal {
+
+void LogContentViewOrder(NSView* content_view, const char* tag) {
   if (!VLOG_IS_ON(1) || !content_view) {
     return;
   }
@@ -84,6 +89,8 @@ static void LogContentViewOrder(NSView* content_view, const char* tag) {
   VLOG(1) << "tangent-diag: content-view order[" << tag
           << "] back->front: " << order;
 }
+
+}  // namespace tangent::gpui_bridge_internal
 
 namespace tangent {
 
@@ -141,6 +148,10 @@ TestHook<void(double)> g_backing_scale_callback_for_testing;
 TestHook<void(size_t)> g_tabs_push_callback_for_testing;
 TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiDownloadRowInfo>&, size_t)>
+    g_downloads_list_push_callback_for_testing;
+TestHook<void(const std::vector<GpuiDownloadRowInfo>&)>
+    g_active_downloads_push_callback_for_testing;
 TestHook<void(size_t)> g_spaces_push_callback_for_testing;
 TestHook<void(size_t)> g_profiles_push_callback_for_testing;
 TestHook<void(const std::string&, ProfileDeletionRefusal)>
@@ -161,8 +172,11 @@ TestHook<void(uintptr_t, const GpuiSiteControls&)>
 
 using gpui_bridge_internal::CallWindow;
 using gpui_bridge_internal::GpuiBridgeReady;
+using gpui_bridge_internal::HostViewFor;
 using gpui_bridge_internal::InstallTestHook;
 using gpui_bridge_internal::LoadGpuiBridgeDylib;
+using gpui_bridge_internal::LogContentViewOrder;
+using gpui_bridge_internal::PositionTrafficLights;
 using gpui_bridge_internal::RunTestHook;
 using gpui_bridge_internal::TangentGpuiApi;
 using gpui_bridge_internal::g_api;
@@ -172,6 +186,8 @@ using gpui_bridge_internal::g_page_push_callback_for_testing;
 using gpui_bridge_internal::g_profile_deletion_refused_push_callback_for_testing;
 using gpui_bridge_internal::g_profiles_push_callback_for_testing;
 using gpui_bridge_internal::g_run_command_callback_for_testing;
+using gpui_bridge_internal::g_active_downloads_push_callback_for_testing;
+using gpui_bridge_internal::g_downloads_list_push_callback_for_testing;
 using gpui_bridge_internal::g_saved_tabs_push_callback_for_testing;
 using gpui_bridge_internal::g_seal_push_callback_for_testing;
 using gpui_bridge_internal::g_site_controls_push_callback_for_testing;
@@ -182,14 +198,8 @@ using gpui_bridge_internal::g_zoom_push_callback_for_testing;
 
 namespace {
 
-
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
-
-TangentGpuiHostView* HostViewFor(uintptr_t handle) {
-  return g_host_views[
-      [NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
-}
 
 uint32_t GpuiModifiersFromNSFlags(NSEventModifierFlags flags) {
   uint32_t modifiers = 0;
@@ -212,6 +222,11 @@ uint32_t GpuiModifiersFromNSFlags(NSEventModifierFlags flags) {
 }
 
 }  // namespace
+
+TangentGpuiHostView* gpui_bridge_internal::HostViewFor(uintptr_t handle) {
+  return g_host_views[
+      [NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+}
 
 void HostViewForwardMouse(TangentGpuiHostView* view,
                           NSEvent* event,
@@ -269,9 +284,6 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event) {
   // NSEventPhaseChanged updates and phaseless mouse-wheel ticks.
   return kGpuiScrollKindUpdate;
 }
-
-namespace {
-}  // namespace
 
 namespace gpui_bridge_internal {
 
@@ -390,8 +402,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xcf5d449590ff886aull, 0xbbf4521f47d727a3ull,
-        0x44f4338a1199d3a9ull, 0x68e7d145140683acull,
+        0xbbffb862b7a9d5edull, 0x8720fc348ff35d1full,
+        0x01ca13150158b5a1ull, 0x3fc4fe3995848d59ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -499,6 +511,10 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, id);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png_len);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, received_bytes);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, total_bytes);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, state);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, actions);
     TANGENT_ABI_STRUCT(TangentProfileInfo);
     TANGENT_ABI_FIELD(TangentProfileInfo, key);
     TANGENT_ABI_FIELD(TangentProfileInfo, name);
@@ -527,6 +543,11 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, modifiers);
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, menu);
     TANGENT_ABI_FIELD(TangentCommandBindingInfo, title);
+    TANGENT_ABI_STRUCT(TangentFrameTickResult);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, alive);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, mutated_ca);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, wants_next_vsync);
+    TANGENT_ABI_FIELD(TangentFrameTickResult, wake_in_ms);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
@@ -578,8 +599,12 @@ void OnPageLayoutChanged(void* user_data, const TangentPageLayout* layout) {
   typed.island = gfx::Rect(layout->island_x, layout->island_y,
                            layout->island_w, layout->island_h);
   typed.corner_radius = layout->corner_radius;
+  // The header's pane array as a fixed-extent span: indexing is checked, and
+  // the two layouts' pane counts cannot drift apart.
+  const base::span<const TangentPaneLayout, 2> from_panes(layout->panes);
+  static_assert(from_panes.size() == std::tuple_size_v<decltype(typed.panes)>);
   for (size_t pane = 0; pane < typed.panes.size(); ++pane) {
-    const TangentPaneLayout& from = layout->panes[pane];
+    const TangentPaneLayout& from = from_panes[pane];
     GpuiPaneLayout& to = typed.panes[pane];
     to.page = gfx::Rect(from.page_x, from.page_y, from.page_w, from.page_h);
     to.devtools = gfx::Rect(from.devtools_x, from.devtools_y,
@@ -599,7 +624,7 @@ void OnPeekBoundsChanged(void* user_data,
   if (!user_data) {
     return;
   }
-  static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekBounds(
+  static_cast<TangentBrowserView*>(user_data)->peek_presentation().SetBounds(
       gfx::Rect(x, y, width, height), corner_radius);
 }
 
@@ -618,10 +643,12 @@ void OnPeekPresentationChanged(void* user_data,
   if (!user_data) {
     return;
   }
-  static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekPresentation(
-      recede, static_cast<SkColor>(scrim_argb),
-      gfx::Rect(present_x, present_y, present_width, present_height),
-      snapshot_alpha, static_cast<SkColor>(plate_argb));
+  static_cast<TangentBrowserView*>(user_data)
+      ->peek_presentation()
+      .SetPresentation(
+          recede, static_cast<SkColor>(scrim_argb),
+          gfx::Rect(present_x, present_y, present_width, present_height),
+          snapshot_alpha, static_cast<SkColor>(plate_argb));
 }
 
 uint32_t ModifiersFromEventFlags(int flags) {
@@ -711,6 +738,7 @@ std::string GpuiKeyName(const ui::KeyEvent& event) {
 // GPUI window handle -> observer tokens re-pinning the traffic lights after
 // AppKit re-derives their frames (resize / key / fullscreen-exit passes).
 NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
+NSMutableDictionary<NSValue*, NSArray*>* g_window_visibility_observers = nil;
 
 // The traffic lights sit on the GPUI chrome's control axis: the top bar's
 // sidebar-collapse button is a 26px box at y = 5 — y-center 18. The left
@@ -725,11 +753,13 @@ NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
 constexpr CGFloat kTrafficLightsLeftInset = 16.0;
 constexpr CGFloat kTrafficLightsCenterY = 18.0;
 
+}  // namespace
+
 // Translates the button cluster so its leading (close) button starts at the
 // 8px frame inset and every button centers on y = 18 from the window's top,
 // preserving AppKit's own button sizes and inter-button spacing. Idempotent —
 // safe to re-apply on every notification.
-void PositionTrafficLights(NSWindow* window) {
+void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
   NSButton* close_button = [window standardWindowButton:NSWindowCloseButton];
   NSButton* miniaturize_button =
       [window standardWindowButton:NSWindowMiniaturizeButton];
@@ -757,6 +787,8 @@ void PositionTrafficLights(NSWindow* window) {
     [button setFrameOrigin:frame.origin];
   }
 }
+
+namespace {
 
 void PushBackingScale(void* handle, NSWindow* window) {
   if (!handle || !window) {
@@ -800,19 +832,6 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
     [tokens addObject:token];
   }
   g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
-}
-
-// One visibility law for the behind-window material: Landing always shows it;
-// a non-empty window keeps it only while the space theme has glass. Floating
-// overlays have their own within-window panel and never rely on this desktop
-// backdrop.
-void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
-  if (!host_view) {
-    return;
-  }
-  const bool wanted =
-      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
-  [host_view.backdropView setHidden:!wanted];
 }
 
 }  // namespace
@@ -1033,6 +1052,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     [NSNotificationCenter.defaultCenter removeObserver:token];
   }
   [g_traffic_light_observers removeObjectForKey:key];
+  for (id token in g_window_visibility_observers[key]) {
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+  }
+  [g_window_visibility_observers removeObjectForKey:key];
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
     [host_view.overlayGlassPanel removeFromSuperview];
@@ -1054,348 +1077,62 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
   }
 }
 
-void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
-                                  const std::string& profile_key,
-                                  const std::string& tab_uuid,
-                                  const std::string& title,
-                                  const std::vector<uint8_t>& favicon_png) {
-  CallWindow(handle, &TangentGpuiApi::window_set_remote_active,
-             profile_key.c_str(), tab_uuid.c_str(), title.c_str(),
-             favicon_png.empty() ? nullptr : favicon_png.data(),
-             favicon_png.size());
+TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle) {
+  if (!handle) {
+    return TangentFrameTickResult{};
+  }
+  return g_api.window_on_frame_ex(reinterpret_cast<void*>(handle));
 }
 
-void WindowClearGhostGpuiMac(uintptr_t handle) {
-  CallWindow(handle, &TangentGpuiApi::window_clear_ghost);
-}
-
-void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
+void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible) {
   if (handle) {
-    g_api.window_set_empty(reinterpret_cast<void*>(handle), empty);
+    g_api.window_set_visible(reinterpret_cast<void*>(handle), visible);
   }
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  host_view.tangentEmpty = empty;
-  UpdateBackdropVisibility(host_view);
 }
 
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
-  if (!handle) {
-    return;
-  }
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
-  }
-  const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
-  host_view.themeTranslucency = clamped;
-  UpdateBackdropVisibility(host_view);
-}
-
-void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
-                                  bool visible,
-                                  const gfx::RectF& rect_top_down,
-                                  double corner_radius) {
-  if (!handle) {
-    return;
-  }
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
-  }
-  NSView* panel = host_view.overlayGlassPanel;
-  if (!panel) {
-    return;
-  }
-  const bool valid_geometry =
-      std::isfinite(rect_top_down.x()) && std::isfinite(rect_top_down.y()) &&
-      std::isfinite(rect_top_down.width()) &&
-      std::isfinite(rect_top_down.height()) && std::isfinite(corner_radius) &&
-      rect_top_down.width() > 0.0f && rect_top_down.height() > 0.0f;
-  if (!visible || !valid_geometry) {
-    [panel setHidden:YES];
-    return;
-  }
-
-  const NSRect host_bounds = [host_view bounds];
-  const CGFloat x = NSMinX(host_bounds) + rect_top_down.x();
-  const CGFloat y =
-      NSMaxY(host_bounds) - rect_top_down.y() - rect_top_down.height();
-  const NSRect frame =
-      NSMakeRect(x, y, rect_top_down.width(), rect_top_down.height());
-  const CGFloat radius = std::max(0.0, corner_radius);
-  [panel setFrame:frame];
-  [[panel layer] setCornerRadius:radius];
-  [[panel layer] setMasksToBounds:YES];
-  if (@available(macOS 26.0, *)) {
-    if (host_view.overlayUsesGlassEffect) {
-      [(NSGlassEffectView*)panel setCornerRadius:radius];
-    }
-  }
-  [panel setHidden:NO];
-
-  // Chromium's renderer is hosted through a remote CAContext/CALayerHost.
-  // AppKit may decline to sample that remote layer; keep this diagnostic so
-  // live QA can distinguish a platform sampling failure from bad geometry.
-  VLOG(1) << "Overlay glass show path="
-          << (host_view.overlayUsesGlassEffect ? "glassEffect"
-                                               : "withinWindow fallback")
-          << " rect_top_down=(" << rect_top_down.x() << "," << rect_top_down.y()
-          << " " << rect_top_down.width() << "x" << rect_top_down.height()
-          << ") radius=" << radius;
-}
-
-void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
-  CallWindow(handle, &TangentGpuiApi::window_set_active, active);
-}
-
-void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {
-  CallWindow(handle, &TangentGpuiApi::window_set_appearance, dark);
-}
-
-void WindowSetContentFrameGpuiMac(uintptr_t handle,
-                                  IOSurfaceRef io_surface,
-                                  const gfx::RectF& page_in_window,
-                                  const gfx::Rect& content_rect) {
+void SetFrameWakeGpuiMac(uintptr_t handle,
+                         TangentFrameWakeCallback callback,
+                         void* context) {
   if (handle) {
-    // The IOSurfaceRef is borrowed for the duration of the call; the Rust
-    // side retains it for as long as the frame is displayed.
-    g_api.window_set_content_frame(
-        reinterpret_cast<void*>(handle),
-        const_cast<void*>(static_cast<const void*>(io_surface)),
-        page_in_window.x(), page_in_window.y(), page_in_window.width(),
-        page_in_window.height(), content_rect.x(), content_rect.y(),
-        content_rect.width(), content_rect.height());
+    g_api.window_set_wake_callback(reinterpret_cast<void*>(handle), callback,
+                                   context);
   }
 }
 
-void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
+void ObserveWindowVisibilityGpuiMac(
+    uintptr_t handle,
+    base::RepeatingCallback<void(bool)> on_visibility_changed) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
-  NSWindow* window = host_view.window;
-  if (!window) {
+  NSWindow* ns_window = host_view.window;
+  if (!ns_window) {
     return;
   }
-  [[window standardWindowButton:NSWindowCloseButton] setHidden:hidden];
-  [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:hidden];
-  [[window standardWindowButton:NSWindowZoomButton] setHidden:hidden];
-  if (!hidden) {
-    // Re-pin on reveal: AppKit may have re-derived the frames while hidden
-    // (fullscreen round-trips land here).
-    PositionTrafficLights(window);
+  if (!g_window_visibility_observers) {
+    g_window_visibility_observers = [NSMutableDictionary dictionary];
   }
-}
-
-void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
-                                 const gfx::Rect& zone_top_down) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
+  NSMutableArray* tokens = [NSMutableArray array];
+  for (NSNotificationName name in @[
+         NSWindowDidChangeOcclusionStateNotification,
+         NSWindowDidMiniaturizeNotification,
+         NSWindowDidDeminiaturizeNotification
+       ]) {
+    id token = [NSNotificationCenter.defaultCenter
+        addObserverForName:name
+                    object:ns_window
+                     queue:nil
+                usingBlock:^(NSNotification* notification) {
+                  NSWindow* window = notification.object;
+                  if (!window) {
+                    return;
+                  }
+                  on_visibility_changed.Run(
+                      !window.miniaturized &&
+                      (window.occlusionState & NSWindowOcclusionStateVisible));
+                }];
+    [tokens addObject:token];
   }
-  host_view.resizeZoneTopDown =
-      NSMakeRect(zone_top_down.x(), zone_top_down.y(), zone_top_down.width(),
-                 zone_top_down.height());
-  // Re-evaluate cursor rects so the resize arrows track the new edge.
-  [host_view.window invalidateCursorRectsForView:host_view];
-}
-
-void SetPagePanesGpuiMac(uintptr_t handle,
-                         bool split,
-                         float split_ratio,
-                         bool devtools0,
-                         bool devtools1) {
-  CallWindow(handle, &TangentGpuiApi::window_set_page_panes, split,
-             split_ratio, devtools0, devtools1);
-}
-
-void RestoreDevToolsDockGpuiMac(uintptr_t handle,
-                                uint32_t side,
-                                float width,
-                                float height) {
-  CallWindow(handle, &TangentGpuiApi::window_restore_devtools_dock, side,
-             width, height);
-}
-
-void ChooseDevToolsDockSideGpuiMac(uintptr_t handle, uint32_t side) {
-  CallWindow(handle, &TangentGpuiApi::window_choose_devtools_dock_side, side);
-}
-
-uint32_t DevToolsDockSideGpuiMac(uintptr_t handle) {
-  return handle ? g_api.window_devtools_dock_side(
-                      reinterpret_cast<void*>(handle))
-                : UINT32_MAX;
-}
-
-void SetInputClaimsGpuiMac(uintptr_t handle,
-                          const std::vector<gfx::RectF>& claims_top_down) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
-  }
-  NSMutableArray<NSValue*>* claims =
-      [NSMutableArray arrayWithCapacity:claims_top_down.size()];
-  for (const gfx::RectF& rect : claims_top_down) {
-    [claims addObject:[NSValue valueWithRect:NSMakeRect(rect.x(), rect.y(),
-                                                        rect.width(),
-                                                        rect.height())]];
-  }
-  host_view.inputClaimsTopDown = claims;
-}
-
-void SetPeekInputClaimGpuiMac(uintptr_t handle,
-                              const gfx::Rect& outer_top_down) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  if (!host_view) {
-    return;
-  }
-  const BOOL was_claimed = !NSIsEmptyRect(host_view.peekClaimOuterTopDown);
-  host_view.peekClaimOuterTopDown =
-      NSMakeRect(outer_top_down.x(), outer_top_down.y(), outer_top_down.width(),
-                 outer_top_down.height());
-  // The claim's first non-empty push follows the Peek's native attach, i.e.
-  // runs after the Peek page layer was inserted (and after any SortSubviews
-  // re-sort the attach triggered): the receipt that the underlay stayed below
-  // the compositor and the Peek layer landed ABOVE this overlay
-  // ("[peek]" last). Edge-only (claim appears / clears) — the same claim is re-pushed
-  // per frame while the Peek grows or the sidebar drags, and a receipt never
-  // logs at interaction rate.
-  const BOOL now_claimed = !NSIsEmptyRect(host_view.peekClaimOuterTopDown);
-  if (was_claimed != now_claimed) {
-    LogContentViewOrder([host_view superview],
-                        now_claimed ? "peek-claim" : "peek-clear");
-  }
-}
-
-namespace {
-
-// Chromium's views compositor superview (remote_cocoa's
-// ViewsCompositorSuperview, private to remote_cocoa — matched by class name,
-// as LogContentViewOrder does): the content-view sibling whose CALayer tree
-// is everything the views compositor draws.
-NSView* CompositorSuperviewFor(TangentGpuiHostView* host_view) {
-  for (NSView* subview in [[host_view superview] subviews]) {
-    if ([NSStringFromClass([subview class])
-            isEqualToString:@"ViewsCompositorSuperview"]) {
-      return subview;
-    }
-  }
-  return nil;
-}
-
-// The recede as an affine map in the superview's own (unflipped) layer
-// coordinates: x' = sx*x + tx, y' = sy*y + ty, where the island content rect
-// (widget top-down DIP, made relative to the superview's origin) is inset by
-// `inset` on every edge. AppKit places a layer-backed view's anchor wherever
-// it likes, so the layer transform is expressed about that anchor:
-// p' = A + T(p - A) + d equals S p + t exactly when d = t - A(1 - S).
-struct RecedeAffine {
-  CGFloat sx = 1, sy = 1, tx = 0, ty = 0;
-  bool identity = true;
-};
-
-RecedeAffine RecedeAffineFor(NSView* superview,
-                             const gfx::Rect& island_top_down,
-                             float inset) {
-  RecedeAffine out;
-  if (!superview || inset <= 0.0f || island_top_down.width() <= 0 ||
-      island_top_down.height() <= 0) {
-    return out;
-  }
-  const NSRect frame = [superview frame];
-  const CGFloat superview_height = NSHeight([[superview superview] bounds]);
-  // Island in the superview's unflipped coordinates.
-  const CGFloat ix = island_top_down.x() - NSMinX(frame);
-  const CGFloat iw = island_top_down.width();
-  const CGFloat ih = island_top_down.height();
-  const CGFloat iy =
-      (superview_height - island_top_down.bottom()) - NSMinY(frame);
-  out.sx = std::max<CGFloat>(0.0, (iw - 2.0 * inset) / iw);
-  out.sy = std::max<CGFloat>(0.0, (ih - 2.0 * inset) / ih);
-  // Every edge moves in by `inset`: the left edge lands at ix + inset, the
-  // bottom edge at iy + inset.
-  out.tx = ix * (1.0 - out.sx) + inset;
-  out.ty = iy * (1.0 - out.sy) + inset;
-  out.identity = false;
-  return out;
-}
-
-CATransform3D LayerTransformFor(CALayer* layer, const RecedeAffine& affine) {
-  if (affine.identity) {
-    return CATransform3DIdentity;
-  }
-  const CGRect bounds = layer.bounds;
-  const CGPoint anchor = layer.anchorPoint;
-  const CGFloat ax = anchor.x * CGRectGetWidth(bounds);
-  const CGFloat ay = anchor.y * CGRectGetHeight(bounds);
-  const CGFloat dx = affine.tx - ax * (1.0 - affine.sx);
-  const CGFloat dy = affine.ty - ay * (1.0 - affine.sy);
-  return CATransform3DConcat(CATransform3DMakeScale(affine.sx, affine.sy, 1),
-                             CATransform3DMakeTranslation(dx, dy, 0));
-}
-
-}  // namespace
-
-void SetIslandRecedeGpuiMac(uintptr_t handle,
-                            const gfx::Rect& island_top_down,
-                            float inset) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  NSView* superview = CompositorSuperviewFor(host_view);
-  CALayer* layer = [superview layer];
-  if (!layer) {
-    return;
-  }
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
-  layer.transform = LayerTransformFor(
-      layer, RecedeAffineFor(superview, island_top_down, inset));
-  [CATransaction commit];
-}
-
-void FlushCoreAnimationGpuiMac() {
-  [CATransaction flush];
-}
-
-bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
-                               const gfx::Rect& island_top_down,
-                               float inset,
-                               std::string* mismatch) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  NSView* superview = CompositorSuperviewFor(host_view);
-  CALayer* layer = [superview layer];
-  if (!layer) {
-    if (mismatch) {
-      *mismatch = "no compositor superview layer";
-    }
-    return false;
-  }
-  const CATransform3D expected = LayerTransformFor(
-      layer, RecedeAffineFor(superview, island_top_down, inset));
-  const CATransform3D actual = layer.transform;
-  constexpr CGFloat kTolerance = 0.01;
-  const bool ok = std::abs(actual.m11 - expected.m11) <= kTolerance &&
-                  std::abs(actual.m22 - expected.m22) <= kTolerance &&
-                  std::abs(actual.m41 - expected.m41) <= kTolerance &&
-                  std::abs(actual.m42 - expected.m42) <= kTolerance &&
-                  std::abs(actual.m12) <= kTolerance &&
-                  std::abs(actual.m21) <= kTolerance;
-  if (!ok && mismatch) {
-    *mismatch = base::StringPrintf(
-        "compositor superview transform actual=[%.4f %.4f %.2f %.2f] "
-        "expected=[%.4f %.4f %.2f %.2f]",
-        actual.m11, actual.m22, actual.m41, actual.m42, expected.m11,
-        expected.m22, expected.m41, expected.m42);
-  }
-  return ok;
-}
-
-void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  host_view.interceptEvents = intercept;
-}
-
-bool FrameTickGpuiMac(uintptr_t handle) {
-  if (!handle) {
-    return false;
-  }
-  return g_api.window_on_frame(reinterpret_cast<void*>(handle));
+  g_window_visibility_observers[[NSValue
+      valueWithPointer:reinterpret_cast<void*>(handle)]] = tokens;
 }
 
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
@@ -1523,6 +1260,20 @@ void SetSavedTabsPushCallbackForTesting(
     base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
         callback) {
   InstallTestHook(g_saved_tabs_push_callback_for_testing, std::move(callback));
+}
+
+void SetDownloadsListPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&,
+                                 size_t total)> callback) {
+  InstallTestHook(g_downloads_list_push_callback_for_testing,
+                  std::move(callback));
+}
+
+void SetActiveDownloadsPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiDownloadRowInfo>&)>
+        callback) {
+  InstallTestHook(g_active_downloads_push_callback_for_testing,
+                  std::move(callback));
 }
 
 void SetSpacesPushCallbackForTesting(

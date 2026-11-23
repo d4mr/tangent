@@ -30,6 +30,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -76,7 +77,9 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/workspace/profile_restore_gate.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/page_transition_types.h"
@@ -286,7 +289,7 @@ void SyncSavedTabsToViewportViews() {
     BrowserView *browser_view =
         browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
     if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
-      view->SyncSavedTabsToGpui();
+      view->tabs_projection().SyncSavedTabs();
     }
   }
 }
@@ -1397,7 +1400,6 @@ public:
     if (!profile) {
       return {};
     }
-    TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
     Browser *live_host = LiveHostOf(profile, tab_id);
     return {true, live_host != nullptr,
             live_host &&
@@ -1814,9 +1816,9 @@ public:
       return failed;
     }
     // `contents` was resolved by uuid or taken from a host model whose
-    // replacement seam (TangentTabId::Migrate on kReplaced) runs before any
-    // deferred refresh reaches here, so GetOrCreate can only mint an id for
-    // a genuinely fresh tab.
+    // replacement seam (TangentTabId::AboutToBeDiscarded, the first discard
+    // hook) runs before any deferred refresh reaches here, so GetOrCreate can
+    // only mint an id for a genuinely fresh tab.
     PresentationReplaceResult single_result;
     single_result.success = true;
     single_result.displayed_tab = workspace::DisplayedTab{
@@ -2158,6 +2160,7 @@ public:
       return std::nullopt;
     }
     SetPeekGrowthOrigin(inserted, intent.origin_in_screen);
+    SetPeekAutoDiscardable(inserted, false);
     workspace::PeekCreationReceipt receipt{
         anchor, generation, intent.anchor_saved_id,
         workspace::TabId(peek_uuid.AsLowercaseString()), created->handle};
@@ -2435,6 +2438,11 @@ public:
     }
     receipt.host_move = movement->receipt;
     receipt.movement_verified = movement->movement_verified;
+    if (receipt.movement_verified) {
+      // An ordinary tab again: Memory Saver may reclaim it. Undo re-arms this
+      // in RestorePromotionMovement.
+      SetPeekAutoDiscardable(contents, true);
+    }
     if (!receipt.movement_verified) {
       const bool movement_restored =
           UndoTabModelBetweenHosts(source, destination, movement->receipt);
@@ -2494,6 +2502,7 @@ public:
       return workspace::PeekPromotionRecovery::kFailed;
     }
     if (in_source) {
+      SetPeekAutoDiscardable(in_source, false);
       return PlaceExact(receipt.target, std::nullopt)
                  ? workspace::PeekPromotionRecovery::kPeekParked
                  : workspace::PeekPromotionRecovery::kFailed;
@@ -2538,8 +2547,13 @@ private:
   static bool
   RestorePromotionMovement(const workspace::PeekPromotionReceipt &receipt,
                            Browser *source, Browser *destination) {
-    return receipt.host_move &&
-           UndoTabModelBetweenHosts(source, destination, *receipt.host_move);
+    if (!receipt.host_move ||
+        !UndoTabModelBetweenHosts(source, destination, *receipt.host_move)) {
+      return false;
+    }
+    SetPeekAutoDiscardable(ResolveTabInHost(source, receipt.target.peek_tab_id),
+                           false);
+    return true;
   }
 
   static bool
@@ -2623,6 +2637,15 @@ private:
     void OnAudioStateChanged(bool) override { ScheduleProjection(); }
     void DidUpdateAudioMutingState(bool) override { ScheduleProjection(); }
 
+    // A discard replaces the page under a Peek that stays logically alive, so
+    // follow the replacement: only a real destruction loses the resource. An
+    // in-place discard names this same contents.
+    void AboutToBeDiscarded(content::WebContents *new_contents) override {
+      if (new_contents && new_contents != web_contents()) {
+        Observe(new_contents);
+      }
+    }
+
     void WebContentsDestroyed() override {
       Observe(nullptr);
       workspace::PeekTarget target = target_;
@@ -2658,6 +2681,19 @@ private:
 
     workspace::PeekTarget target_;
   };
+
+  // A Peek is a transient preview the user is looking at or just parked;
+  // Memory Saver must not reclaim it. Null-safe: a tab can lack a lifecycle
+  // unit in a test without the full tab helpers.
+  static void SetPeekAutoDiscardable(content::WebContents *contents,
+                                     bool auto_discardable) {
+    if (auto *unit =
+            contents ? resource_coordinator::TabLifecycleUnitExternal::
+                           FromWebContents(contents)
+                     : nullptr) {
+      unit->SetAutoDiscardable(auto_discardable);
+    }
+  }
 
   static PeekOverlayPresenter *
   PresenterFor(const workspace::PeekPlacement &placement) {
@@ -2825,8 +2861,8 @@ private:
       return false;
     }
     view->GetWidget()->LayoutRootViewIfNecessary();
-    const std::optional<TangentBrowserView::PeekGeometryReceipt> geometry =
-        forced_bounds ? std::nullopt : view->GetGpuiPeekBounds();
+    const std::optional<TangentPeekPresentation::GeometryReceipt> geometry =
+        forced_bounds ? std::nullopt : view->peek_presentation().bounds();
     PeekOverlayPresenter *presenter = transplant->peek_presenter();
     if ((!forced_bounds && !geometry) || !presenter) {
       return false;
@@ -3036,8 +3072,8 @@ public:
                 ResolveViewportView(viewport.id.value())) {
           view->SyncRemoteActiveOverlay();
           view->UpdateSpaceEmptyState();
-          view->SyncTabsToGpui();
-          view->SyncSavedTabsToGpui();
+          view->tabs_projection().SyncTabs();
+          view->tabs_projection().SyncSavedTabs();
         }
       } else if (old_native_verification !=
                  viewport.native_presentation_verification) {
@@ -3067,8 +3103,8 @@ public:
             tangent::BrowserForInterface(window));
         if (auto *view = views::AsViewClass<TangentBrowserView>(browser_view)) {
           view->SyncSpaceWindowStateToGpui();
-          view->SyncTabsToGpui();
-          view->SyncSavedTabsToGpui();
+          view->tabs_projection().SyncTabs();
+          view->tabs_projection().SyncSavedTabs();
         }
       }
     }
@@ -3107,8 +3143,8 @@ private:
     view->SyncRemoteActiveOverlay();
     view->UpdateSpaceEmptyState();
     view->SyncSpaceWindowStateToGpui();
-    view->SyncTabsToGpui();
-    view->SyncSavedTabsToGpui();
+    view->tabs_projection().SyncTabs();
+    view->tabs_projection().SyncSavedTabs();
     view->RebindExtensionActionsToDisplayedProfile();
 
     // The window's session SpaceId follows its committed space: the
@@ -3462,6 +3498,33 @@ void TangentWorkspaceService::ReorderSpace(const std::string &space_id,
                                            StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->ReorderSpace(SpaceId(space_id), to_index, std::move(callback));
+}
+
+void TangentWorkspaceService::ReorderSpaceBefore(
+    const std::string &space_id,
+    std::optional<std::string> before_space_id,
+    StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::optional<SpaceId> before;
+  if (before_space_id) {
+    before = SpaceId(std::move(*before_space_id));
+  }
+  coordinator_->ReorderSpaceBefore(SpaceId(space_id), std::move(before),
+                                   std::move(callback));
+}
+
+std::optional<workspace::WorkspaceState::SpaceMoveAnchor>
+TangentWorkspaceService::SpaceMoveLeftAnchor(
+    const std::string &space_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return coordinator_->state().SpaceMoveLeftAnchor(SpaceId(space_id));
+}
+
+std::optional<workspace::WorkspaceState::SpaceMoveAnchor>
+TangentWorkspaceService::SpaceMoveRightAnchor(
+    const std::string &space_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return coordinator_->state().SpaceMoveRightAnchor(SpaceId(space_id));
 }
 
 void TangentWorkspaceService::BindHost(const std::string &space_id,
@@ -3976,6 +4039,19 @@ void TangentWorkspaceService::CloseSplit(const std::string &viewport_id,
                            std::move(callback));
 }
 
+bool TangentWorkspaceService::CanCreateSplit(
+    const std::string &viewport_id, const TabTarget &target) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ViewportId id(viewport_id);
+  if (coordinator_->CreateSplitRefusal(id, target)) {
+    return false;
+  }
+  const ResolvedTabTarget resolved = Resolve(target);
+  const SpaceRecord *space = coordinator_->state().CommittedSpace(id);
+  return resolved && !resolved.is_favorite && space &&
+         resolved.space_id == space->id;
+}
+
 void TangentWorkspaceService::RefreshPresentation(
     const std::string &viewport_id, RefreshCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -4262,6 +4338,21 @@ TangentWorkspaceService::DisplayedSplitContents(
     }
   }
   return contents;
+}
+
+bool TangentWorkspaceService::IsTabDisplayedInAnyViewport(
+    content::WebContents *contents) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::Uuid *uuid = contents ? TangentTabId::Get(contents) : nullptr;
+  if (!uuid) {
+    return false;
+  }
+  const ProfileKey profile_key(ProfileRuntimeKey(
+      Profile::FromBrowserContext(contents->GetBrowserContext())));
+  const TabId tab_id(uuid->AsLowercaseString());
+  const workspace::WorkspaceState &state = coordinator_->state();
+  return state.DisplayingViewport(profile_key, tab_id) ||
+         state.IsPeekTab(profile_key, tab_id);
 }
 
 std::string

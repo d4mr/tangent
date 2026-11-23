@@ -173,6 +173,7 @@ void TangentBrowserViewLayout::ApplyContentRecede() {
   }
   SetIslandRecedeGpuiMac(browser_view_->gpui_handle(), island_rect_,
                          kPeekRecedeInset * content_recede_);
+  browser_view_->NoteCoreAnimationMutated();
 }
 
 void TangentBrowserViewLayout::SetContentRecede(float recede) {

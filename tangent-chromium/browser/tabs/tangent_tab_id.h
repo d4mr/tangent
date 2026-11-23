@@ -12,6 +12,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/uuid.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 
 class TabStripModel;
@@ -25,7 +26,13 @@ namespace tangent {
 // Stable Tangent identity attached to the live WebContents. Chromium
 // SessionTabHelper IDs remain ephemeral runtime handles and must never cross
 // the persistence or GPUI boundary.
-class TangentTabId : public content::WebContentsUserData<TangentTabId> {
+//
+// Observes its own contents so a discard moves the identity on Chromium's
+// FIRST discard hook (AboutToBeDiscarded), before TabModel::DiscardContents
+// and before any TabStripModelObserver hears kReplaced. An in-place discard
+// (kWebContentsDiscard) names the same contents and moves nothing.
+class TangentTabId : public content::WebContentsUserData<TangentTabId>,
+                     public content::WebContentsObserver {
  public:
   static constexpr std::string_view kExtraDataKey = "tangent.tab_uuid";
 
@@ -53,9 +60,14 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   // already stamped a fresh uuid on the replacement (GetOrCreate racing the
   // kReplaced notification order), the fresh uuid is discarded in favor of
   // the old contents' identity. Returns false when the old contents carries
-  // no identity (nothing to migrate). A successful migration removes the
-  // identity from `old_contents`; the replacement is the sole live carrier
-  // even while Chromium's discard caller still owns the old WebContents.
+  // no identity (nothing to migrate). A successful migration RELEASES the
+  // identity on `old_contents`: the replacement is the sole live carrier even
+  // while Chromium's discard caller still owns the old WebContents, Get()
+  // answers null for the old contents, and GetOrCreate() on it returns the
+  // same durable value instead of minting a competitor that a later
+  // migration would promote over the real identity. Repeating a completed
+  // migration (the kReplaced fallback after the first hook) is a no-op that
+  // reports whether the replacement carries the identity.
   static bool Migrate(content::WebContents* old_contents,
                       content::WebContents* new_contents);
 
@@ -88,6 +100,9 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
 
   const base::Uuid& value() const { return value_; }
 
+  // content::WebContentsObserver:
+  void AboutToBeDiscarded(content::WebContents* new_contents) override;
+
  private:
   TangentTabId(content::WebContents* contents, base::Uuid value);
 
@@ -97,6 +112,9 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   const std::string profile_key_;
   const raw_ptr<content::WebContents> contents_;
   const base::Uuid value_;
+  // True once the identity moved to a replacement contents. This object then
+  // only marks the dying carrier; it is out of the live registry.
+  bool released_ = false;
 };
 
 }  // namespace tangent

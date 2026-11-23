@@ -127,7 +127,7 @@ public:
   void SetPresentation(const gfx::Rect &presented, float snapshot_alpha,
                        SkColor plate);
   // The clicked link's PNG for the open's first frames (empty = none),
-  // pushed by TangentBrowserView::SyncPeeksToGpui with each projection.
+  // pushed by TangentTabsProjection::SyncPeeks with each projection.
   // Reset on detach.
   void SetSnapshot(const std::vector<uint8_t> &png);
   // Re-pin the layer's frame and every layer fact after bounds settle
@@ -149,6 +149,13 @@ private:
   bool Matches(const PeekAttachmentTarget &target) const;
   void DetachWithoutReceipt();
   void OnContentsDestroyed(content::WebContents *contents);
+  // A discard is replacing the Peek's contents. The logical Peek survives:
+  // the presenter follows the replacement and re-attaches it one task later,
+  // once Chromium has copied its history (FinishDiscardRebind).
+  void OnContentsAboutToBeDiscarded(content::WebContents *old_contents,
+                                    content::WebContents *new_contents);
+  void FinishDiscardRebind(uint64_t generation,
+                           base::WeakPtr<content::WebContents> contents);
   // The attached Peek page has something to show (first visually-non-empty
   // paint, or the load completed): the layer may show it. Idempotent.
   void OnContentsPainted(content::WebContents *contents);
@@ -170,6 +177,7 @@ private:
   // Whether the attached page has painted (shown) — reset with the attachment.
   bool page_painted_ = false;
   std::unique_ptr<ContentsObserver> observer_;
+  base::WeakPtrFactory<PeekOverlayPresenter> weak_factory_{this};
 };
 
 // View-transplant machinery (Architecture B), generalized to one or two panes

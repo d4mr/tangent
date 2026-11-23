@@ -242,10 +242,11 @@ typedef struct {
     int64_t visit_time_unix_sec;/* visit time (unix seconds) */
 } TangentHistoryEntryInfo;
 
-/* One Downloads-library row (Rust: DownloadRowInfo) — the plural list push,
- * NOT the singular download pill (tangent_gpui_window_set_download). Strings
- * and icon bytes are only valid during the call — Rust copies.
- * Layout (64-bit): size 56, align 8. */
+/* One download row (Rust: DownloadRowInfo), used by both download pushes:
+ * the Library list (tangent_gpui_window_set_downloads) and the in-flight set
+ * (tangent_gpui_window_set_active_downloads). Strings and icon bytes are only
+ * valid during the call — Rust copies.
+ * Layout (64-bit): size 80, align 8. */
 typedef struct {
     const char* filename;       /* null-terminated UTF-8 */
     const char* kind;           /* file-kind label, null-terminated UTF-8 */
@@ -256,7 +257,27 @@ typedef struct {
                                  * the host has none). Appended LAST
                                  * (append-only ABI). */
     size_t icon_png_len;        /* 0 when NULL */
+    int64_t received_bytes;     /* bytes written so far */
+    int64_t total_bytes;        /* expected size; <= 0 when unknown */
+    uint8_t state;              /* TANGENT_DOWNLOAD_STATE_* */
+    uint8_t actions;            /* TANGENT_DOWNLOAD_ACTION_* bits: the commands
+                                 * the host accepts for this row right now */
 } TangentDownloadRowInfo;
+
+/* TangentDownloadRowInfo::state. The host's DownloadItem state, with a paused
+ * in-progress download as its own value. Append-only. */
+#define TANGENT_DOWNLOAD_STATE_IN_PROGRESS 0u
+#define TANGENT_DOWNLOAD_STATE_PAUSED 1u
+#define TANGENT_DOWNLOAD_STATE_COMPLETE 2u
+#define TANGENT_DOWNLOAD_STATE_CANCELLED 3u
+#define TANGENT_DOWNLOAD_STATE_INTERRUPTED 4u
+
+/* TangentDownloadRowInfo::actions. Each bit is one downloads_command the
+ * host will execute for the row; it refuses a command whose bit is clear. */
+#define TANGENT_DOWNLOAD_ACTION_PAUSE (1u << 0)
+#define TANGENT_DOWNLOAD_ACTION_RESUME (1u << 1)
+#define TANGENT_DOWNLOAD_ACTION_CANCEL (1u << 2)
+#define TANGENT_DOWNLOAD_ACTION_RETRY (1u << 3)
 
 /* An extension toolbar action (Rust: ExtensionActionInfo). Layout (64-bit):
  * size 48, align 8. Fields are append-only. */
@@ -631,6 +652,30 @@ void tangent_gpui_destroy_window(void* window);
  * update of it) — stop the frame timer for this window. */
 bool tangent_gpui_window_on_frame(void* window);
 
+/* What one frame did, and what the window needs next. */
+typedef struct {
+  bool alive;            /* false: the window is dead, stop ticking it. */
+  bool mutated_ca;       /* The frame wrote into Core Animation's transaction. */
+  bool wants_next_vsync; /* Unmet demand: tick again at the next vsync. */
+  uint32_t wake_in_ms;   /* Timed work due in this many ms; 0 for none. */
+} TangentFrameTickResult;
+
+/* Asks the host for a frame. Called from ANY thread, possibly during a frame:
+ * it must only post to the host's UI thread and return. */
+typedef void (*TangentFrameWakeCallback)(void* context);
+
+/* Drive one chrome frame and report its result. */
+TangentFrameTickResult tangent_gpui_window_on_frame_ex(void* window);
+/* The host window's on-screen fact (occluded or minimized = false). While
+ * false the host sends no frames; an owed present is held until shown. */
+void tangent_gpui_window_set_visible(void* window, bool visible);
+/* Install the frame wake, or clear it with a null callback. Requests coalesce
+ * to one call per consumed frame. Once a clear returns, the callback is not
+ * running, so the host may free `context`. */
+void tangent_gpui_window_set_wake_callback(void* window,
+                                           TangentFrameWakeCallback callback,
+                                           void* context);
+
 /* Host window resized (logical points). */
 void tangent_gpui_window_resized(void* window, double width, double height);
 /* Backing scale factor changed (display move). */
@@ -753,10 +798,19 @@ void tangent_gpui_window_set_history(void* window,
                                      uint64_t generation);
 
 /* Replace ONE window's Downloads-library rows (host-pushed, newest-first,
- * already filtered by the current query). */
+ * already filtered by the current query). `total` is how many downloads
+ * match the query; it exceeds `count` when the host holds more pages. */
 void tangent_gpui_window_set_downloads(void* window,
                                        const TangentDownloadRowInfo* rows,
-                                       size_t count);
+                                       size_t count,
+                                       size_t total);
+
+/* Replace ONE window's in-flight downloads: every download of the window's
+ * profile that is in progress or paused, newest first, never filtered. */
+void tangent_gpui_window_set_active_downloads(
+    void* window,
+    const TangentDownloadRowInfo* rows,
+    size_t count);
 
 /* Replace ONE window's extension toolbar actions (host-pushed for the
  * active tab). */
@@ -938,15 +992,6 @@ void tangent_gpui_window_set_site_controls(void* window,
 /* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
  * any value > 23) leaves the greeting on its fallback. */
 void tangent_gpui_window_set_local_hour(void* window, uint8_t hour);
-
-/* Set (or clear) this window's download-pill indicator. state: 0=in
- * progress, 1=complete, 2=cancelled, 3=none (clears the pill;
- * filename/progress ignored). progress is a 0..1 fraction, or -1 when
- * indeterminate. */
-void tangent_gpui_window_set_download(void* window,
-                                      const char* filename,
-                                      float progress,
-                                      uint8_t state);
 
 /* Set or clear the latest controllable media session. Identity is the
  * profile_key + 16-byte Tangent UUID pair; NULL tab_id clears the chip.
@@ -1307,7 +1352,6 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_local_hour) \
   X(window_set_url_bar_color) \
   X(window_set_fullscreen) \
-  X(window_set_download) \
   X(window_resized) \
   X(window_set_scale) \
   X(window_set_active) \
@@ -1341,6 +1385,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_media) \
   X(window_set_history) \
   X(window_set_downloads) \
+  X(window_set_active_downloads) \
   X(window_set_surfaces) \
   X(agent_start) \
   X(agent_set_tabs) \
@@ -1353,7 +1398,10 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(agent_pending_prompt) \
   X(agent_selection) \
   X(agent_indicators) \
-  X(window_set_chrome_keyboard)
+  X(window_set_chrome_keyboard) \
+  X(window_on_frame_ex) \
+  X(window_set_visible) \
+  X(window_set_wake_callback)
 
 #ifdef __cplusplus
 }

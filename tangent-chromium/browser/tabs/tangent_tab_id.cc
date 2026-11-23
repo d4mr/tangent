@@ -50,6 +50,7 @@ std::string ProfileKeyFor(content::WebContents* contents) {
 
 TangentTabId::TangentTabId(content::WebContents* contents, base::Uuid value)
     : WebContentsUserData(*contents),
+      content::WebContentsObserver(contents),
       profile_key_(ProfileKeyFor(contents)),
       contents_(contents),
       value_(std::move(value)) {
@@ -93,6 +94,10 @@ bool TangentTabId::Restore(content::WebContents* contents,
     return false;
   }
   if (TangentTabId* existing = FromWebContents(contents)) {
+    if (existing->released_) {
+      LOG(ERROR) << "Tangent tab restore rejected a discarded carrier";
+      return false;
+    }
     if (existing->value() == uuid) {
       return true;
     }
@@ -129,6 +134,13 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
   if (!old_identity || !new_contents || new_contents == old_contents) {
     return false;
   }
+  if (old_identity->released_) {
+    // The first discard hook already moved it; this is the kReplaced
+    // fallback. The old carrier's value must never be written again.
+    const TangentTabId* carrier = FromWebContents(new_contents);
+    return carrier && !carrier->released_ &&
+           carrier->value_ == old_identity->value_;
+  }
   const std::string new_profile_key = ProfileKeyFor(new_contents);
   if (new_profile_key != old_identity->profile_key_) {
     LOG(ERROR) << "Tangent tab identity migration rejected profile change";
@@ -148,16 +160,27 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
   }
   // Release the old carrier before creating the replacement. The live
   // registry therefore never contains two same-profile carriers, even during
-  // Chromium's synchronous discard swap.
-  old_contents->RemoveUserData(UserDataKey());
+  // Chromium's synchronous discard swap. The released object stays attached:
+  // it is what stops a late GetOrCreate(old_contents) from minting a new id.
+  GetLiveIdentityRegistry().erase(
+      ProfileScopedUuid{old_identity->profile_key_, value});
+  old_identity->released_ = true;
   CreateForWebContents(new_contents, value);
   return true;
+}
+
+void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
+  // In-place discard (kWebContentsDiscard) passes this same contents.
+  if (released_ || !new_contents || new_contents == web_contents()) {
+    return;
+  }
+  Migrate(web_contents(), new_contents);
 }
 
 // static
 const base::Uuid* TangentTabId::Get(content::WebContents* contents) {
   TangentTabId* identity = contents ? FromWebContents(contents) : nullptr;
-  return identity ? &identity->value() : nullptr;
+  return identity && !identity->released_ ? &identity->value() : nullptr;
 }
 
 // static
@@ -176,8 +199,11 @@ content::WebContents* TangentTabId::FindInModel(TabStripModel* model,
   }
   for (int index = 0; index < model->count(); ++index) {
     content::WebContents* contents = model->GetWebContentsAt(index);
-    const base::Uuid* candidate = Get(contents);
-    if (candidate && *candidate == uuid) {
+    // Reads the carrier directly, not Get(): between AboutToBeDiscarded and
+    // the model's swap the released old contents is still this tab's model
+    // resident, and the replacement is not in any model yet.
+    const TangentTabId* candidate = FromWebContents(contents);
+    if (candidate && candidate->value_ == uuid) {
       return contents;
     }
   }

@@ -25,6 +25,7 @@ pub mod extension_refusal_alert;
 pub mod extension_refusals;
 pub mod ffi;
 pub mod frame;
+pub mod frame_wake;
 pub mod generated;
 pub mod host_event;
 pub mod icons;
@@ -42,7 +43,7 @@ pub(crate) mod window_confirm;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    BROWSER, PageLayoutCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
+    BROWSER, PageLayoutCallback, EventCallback, ExtensionAction, PaletteMode,
     PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
     WindowState,
 };
@@ -643,9 +644,9 @@ pub struct HistoryEntryInfo {
     pub visit_time_unix_sec: i64,
 }
 
-/// One Downloads-library row from the host. Field order and natural alignment
-/// MUST match `TangentDownloadRowInfo` (four pointers, an i64, then a u32; NOT
-/// packed). Strings are only valid during the call — copy.
+/// One download row from the host, for both download pushes. Field order and
+/// natural alignment MUST match `TangentDownloadRowInfo` (NOT packed). Strings
+/// are only valid during the call — copy.
 #[repr(C)]
 pub struct DownloadRowInfo {
     pub filename: *const c_char,
@@ -657,6 +658,100 @@ pub struct DownloadRowInfo {
     /// Appended LAST (ABI evolution rule); bytes only valid during the call.
     pub icon_png: *const u8,
     pub icon_png_len: usize,
+    pub received_bytes: i64,
+    /// Expected size; `<= 0` when the host does not know it.
+    pub total_bytes: i64,
+    /// `TANGENT_DOWNLOAD_STATE_*`.
+    pub state: u8,
+    /// `TANGENT_DOWNLOAD_ACTION_*` bits: the commands the host accepts now.
+    pub actions: u8,
+}
+
+/// `TANGENT_DOWNLOAD_STATE_IN_PROGRESS`.
+const DOWNLOAD_STATE_IN_PROGRESS: u8 = 0;
+/// `TANGENT_DOWNLOAD_STATE_PAUSED`.
+const DOWNLOAD_STATE_PAUSED: u8 = 1;
+/// `TANGENT_DOWNLOAD_STATE_COMPLETE`.
+const DOWNLOAD_STATE_COMPLETE: u8 = 2;
+/// `TANGENT_DOWNLOAD_STATE_CANCELLED`.
+const DOWNLOAD_STATE_CANCELLED: u8 = 3;
+/// `TANGENT_DOWNLOAD_STATE_INTERRUPTED`.
+const DOWNLOAD_STATE_INTERRUPTED: u8 = 4;
+/// `TANGENT_DOWNLOAD_ACTION_PAUSE`.
+const DOWNLOAD_ACTION_PAUSE: u8 = 1 << 0;
+/// `TANGENT_DOWNLOAD_ACTION_RESUME`.
+const DOWNLOAD_ACTION_RESUME: u8 = 1 << 1;
+/// `TANGENT_DOWNLOAD_ACTION_CANCEL`.
+const DOWNLOAD_ACTION_CANCEL: u8 = 1 << 2;
+/// `TANGENT_DOWNLOAD_ACTION_RETRY`.
+const DOWNLOAD_ACTION_RETRY: u8 = 1 << 3;
+
+/// A download row, or `None` when the host sent a state or an action bit
+/// this build does not know: guessing would draw a control the host refuses.
+unsafe fn download_row_from_ffi(row: &DownloadRowInfo) -> Option<crate::state::DownloadRow> {
+    use crate::state::{DownloadActions, DownloadState};
+    let state = match row.state {
+        DOWNLOAD_STATE_IN_PROGRESS => DownloadState::InProgress,
+        DOWNLOAD_STATE_PAUSED => DownloadState::Paused,
+        DOWNLOAD_STATE_COMPLETE => DownloadState::Complete,
+        DOWNLOAD_STATE_CANCELLED => DownloadState::Cancelled,
+        DOWNLOAD_STATE_INTERRUPTED => DownloadState::Interrupted,
+        _ => return None,
+    };
+    let known = DOWNLOAD_ACTION_PAUSE
+        | DOWNLOAD_ACTION_RESUME
+        | DOWNLOAD_ACTION_CANCEL
+        | DOWNLOAD_ACTION_RETRY;
+    if row.actions & !known != 0 {
+        return None;
+    }
+    let actions = DownloadActions {
+        pause: row.actions & DOWNLOAD_ACTION_PAUSE != 0,
+        resume: row.actions & DOWNLOAD_ACTION_RESUME != 0,
+        cancel: row.actions & DOWNLOAD_ACTION_CANCEL != 0,
+        retry: row.actions & DOWNLOAD_ACTION_RETRY != 0,
+    };
+    Some(crate::state::DownloadRow {
+        filename: unsafe { c_str_to_string(row.filename) },
+        kind: unsafe { c_str_to_string(row.kind) },
+        host: unsafe { c_str_to_string(row.host) },
+        time_unix_sec: row.time_unix_sec,
+        id: row.id,
+        icon_png: unsafe { copy_png(row.icon_png, row.icon_png_len) },
+        received_bytes: row.received_bytes.max(0),
+        total_bytes: (row.total_bytes > 0).then_some(row.total_bytes),
+        state,
+        actions,
+    })
+}
+
+/// Parse a host row array; malformed rows are dropped and logged, like
+/// `ffi_window_list_setter!`. `None` for a null array with a nonzero count.
+unsafe fn download_rows_from_ffi(
+    name: &str,
+    rows: *const DownloadRowInfo,
+    count: usize,
+) -> Option<Vec<crate::state::DownloadRow>> {
+    if rows.is_null() && count > 0 {
+        return None;
+    }
+    let rows: &[DownloadRowInfo] = if count > 0 {
+        unsafe { std::slice::from_raw_parts(rows, count) }
+    } else {
+        &[]
+    };
+    let parsed: Vec<_> = rows
+        .iter()
+        .filter_map(|row| unsafe { download_row_from_ffi(row) })
+        .collect();
+    if parsed.len() != rows.len() {
+        log::error!(
+            "{name}: rejected {} malformed row(s) of {}",
+            rows.len() - parsed.len(),
+            rows.len()
+        );
+    }
+    Some(parsed)
 }
 
 /// An extension toolbar action from the host. Matches
@@ -762,6 +857,17 @@ pub struct CommandBindingInfo {
     pub modifiers: u8,
     pub menu: u8,
     pub title: *const c_char,
+}
+
+/// `TangentFrameTickResult`: three bools then a u32 -- natural alignment, NOT
+/// packed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameTickResult {
+    pub alive: bool,
+    pub mutated_ca: bool,
+    pub wants_next_vsync: bool,
+    pub wake_in_ms: u32,
 }
 
 /// One live owned surface from the host. Matches
@@ -1928,20 +2034,38 @@ ffi_window_setter! {
     }
 }
 
-ffi_window_list_setter! {
+ffi_window_setter! {
     /// Replace ONE window's Downloads-library rows (host-pushed, newest-first,
-    /// already filtered by the current query). Strings only valid for the call.
-    fn tangent_gpui_window_set_downloads(rows: *const DownloadRowInfo, count: usize)
-        => parse |row| Some(crate::state::DownloadRow {
-            filename: c_str_to_string(row.filename),
-            kind: c_str_to_string(row.kind),
-            host: c_str_to_string(row.host),
-            time_unix_sec: row.time_unix_sec,
-            id: row.id,
-            icon_png: copy_png(row.icon_png, row.icon_png_len),
-        }),
+    /// already filtered by the current query). `total` counts every match;
+    /// it exceeds `count` while the host holds more pages. Strings only
+    /// valid for the call.
+    ///
+    /// Uses the scalar macro (`total` doesn't fit the list macro's fixed
+    /// signature) with the canonical null/count guard in
+    /// `download_rows_from_ffi`.
+    fn tangent_gpui_window_set_downloads(
+        rows: *const DownloadRowInfo,
+        count: usize,
+        total: usize,
+    ) => |state| {
+        let Some(list) = download_rows_from_ffi("tangent_gpui_window_set_downloads", rows, count)
+        else {
+            return false;
+        };
+        state.downloads_total = total.max(list.len());
+        state.downloads_list = list;
+        true
+    }
+}
+
+ffi_window_list_setter! {
+    /// Replace ONE window's in-flight downloads (every in-progress or paused
+    /// download of its profile, newest first, never filtered by the Library
+    /// query). Strings only valid for the call.
+    fn tangent_gpui_window_set_active_downloads(rows: *const DownloadRowInfo, count: usize)
+        => parse |row| download_row_from_ffi(row),
         assign |state, list| {
-            state.downloads_list = list;
+            state.active_downloads = list;
             true
         }
 }
@@ -2401,34 +2525,6 @@ ffi_window_setter! {
     }
 }
 
-ffi_window_setter! {
-    /// Set (or clear) this window's download indicator. `state`: 0 in-progress,
-    /// 1 complete, 2 cancelled, 3 none (clears the pill; `filename`/`progress`
-    /// ignored). `progress` is a `0..=1` fraction, or `-1` when indeterminate.
-    fn tangent_gpui_window_set_download(
-        filename: *const c_char,
-        progress: f32,
-        state: u8,
-    ) => |win| {
-        if state == 3 {
-            win.download = None;
-        } else {
-            let filename = if filename.is_null() {
-                String::new()
-            } else {
-                c_str_to_string(filename)
-            };
-            let status = DownloadStatus {
-                filename,
-                progress,
-                state,
-            };
-            win.download = Some(status);
-        }
-        true
-    }
-}
-
 // =============================================================================
 // Window lifecycle
 // =============================================================================
@@ -2499,35 +2595,78 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 /// its frame timer for this window.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bool {
+    // SAFETY: the same opaque handle, validated by the registry lookup.
+    unsafe { tangent_gpui_window_on_frame_ex(handle) }.alive
+}
+
+/// Drive one frame and report what it did and what it still needs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_on_frame_ex(handle: *mut c_void) -> FrameTickResult {
+    const DEAD: FrameTickResult = FrameTickResult {
+        alive: false,
+        mutated_ca: false,
+        wants_next_vsync: false,
+        wake_in_ms: 0,
+    };
     ffi_guard(
-        "tangent_gpui_window_on_frame",
-        || false,
+        "tangent_gpui_window_on_frame_ex",
+        || DEAD,
         || {
             let Some(handle) = window_from(handle) else {
-                return false;
+                return DEAD;
             };
             frame::agent_overlay::follow_endpoint();
             // A host frame can arrive through a nested native run loop while
-            // GPUI foreground work owns the AppCell. Skip that tick instead of
-            // re-entering (which would panic and poison this window). This also
-            // consumes any losslessly-latched host-state repaint once free.
-            match frame::prepare_window_frame(&handle) {
-                frame::FrameGate::Skip => true,
-                frame::FrameGate::Dead => false,
-                // Overlay first, then the underlay if one is attached and
-                // dirty; the return is the overlay's liveness.
-                frame::FrameGate::Draw => {
-                    let alive = frame::fire_window_frame(&handle);
-                    #[cfg(feature = "secant-probe")]
-                    if alive {
-                        let (width, height) = {
-                            let state = handle.state.borrow();
-                            (state.width, state.height)
-                        };
-                        secant_probe::tick(handle.window.ns_view(), width, height, handle.window.scale_factor());
-                    }
-                    alive
-                }
+            // GPUI foreground work owns the AppCell: tick_window skips that
+            // frame instead of re-entering (which would panic and poison this
+            // window), and reports the demand as still unmet.
+            let tick = frame::tick_window(&handle);
+            #[cfg(feature = "secant-probe")]
+            if tick.alive && tick.mutated_ca {
+                let (width, height) = {
+                    let state = handle.state.borrow();
+                    (state.width, state.height)
+                };
+                secant_probe::tick(handle.window.ns_view(), width, height, handle.window.scale_factor());
+            }
+            FrameTickResult {
+                alive: tick.alive,
+                mutated_ca: tick.mutated_ca,
+                wants_next_vsync: tick.wants_next_vsync,
+                wake_in_ms: tick.wake_in_ms,
+            }
+        },
+    )
+}
+
+/// Host window's on-screen state changed (occluded, minimized, shown).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_visible(handle: *mut c_void, visible: bool) {
+    ffi_guard(
+        "tangent_gpui_window_set_visible",
+        || (),
+        || {
+            if let Some(handle) = window_from(handle) {
+                frame::set_window_visible(&handle, visible);
+            }
+        },
+    )
+}
+
+/// Install (or, with a null callback, clear) the host's frame wake. The
+/// callback may run on any thread. Once a clear returns, it is not running.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_wake_callback(
+    handle: *mut c_void,
+    callback: Option<frame_wake::FrameWakeCallback>,
+    context: *mut c_void,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_wake_callback",
+        || (),
+        || {
+            if let Some(handle) = window_from(handle) {
+                frame::set_window_wake(&handle, callback.map(|callback| (callback, context)));
             }
         },
     )
@@ -3446,10 +3585,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xcf5d_4495_90ff_886a,
-    0xbbf4_521f_47d7_27a3,
-    0x44f4_338a_1199_d3a9,
-    0x68e7_d145_1406_83ac,
+    0xbbff_b862_b7a9_d5ed,
+    0x8720_fc34_8ff3_5d1f,
+    0x01ca_1315_0158_b5a1,
+    0x3fc4_fe39_9584_8d59,
 ];
 
 #[cfg(test)]
@@ -4441,6 +4580,10 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 id,
                 icon_png,
                 icon_png_len,
+                received_bytes,
+                total_bytes,
+                state,
+                actions,
             });
             abi_struct!(ProfileInfo { key, name });
             abi_struct!(SurfaceItemInfo {
@@ -4470,6 +4613,12 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 modifiers,
                 menu,
                 title,
+            });
+            abi_struct!(FrameTickResult {
+                alive,
+                mutated_ca,
+                wants_next_vsync,
+                wake_in_ms,
             });
             hash
         },

@@ -305,6 +305,16 @@ void WorkspaceCoordinator::ReorderSpace(SpaceId space_id, size_t to_index,
           scope);
 }
 
+void WorkspaceCoordinator::ReorderSpaceBefore(SpaceId space_id,
+                                              std::optional<SpaceId> before,
+                                              StatusCallback callback) {
+  const SpaceId scope = space_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceReorderSpaceBefore,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(before), std::move(callback)),
+          scope);
+}
+
 void WorkspaceCoordinator::BindHost(SpaceId space_id, ProfileKey profile_key,
                                     HostHandle host, StatusCallback callback) {
   const SpaceId scope = space_id;
@@ -1027,6 +1037,20 @@ void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id, size_t to_index,
                            return candidate.ReorderSpace(space_id, to_index);
                          },
                          std::move(space_id), to_index),
+                     std::move(callback));
+}
+
+void WorkspaceCoordinator::ReduceReorderSpaceBefore(
+    SpaceId space_id,
+    std::optional<SpaceId> before,
+    StatusCallback callback) {
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceId space_id, std::optional<SpaceId> before,
+                            WorkspaceState &candidate) {
+                           return candidate.ReorderSpaceBefore(space_id,
+                                                               before);
+                         },
+                         std::move(space_id), std::move(before)),
                      std::move(callback));
 }
 
@@ -2338,14 +2362,9 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
                   : TabSelectionOutcome::kPresentationFailed);
 }
 
-void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
-                                             TabTarget target,
-                                             TabSelectionCallback callback) {
-  const auto finish = [&callback](TabSelectionOutcome outcome) {
-    if (callback) {
-      std::move(callback).Run(outcome);
-    }
-  };
+std::optional<TabSelectionOutcome> WorkspaceCoordinator::CreateSplitRefusal(
+    const ViewportId &viewport_id,
+    const TabTarget &target) const {
   const ViewportRecord *viewport = state_.FindViewport(viewport_id);
   const SpaceRecord *space = state_.CommittedSpace(viewport_id);
   const DisplayedTab *displayed =
@@ -2356,15 +2375,33 @@ void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
       other_tab_id.value().empty() || other_tab_id == displayed->tab_id ||
       (viewport->displayed &&
        !std::holds_alternative<DisplayedTab>(*viewport->displayed))) {
-    finish(TabSelectionOutcome::kInvalidRequest);
-    return;
+    return TabSelectionOutcome::kInvalidRequest;
   }
   const ViewportRecord *claimant =
       state_.DisplayingViewport(space->profile_key, other_tab_id);
   if (claimant && claimant->id != viewport_id) {
-    finish(TabSelectionOutcome::kClaimedByOtherViewport);
+    return TabSelectionOutcome::kClaimedByOtherViewport;
+  }
+  return std::nullopt;
+}
+
+void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
+                                             TabTarget target,
+                                             TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  if (const std::optional<TabSelectionOutcome> refusal =
+          CreateSplitRefusal(viewport_id, target)) {
+    finish(*refusal);
     return;
   }
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  const DisplayedTab *displayed = viewport->active_displayed_tab();
+  const TabId &other_tab_id = target.tab_id;
 
   const HostHandle host = *space->host;
   const ProfileKey profile_key = space->profile_key;

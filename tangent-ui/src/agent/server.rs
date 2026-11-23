@@ -72,6 +72,9 @@ pub static UI_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn changed() {
     UI_GENERATION.fetch_add(1, Ordering::Release);
+    // The UI thread reads the generation on a frame tick; an idle window has
+    // none coming until this asks for one.
+    crate::frame_wake::wake_all();
 }
 
 pub struct Paths {

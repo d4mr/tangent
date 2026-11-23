@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 
 namespace content {
@@ -36,7 +37,8 @@ class TangentSurfacesController
 
   // Re-derives and pushes this window's surfaces. Called on every coherent
   // presentation sync (SyncTabsToGpui), on every Peek attachment change
-  // (OnPeekAttachmentChanged) and on surface changes of a projected tab.
+  // (TangentPeekPresentation::OnAttachmentChanged) and on surface changes of a
+  // projected tab.
   void Refresh();
 
   // A `surface_action` event from GPUI. The action is accepted only for a
@@ -69,6 +71,12 @@ class TangentSurfacesController
       const Projected& projected);
 
   raw_ptr<TangentBrowserView> view_;
+  // What the last Refresh pushed. A dead entry means GPUI may still show a
+  // card for a tab that no longer exists (a discard swaps the contents, so
+  // the dying one is no longer in ProjectedContents when it notifies).
+  std::vector<base::WeakPtr<content::WebContents>> last_projected_contents_;
+  bool refresh_pending_ = false;
+  base::WeakPtrFactory<TangentSurfacesController> weak_factory_{this};
 };
 
 }  // namespace tangent

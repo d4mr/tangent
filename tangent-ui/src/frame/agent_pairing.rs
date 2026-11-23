@@ -90,6 +90,11 @@ fn step(showing: Option<PromptId>, pending: &[PromptId]) -> Step {
 /// compared the endpoint's generation (`moved`). Looks at the prompts only
 /// when they may have changed or one is waiting for a window; a sheet's
 /// window going is [`window_destroyed`]'s.
+/// A sync was deferred to the next frame, so the clock must deliver one.
+pub(crate) fn is_waiting() -> bool {
+    WAITING.get()
+}
+
 pub(crate) fn follow(moved: bool) {
     if moved || WAITING.get() {
         sync_now();

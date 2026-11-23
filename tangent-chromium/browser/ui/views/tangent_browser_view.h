@@ -22,12 +22,12 @@
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
-#include "ui/display/mac/display_link_mac.h"
 #include "ui/display/display.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
+#include "tangent/browser/ui/views/tangent_frame_clock_policy.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_extension_popup.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
@@ -36,7 +36,6 @@
 #include "ui/gfx/geometry/rect.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect_f.h"
-#include "ui/menus/simple_menu_model.h"
 
 #include <IOSurface/IOSurfaceRef.h>
 
@@ -79,9 +78,16 @@ class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentSiteControls;
 class TangentDevToolsDockPresenter;
+class TangentContextMenus;
+class TangentTabsProjection;
+class TangentPeekPresentation;
+class TangentExtensionsController;
+class TangentSavedTabsController;
+class TangentFrameClock;
 class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
+class TangentTestInput;
 class TangentPaletteAutocompleteController;
 class PeekOverlayPresenter;
 class TangentPeekScrimView;
@@ -104,11 +110,8 @@ class TangentContentFrameCapturer;
 //   GPUI which one it is viewing. Durable viewports span loaded durable
 //   profiles; sealed viewports receive only their ephemeral host.
 class TangentBrowserView : public BrowserView,
-                           public ui::SimpleMenuModel::Delegate,
                            public GpuiEventSink,
-                           public zoom::ZoomObserver,
-                           public ToolbarActionsModel::Observer,
-                           public surfaces::ExtensionPopupPanel::Owner {
+                           public zoom::ZoomObserver {
   METADATA_HEADER(TangentBrowserView, BrowserView)
 
  public:
@@ -154,8 +157,9 @@ class TangentBrowserView : public BrowserView,
   // Re-assert the island's child z-order: [island content views] < Peek
   // scrim < Peek page host, preserving the relative order of everything
   // else (the dock presenter's inspected/devtools stacking in particular).
-  // Single recompute point, same rationale as UpdatePeekInputClaim: called
-  // from the layout and by PeekOverlayPresenter on attach/detach.
+  // Single recompute point, same rationale as
+  // TangentPeekPresentation::UpdateInputClaim: called from the layout and by
+  // PeekOverlayPresenter on attach/detach.
   void EnsureIslandLayerOrder();
 
   // Stable process-lifetime identity of this physical viewport (empty for
@@ -197,9 +201,7 @@ class TangentBrowserView : public BrowserView,
     return displayed_reload_starts_;
   }
 
-  void HandleSavedTabActivatedForTesting(workspace::SavedTarget target) {
-    HandleSavedTabActivated(std::move(target));
-  }
+  void HandleSavedTabActivatedForTesting(workspace::SavedTarget target);
   // Production tab-context command entries for the favorite-context browser
   // test. These set the same durable menu target and dispatch the same private
   // paths as SimpleMenuModel; opening a real native context menu would block
@@ -216,56 +218,20 @@ class TangentBrowserView : public BrowserView,
   // and each pane's page and docked DevTools (tangent-ui devtools_dock.rs).
   void SetGpuiPageLayout(const GpuiPageLayout& layout);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
-  struct PeekGeometryReceipt {
-    gfx::Rect bounds;
-    int corner_radius = 0;
-  };
-  void SetGpuiPeekBounds(const gfx::Rect& bounds, int corner_radius);
-  const std::optional<PeekGeometryReceipt>& GetGpuiPeekBounds() const {
-    return gpui_peek_geometry_;
+  // The Peek facts GPUI reports and the native effects they land on.
+  TangentPeekPresentation& peek_presentation() { return *peek_presentation_; }
+  const TangentPeekPresentation& peek_presentation() const {
+    return *peek_presentation_;
   }
-  // The Peek's LIVE presentation facts as last reported by GPUI
-  //: where the island recede is this frame (0..1), the
-  // scrim colour laid between the anchor page and the Peek page (alpha
-  // already recede-scaled; 0 = none), and the Peek page's PRESENTED rect in
-  // window-logical px (the settled page scaled-to-fill into it, anchored
-  // top-left; empty = identity) and the link snapshot's opacity. GPUI owns
-  // the clocks; this side applies them as native layer effects.
-  struct PeekPresentationReceipt {
-    float recede = 0.0f;
-    SkColor scrim = SK_ColorTRANSPARENT;
-    gfx::Rect presented;
-    float snapshot_alpha = 0.0f;
-    SkColor plate = SK_ColorBLACK;
-  };
-  void SetGpuiPeekPresentation(float recede,
-                               SkColor scrim,
-                               const gfx::Rect& presented,
-                               float snapshot_alpha,
-                               SkColor plate);
-  const std::optional<PeekPresentationReceipt>& GetGpuiPeekPresentation()
-      const {
-    return gpui_peek_presentation_;
-  }
-  // Recompute the AppKit-level Peek input claim (the island, while a Peek
-  // page is attached; the page itself sits above the overlay and takes its
-  // own events) from the current presenter attachment and geometry. Single
-  // recompute point, same rationale as UpdateGpuiMouseIntercept; called on
-  // every geometry report and by PeekOverlayPresenter on attach/park.
-  void UpdatePeekInputClaim();
-  // PeekOverlayPresenter attached, re-laid or parked/detached the Peek
-  // page: the input claim and every projection that follows the attached
-  // Peek (its surfaces, its zoom) re-derive.
-  void OnPeekAttachmentChanged();
 
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
 
-  // Push this viewport's profile-scoped tab projection and active tab to GPUI.
-  void SyncTabsToGpui();
-  // Push only Live Peeks whose authoritative favourite claim resolves to this
-  // viewport. Opening and Parked records deliberately produce null.
-  void SyncPeeksToGpui();
+  // The per-window tab, saved-row and Peek projections to GPUI.
+  TangentTabsProjection& tabs_projection() { return *tabs_projection_; }
+  const TangentTabsProjection& tabs_projection() const {
+    return *tabs_projection_;
+  }
   // A Peek WebContents changed a page fact (loading, title, favicon, audio).
   // That fact reaches GPUI by two independent routes -- the attached viewport's
   // Peek snapshot and every copy of the anchor's favourite row badge -- so both
@@ -277,19 +243,6 @@ class TangentBrowserView : public BrowserView,
   // where the revision barrier requires both Peek surfaces to describe the
   // committed revision before the reducer returns.
   static void SyncPeekProjectionsToAllWindowsNow();
-  struct PeekProjectionReceipt {
-    uint64_t generation = 0;
-    std::array<uint8_t, 16> anchor_tab_id{};
-    std::array<uint8_t, 16> peek_tab_id{};
-    std::string profile_key;
-
-    friend bool operator==(const PeekProjectionReceipt&,
-                           const PeekProjectionReceipt&) = default;
-  };
-  const std::optional<PeekProjectionReceipt>& peek_projection_for_testing()
-      const {
-    return gpui_peek_projection_;
-  }
 
   // BROWSER.spaces and BROWSER.profiles are process-global projections. Each
   // has one process gateway; window methods project only per-window state.
@@ -324,11 +277,6 @@ class TangentBrowserView : public BrowserView,
     return active_profile_creation_generation_.has_value();
   }
 
-  // Push this profile's saved rows (each space's BookmarkModel folder plus
-  // the profile-wide Favorites folder) to GPUI. The sidebar filters to the
-  // active space.
-  void SyncSavedTabsToGpui();
-
   enum class CommittedSurface {
     kLanding,
     kContent,
@@ -351,22 +299,14 @@ class TangentBrowserView : public BrowserView,
   // ReadingListBridge on model load and on every entry change.
   void SyncReadingListToGpui();
 
-  // Push the DISPLAYED SPACE profile's extension toolbar actions
-  // (id/title/icon/badge/pinned) to GPUI, keyed to the effective active
-  // tab (the transplanted foreign tab when a cross-profile space is shown).
-  // Called at InitGpuiBridge, on active-tab change (OnTabStripModelChanged),
-  // on ToolbarActionsModel observer changes, and on space switch (via
-  // RebindExtensionActionsToDisplayedProfile). Extension-model Stage 0: the
-  // action layer follows what the user SEES, not the window's home profile.
-  void SyncExtensionActionsToGpui();
-
-  // Re-points toolbar_actions_model_observation_ at the displayed space
-  // profile's ToolbarActionsModel (no-op when already observing it) and
-  // re-pushes the action strip. Runs in the workspace projection sink's
-  // committed fan-out — including a cross-profile commit, where the foreign
-  // profile may only just have loaded — so badge/install updates keep
-  // flowing from the profile whose actions are shown. Same-profile spaces
-  // resolve to the window's own profile: identical behavior to before.
+  // Rebinds every per-profile observation to the displayed space profile:
+  // downloads, history, palette, extension keybindings, the reading list, and
+  // the extension action strip's ToolbarActionsModel (no-op when already
+  // observing it), then re-pushes the action strip. Runs in the workspace
+  // projection sink's committed fan-out — including a cross-profile commit,
+  // where the foreign profile may only just have loaded — so badge/install
+  // updates keep flowing from the profile whose actions are shown. Same-profile
+  // spaces resolve to the window's own profile: identical behavior to before.
   void RebindExtensionActionsToDisplayedProfile();
 
   // Push the EFFECTIVE active tab's current zoom percent to GPUI so the URL
@@ -406,10 +346,24 @@ class TangentBrowserView : public BrowserView,
   // True once the GPUI bridge for this window is live (a handle exists).
   // Gates the no-NTP empty-state keep-open so a bridgeless window still closes.
   bool has_gpui_bridge() const { return gpui_handle_ != 0; }
+  TangentDownloadsController* downloads_controller_for_testing() {
+    return downloads_controller_.get();
+  }
+  TangentFrameClock* frame_clock_for_testing() { return frame_clock_.get(); }
+  uint64_t core_animation_flushes_for_testing() const {
+    return core_animation_flushes_;
+  }
+  // Puts the window on or off screen as far as GPUI and the clock know. Real
+  // occlusion notifications stop counting from the first call: browser tests
+  // force those to "visible".
+  void SetWindowVisibleForTesting(bool visible);
   // Opaque GPUI window handle for the *GpuiMac push wrappers; 0 until the
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
+  // A native layer changed: the next frame commits it even if GPUI drew
+  // nothing.
+  void NoteCoreAnimationMutated() { core_animation_mutated_ = true; }
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -586,7 +540,13 @@ class TangentBrowserView : public BrowserView,
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
 
  private:
+  friend class TangentContextMenus;
+  friend class TangentExtensionsController;
   friend class TangentMediaController;
+  friend class TangentPeekPresentation;
+  friend class TangentSavedTabsController;
+  friend class TangentTabsProjection;
+  friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
   // GPUI chrome, the visible viewport for an internal owner, else nullptr.
   TangentBrowserView* TangentCommandTarget();
@@ -612,11 +572,6 @@ class TangentBrowserView : public BrowserView,
   // "off" path can never clobber another's intercept state.
   void UpdateGpuiMouseIntercept();
 
-  // True while a Peek overlay is attached and `point` (view-local) lies over
-  // GPUI-owned Peek chrome: inside the island but outside the Peek's page
-  // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
-  // controls); page-rect presses stay with the Peek's native web view.
-  bool PeekChromeClaimsPoint(const gfx::Point& point) const;
   // The transplant's Peek presenter while it holds an attached page, or null.
   PeekOverlayPresenter* AttachedPeekPresenter() const;
 
@@ -625,9 +580,14 @@ class TangentBrowserView : public BrowserView,
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
 
-  // Drives one GPUI frame; called at display cadence (the display link, or
-  // frame_timer_ as the fallback).
-  void OnFrameTick();
+  // Drives one GPUI frame; called by frame_clock_ when a frame is needed.
+  FrameClockPolicy::TickReport OnFrameTick();
+  // The one gateway for the window going on or off screen.
+  void OnWindowVisibilityChanged(bool visible);
+  void ApplyWindowVisibility(bool visible);
+  // Re-reads the effective page's HTML5 fullscreen state into GPUI. Runs on
+  // the page's toggle and on every displayed-contents change.
+  void SyncDisplayedFullscreenToGpui();
 
   // Rebinds loading observation to the workspace service's DISPLAYED
   // WebContents (space or favorites host), mirroring SyncZoomToGpui's
@@ -722,45 +682,11 @@ class TangentBrowserView : public BrowserView,
                                  const std::string& space_id,
                                  const GURL& url,
                                  const base::Uuid& saved_guid = base::Uuid());
-  // `before` (optional) names the space-folder row the new saved row lands
-  // in front of; nullopt appends.
-  void HandleTabSaveRequested(
-      workspace::TabTarget target,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
-  void HandleSavedTabActivated(workspace::SavedTarget target);
-  void HandleSavedTabUnloaded(workspace::SavedTarget target);
-  void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
-                                     bool favorite);
-  // Saved-tab folders. Create mints a "New Folder" at the end of the space's
-  // folder and immediately opens the GPUI inline rename for it (when the
-  // space is this window's active space). Renamed commits the inline rename.
-  // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
-  // in front of the optional `before` sibling — folder drops and
-  // folder-aware sibling reorders both land here.
-  void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
-                               const std::string& space_id);
-  void HandleSavedRenamed(workspace::SavedTarget target,
-                          const std::string& name,
-                          bool expect_folder);
-  void HandleSavedTabMovedToFolder(
-      workspace::SavedTarget target,
-      const std::string& folder_id,
-      std::optional<TangentSavedTabBridge::InsertBefore> before);
   // The displayed profile's loaded ReadingListModel (regular profiles only),
   // else null. Reading-list mutations go through it; the ReadingListBridge
   // observer re-pushes on the resulting change (writes may be async, so no
   // manual re-push).
   ReadingListModel* DisplayedReadingListModel();
-  // Favorite activation resolves/materializes only in the profile's
-  // FAVORITES host, then presents via the workspace SelectTab op.
-  void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
-                                     Profile* profile);
-  // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
-  // UNLOAD instead of closing. A saved or favorite materialization unbinds
-  // back to its durable row (HandleSavedTabUnloaded); the row persists in
-  // its BookmarkModel folder. Plain tabs return false so Chrome's default
-  // close runs.
-  bool MaybeUnloadPersistentTabOnClose();
   // Opens Chrome's PageInfo bubble for the page the request names, anchored
   // at the sender's rect (the bar's security marker) or the site controls.
   void HandleSiteSettingsRequested(const base::DictValue& event);
@@ -808,6 +734,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventReadingListRemove(const base::DictValue& event);
   void OnEventReadingListMarkRead(const base::DictValue& event);
   void OnEventSpaceRenamed(const base::DictValue& event);
+  void OnEventSpaceReordered(const base::DictValue& event);
   void OnEventTabRenamed(const base::DictValue& event);
   void OnEventSpaceIconChanged(const base::DictValue& event);
   void OnEventSidebarResizeStarted(const base::DictValue& event);
@@ -843,6 +770,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
+  void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
@@ -863,6 +791,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsQuery(const base::DictValue& event);
   void OnEventDownloadsOpen(const base::DictValue& event);
   void OnEventDownloadsRemove(const base::DictValue& event);
+  void OnEventDownloadsShowMore(const base::DictValue& event);
+  void OnEventDownloadsCommand(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);
   // GPUI recomputed the window-drag dead zones (rects of chrome with no
   // interactive element, pushed deduped on change); stores them on the GPUI
@@ -876,43 +806,10 @@ class TangentBrowserView : public BrowserView,
   void OnEventSurfaceAction(const base::DictValue& event);
   void OnEventInputClaims(const base::DictValue& event);
 
-  // Runs an extension action clicked in the GPUI chrome: ExtensionActionRunner::
-  // RunAction on the displayed tab, then (if it returns kShowPopup or the
-  // action HasPopup) opens its popup as Tangent's panel (extension_popup_).
-  void HandleExtensionActionClicked(const base::DictValue& event);
-  // GPUI placed the popup's page, or dismissed the popup.
+  // Extension action strip events; TangentExtensionsController acts on them.
+  void OnEventExtensionActionClicked(const base::DictValue& event);
   void OnEventExtensionPopupPlaced(const base::DictValue& event);
   void OnEventExtensionPopupDismissed(const base::DictValue& event);
-  // surfaces::ExtensionPopupPanel::Owner:
-  void ExtensionPopupSized(const gfx::Size& size) override;
-  void ExtensionPopupClosed(bool page_had_focus) override;
-
-  // Space context menu (Task 3).
-  // Runs `model` as a context menu at the cursor; this view's
-  // ExecuteCommand answers it.
-  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
-  void ShowSpaceContextMenu(const std::string& space_id);
-  void ShowSavedFolderContextMenu(workspace::SavedTarget target);
-  void ShowSavedTabContextMenu(workspace::SavedTarget target);
-  void ShowExtensionContextMenu(const std::string& extension_id);
-  void ShowTabContextMenu(workspace::TabTarget target);
-  // The docked DevTools divider's menu: dock side, and Close DevTools.
-  void ShowDevToolsDockMenu(int pane, std::string side);
-
-  // ui::SimpleMenuModel::Delegate:
-  bool IsCommandIdChecked(int command_id) const override;
-  bool IsCommandIdEnabled(int command_id) const override;
-  void ExecuteCommand(int command_id, int event_flags) override;
-
-  // ToolbarActionsModel::Observer: extension toolbar actions changed (added,
-  // removed, badge/icon updated, or the pinned set changed) — re-push the GPUI
-  // action strip. OnToolbarActionsModelShutdown drops the observed pointer.
-  void OnToolbarActionAdded(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarActionRemoved(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarActionUpdated(const ToolbarActionsModel::ActionId& id) override;
-  void OnToolbarModelInitialized() override;
-  void OnToolbarPinnedActionsChanged() override;
-  void OnToolbarActionsModelShutdown() override;
 
   // zoom::ZoomObserver: the active tab's zoom changed (Cmd+= / Cmd+- / Cmd+0,
   // or a per-host change from another tab of the same site) — re-push the
@@ -942,12 +839,9 @@ class TangentBrowserView : public BrowserView,
   // Created in AddedToWidget after the transplant and dock endpoints.
   raw_ptr<TangentPeekScrimView> peek_scrim_ = nullptr;
 
-  // The open extension action popup.
-  std::unique_ptr<surfaces::ExtensionPopupPanel> extension_popup_;
   gfx::Rect gpui_content_bounds_;
-  std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
-  std::optional<PeekPresentationReceipt> gpui_peek_presentation_;
-  std::optional<PeekProjectionReceipt> gpui_peek_projection_;
+  std::unique_ptr<TangentPeekPresentation> peek_presentation_;
+  std::unique_ptr<TangentTabsProjection> tabs_projection_;
 
   // GPUI-computed window-drag dead zones in BrowserView coordinates
   // (top-down DIP). Consulted by NonClientHitTest; pushed (deduped) by
@@ -1008,9 +902,17 @@ class TangentBrowserView : public BrowserView,
   // palette); the palette is retired on the transition back to non-empty.
   bool empty_state_ = false;
 
-  // Last-pushed HTML5 fullscreen state of the effective active tab (polled on
-  // the frame tick; drives GPUI's chrome-hide).
+  // Last-pushed HTML5 fullscreen state of the effective active tab (drives
+  // GPUI's chrome-hide).
   bool last_fullscreen_ = false;
+
+  // Whether the window is on screen, as last told to GPUI and the clock.
+  bool window_visible_ = true;
+  bool window_visibility_forced_for_testing_ = false;
+  // A native layer write since the last frame's commit; that frame must
+  // flush it even when GPUI itself drew nothing.
+  bool core_animation_mutated_ = false;
+  uint64_t core_animation_flushes_ = 0;
 
   // False while Chromium is constructing/restoring the physical viewport.
   // Tangent observers must not project or persist that transient topology;
@@ -1025,48 +927,17 @@ class TangentBrowserView : public BrowserView,
   // and its release — drops never fired and pressed states stuck.
   bool gpui_mouse_captured_ = false;
 
-  // GPUI redraws only when ticked; Chromium owns the cadence. The cadence is
-  // the DISPLAY's: a CVDisplayLink callback on this thread at vsync phase
-  // — a free-running 120Hz timer beat
-  // against the panel's refresh and delivered two ticks to one refresh and
-  // none to the next. The timer remains only as the fallback when no display
-  // link can be had for the window's display.
-  base::RepeatingTimer frame_timer_;
-  scoped_refptr<ui::DisplayLinkMac> display_link_;
-  std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
-  int64_t display_link_display_id_ = display::kInvalidDisplayId;
-  // Ticks since the display link's display was last re-checked against the
-  // window's (a window dragged to another monitor must follow ITS vsync).
-  uint32_t ticks_since_display_check_ = 0;
-  base::TimeTicks last_vsync_frame_;
-  void OnVSync(ui::VSyncParamsMac params);
+  // GPUI's frame clock, at the window's display cadence; see
+  // TangentFrameClock. Created by the first StartFrameClock.
+  std::unique_ptr<TangentFrameClock> frame_clock_;
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();
-  // Last CONFIDENT URL-strip color pushed (packed RGBA) and the tab it was
-  // sampled from. Mid-load — between navigation start and the new document's
-  // first paint — neither the document background nor a theme-color is
-  // available; re-pushing this instead of 0 keeps the strip from flashing
-  // neutral on every same-tab navigation/reload. Keyed by the TANGENT TAB
-  // ID. Only ever
-  // read for the matching tab, so no pruning is needed.
-  struct StripColorHold {
-    base::Uuid tab_id;
-    uint32_t packed = 0;
-  };
-  // ONE derivation for every strip the frame paints as a page card's cap:
-  // the window bar (SyncTabsToGpui) and the Peek bar (SyncPeeksToGpui).
-  // Returns 0xRRGGBBAA (alpha forced 0xFF) or 0 = unknown; `hold` is the
-  // per-surface "last confident colour" memory described above.
-  static uint32_t ResolveStripColor(content::WebContents* contents,
-                                    StripColorHold& hold);
-  StripColorHold url_strip_color_hold_;
-  StripColorHold peek_strip_color_hold_;
 
   // Loading observation is re-pointed to DisplayedContents on every coherent
-  // presentation/tab sync. The frame tick remains a cheap fallback sampler,
-  // while DidStartNavigation authoritatively classifies primary-main-frame
-  // reloads before DidStartLoading pushes the matching load edge.
+  // presentation/tab sync. DidStartNavigation authoritatively classifies
+  // primary-main-frame reloads before DidStartLoading pushes the matching
+  // load edge.
   bool last_loading_ = false;
   class DisplayedLoadingObserver;
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
@@ -1077,11 +948,9 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<PageSecurityObserver> peek_page_security_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
-  // The per-profile extension toolbar model this window observes for action
-  // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the
-  // reverse (model-first) order.
-  base::ScopedObservation<ToolbarActionsModel, ToolbarActionsModel::Observer>
-      toolbar_actions_model_observation_{this};
+  // The extension action strip and its popup. Its ToolbarActionsModel
+  // observation is released here; the popup closes in the destructor.
+  std::unique_ptr<TangentExtensionsController> extensions_;
 
   // The active tab's ZoomController, observed so OnZoomChanged re-pushes the
   // per-site zoom percent to GPUI on Cmd+= / Cmd+- / Cmd+0 (no tab change fires
@@ -1091,13 +960,8 @@ class TangentBrowserView : public BrowserView,
       zoom_controller_observation_{this};
 
 #if !defined(OFFICIAL_BUILD)
-  // Dev-only synthetic input (--tangent-test-input): polls a command file and
-  // replays mouse events through OnMouseEvent — the exact path real input
-  // takes past AppKit — so the chrome can be exercised autonomously. It is
-  // absent from official builds because the command file is intentionally
-  // writable by local test tooling.
-  void PollTestInput();
-  base::RepeatingTimer test_input_timer_;
+  // Dev-only synthetic input (--tangent-test-input); see TangentTestInput.
+  std::unique_ptr<TangentTestInput> test_input_;
 #endif
 
   class ModalDialogHost;
@@ -1148,25 +1012,9 @@ class TangentBrowserView : public BrowserView,
   // doubling every scroll delta the frame's listeners see.
   base::TimeTicks gpui_forwarded_scroll_time_;
 
-  // Space context menu state (must outlive the async menu run).
-  std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
-  std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
-  std::unique_ptr<views::MenuRunner> space_menu_runner_;
-  std::string menu_target_space_id_;
-  workspace::ProfileKey menu_target_space_profile_key_;
-  std::optional<workspace::SavedTarget> menu_target_saved_;
-  std::string menu_target_extension_id_;
-  base::WeakPtr<Profile> menu_target_extension_profile_;
-  // Captured before the native menu's nested run loop. Commands re-resolve the
-  // live pointer and reject it unless this complete runtime identity still
-  // matches; storing the halves separately would permit an impossible pair.
-  std::optional<workspace::TabTarget> menu_target_tab_;
-  // The docked DevTools divider menu's pane and the side GPUI reported as
-  // current (for the check mark).
-  int menu_target_devtools_pane_ = 0;
-  std::string menu_devtools_side_;
-  // Maps a profile-submenu command id -> profile_key (directory basename).
-  std::map<int, std::string> menu_profile_targets_;
+  // The native context menus GPUI asks for; see TangentContextMenus.
+  std::unique_ptr<TangentContextMenus> context_menus_;
+  std::unique_ptr<TangentSavedTabsController> saved_tabs_;
   // BrowserFrame owns the draft itself. The host stores only its opaque
   // generation so asynchronous profile creation cannot target a replacement
   // draft in the same window.

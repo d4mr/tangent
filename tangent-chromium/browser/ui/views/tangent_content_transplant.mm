@@ -14,6 +14,7 @@
 #include "base/check_is_test.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -37,6 +38,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_native_view_host.h"
 #include "tangent/browser/ui/views/tangent_peek_layer_view.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/layer.h"
@@ -52,6 +54,23 @@ namespace {
 std::string TabUuidForLog(content::WebContents *contents) {
   const base::Uuid *uuid = TangentTabId::Get(contents);
   return uuid ? uuid->AsLowercaseString() : std::string("none");
+}
+
+// The one reload gateway for a discarded contents a viewport shows. Covers
+// both discard shapes: a replacement contents (FinishDiscard) and the same
+// contents discarded in place (kWebContentsDiscard), whose pane attachment
+// never changes and so reaches only ReassertAttached. Idempotent: a reload
+// already pending is left alone, because the frame stays non-live until it
+// commits and this runs on every reassert.
+void ReloadIfDiscarded(content::WebContents *contents) {
+  if (!contents->WasDiscarded() ||
+      contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+      contents->GetController().GetPendingEntry()) {
+    return;
+  }
+  VLOG(1) << "tangent-diag: loading discarded contents=" << contents;
+  contents->GetController().SetNeedsReload();
+  contents->GetController().LoadIfNecessary();
 }
 
 // `host` is the views::NativeViewHost that will carry the contents' NSView, or
@@ -82,12 +101,7 @@ bool AttachNativeContents(views::NativeViewHost *host,
     host->Attach(contents->GetNativeView());
   }
   contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  if (contents->WasDiscarded() &&
-      !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
-    VLOG(1) << "tangent-diag: attach loading discarded contents=" << contents;
-    contents->GetController().SetNeedsReload();
-    contents->GetController().LoadIfNecessary();
-  }
+  ReloadIfDiscarded(contents);
   if (auto *modal_manager =
           web_modal::WebContentsModalDialogManager::FromWebContents(contents)) {
     modal_manager->SetDelegate(
@@ -155,6 +169,10 @@ public:
     content::WebContents *contents = web_contents();
     Observe(nullptr);
     presenter_->OnContentsDestroyed(contents);
+  }
+
+  void AboutToBeDiscarded(content::WebContents *new_contents) override {
+    presenter_->OnContentsAboutToBeDiscarded(web_contents(), new_contents);
   }
 
   // The page surface is shown only once there is something to show: the first
@@ -303,7 +321,7 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
   }
   ApplyLayout();
   target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  tangent_view_->OnPeekAttachmentChanged();
+  tangent_view_->peek_presentation().OnAttachmentChanged();
   tangent_view_->InvalidateLayout();
   return VerifyAttached();
 }
@@ -342,7 +360,7 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->OnPeekAttachmentChanged();
+    tangent_view_->peek_presentation().OnAttachmentChanged();
   }
 }
 
@@ -414,9 +432,57 @@ void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
     layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
-    tangent_view_->OnPeekAttachmentChanged();
+    tangent_view_->peek_presentation().OnAttachmentChanged();
     tangent_view_->InvalidateLayout();
   }
+}
+
+void PeekOverlayPresenter::OnContentsAboutToBeDiscarded(
+    content::WebContents *old_contents, content::WebContents *new_contents) {
+  // An in-place discard keeps this contents and its attachment.
+  if (!new_contents || new_contents == old_contents ||
+      target_.contents != old_contents) {
+    return;
+  }
+  observer_->Observe(new_contents);
+  target_.contents = new_contents;
+  if (!attached_) {
+    return;
+  }
+  // The dying page leaves the layer now. The replacement is attached one task
+  // later: Chromium copies its navigation history and marks it discarded
+  // only after this hook, so a reload here would load nothing.
+  if (stock_infobars_) {
+    stock_infobars_->Present(nullptr, {});
+  }
+  layer_->ClearPageView();
+  page_painted_ = false;
+  layer_->SetPageVisible(false);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&PeekOverlayPresenter::FinishDiscardRebind,
+                                weak_factory_.GetWeakPtr(), target_.generation,
+                                new_contents->GetWeakPtr()));
+}
+
+void PeekOverlayPresenter::FinishDiscardRebind(
+    uint64_t generation, base::WeakPtr<content::WebContents> contents) {
+  if (!contents || !attached_ || !layer_ || !tangent_view_ ||
+      target_.generation != generation || target_.contents != contents.get()) {
+    return;
+  }
+  if (!AttachNativeContents(/*host=*/nullptr, contents.get(), target_.home,
+                            tangent_view_->browser())) {
+    // Fail closed to parked: the logical Peek survives, and the next placement
+    // attaches it again.
+    LOG(ERROR) << "tangent: discarded Peek replacement could not attach";
+    DetachWithoutReceipt();
+    return;
+  }
+  layer_->SetPageView(contents->GetNativeView());
+  page_painted_ = contents->CompletedFirstVisuallyNonEmptyPaint();
+  ApplyLayout();
+  tangent_view_->peek_presentation().OnAttachmentChanged();
+  tangent_view_->InvalidateLayout();
 }
 
 void PeekOverlayPresenter::SetPresentation(const gfx::Rect &presented,
@@ -931,6 +997,9 @@ AttachmentReceipt TransplantController::ReassertAttached() {
         pane.contents->UpdateWebContentsVisibility(
             content::Visibility::VISIBLE);
       }
+      // An in-place discard leaves this attachment exactly as it was, so this
+      // early-return is the only path that can bring the page back.
+      ReloadIfDiscarded(pane.contents);
       continue;
     }
     // Post-seam invariant: native view attachment has ONE writer — this

@@ -4,7 +4,11 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -362,8 +366,8 @@ void TangentBrowserView::OnEventSpaceMenuRequested(
     // Post so the dispatch unwinds before the menu's loop starts (same for
     // the other menu events).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowSpaceContextMenu,
-                                  weak_factory_.GetWeakPtr(), *space_id));
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowSpaceContextMenu,
+                                  context_menus_->GetWeakPtr(), *space_id));
   }
 }
 
@@ -372,20 +376,20 @@ void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
   if (target && anchor) {
-    HandleTabSaveRequested(std::move(*target), SavedInsertBefore(*anchor));
+    saved_tabs_->SaveTab(std::move(*target), SavedInsertBefore(*anchor));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabActivated(
     const base::DictValue& event) {
   if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
-    HandleSavedTabActivated(std::move(*target));
+    saved_tabs_->Activate(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabUnloaded(const base::DictValue& event) {
   if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
-    HandleSavedTabUnloaded(std::move(*target));
+    saved_tabs_->Unload(std::move(*target));
   }
 }
 
@@ -420,7 +424,7 @@ void TangentBrowserView::OnEventSavedTabFavoriteChanged(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<bool> favorite = event.FindBool("favorite");
   if (target && favorite.has_value()) {
-    HandleSavedTabFavoriteChanged(std::move(*target), *favorite);
+    saved_tabs_->SetFavorite(std::move(*target), *favorite);
   }
 }
 
@@ -486,8 +490,8 @@ void TangentBrowserView::OnEventSavedFolderContextRequested(
     // barrier as every other GPUI-originated native menu.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(&TangentBrowserView::ShowSavedFolderContextMenu,
-                       weak_factory_.GetWeakPtr(), std::move(*target)));
+        base::BindOnce(&TangentContextMenus::ShowSavedFolderContextMenu,
+                       context_menus_->GetWeakPtr(), std::move(*target)));
   }
 }
 
@@ -498,8 +502,8 @@ void TangentBrowserView::OnEventSavedTabContextRequested(
     // barrier as every other GPUI-originated native menu.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(&TangentBrowserView::ShowSavedTabContextMenu,
-                       weak_factory_.GetWeakPtr(), std::move(*target)));
+        base::BindOnce(&TangentContextMenus::ShowSavedTabContextMenu,
+                       context_menus_->GetWeakPtr(), std::move(*target)));
   }
 }
 
@@ -559,7 +563,7 @@ void TangentBrowserView::OnEventSavedFolderRenamed(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
   if (target && name) {
-    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/true);
+    saved_tabs_->Rename(std::move(*target), *name, /*expect_folder=*/true);
   }
 }
 
@@ -568,7 +572,7 @@ void TangentBrowserView::OnEventSavedTabRenamed(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
   if (target && name) {
-    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/false);
+    saved_tabs_->Rename(std::move(*target), *name, /*expect_folder=*/false);
   }
 }
 
@@ -579,8 +583,8 @@ void TangentBrowserView::OnEventSavedTabMovedToFolder(
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
   if (target && folder_id && anchor) {
-    HandleSavedTabMovedToFolder(std::move(*target), *folder_id,
-                                SavedInsertBefore(*anchor));
+    saved_tabs_->MoveToFolder(std::move(*target), *folder_id,
+                              SavedInsertBefore(*anchor));
   }
 }
 
@@ -678,6 +682,19 @@ void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
   if (space_id && name) {
     TangentWorkspaceService::GetInstance()->RenameSpace(*space_id, *name);
   }
+}
+
+void TangentBrowserView::OnEventSpaceReordered(const base::DictValue& event) {
+  const std::string* space_id = event.FindString("space_id");
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_space_id");
+  if (!space_id || !anchor) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->ReorderSpaceBefore(
+      *space_id, anchor->before ? std::optional<std::string>(
+                                      anchor->before->AsLowercaseString())
+                                : std::nullopt);
 }
 
 void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
@@ -782,8 +799,8 @@ void TangentBrowserView::OnEventDevtoolsDockMenu(
   // A native menu pumps a nested run loop: post past the GPUI dispatch
   // (OnEventSpaceMenuRequested).
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&TangentBrowserView::ShowDevToolsDockMenu,
-                                weak_factory_.GetWeakPtr(), *pane, *side));
+      FROM_HERE, base::BindOnce(&TangentContextMenus::ShowDevToolsDockMenu,
+                                context_menus_->GetWeakPtr(), *pane, *side));
 }
 
 void TangentBrowserView::OnEventTransientUiOpened(const base::DictValue&) {
@@ -904,7 +921,7 @@ void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoBack()) {
     contents->GetController().GoBack();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 
@@ -912,7 +929,7 @@ void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
   content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoForward()) {
     contents->GetController().GoForward();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 
@@ -926,13 +943,13 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   }
   active->GetController().Reload(content::ReloadType::NORMAL,
                                  /*check_for_repost=*/true);
-  SyncTabsToGpui();
+  tabs_projection_->SyncTabs();
 }
 
 void TangentBrowserView::OnEventNavStop(const base::DictValue&) {
   if (content::WebContents* active = EffectivePageWebContents()) {
     active->Stop();
-    SyncTabsToGpui();
+    tabs_projection_->SyncTabs();
   }
 }
 
@@ -1034,8 +1051,8 @@ void TangentBrowserView::OnEventTabContextRequested(
     // Deferred: native menus pump a nested run loop (see
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowTabContextMenu,
-                                  weak_factory_.GetWeakPtr(),
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowTabContextMenu,
+                                  context_menus_->GetWeakPtr(),
                                   std::move(*target)));
   }
 }
@@ -1051,6 +1068,12 @@ void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
   }
   target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
   SyncTabsToAllWindows();
+}
+
+void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleSplitCreate(std::move(*target));
+  }
 }
 
 void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
@@ -1091,22 +1114,29 @@ void TangentBrowserView::OnEventExtensionContextRequested(
     // Deferred: native menus pump a nested run loop (see
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentBrowserView::ShowExtensionContextMenu,
-                                  weak_factory_.GetWeakPtr(), *id));
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowExtensionContextMenu,
+                                  context_menus_->GetWeakPtr(), *id));
   }
 }
 
 void TangentBrowserView::OnEventExtensionPinToggled(
     const base::DictValue& event) {
-  const std::string* id = event.FindString("id");
-  Profile* profile = DisplayedProfile();
-  ToolbarActionsModel* model =
-      profile ? ToolbarActionsModel::Get(profile) : nullptr;
-  if (!id || !model || !model->HasAction(*id) ||
-      model->IsActionForcePinned(*id)) {
-    return;
-  }
-  model->SetActionVisibility(*id, !model->IsActionPinned(*id));
+  extensions_->TogglePin(event);
+}
+
+void TangentBrowserView::OnEventExtensionActionClicked(
+    const base::DictValue& event) {
+  extensions_->RunAction(event);
+}
+
+void TangentBrowserView::OnEventExtensionPopupPlaced(
+    const base::DictValue& event) {
+  extensions_->PlacePopup(event);
+}
+
+void TangentBrowserView::OnEventExtensionPopupDismissed(
+    const base::DictValue& event) {
+  extensions_->DismissPopup(event);
 }
 
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
@@ -1141,14 +1171,15 @@ void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventDownloadsOpened(const base::DictValue&) {
-  // Downloads library panel opened: push the full list.
   if (downloads_controller_) {
-    downloads_controller_->HandleDownloadsQuery(std::string());
+    downloads_controller_->HandleDownloadsOpened();
   }
 }
 
 void TangentBrowserView::OnEventDownloadsClosed(const base::DictValue&) {
-  // GetAllDownloads is synchronous, so there is no in-flight query to cancel.
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsClosed();
+  }
 }
 
 void TangentBrowserView::OnEventDownloadsQuery(const base::DictValue& event) {
@@ -1169,6 +1200,27 @@ void TangentBrowserView::OnEventDownloadsRemove(const base::DictValue& event) {
   std::optional<int> id = event.FindInt("id");
   if (id && downloads_controller_) {
     downloads_controller_->HandleDownloadsRemove(static_cast<uint32_t>(*id));
+  }
+}
+
+void TangentBrowserView::OnEventDownloadsShowMore(const base::DictValue&) {
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsShowMore();
+  }
+}
+
+void TangentBrowserView::OnEventDownloadsCommand(const base::DictValue& event) {
+  std::optional<int> id = event.FindInt("id");
+  const std::string* name = event.FindString("command");
+  std::optional<TangentDownloadsController::Command> command =
+      name ? TangentDownloadsController::ParseCommand(*name) : std::nullopt;
+  if (!id || !command) {
+    LOG(ERROR) << "TangentBrowserView: malformed downloads_command";
+    return;
+  }
+  if (downloads_controller_) {
+    downloads_controller_->HandleDownloadsCommand(static_cast<uint32_t>(*id),
+                                                  *command);
   }
 }
 

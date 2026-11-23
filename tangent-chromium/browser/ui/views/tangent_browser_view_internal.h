@@ -255,6 +255,8 @@ class TangentBrowserView::DisplayedLoadingObserver
       content::NavigationHandle* navigation_handle) override;
   void DidStartLoading() override;
   void DidStopLoading() override;
+  void DidToggleFullscreenModeForTab(bool entered_fullscreen,
+                                     bool will_cause_resize) override;
   void WebContentsDestroyed() override;
 
  private:
@@ -438,6 +440,8 @@ enum SpaceMenuCommand {
   kSpaceMenuChangeProfile,
   kSpaceMenuNewFolder,
   kSpaceMenuDelete,
+  kSpaceMenuMoveLeft,
+  kSpaceMenuMoveRight,
   kSavedMenuRename = 500,
   kSavedFolderMenuSetIcon,
   kSavedFolderMenuDelete,
@@ -448,6 +452,7 @@ enum SpaceMenuCommand {
   kTabMenuCopyLink,
   kTabMenuClose,
   kTabMenuRemoveFavorite,
+  kTabMenuOpenInSplit,
   kExtensionMenuTogglePin = 700,
   kExtensionMenuOptions,
   kExtensionMenuManage,

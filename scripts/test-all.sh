@@ -47,6 +47,14 @@ run_cdp_protocol_check() {
 # Browser tests that assert a frame rate (agent_foundation_browsertest.cc,
 # ExpectForeground). They run serially; see run_full_pyramid.
 FRAME_RATE_BROWSER_TESTS='TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground:TangentAgentFoundationTest.HoldSurvivesOtherSessions'
+# Browser tests that wait on a full page or DevTools-frontend load and so sit
+# nearest the launcher's 45 s per-test timeout under six parallel browsers:
+# 25-35 s each in the six-job batch against
+# 8-10 s alone. In a run made slower by other builds on the machine all four
+# timed out in a stock wait (WaitForLoadStop, WaitForDevToolsWindowLoad) and
+# PRE_PermanentHostsAndTabsRoundTripExact's timeout failed its main test.
+# They run serially, with no timeout raised.
+LOAD_SENSITIVE_BROWSER_TESTS='TangentDevToolsDockTest.ClaimTransferRehomesAfterOldEndpointUnbinds:TangentDevToolsDockTest.ViewportCloseTearsDownDockWithoutFallbackWindow:TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact:TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact:TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs:TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace'
 
 # The agent endpoint's hostile-input parsers. The fuzz crate compiles only
 # those modules, never GPUI; nightly is required by cargo-fuzz.
@@ -138,16 +146,16 @@ run_full_pyramid() {
     local -a browser_test_args=()
     read -r -a browser_test_args <<< "${TANGENT_BROWSER_TEST_ARGS:-}"
     run_test_binary tangent_browser_tests \
-        --gtest_filter="Tangent*:-$FRAME_RATE_BROWSER_TESTS" \
+        --gtest_filter="Tangent*:-$FRAME_RATE_BROWSER_TESTS:$LOAD_SENSITIVE_BROWSER_TESTS" \
         --test-launcher-jobs=6 \
         ${browser_test_args[@]+"${browser_test_args[@]}"} \
         || return $?
     # Tests that assert a frame rate measure the machine as much as the code:
-    # under six parallel browsers a held hidden tab measured below its 55 fps
-    # floor and passed alone. They run one at a time, after the parallel
-    # batch, with their floors unchanged.
+    # six parallel browsers push a held hidden tab below its 55 fps floor. They
+    # run one at a time after the parallel batch, and so do the load-sensitive
+    # tests listed above.
     run_test_binary tangent_browser_tests \
-        --gtest_filter="$FRAME_RATE_BROWSER_TESTS" \
+        --gtest_filter="$FRAME_RATE_BROWSER_TESTS:$LOAD_SENSITIVE_BROWSER_TESTS" \
         --test-launcher-jobs=1 \
         ${browser_test_args[@]+"${browser_test_args[@]}"} \
         || return $?

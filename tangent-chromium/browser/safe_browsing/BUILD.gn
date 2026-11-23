@@ -1,0 +1,35 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+# Where Safe Browsing talks to. Stateless over the command line, so the stock
+# //components/safe_browsing targets can each link it.
+source_set("sb_config") {
+  sources = [
+    "tangent_sb_config.cc",
+    "tangent_sb_config.h",
+  ]
+
+  deps = [
+    "//base",
+    "//google_apis",
+    "//url",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "tangent_sb_config_unittest.cc" ]
+
+  deps = [
+    ":sb_config",
+    "//base",
+    "//components/safe_browsing/core/browser/db:sb_protocol_config",
+    "//components/safe_browsing/core/browser/db:sb_protocol_manager_util",
+    "//components/safe_browsing/core/browser/db:v5_search_hashes_util",
+    "//components/safe_browsing/core/common/proto:safebrowsingv5_proto",
+    "//net",
+    "//testing/gtest",
+    "//url",
+  ]
+}

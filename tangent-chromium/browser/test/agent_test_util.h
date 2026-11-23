@@ -11,10 +11,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
-#include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/test/run_until.h"
 #include "base/values.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
@@ -27,41 +24,37 @@ namespace tangent::agent_test {
 class RecordingDelegate : public TangentAgentSessions::Delegate {
  public:
   struct OpenedTab {
+    OpenedTab();
+    OpenedTab(std::optional<workspace::TabTarget> tab,
+              std::string target_id,
+              std::string space_id);
+    OpenedTab(const OpenedTab&);
+    OpenedTab(OpenedTab&&);
+    OpenedTab& operator=(const OpenedTab&);
+    OpenedTab& operator=(OpenedTab&&);
+    ~OpenedTab();
+
     std::optional<workspace::TabTarget> tab;
     std::string target_id;
     std::string space_id;
   };
 
-  void Tabs(std::string json) override { tabs.push_back(std::move(json)); }
-  void Attached(uint64_t attach, bool ok) override { attached[attach] = ok; }
-  void Message(uint64_t attach, base::span<const uint8_t> json) override {
-    messages[attach].emplace_back(json.begin(), json.end());
-  }
-  void Detached(uint64_t attach) override { detached.push_back(attach); }
+  RecordingDelegate();
+  ~RecordingDelegate() override;
+
+  // TangentAgentSessions::Delegate:
+  void Tabs(std::string json) override;
+  void Attached(uint64_t attach, bool ok) override;
+  void Message(uint64_t attach, base::span<const uint8_t> json) override;
+  void Detached(uint64_t attach) override;
   void Opened(uint64_t request,
               std::optional<workspace::TabTarget> tab,
               std::string target_id,
-              std::string space_id) override {
-    opened[request] = {std::move(tab), std::move(target_id),
-                       std::move(space_id)};
-  }
-  void Closed(uint64_t request, bool ok) override { closed[request] = ok; }
+              std::string space_id) override;
+  void Closed(uint64_t request, bool ok) override;
 
   // The reply to command `id` on `attach`, once it arrives.
-  std::optional<base::DictValue> Reply(uint64_t attach, int id) const {
-    auto it = messages.find(attach);
-    if (it == messages.end()) {
-      return std::nullopt;
-    }
-    for (const std::string& raw : it->second) {
-      std::optional<base::DictValue> message =
-          base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC);
-      if (message && message->FindInt("id") == id) {
-        return message;
-      }
-    }
-    return std::nullopt;
-  }
+  std::optional<base::DictValue> Reply(uint64_t attach, int id) const;
 
   std::vector<std::string> tabs;
   std::map<uint64_t, bool> attached;
@@ -75,65 +68,26 @@ class RecordingDelegate : public TangentAgentSessions::Delegate {
 // Tangent does not mediate, can do to the same tab.
 class RawClient : public content::DevToolsAgentHostClient {
  public:
-  explicit RawClient(scoped_refptr<content::DevToolsAgentHost> host)
-      : host_(std::move(host)) {}
-  ~RawClient() override { Detach(); }
+  explicit RawClient(scoped_refptr<content::DevToolsAgentHost> host);
+  ~RawClient() override;
 
-  bool Attach() {
-    attached_ = host_->AttachClient(this);
-    return attached_;
-  }
-  void Detach() {
-    if (attached_) {
-      host_->DetachClient(this);
-      attached_ = false;
-    }
-  }
+  bool Attach();
+  void Detach();
 
   // Sends `method` and waits for its reply.
   base::DictValue Call(const std::string& method,
                        base::DictValue params = {},
-                       const std::string& session_id = {}) {
-    const int id = next_id_++;
-    base::DictValue command;
-    command.Set("id", id);
-    command.Set("method", method);
-    command.Set("params", std::move(params));
-    if (!session_id.empty()) {
-      command.Set("sessionId", session_id);
-    }
-    const std::string json = base::WriteJson(command).value_or("{}");
-    host_->DispatchProtocolMessage(this, base::as_byte_span(json));
-    std::optional<base::DictValue> reply;
-    EXPECT_TRUE(base::test::RunUntil([&] {
-      reply = Find(id);
-      return reply.has_value();
-    })) << method << " got no reply";
-    return reply ? std::move(*reply) : base::DictValue();
-  }
+                       const std::string& session_id = {});
 
   const std::vector<std::string>& messages() const { return messages_; }
 
   // content::DevToolsAgentHostClient:
   void DispatchProtocolMessage(content::DevToolsAgentHost* host,
-                               base::span<const uint8_t> message) override {
-    messages_.emplace_back(message.begin(), message.end());
-  }
-  void AgentHostClosed(content::DevToolsAgentHost* host) override {
-    attached_ = false;
-  }
+                               base::span<const uint8_t> message) override;
+  void AgentHostClosed(content::DevToolsAgentHost* host) override;
 
  private:
-  std::optional<base::DictValue> Find(int id) const {
-    for (const std::string& raw : messages_) {
-      std::optional<base::DictValue> message =
-          base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC);
-      if (message && message->FindInt("id") == id) {
-        return message;
-      }
-    }
-    return std::nullopt;
-  }
+  std::optional<base::DictValue> Find(int id) const;
 
   scoped_refptr<content::DevToolsAgentHost> host_;
   std::vector<std::string> messages_;

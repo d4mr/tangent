@@ -13,8 +13,8 @@
 //! island smoothly. A collapsed sidebar expands from its 8px edge.
 
 use super::*;
-use crate::host_event::HostEvent;
-use crate::state::{DownloadKind, DownloadRow, DownloadsPanel, LibrarySection};
+use crate::host_event::{DownloadCommand, HostEvent};
+use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection};
 use gpui::{Hsla, StyledImage};
 
 impl BrowserFrame {
@@ -235,7 +235,8 @@ impl SidebarView {
         match self.library_section() {
             Some(LibrarySection::Downloads) => {
                 let kind = self.downloads_panel.as_ref().and_then(|p| p.kind);
-                visible_downloads(rows, kind).cloned().collect()
+                let settled = settled_downloads(rows, &state.active_downloads);
+                visible_downloads(&settled, kind).cloned().collect()
             }
             Some(LibrarySection::Media) => media_rows(rows).cloned().collect(),
             _ => Vec::new(),
@@ -322,8 +323,8 @@ impl SidebarView {
             "right" if grid_keys => step_selection(current, 1, count),
             "left" if grid_keys => step_selection(current, -1, count),
             "backspace" if platform && current > 0 => {
-                if let Some(id) = armed_download_id(&items, current) {
-                    self.bridge.emit(HostEvent::DownloadsRemove { id });
+                if let Some(row) = items.get(current - 1).filter(|row| row.removable()) {
+                    self.bridge.emit(HostEvent::DownloadsRemove { id: row.id });
                 }
                 cx.notify();
                 return;
@@ -332,10 +333,15 @@ impl SidebarView {
         };
         panel.selection = next;
         if next > 0 && section == LibrarySection::Downloads {
-            // Bring the armed row into view; the list interleaves day
-            // headers, so map the row to its child index.
+            // Bring the armed row into view; the list leads with the live
+            // downloads and interleaves day headers, so map the row to its
+            // child index.
             let kind = panel.kind;
-            let child = list_child_index(&self.state.borrow().downloads_list, kind, local_now(), next - 1);
+            let child = {
+                let state = self.state.borrow();
+                let settled = settled_downloads(&state.downloads_list, &state.active_downloads);
+                state.active_downloads.len() + list_child_index(&settled, kind, local_now(), next - 1)
+            };
             self.lib_motion.list_scroll.scroll_to_item(child);
         }
         cx.notify();
@@ -661,12 +667,16 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// Library · Downloads: search and the kind filter, the live download,
-    /// then rows grouped by day under quiet headers.
+    /// Library · Downloads: search and the kind filter, every live download
+    /// with its controls, then rows grouped by day under quiet headers, then
+    /// "Show more" while the host holds further pages.
     fn render_library_downloads(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (downloads, active) = {
             let state = self.state.borrow();
-            (state.downloads_list.clone(), state.download.clone())
+            (
+                settled_downloads(&state.downloads_list, &state.active_downloads),
+                state.active_downloads.clone(),
+            )
         };
         let panel = self.downloads_panel.clone().unwrap_or_default();
         let now = local_now();
@@ -684,47 +694,25 @@ impl SidebarView {
         let menu = (filterable && self.lib_motion.filter.is_mounted())
             .then(|| self.render_filter_menu(&counts, downloads.len(), panel.kind, theme, cx));
 
-        // The live download leads, above the day groups.
-        let live = active.filter(|dl| dl.state != 1).map(|dl| {
-            let fraction = (dl.progress >= 0.0).then_some(dl.progress.clamp(0.0, 1.0));
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .mt(theme.space.md)
-                .p(px(ALIGN_X))
-                .rounded(theme.radius.lg)
-                .bg(theme.surface_hover)
-                .child(kind_plate(DownloadKind::of_name(&dl.filename), 32.0, theme))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(name_line(dl.filename.clone(), theme))
-                        .child(progress_track(fraction, theme))
-                        .child(subtitle_line(
-                            fraction.map_or("Downloading…".into(), |f| format!("{}%", (f * 100.0).round() as i32)),
-                            theme,
-                        )),
-                )
-        });
-
-        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        // Every live download leads, above the day groups, inside the one
+        // scroll so a long list of them can never push the rest out of reach.
+        let mut children: Vec<gpui::AnyElement> = active
+            .iter()
+            .map(|row| self.render_live_download(row, theme, cx))
+            .collect();
+        let live_count = children.len();
         let mut last_group: Option<DayGroup> = None;
         for (ix, row) in visible_downloads(&downloads, panel.kind).enumerate() {
             let when = LocalTime::of(row.time_unix_sec);
             let group = DayGroup::of(&when, &now);
             if last_group != Some(group) {
                 last_group = Some(group);
-                children.push(group_header(group.label(&now), ix == 0, theme));
+                children.push(group_header(group.label(&now), ix == 0 && live_count == 0, theme));
             }
             let armed = panel.selection == ix + 1;
             children.push(self.render_download_row(row, ix, armed, &when, &now, theme, cx));
         }
+        children.extend(self.render_show_more(theme, cx));
 
         let body = if !children.is_empty() {
             div()
@@ -738,8 +726,6 @@ impl SidebarView {
                 .pb(theme.space.md)
                 .children(children)
                 .into_any_element()
-        } else if live.is_some() {
-            div().into_any_element()
         } else if !panel.input.is_empty() {
             no_match_state(&panel.input, theme)
         } else {
@@ -757,14 +743,147 @@ impl SidebarView {
             .flex_col()
             .relative()
             .child(self.render_library_search(pill, theme, cx))
-            .children(live)
             .child(body)
             .children(menu)
             .into_any_element()
     }
 
+    /// One in-flight download: its transfer, its progress and the controls
+    /// the host offers for it right now.
+    fn render_live_download(
+        &self,
+        row: &DownloadRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let fill = if row.state == DownloadState::Paused { theme.text_muted } else { theme.accent };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .mt(theme.space.md)
+            .p(px(ALIGN_X))
+            .rounded(theme.radius.lg)
+            .bg(theme.surface_hover)
+            .child(file_thumb(row.icon_png.clone(), DownloadKind::of(row), 32.0, theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(name_line(row.filename.clone(), theme))
+                    .child(progress_track(row.fraction(), fill, theme))
+                    .child(subtitle_line(download_status(row).unwrap_or_default(), theme)),
+            )
+            .child(self.render_download_controls(row, theme, cx))
+            .into_any_element()
+    }
+
+    /// A button per command the host accepts for this download right now
+    /// ([`DownloadRow::commands`]), and nothing else.
+    fn render_download_controls(
+        &self,
+        row: &DownloadRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = row.id;
+        let mut controls = div().flex_none().flex().items_center().gap(px(2.0));
+        for command in row.commands() {
+            let (glyph, verb) = match command {
+                DownloadCommand::Pause => (crate::icons::PAUSE, "Pause"),
+                DownloadCommand::Resume => (crate::icons::PLAY, "Resume"),
+                DownloadCommand::Retry => (crate::icons::ROTATE_CW, "Retry"),
+                DownloadCommand::Cancel => (crate::icons::X, "Cancel"),
+            };
+            let control = components::row_control(
+                theme,
+                ElementId::Name(format!("lib-dl-{id}-{verb}").into()),
+                glyph,
+                theme.text_secondary,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    // The row's own press opens the file.
+                    cx.stop_propagation();
+                    this.send_download_command(id, command, cx);
+                }),
+            );
+            controls = controls.child(
+                components::chrome_control(
+                    theme,
+                    control,
+                    components::activation(cx, move |this, _, cx| {
+                        this.send_download_command(id, command, cx)
+                    }),
+                )
+                .role(gpui::Role::Button)
+                .aria_label(format!("{verb} {}", row.filename)),
+            );
+        }
+        controls.into_any_element()
+    }
+
+    fn send_download_command(&mut self, id: u32, command: DownloadCommand, cx: &mut Context<Self>) {
+        self.bridge.emit(HostEvent::DownloadsCommand { id, command });
+        cx.notify();
+    }
+
+    /// "Show more" while the host holds matches this window has no row for;
+    /// the host owns the page size.
+    fn render_show_more(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let label = {
+            let state = self.state.borrow();
+            show_more_label(state.downloads_list.len(), state.downloads_total)
+        }?;
+        let control = div()
+            .id("lib-show-more")
+            .group("lib-show-more")
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(36.0))
+            .mt(theme.space.xs)
+            .cursor_pointer()
+            .text_size(theme.text.url_text)
+            .text_color(theme.text_secondary)
+            .child(crate::squircle::hover_plate(
+                "lib-show-more",
+                theme.radius.md,
+                Some(theme.surface_hover),
+                None,
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.show_more_downloads(cx)),
+            );
+        Some(
+            components::chrome_control(
+                theme,
+                control,
+                components::activation(cx, |this, _, cx| this.show_more_downloads(cx)),
+            )
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .child(label)
+            .into_any_element(),
+        )
+    }
+
+    fn show_more_downloads(&mut self, cx: &mut Context<Self>) {
+        self.bridge.emit(HostEvent::DownloadsShowMore);
+        cx.notify();
+    }
+
     /// One download: thumbnail, the name (middle-truncated so the extension
-    /// survives), and "Kind · host" (the time, when there is no host). Hover
+    /// survives), and "Kind · host" (the time, when there is no host), or how
+    /// it ended when it did not finish. Its controls stay visible; hover
     /// reveals remove; press opens the file and closes the Library.
     #[allow(clippy::too_many_arguments)]
     fn render_download_row(
@@ -809,28 +928,35 @@ impl SidebarView {
                 .flex_col()
                 .gap(px(2.0))
                 .child(name_line(row.filename.clone(), theme))
-                .child(subtitle_line(format!("{} · {place}", kind_label(kind, &row.kind)), theme)),
+                .child(subtitle_line(
+                    download_status(row)
+                        .unwrap_or_else(|| format!("{} · {place}", kind_label(kind, &row.kind))),
+                    theme,
+                )),
         )
-        .child(
-            div()
-                .flex_none()
-                .invisible()
-                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
-                .child(
-                    components::row_control(theme, "lib-dl-del", crate::icons::X, theme.text_muted)
-                        .role(gpui::Role::Button)
-                        .aria_label(format!("Remove {}", row.filename))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.bridge.emit(HostEvent::DownloadsRemove { id });
-                                cx.notify();
-                            }),
-                        ),
-                ),
-        )
+        .child(self.render_download_controls(row, theme, cx))
+        .when(row.removable(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .invisible()
+                    .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
+                    .child(
+                        components::row_control(theme, "lib-dl-del", crate::icons::X, theme.text_muted)
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Remove {}", row.filename))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.bridge.emit(HostEvent::DownloadsRemove { id });
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+        })
         .into_any_element()
     }
 
@@ -848,8 +974,9 @@ impl SidebarView {
         let gap = 8.0;
         let content_w = panel_w - LIBRARY_RAIL_W - f32::from(theme.space.lg);
         let tile = ((content_w - gap) / MEDIA_COLUMNS as f32).floor();
+        let more = self.render_show_more(theme, cx);
 
-        let body = if !media.is_empty() {
+        let body = if !media.is_empty() || more.is_some() {
             div()
                 .id("lib-media-grid")
                 .flex_1()
@@ -861,6 +988,7 @@ impl SidebarView {
                         media_tile(row, ix, tile, panel.selection == ix + 1, theme, cx)
                     }),
                 ))
+                .children(more)
                 .into_any_element()
         } else if !panel.input.is_empty() {
             no_match_state(&panel.input, theme)
@@ -976,10 +1104,10 @@ impl SidebarView {
                 if counts.len() > 1 {
                     filter = Some(std::iter::once(None).chain(counts.iter().map(|(k, _)| Some(*k))).collect());
                 }
-                live = state.download.clone().filter(|dl| dl.state != 1).map(|dl| {
-                    let fraction = (dl.progress >= 0.0).then_some(dl.progress.clamp(0.0, 1.0));
-                    let subtitle = fraction.map_or("Downloading…".into(), |f| format!("{}%", (f * 100.0).round() as i32));
-                    (dl.filename.clone(), DownloadKind::of_name(&dl.filename), fraction, subtitle)
+                live = state.active_downloads.first().map(|dl| {
+                    let fraction = dl.fraction();
+                    let subtitle = download_status(dl).unwrap_or_else(|| "Downloading…".into());
+                    (dl.filename.clone(), DownloadKind::of(dl), fraction, subtitle)
                 });
                 let mut last_group = None;
                 for (ix, row) in visible_downloads(&downloads, panel.kind).enumerate() {
@@ -1174,8 +1302,8 @@ fn subtitle_line(text: String, theme: &Theme) -> impl IntoElement {
         .child(text)
 }
 
-/// A 3px progress track; `None` is an indeterminate stub.
-fn progress_track(fraction: Option<f32>, theme: &Theme) -> impl IntoElement {
+/// A 3px progress track in `fill`; `None` is an indeterminate stub.
+fn progress_track(fraction: Option<f32>, fill: Hsla, theme: &Theme) -> impl IntoElement {
     div()
         .relative()
         .h(px(3.0))
@@ -1190,7 +1318,7 @@ fn progress_track(fraction: Option<f32>, theme: &Theme) -> impl IntoElement {
                 .bottom_0()
                 .left_0()
                 .rounded(theme.radius.full)
-                .bg(theme.accent)
+                .bg(fill)
                 .w(gpui::relative(fraction.unwrap_or(0.18))),
         )
 }
@@ -1422,6 +1550,55 @@ fn no_match_state(query: &str, theme: &Theme) -> gpui::AnyElement {
         .text_color(theme.text_muted)
         .child(format!("Nothing matches “{}”", query.trim()))
         .into_any_element()
+}
+
+/// The Library rows that are not in the in-flight set, in list order. The
+/// active set is the one source of in-flight rows: the list's copy of one can
+/// be a push behind, so it never doubles or stands in for the live row.
+fn settled_downloads(listed: &[DownloadRow], active: &[DownloadRow]) -> Vec<DownloadRow> {
+    listed
+        .iter()
+        .filter(|row| !active.iter().any(|live| live.id == row.id))
+        .cloned()
+        .collect()
+}
+
+/// A download's status line, or `None` once it completed (the caller shows
+/// its kind and origin instead).
+fn download_status(row: &DownloadRow) -> Option<String> {
+    let transfer = || match row.total_bytes {
+        Some(total) => format!("{} of {}", format_bytes(row.received_bytes), format_bytes(total)),
+        None => format_bytes(row.received_bytes),
+    };
+    match row.state {
+        DownloadState::InProgress => Some(transfer()),
+        DownloadState::Paused => Some(format!("Paused · {}", transfer())),
+        DownloadState::Cancelled => Some("Cancelled".to_string()),
+        DownloadState::Interrupted => Some("Failed".to_string()),
+        DownloadState::Complete => None,
+    }
+}
+
+/// Byte counts the way Finder shows them (decimal units, one decimal place
+/// from KB up).
+fn format_bytes(bytes: i64) -> String {
+    let bytes = bytes.max(0) as f64;
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000.0 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// The Library's "Show more" label, or `None` when every match is listed.
+fn show_more_label(listed: usize, total: usize) -> Option<String> {
+    (total > listed).then(|| format!("Show more · {} not shown", total - listed))
 }
 
 /// The download rows the Downloads section shows under the kind filter, in

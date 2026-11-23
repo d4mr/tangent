@@ -22,6 +22,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -376,8 +377,8 @@ void TangentFaviconController::ResyncFavicons() {
   // Both pushes pull cached bytes from here on their normal path; they are
   // cheap (serialize existing state) and idempotent, so a full re-push per
   // landed icon needs no extra debounce.
-  view_->SyncTabsToGpui();
-  view_->SyncSavedTabsToGpui();
+  view_->tabs_projection().SyncTabs();
+  view_->tabs_projection().SyncSavedTabs();
 }
 
 }  // namespace tangent

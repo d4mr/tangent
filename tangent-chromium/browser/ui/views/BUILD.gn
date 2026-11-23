@@ -24,6 +24,17 @@ source_set("gpui_boundary") {
   deps = [ "//ui/gfx/codec" ]
 }
 
+# When a window's frame clock runs. Pure, so its unit tests link it without a
+# display link or a BrowserView.
+source_set("frame_clock_policy") {
+  sources = [
+    "tangent_frame_clock_policy.cc",
+    "tangent_frame_clock_policy.h",
+  ]
+
+  public_deps = [ "//base" ]
+}
+
 if (is_mac) {
   action("stage_tangent_ui_dylib") {
     script = "//tangent/packaging/stage-ui-dylib.py"
@@ -58,11 +69,13 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "space_selection_request_receipt_unittest.cc",
+    "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
     "tangent_image_ingest_unittest.cc",
   ]
 
   deps = [
+    ":frame_clock_policy",
     ":gpui_boundary",
     "//base",
     "//testing/gtest",

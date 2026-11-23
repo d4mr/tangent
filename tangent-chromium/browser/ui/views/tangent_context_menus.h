@@ -1,0 +1,93 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTEXT_MENUS_H_
+#define TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTEXT_MENUS_H_
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
+#include "tangent/browser/workspace/workspace_state.h"
+#include "ui/menus/simple_menu_model.h"
+
+class Profile;
+
+namespace views {
+class MenuRunner;
+}
+
+namespace tangent {
+
+class TangentBrowserView;
+
+// The native context menus GPUI asks a viewport for: a space's, a saved
+// folder's, a saved tab's, an extension action's, a tab's, and the docked
+// DevTools divider's. Each Show* captures its target before the menu's
+// nested run loop and runs the menu at the cursor; ExecuteCommand
+// re-resolves the target and acts on the owning view. Owned by that
+// TangentBrowserView, which it reads as a friend.
+class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
+ public:
+  explicit TangentContextMenus(TangentBrowserView& view);
+  TangentContextMenus(const TangentContextMenus&) = delete;
+  TangentContextMenus& operator=(const TangentContextMenus&) = delete;
+  ~TangentContextMenus() override;
+
+  void ShowSpaceContextMenu(const std::string& space_id);
+  void ShowSavedFolderContextMenu(workspace::SavedTarget target);
+  void ShowSavedTabContextMenu(workspace::SavedTarget target);
+  void ShowExtensionContextMenu(const std::string& extension_id);
+  void ShowTabContextMenu(workspace::TabTarget target);
+  // The docked DevTools divider's menu: dock side, and Close DevTools.
+  void ShowDevToolsDockMenu(int pane, std::string side);
+
+  // Runs one tab or saved-row command as if its menu had chosen it (the
+  // view's ...ForTesting entry points).
+  void ExecuteTabCommand(workspace::TabTarget target, int command_id);
+  void ExecuteSavedCommand(workspace::SavedTarget target, int command_id);
+
+  base::WeakPtr<TangentContextMenus> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  // ui::SimpleMenuModel::Delegate:
+  bool IsCommandIdChecked(int command_id) const override;
+  bool IsCommandIdEnabled(int command_id) const override;
+  void ExecuteCommand(int command_id, int event_flags) override;
+
+ private:
+  // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
+  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
+
+  const raw_ref<TangentBrowserView> view_;
+
+  // Menu state (must outlive the async menu run).
+  std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
+  std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
+  std::unique_ptr<views::MenuRunner> space_menu_runner_;
+  std::string menu_target_space_id_;
+  workspace::ProfileKey menu_target_space_profile_key_;
+  std::optional<workspace::SavedTarget> menu_target_saved_;
+  std::string menu_target_extension_id_;
+  base::WeakPtr<Profile> menu_target_extension_profile_;
+  // Captured before the native menu's nested run loop. Commands re-resolve the
+  // live pointer and reject it unless this complete runtime identity still
+  // matches; storing the halves separately would permit an impossible pair.
+  std::optional<workspace::TabTarget> menu_target_tab_;
+  // The docked DevTools divider menu's pane and the side GPUI reported as
+  // current (for the check mark).
+  int menu_target_devtools_pane_ = 0;
+  std::string menu_devtools_side_;
+  // Maps a profile-submenu command id -> profile_key (directory basename).
+  std::map<int, std::string> menu_profile_targets_;
+
+  base::WeakPtrFactory<TangentContextMenus> weak_factory_{this};
+};
+
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTEXT_MENUS_H_

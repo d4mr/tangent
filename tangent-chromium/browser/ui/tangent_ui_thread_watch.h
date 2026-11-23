@@ -32,8 +32,8 @@ class UiThreadWatch : public base::TaskObserver {
 
  private:
   friend class base::NoDestructor<UiThreadWatch>;
-  UiThreadWatch() = default;
-  ~UiThreadWatch() override = default;
+  UiThreadWatch();
+  ~UiThreadWatch() override;
 
   // Nested run loops (modal dialogs) nest tasks; one start per depth.
   std::vector<base::TimeTicks> started_;

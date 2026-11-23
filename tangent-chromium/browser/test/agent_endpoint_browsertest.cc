@@ -306,19 +306,19 @@ IN_PROC_BROWSER_TEST_F(TangentAgentEndpointTest, EndpointStartsWithTheBridge) {
       << "this test no longer covers a user-data path sun_path cannot hold";
   struct stat link_directory = {};
   ASSERT_EQ(stat(SocketPath().DirName().value().c_str(), &link_directory), 0);
-  EXPECT_EQ(link_directory.st_mode & 0777, 0700u);
+  EXPECT_EQ(link_directory.st_mode & 0777u, 0700u);
   // It names a socket only this user can reach.
   const base::FilePath target = SocketTarget();
   EXPECT_LT(target.value().size(), sizeof(sockaddr_un::sun_path));
   struct stat info = {};
   ASSERT_EQ(lstat(target.value().c_str(), &info), 0) << target << " is missing";
   EXPECT_TRUE(S_ISSOCK(info.st_mode));
-  EXPECT_EQ(info.st_mode & 0777, 0600u);
+  EXPECT_EQ(info.st_mode & 0777u, 0600u);
   EXPECT_EQ(info.st_uid, getuid());
   struct stat directory = {};
   ASSERT_EQ(lstat(target.DirName().value().c_str(), &directory), 0);
   EXPECT_TRUE(S_ISDIR(directory.st_mode));
-  EXPECT_EQ(directory.st_mode & 0777, 0700u);
+  EXPECT_EQ(directory.st_mode & 0777u, 0700u);
   EXPECT_EQ(directory.st_uid, getuid());
 }
 

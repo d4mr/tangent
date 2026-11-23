@@ -4,7 +4,14 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
+#include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
+#include "tangent/browser/ui/views/tangent_test_input.h"
 
 namespace tangent {
 
@@ -37,20 +44,28 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
   // cross-host observation out of visible viewports; one host event enters the
   // coalesced process fan-out through its owning view exactly once.
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
+  context_menus_ = std::make_unique<TangentContextMenus>(*this);
+  saved_tabs_ = std::make_unique<TangentSavedTabsController>(*this);
+  extensions_ = std::make_unique<TangentExtensionsController>(*this);
+  peek_presentation_ = std::make_unique<TangentPeekPresentation>(*this);
+  tabs_projection_ = std::make_unique<TangentTabsProjection>(*this);
   GlobalProfileProjectionObserver().EnsureObserving();
   UiThreadWatch::InstallIfEnabled();
 }
 
 TangentBrowserView::~TangentBrowserView() {
-  frame_timer_.Stop();
-  vsync_callback_.reset();
-  display_link_.reset();
+  // GPUI's wake holds the clock's context: clear it first. Once this returns
+  // no wake is running.
+  if (frame_clock_) {
+    SetFrameWakeGpuiMac(gpui_handle_, nullptr, nullptr);
+  }
+  frame_clock_.reset();
   // Cancel every pending weak callback (selection/refresh completions,
   // deferred syncs) before the workspace service retires this viewport:
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
-  extension_popup_.reset();
+  extensions_->ClosePopup();
   displayed_loading_observer_.reset();
   window_page_security_observer_.reset();
   peek_page_security_observer_.reset();
@@ -156,14 +171,12 @@ void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
 
 void TangentBrowserView::CopyTabContextLinkForTesting(
     workspace::TabTarget target) {
-  menu_target_tab_ = std::move(target);
-  ExecuteCommand(kTabMenuCopyLink, /*event_flags=*/0);
+  context_menus_->ExecuteTabCommand(std::move(target), kTabMenuCopyLink);
 }
 
 void TangentBrowserView::CloseTabContextTargetForTesting(
     workspace::TabTarget target) {
-  menu_target_tab_ = std::move(target);
-  ExecuteCommand(kTabMenuClose, /*event_flags=*/0);
+  context_menus_->ExecuteTabCommand(std::move(target), kTabMenuClose);
 }
 
 std::u16string TangentBrowserView::CustomTabTitleForTesting(
@@ -173,22 +186,24 @@ std::u16string TangentBrowserView::CustomTabTitleForTesting(
   return it == TabCustomTitles().end() ? std::u16string() : it->second;
 }
 
+void TangentBrowserView::HandleSavedTabActivatedForTesting(
+    workspace::SavedTarget target) {
+  saved_tabs_->Activate(std::move(target));
+}
+
 void TangentBrowserView::BeginSavedRenameForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedMenuRename);
 }
 
 void TangentBrowserView::DeleteSavedFolderWithContentsForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedFolderMenuDeleteWithContents, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedFolderMenuDeleteWithContents);
 }
 
 void TangentBrowserView::BeginSavedFolderIconPickerForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(kSavedFolderMenuSetIcon, /*event_flags=*/0);
+  context_menus_->ExecuteSavedCommand(std::move(target), kSavedFolderMenuSetIcon);
 }
 
 void TangentBrowserView::InitializeWorkspaceViewport(
@@ -359,8 +374,8 @@ void TangentBrowserView::FinishStartupInitialization() {
               }
               view->RebindExtensionActionsToDisplayedProfile();
               view->SyncSpaceWindowStateToGpui();
-              view->SyncTabsToGpui();
-              view->SyncPeeksToGpui();
+              view->tabs_projection().SyncTabs();
+              view->tabs_projection().SyncPeeks();
               view->UpdateSpaceEmptyState();
               view->InvalidateLayout();
             },
@@ -465,9 +480,9 @@ void TangentBrowserView::FinishStartupInitialization() {
   SyncGlobalSpacesToGpui();
   SyncSpaceWindowStateToGpui();
   SyncProfilesToGpui();
-  SyncTabsToGpui();
-  SyncPeeksToGpui();
-  SyncSavedTabsToGpui();
+  tabs_projection_->SyncTabs();
+  tabs_projection_->SyncPeeks();
+  tabs_projection_->SyncSavedTabs();
   UpdateSpaceEmptyState();
   SurfaceCatalogAuthorityFailureIfNeeded();
 
@@ -538,7 +553,7 @@ void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
        // Peek chrome (scrim, bar, margin controls) is GPUI paint INSIDE the
        // island; without this term those events stop at the content-bounds
        // guard below and every Peek control is dead.
-       PeekChromeClaimsPoint(event->location()) ||
+       peek_presentation_->ChromeClaimsPoint(event->location()) ||
        !gpui_content_bounds_.Contains(event->location()))) {
     const bool consumed = ForwardMouseEventGpuiMac(gpui_handle_, *event);
     if (type == ui::EventType::kMousePressed) {
@@ -750,8 +765,8 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
   if (gpui_handle_) {
     WindowSetActiveGpuiMac(gpui_handle_, active);
     if (startup_initialization_finished_) {
-      SyncTabsToGpui();
-      SyncPeeksToGpui();
+      tabs_projection_->SyncTabs();
+      tabs_projection_->SyncPeeks();
     }
   }
 }
@@ -820,11 +835,12 @@ void TangentBrowserView::OnTabStripModelChanged(
     // on the old contents, so without migration every durable reference —
     // the saved/favorites rows' tangent.tab_uuid binding, the workspace
     // coordinator's displayed_tab_id, SelectTab resolution — permanently
-    // dangles after a discard. Migrate the identity onto the replacement
+    // dangles after a discard. TangentTabId itself migrates on Chromium's
+    // first discard hook (AboutToBeDiscarded). This is the idempotent
+    // fallback for a replacement that skipped that hook, and it still runs
     // BEFORE the base class (and before OnTabChangedAt's synchronous
-    // SyncTabsToAllWindows, which would otherwise stamp a brand-new uuid via
-    // GetOrCreate). The old contents is still alive during this notification
-    // (its deleter runs after DiscardWebContents returns).
+    // SyncTabsToAllWindows). The old contents is still alive during this
+    // notification (its deleter runs after DiscardWebContents returns).
     if (const TabStripModelChange::Replace* replace = change.GetReplace()) {
       const bool migrated =
           TangentTabId::Migrate(replace->old_contents, replace->new_contents);
@@ -952,7 +968,7 @@ void TangentBrowserView::RunTabStripProjectionSync() {
   UpdateSpaceEmptyState();
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
-  SyncExtensionActionsToGpui();
+  extensions_->SyncActions();
 }
 
 TangentBrowserView* TangentBrowserView::TangentCommandTarget() {
@@ -1029,7 +1045,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
             PeekCommandTargetIn(viewport_id_, peek->target));
         return true;
       }
-      if (MaybeUnloadPersistentTabOnClose()) {
+      if (saved_tabs_->MaybeUnloadOnClose()) {
         return true;
       }
       if (content::WebContents* active = EffectiveActiveWebContents()) {
@@ -1038,8 +1054,8 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       return true;
     case IDC_BOOKMARK_THIS_TAB:
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        HandleTabSaveRequested(TabTargetForContents(active),
-                               /*before=*/std::nullopt);
+        saved_tabs_->SaveTab(TabTargetForContents(active),
+                             /*before=*/std::nullopt);
       }
       return true;
     default:
@@ -1126,15 +1142,21 @@ bool TangentBrowserView::InitGpuiBridge() {
     // window with a loaded bridge installs them, once per process.
     InstallCommandBindingsMac();
 #if !defined(OFFICIAL_BUILD)
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kTangentTestInput)) {
-      test_input_timer_.Start(FROM_HERE, base::Milliseconds(50), this,
-                              &TangentBrowserView::PollTestInput);
+    const base::CommandLine& command_line =
+        *base::CommandLine::ForCurrentProcess();
+    if (command_line.HasSwitch(switches::kTangentTestInput)) {
+      base::FilePath test_input_dir =
+          command_line.GetSwitchValuePath(switches::kTangentTestInput);
+      if (test_input_dir.empty()) {
+        test_input_dir = base::FilePath("/tmp");
+      }
+      test_input_ = std::make_unique<TangentTestInput>(*this, test_input_dir);
+      test_input_->Start();
       VLOG(1) << "TangentBrowserView: test-input harness active";
     }
 #endif
-    // Vsync-phase ticks from the display link (timer fallback); GPUI
-    // internally skips frames with no dirty state.
+    // Vsync-phase ticks from the display link (timer fallback), only while
+    // GPUI reports demand.
     StartFrameClock();
     RestoreDevToolsDockToGpui();
     displayed_loading_observer_ =

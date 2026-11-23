@@ -137,7 +137,11 @@ def classify_hunk(path: str, anchor: list[str], insertion: list[str],
     if all(is_include_line(line) for line in removed + added):
         return "include"
     pure_insertion = tag == "insert"
-    first_added = next((line for line in added if line.strip()), "")
+    # The first inserted line that is code: a definition's leading comment
+    # does not make it a body edit.
+    first_added = next((line for line in added if line.strip()
+                        and not line.lstrip().startswith(("//", "/*", "*"))),
+                       "")
     in_class = a0 > 0 and in_class_body(anchor, a0 - 1)
     # New definitions at file scope: the inserted text starts at column 0
     # and replaces nothing.

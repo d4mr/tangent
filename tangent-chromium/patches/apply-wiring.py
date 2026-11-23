@@ -40,76 +40,496 @@ TRANSITIONS = [
 ]
 
 EDITS = [
+    # Tangent owns the Downloads UI (Library + TangentDownloadWarning), so
+    # Chromium's stock DownloadBubbleDialog must never pop up.
+    (
+        "chrome/browser/download/bubble/download_bubble_prefs.cc",
+        "bool ShouldShowDownloadBubble(Profile* profile) {\n"
+        "  // There is no need to display download bubble in headless mode. This prevents\n"
+        "  // http://crbug.com/379994807 but also makes sense on other platforms.\n"
+        "  if (headless::IsHeadlessMode()) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  // If the download UI is disabled by at least one extension, do not show the\n"
+        "  // bubble and the toolbar icon.\n"
+        "  return DownloadCoreServiceFactory::GetForBrowserContext(\n"
+        "             profile->GetOriginalProfile())\n"
+        "      ->IsDownloadUiEnabled();\n"
+        "}\n",
+        "bool ShouldShowDownloadBubble(Profile* profile) {\n"
+        "  // Tangent owns the Downloads UI (Library + TangentDownloadWarning).\n"
+        "  return false;\n"
+        "}\n",
+        "Tangent owns the Downloads UI (Library + TangentDownloadWarning)",
+    ),
+    # Safe Browsing runs only through Tangent's proxy, and no request
+    # ever carries Chromium's "dummytoken" placeholder. The switch, key rule
+    # and IsConfigured live in tangent/browser/safe_browsing/tangent_sb_config.
+    (
+        "chrome/browser/ui/startup/infobar_utils.cc",
+        "  if (!google_apis::HasAPIKeyConfigured()) {\n"
+        "    if (infobars::IsInfoBarMigrated(\n"
+        "            infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE)) {\n"
+        "      if (auto* manager =\n"
+        "              infobars::BrowserInfoBarManager::From(g_browser_process)) {\n"
+        "        manager->Show(\n"
+        "            tabs::TabInterface::GetFromContents(web_contents),\n"
+        "            infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE);\n"
+        "      }\n"
+        "    } else {\n"
+        "      GoogleApiKeysInfoBarDelegate::Create(infobar_manager);\n"
+        "    }\n"
+        "  }\n",
+        "  // Tangent ships no Google API keys on purpose (DEC-2): no warning.\n",
+        "Tangent ships no Google API keys on purpose (DEC-2)",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_config.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_config.cc",
+        "                          google_apis::GetAPIKey(),\n",
+        "                          tangent::safe_browsing::ApiKeyForRequest(),\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/BUILD.gn",
+        'source_set("sb_protocol_config") {\n'
+        "  sources = [\n"
+        '    "sb_protocol_config.cc",\n'
+        '    "sb_protocol_config.h",\n'
+        "  ]\n"
+        "\n"
+        "  deps = [\n",
+        'source_set("sb_protocol_config") {\n'
+        "  sources = [\n"
+        '    "sb_protocol_config.cc",\n'
+        '    "sb_protocol_config.h",\n'
+        "  ]\n"
+        "\n"
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        '"sb_protocol_config.h",\n  ]\n\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc",
+        '#include "net/base/ip_address.h"\n',
+        '#include "net/base/ip_address.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc",
+        "const char* GetSbV5UrlPrefix() {\n"
+        "  return g_sbv5_url_prefix_for_testing ? g_sbv5_url_prefix_for_testing\n"
+        "                                       : kSbV5UrlPrefix;\n"
+        "}\n",
+        "const char* GetSbV5UrlPrefix() {\n"
+        "  if (g_sbv5_url_prefix_for_testing) {\n"
+        "    return g_sbv5_url_prefix_for_testing;\n"
+        "  }\n"
+        "  // Tangent: through the proxy when one is configured.\n"
+        "  const char* proxy = tangent::safe_browsing::ProxyV5UrlPrefix();\n"
+        "  return proxy ? proxy : kSbV5UrlPrefix;\n"
+        "}\n",
+        "tangent::safe_browsing::ProxyV5UrlPrefix()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc",
+        "  const char* url_prefix = g_sbv4_url_prefix_for_testing\n"
+        "                               ? g_sbv4_url_prefix_for_testing\n"
+        "                               : kSbV4UrlPrefix;\n",
+        "  // Tangent: V4 is Chromium's default update path, so the proxy covers it.\n"
+        "  const char* proxy = tangent::safe_browsing::ProxyV4UrlPrefix();\n"
+        "  const char* url_prefix = g_sbv4_url_prefix_for_testing\n"
+        "                               ? g_sbv4_url_prefix_for_testing\n"
+        "                               : (proxy ? proxy : kSbV4UrlPrefix);\n",
+        "tangent::safe_browsing::ProxyV4UrlPrefix()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/BUILD.gn",
+        '  public_deps = [ ":safebrowsing_proto" ]\n'
+        "  deps = [\n"
+        '    ":sb_protocol_config",\n',
+        '  public_deps = [ ":safebrowsing_proto" ]\n'
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n'
+        '    ":sb_protocol_config",\n',
+        '  public_deps = [ ":safebrowsing_proto" ]\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc",
+        "  std::string url = base::StringPrintf(\n"
+        '      "https://safebrowsing.googleapis.com/v5/hashLists:batchGet"\n'
+        '      "?$req=%s&$ct=application/x-protobuf",\n'
+        "      request_base64.c_str());\n"
+        "  auto api_key = google_apis::GetAPIKey();\n",
+        "  // Tangent: the shared V5 prefix (stock hardcoded Google here), and the\n"
+        "  // one key rule.\n"
+        "  std::string url = base::StringPrintf(\n"
+        '      "%s/hashLists:batchGet?$req=%s&$ct=application/x-protobuf",\n'
+        "      GetSbV5UrlPrefix(), request_base64.c_str());\n"
+        "  auto api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/BUILD.gn",
+        '    ":v5_rice",\n'
+        '    "//base",\n'
+        '    "//components/safe_browsing:buildflags",\n',
+        '    ":v5_rice",\n'
+        '    "//base",\n'
+        '    "//tangent/browser/safe_browsing:sb_config",\n'
+        '    "//components/safe_browsing:buildflags",\n',
+        '    ":v5_rice",\n    "//base",\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_search_hashes_util.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_search_hashes_util.cc",
+        "  auto api_key = google_apis::GetAPIKey();\n",
+        "  auto api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/BUILD.gn",
+        '    ":v5_search_hashes_cache",\n'
+        '    "//base",\n'
+        '    "//components/safe_browsing/core/common",\n'
+        '    "//google_apis",\n'
+        '    "//net",\n'
+        "  ]\n"
+        "}\n"
+        "\n"
+        'source_set("v5_get_hash_protocol_manager") {\n',
+        '    ":v5_search_hashes_cache",\n'
+        '    "//base",\n'
+        '    "//tangent/browser/safe_browsing:sb_config",\n'
+        '    "//components/safe_browsing/core/common",\n'
+        '    "//google_apis",\n'
+        '    "//net",\n'
+        "  ]\n"
+        "}\n"
+        "\n"
+        'source_set("v5_get_hash_protocol_manager") {\n',
+        '    ":v5_search_hashes_cache",\n    "//base",\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "base/functional/callback_helpers.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        '#include "base/functional/callback_helpers.h"\n#include "tangent/browser/safe_browsing/tangent_sb_config.h"',
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc",
+        "  std::string api_key = google_apis::GetAPIKey();\n",
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn",
+        'static_library("hash_realtime_service") {\n'
+        "  sources = [\n"
+        '    "hash_realtime_service.cc",\n'
+        '    "hash_realtime_service.h",\n'
+        '    "ohttp_key_service.cc",\n'
+        '    "ohttp_key_service.h",\n'
+        "  ]\n"
+        "\n"
+        '  configs += [ "//build/config/compiler:wexit_time_destructors" ]\n'
+        "\n"
+        "  deps = [\n",
+        'static_library("hash_realtime_service") {\n'
+        "  sources = [\n"
+        '    "hash_realtime_service.cc",\n'
+        '    "hash_realtime_service.h",\n'
+        '    "ohttp_key_service.cc",\n'
+        '    "ohttp_key_service.h",\n'
+        "  ]\n"
+        "\n"
+        '  configs += [ "//build/config/compiler:wexit_time_destructors" ]\n'
+        "\n"
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        '"//build/config/compiler:wexit_time_destructors" ]\n\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    # The stock suites pin these URLs through the raw key; they follow the
+    # same rule, and the update builder gains a placeholder-key test.
+    (
+        "components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc",
+        "  auto api_key = google_apis::GetAPIKey();\n",
+        "  auto api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc",
+        '#include "testing/gtest/include/gtest/gtest.h"\n',
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n'
+        '#include "testing/gtest/include/gtest/gtest.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/v5_update_protocol_manager_unittest.cc",
+        "TEST_F(V5UpdateProtocolManagerTest, TestGetUpdatesErrorHandlingResponseCode) {\n",
+        "TEST_F(V5UpdateProtocolManagerTest,\n"
+        "       TangentUpdateRequestCarriesNoPlaceholderKey) {\n"
+        "  auto pm(CreateProtocolManager(/*expected_updates=*/{}));\n"
+        "  expect_callback_to_be_called_ = false;\n"
+        "  pm->ScheduleNextUpdate(std::make_unique<StoreStateMap>(*store_state_map_));\n"
+        "  task_environment_.FastForwardBy(base::Minutes(10));\n"
+        "  ASSERT_EQ(1, test_url_loader_factory_.NumPending());\n"
+        "  const std::string url =\n"
+        "      test_url_loader_factory_.GetPendingRequest(0)->request.url.spec();\n"
+        '  EXPECT_EQ(url.find("dummytoken"), std::string::npos);\n'
+        '  EXPECT_EQ(url.find("key="), std::string::npos);\n'
+        '  EXPECT_NE(url.find("/v5/hashLists:batchGet"), std::string::npos);\n'
+        "}\n"
+        "\n"
+        "TEST_F(V5UpdateProtocolManagerTest, TestGetUpdatesErrorHandlingResponseCode) {\n",
+        "TangentUpdateRequestCarriesNoPlaceholderKey",
+    ),
+    (
+        "components/safe_browsing/core/browser/db/BUILD.gn",
+        '    "v5_update_protocol_manager_unittest.cc",\n'
+        "  ]\n"
+        "  deps = [\n",
+        '    "v5_update_protocol_manager_unittest.cc",\n'
+        "  ]\n"
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        '"v5_update_protocol_manager_unittest.cc",\n  ]\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc",
+        "    std::string key = google_apis::GetAPIKey();\n",
+        "    std::string key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc",
+        '#include "testing/gtest/include/gtest/gtest.h"\n',
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n'
+        '#include "testing/gtest/include/gtest/gtest.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn",
+        '  sources = [ "hash_realtime_service_unittest.cc" ]\n'
+        "  deps = [\n",
+        '  sources = [ "hash_realtime_service_unittest.cc" ]\n'
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        '"hash_realtime_service_unittest.cc" ]\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc",
+        '#include "components/safe_browsing/core/browser/db/sb_protocol_config.h"\n',
+        '#include "components/safe_browsing/core/browser/db/sb_protocol_config.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc",
+        "      cmdline->HasSwitch(::switches::kDisableBackgroundNetworking));\n",
+        "      // Tangent: no list updates without the proxy; they could only fail.\n"
+        "      cmdline->HasSwitch(::switches::kDisableBackgroundNetworking) ||\n"
+        "          !tangent::safe_browsing::IsConfigured());\n",
+        "!tangent::safe_browsing::IsConfigured()",
+    ),
+    (
+        "chrome/browser/safe_browsing/BUILD.gn",
+        '  deps = [\n    "//build:branding_buildflags",\n    "//chrome/app:generated_resources",\n',
+        '  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n    "//build:branding_buildflags",\n    "//chrome/app:generated_resources",\n',
+        '  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n    "//build:branding_buildflags",\n',
+    ),
+    (
+        "components/safe_browsing/core/common/safe_browsing_prefs.cc",
+        '#include "net/base/url_util.h"\n',
+        '#include "net/base/url_util.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/common/safe_browsing_prefs.cc",
+        "  registry->RegisterBooleanPref(\n"
+        "      prefs::kSafeBrowsingEnabled, true,\n",
+        "  // Tangent: never claim protection that cannot work (DEC-2).\n"
+        "  registry->RegisterBooleanPref(\n"
+        "      prefs::kSafeBrowsingEnabled,\n"
+        "      tangent::safe_browsing::IsConfigured(),\n",
+        "      tangent::safe_browsing::IsConfigured(),\n",
+    ),
+    (
+        "components/safe_browsing/core/common/BUILD.gn",
+        'static_library("safe_browsing_prefs") {\n'
+        "  sources = [\n"
+        '    "safe_browsing_prefs.cc",\n'
+        '    "safe_browsing_prefs.h",\n'
+        "  ]\n"
+        "\n"
+        '  configs += [ "//build/config/compiler:wexit_time_destructors" ]\n'
+        "\n"
+        "  deps = [\n",
+        'static_library("safe_browsing_prefs") {\n'
+        "  sources = [\n"
+        '    "safe_browsing_prefs.cc",\n'
+        '    "safe_browsing_prefs.h",\n'
+        "  ]\n"
+        "\n"
+        '  configs += [ "//build/config/compiler:wexit_time_destructors" ]\n'
+        "\n"
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        '"//build/config/compiler:wexit_time_destructors" ]\n\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "chrome/test/BUILD.gn",
+        '    "//chrome/browser/diagnostics:unit_tests",\n',
+        '    "//chrome/browser/diagnostics:unit_tests",\n'
+        '    "//tangent/browser/safe_browsing:unit_tests",\n',
+        "//tangent/browser/safe_browsing:unit_tests",
+    ),
+    # print goes straight to the macOS system dialog. Chromium's
+    # preview is a constrained dialog that would land on a hidden host.
+    (
+        "chrome/browser/profiles/profile_impl.cc",
+        "  registry->RegisterBooleanPref(prefs::kPrintPreviewDisabled, false);\n",
+        "  // Tangent: the macOS system print dialog (DEC-6).\n"
+        "  registry->RegisterBooleanPref(prefs::kPrintPreviewDisabled, true);\n",
+        "registry->RegisterBooleanPref(prefs::kPrintPreviewDisabled, true);",
+    ),
     # (file, anchor, insertion, marker-that-means-already-applied)
+    # Discard eligibility asks Tangent who is on screen. Stock reads renderer
+    # visibility and the strip's active tab, and neither describes a hidden
+    # workspace host: an occluded window's secondary split pane would be
+    # discardable, and a background space's active tab never would.
+    # DiscardProtectionFor is the one question; EXTERNAL discards still return
+    # earlier, as in stock. The active-tab fact keeps its one stock writer.
+    (
+        "chrome/browser/performance_manager/policies/discard_eligibility_policy.cc",
+        '#include "chrome/browser/glic/public/glic_keyed_service.h"\n',
+        '#include "tangent/browser/workspace/tangent_discard_protection.h"\n'
+        '#include "chrome/browser/glic/public/glic_keyed_service.h"\n',
+        "tangent/browser/workspace/tangent_discard_protection.h",
+    ),
+    (
+        "chrome/browser/performance_manager/policies/discard_eligibility_policy.cc",
+        "  if (page_node->IsVisible()) {\n"
+        "    add_reason_and_update_result(CannotDiscardReason::kVisible,\n",
+        "  const tangent::DiscardProtection tangent_protection =\n"
+        "      tangent::DiscardProtectionFor(page_node->GetWebContents().get());\n"
+        "  if (page_node->IsVisible() ||\n"
+        "      tangent_protection == tangent::DiscardProtection::kDisplayed) {\n"
+        "    add_reason_and_update_result(CannotDiscardReason::kVisible,\n",
+        "tangent_protection == tangent::DiscardProtection::kDisplayed",
+    ),
+    (
+        "chrome/browser/performance_manager/policies/discard_eligibility_policy.cc",
+        "    if (live_state_data->IsActiveTab()) {\n"
+        "      add_reason_and_update_result(CannotDiscardReason::kActiveTab,\n",
+        "    if (live_state_data->IsActiveTab() &&\n"
+        "        tangent_protection !=\n"
+        "            tangent::DiscardProtection::kUndisplayedHostTab) {\n"
+        "      add_reason_and_update_result(CannotDiscardReason::kActiveTab,\n",
+        "tangent::DiscardProtection::kUndisplayedHostTab",
+    ),
     # Sandwich compositing (tangent/docs/sandwich-compositing-eval.md,
-    # peek.md 13.12): the GPUI UNDERLAY host view must sort BELOW the views
-    # compositor. Stock SubviewSorter sorts every unaffiliated NSView above it
-    # on each native-view attach; a selector marker opts the underlay out.
-    (
-        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  if ([view.identifier\n"
-        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
-        "    return true;\n"
-        "  }\n"
-        "\n"
-        "  return false;\n"
-        "}\n"
-        "\n"
-        "}  // namespace\n",
-        "  if ([view.identifier\n"
-        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
-        "    return true;\n"
-        "  }\n"
-        "\n"
-        "  return false;\n"
-        "}\n"
-        "\n"
-        "// Tangent: a host view answering -tangentBelowCompositor is the GPUI\n"
-        "// UNDERLAY (tangent/docs/peek.md 13.12, the sandwich model). It sorts BELOW\n"
-        "// the views compositor (web content composites over it) and ABOVE background\n"
-        "// effect views (the desktop backdrop stays behind it). Without this the\n"
-        "// generic rule in SubviewSorter sorts every unaffiliated view above the\n"
-        "// compositor, which is what keeps the GPUI OVERLAY frontmost.\n"
-        "bool IsTangentUnderlayView(NSView* view) {\n"
-        '  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n'
-        "}\n"
-        "\n"
-        "}  // namespace\n",
-        "IsTangentUnderlayView(NSView* view)",
-    ),
-    (
-        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  if (lhs_is_bg != rhs_is_bg) {\n"
-        "    return lhs_is_bg ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n",
-        "  if (lhs_is_bg != rhs_is_bg) {\n"
-        "    return lhs_is_bg ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n"
-        "  // Tangent: the GPUI underlay (IsTangentUnderlayView) sorts between the\n"
-        "  // background effect views and the compositor, in the same symmetric form.\n"
-        "  bool lhs_underlay = IsTangentUnderlayView(lhs);\n"
-        "  bool rhs_underlay = IsTangentUnderlayView(rhs);\n"
-        "  if (lhs_underlay != rhs_underlay) {\n"
-        "    return lhs_underlay ? NSOrderedAscending : NSOrderedDescending;\n"
-        "  }\n",
-        "bool lhs_underlay = IsTangentUnderlayView(lhs);",
-    ),
-    # The Peek page LAYER (tangent/docs/peek.md 13.14) sorts ABOVE everything,
-    # the GPUI overlay included: the overlay is frontmost only by the stock
+    # peek.md 13.12, 13.14): two NSView ranks stock SubviewSorter does not
+    # know, decided by one Tangent rule at the sorter's entry. The GPUI
+    # UNDERLAY sorts above the background effect views and BELOW the views
+    # compositor (stock sorts every unaffiliated view above it on each
+    # native-view attach). The Peek page LAYER sorts ABOVE everything, the GPUI
+    # overlay included: the overlay is frontmost only by the stock
     # "unassociated views sort last" rule, and two unassociated views compare
-    # NSOrderedSame, so without this marker the Peek layer's place above the
-    # overlay would depend on the sort's stability.
+    # NSOrderedSame, so without the rule the Peek layer's place above the
+    # overlay would depend on the sort's stability. Selector markers opt the
+    # two views in.
     (
         "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n',
-        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n\n// Tangent: a view answering -tangentAboveOverlay is the Peek page LAYER\n// (tangent/docs/peek.md 13.14). It sorts ABOVE every other content subview,\n// the GPUI overlay included.\nbool IsTangentPeekLayerView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")];\n}\n',
-        "IsTangentPeekLayerView(NSView* view)",
+        "  if ([view.identifier\n"
+        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
+        "    return true;\n"
+        "  }\n"
+        "\n"
+        "  return false;\n"
+        "}\n"
+        "\n"
+        "}  // namespace\n",
+        "  if ([view.identifier\n"
+        "          isEqualToString:remote_cocoa::kOpaqueFrameBackgroundViewIdentifier]) {\n"
+        "    return true;\n"
+        "  }\n"
+        "\n"
+        "  return false;\n"
+        "}\n"
+        "\n"
+        "// Tangent: the sandwich model's two NSView ranks (tangent/docs/peek.md\n"
+        "// 13.12, 13.14), decided before the stock order. A view answering\n"
+        "// -tangentAboveOverlay is the Peek page LAYER: it sorts above every other\n"
+        "// content subview, the GPUI overlay included. A view answering\n"
+        "// -tangentBelowCompositor is the GPUI UNDERLAY: it sorts above the\n"
+        "// background effect views (the desktop backdrop stays behind it) and below\n"
+        "// everything else, the views compositor included (web content composites\n"
+        "// over it). Returns false when the stock order decides.\n"
+        "bool TangentSubviewOrder(NSView* lhs,\n"
+        "                         NSView* rhs,\n"
+        "                         NSComparisonResult* order) {\n"
+        '  SEL const above_overlay = NSSelectorFromString(@"tangentAboveOverlay");\n'
+        "  if ([lhs respondsToSelector:above_overlay]) {\n"
+        "    *order = NSOrderedDescending;\n"
+        "    return true;\n"
+        "  }\n"
+        "  if ([rhs respondsToSelector:above_overlay]) {\n"
+        "    *order = NSOrderedAscending;\n"
+        "    return true;\n"
+        "  }\n"
+        '  SEL const below_compositor =\n'
+        '      NSSelectorFromString(@"tangentBelowCompositor");\n'
+        "  const bool lhs_underlay = [lhs respondsToSelector:below_compositor];\n"
+        "  const bool rhs_underlay = [rhs respondsToSelector:below_compositor];\n"
+        "  if (lhs_underlay == rhs_underlay) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  // The underlay sorts first unless the other view is a background effect\n"
+        "  // view.\n"
+        "  const bool underlay_first =\n"
+        "      !IsBackgroundEffectView(lhs_underlay ? rhs : lhs);\n"
+        "  *order = lhs_underlay == underlay_first ? NSOrderedAscending\n"
+        "                                          : NSOrderedDescending;\n"
+        "  return true;\n"
+        "}\n"
+        "\n"
+        "}  // namespace\n",
+        "bool TangentSubviewOrder(NSView* lhs,",
     ),
     (
         "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
-        "  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
-        "  // Tangent: the Peek page layer is frontmost, above the GPUI overlay.\n  if (IsTangentPeekLayerView(lhs)) {\n    return NSOrderedDescending;\n  }\n  if (IsTangentPeekLayerView(rhs)) {\n    return NSOrderedAscending;\n  }\n\n  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
-        "IsTangentPeekLayerView(lhs)",
+        "NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n"
+        "                                 __kindof NSView* rhs,\n"
+        "                                 void* rank_as_void) {\n",
+        "NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n"
+        "                                 __kindof NSView* rhs,\n"
+        "                                 void* rank_as_void) {\n"
+        "  if (NSComparisonResult tangent_order;\n"
+        "      TangentSubviewOrder(lhs, rhs, &tangent_order)) {\n"
+        "    return tangent_order;\n"
+        "  }\n",
+        "TangentSubviewOrder(lhs, rhs, &tangent_order)",
     ),
     # Peek target=_blank needs renderer-owned link/form facts before Chromium
     # creates a normal tab. Carry them through the existing window-creation

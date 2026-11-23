@@ -21,6 +21,10 @@ constexpr base::TimeDelta kSlowTask = base::Milliseconds(8);
 }  // namespace
 
 // static
+UiThreadWatch::UiThreadWatch() = default;
+
+UiThreadWatch::~UiThreadWatch() = default;
+
 void UiThreadWatch::InstallIfEnabled() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   static bool installed = false;

@@ -14,6 +14,7 @@
 
 #include "base/functional/bind.h"
 #include "base/test/test_file_util.h"
+#include "base/run_loop.h"
 #include "base/uuid.h"
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/browser/web_contents.h"
@@ -24,6 +25,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_profile_domain.h"
 
 namespace tangent {
 
@@ -606,6 +608,92 @@ TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
             std::vector<LogicalTabChange>{LogicalTabChange::kPinned});
   ASSERT_TRUE(topology_->TabForContents(contents));
   EXPECT_TRUE(topology_->TabForContents(contents)->pinned);
+}
+
+// A discard replaces the WebContents under one logical tab. Extensions must
+// see the same tab: same id, and neither half of a remove/create pair.
+TEST_F(ExtensionTopologyTest, DiscardKeepsExtensionTabIdAndEmitsNoTabEvents) {
+  const SpaceUuid space = NewSpaceUuid();
+  std::unique_ptr<content::WebContents> old_contents =
+      CreateOwnedWebContents();
+  const base::Uuid durable_id = TangentTabId::GetOrCreate(old_contents.get());
+  DerivedWindowState& state = AddSpaceForTesting(space);
+  AddTab(state, old_contents.get());
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  const std::optional<LogicalTabSnapshot> before =
+      topology_->TabForContents(old_contents.get());
+  ASSERT_TRUE(before);
+  event_batches_.clear();
+
+  content::WebContents* replacement = CreateWebContents();
+  old_contents->AboutToBeDiscarded(replacement);
+  ASSERT_NE(TangentTabId::Get(replacement), nullptr);
+  EXPECT_EQ(*TangentTabId::Get(replacement), durable_id);
+  state.tabs[0].contents = replacement;
+  old_contents.reset();
+  base::RunLoop().RunUntilIdle();
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalTabSnapshot> after =
+      topology_->TabForContents(replacement);
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->extension_tab_id, before->extension_tab_id);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 0u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 0u);
+}
+
+// In-place discard (kWebContentsDiscard) names the same contents.
+TEST_F(ExtensionTopologyTest, InPlaceDiscardLeavesTheIndexAlone) {
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* contents = CreateWebContents();
+  const base::Uuid durable_id = TangentTabId::GetOrCreate(contents);
+  DerivedWindowState& state = AddSpaceForTesting(space);
+  AddTab(state, contents);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  const std::optional<LogicalTabSnapshot> before =
+      topology_->TabForContents(contents);
+  ASSERT_TRUE(before);
+  event_batches_.clear();
+
+  contents->AboutToBeDiscarded(contents);
+  topology_->EmitDiffs();
+
+  ASSERT_NE(TangentTabId::Get(contents), nullptr);
+  EXPECT_EQ(*TangentTabId::Get(contents), durable_id);
+  const std::optional<LogicalTabSnapshot> after =
+      topology_->TabForContents(contents);
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->extension_tab_id, before->extension_tab_id);
+  EXPECT_EQ(CountTabEvents(), 0u);
+}
+
+// The trap in migrating early: the old contents is still alive after the
+// first hook. A GetOrCreate on it must return the durable id. If it minted a
+// fresh one, the kReplaced fallback would promote that over the real identity.
+TEST_F(ExtensionTopologyTest, ReleasedCarrierCannotMintACompetingIdentity) {
+  std::unique_ptr<content::WebContents> old_contents =
+      CreateOwnedWebContents();
+  const base::Uuid durable_id = TangentTabId::GetOrCreate(old_contents.get());
+  content::WebContents* replacement = CreateWebContents();
+
+  old_contents->AboutToBeDiscarded(replacement);
+  EXPECT_EQ(TangentTabId::Get(old_contents.get()), nullptr);
+  EXPECT_EQ(TangentTabId::GetOrCreate(old_contents.get()), durable_id);
+  EXPECT_FALSE(TangentTabId::Restore(old_contents.get(), durable_id));
+
+  // The kReplaced fallback after the first hook: a successful no-op.
+  EXPECT_TRUE(TangentTabId::Migrate(old_contents.get(), replacement));
+  ASSERT_NE(TangentTabId::Get(replacement), nullptr);
+  EXPECT_EQ(*TangentTabId::Get(replacement), durable_id);
+  EXPECT_EQ(TangentTabId::FindLive(ProfileRuntimeKey(&profile_), durable_id),
+            replacement);
+
+  // The released carrier's death must not unregister the live one.
+  old_contents.reset();
+  EXPECT_EQ(TangentTabId::FindLive(ProfileRuntimeKey(&profile_), durable_id),
+            replacement);
 }
 
 TEST_F(ExtensionTopologyTest, DestroyedWebContentsRetiresIndexAndEmitsRemoval) {

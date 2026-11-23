@@ -5,6 +5,8 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -415,7 +417,7 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
       VLOG(1) << "Tangent: favorite row " << saved_guid
               << " reached space materialization; rerouting to the "
                  "FAVORITES host";
-      MaterializeOrActivateFavorite(*row, owner->GetProfile());
+      saved_tabs_->MaterializeOrActivateFavorite(*row, owner->GetProfile());
       return;
     }
     tab_uuid = row->tab_id;
@@ -649,9 +651,9 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
   const bool minted = !row && favorite;
   if (minted) {
     // No durable row yet: record one in the space's folder first
-    // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
-    // promote it below.
-    HandleTabSaveRequested(command, /*before=*/std::nullopt);
+    // (TangentSavedTabsController::SaveTab stamps the tab's UUID onto the new
+    // row), then promote it below.
+    saved_tabs_->SaveTab(command, /*before=*/std::nullopt);
     row = bridge->RowForTabId(space_id, tab_uuid);
   }
   if (!row || row->is_favorite == favorite) {
@@ -1012,7 +1014,7 @@ void TangentBrowserView::OnSpaceSelectionFinished(
                  << " outcome=" << static_cast<int>(outcome);
       UpdateSpaceEmptyState();
       SyncSpaceWindowStateToGpui();
-      SyncTabsToGpui();
+      tabs_projection_->SyncTabs();
       RebindExtensionActionsToDisplayedProfile();
       return;
   }

@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -68,7 +69,9 @@ class CountingObserver : public TangentTabSurfaces::Observer {
   }
 
   int changes = 0;
-  raw_ptr<content::WebContents> last = nullptr;
+  // Only compared. The destruction notification leaves it naming a contents
+  // that is gone.
+  raw_ptr<content::WebContents, DisableDanglingPtrDetection> last = nullptr;
 };
 
 using TangentTabSurfacesTest = ChromeRenderViewHostTestHarness;
@@ -179,6 +182,30 @@ TEST_F(TangentTabSurfacesTest, ScopeOutlivingItsTabIsInert) {
   DeleteContents();
   EXPECT_FALSE(surface.is_registered());
   surface.Update(Prompt("b.test"));  // No owner: a no-op, not a crash.
+}
+
+// A discard destroys a contents that may hold a live prompt. Windows must
+// hear about it, or GPUI keeps a card for a tab that no longer exists.
+TEST_F(TangentTabSurfacesTest, DestroyingATabWithSurfacesNotifiesObservers) {
+  RecordingClient client;
+  ScopedSurface surface =
+      TangentTabSurfaces::Register(web_contents(), &client, Prompt("a.test"));
+  CountingObserver observer;
+  DeleteContents();
+  EXPECT_EQ(observer.changes, 1);
+  observer.last = nullptr;  // Identity only: the contents is gone.
+  EXPECT_FALSE(surface.is_registered());
+}
+
+TEST_F(TangentTabSurfacesTest, DestroyingATabWithoutSurfacesIsSilent) {
+  RecordingClient client;
+  {
+    ScopedSurface surface =
+        TangentTabSurfaces::Register(web_contents(), &client, Prompt("a.test"));
+  }
+  CountingObserver observer;
+  DeleteContents();
+  EXPECT_EQ(observer.changes, 0);
 }
 
 }  // namespace

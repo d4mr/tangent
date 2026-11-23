@@ -2086,6 +2086,10 @@ pub(super) fn downloads_seed(state: &mut WindowState) {
         time_unix_sec: now - 60 - i64::from(id),
         id,
         icon_png: None,
+        received_bytes: 0,
+        total_bytes: None,
+        state: crate::state::DownloadState::Complete,
+        actions: crate::state::DownloadActions::default(),
     };
     state.downloads_list = vec![
         row(1, "receipt.pdf", "PDF document", "www.shop.example"),

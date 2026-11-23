@@ -32,6 +32,10 @@ impl InsertBefore {
     pub fn saved(anchor: Option<&SavedKey>) -> Self {
         Self(anchor.map(SavedKey::uuid))
     }
+
+    pub fn space(anchor: Option<uuid::Uuid>) -> Self {
+        Self(anchor)
+    }
 }
 
 impl Serialize for InsertBefore {
@@ -82,6 +86,20 @@ pub enum PageInfoSubject {
     /// while a Peek is attached, which is exactly when it differs from the
     /// page the viewport's commands route to.
     Window,
+}
+
+/// A downloads control. The host executes one only while the row's pushed
+/// actions carry its bit (`TANGENT_DOWNLOAD_ACTION_*`), re-checked against
+/// the live download when the event arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadCommand {
+    Pause,
+    Resume,
+    Cancel,
+    /// Download the same URL again (a cancelled download, or an interrupted
+    /// one that cannot resume).
+    Retry,
 }
 
 /// Where a host-drawn bubble hangs from: window-local logical points with a
@@ -152,6 +170,10 @@ pub enum HostEvent {
     },
     // --- Downloads ---
     DownloadsClosed,
+    DownloadsCommand {
+        id: u32,
+        command: DownloadCommand,
+    },
     DownloadsOpen {
         id: u32,
     },
@@ -162,6 +184,8 @@ pub enum HostEvent {
     DownloadsRemove {
         id: u32,
     },
+    /// Push the next page of the current Library query.
+    DownloadsShowMore,
 
     // --- Extensions ---
     ExtensionActionClicked {
@@ -484,6 +508,12 @@ pub enum HostEvent {
         space_id: String,
         name: String,
     },
+    /// `space_id` lands in front of the anchor, or last among the durable
+    /// spaces. The host refuses an anchor that has vanished.
+    SpaceReordered {
+        space_id: String,
+        before_space_id: InsertBefore,
+    },
     SpaceSelected {
         space_id: String,
     },
@@ -508,6 +538,10 @@ pub enum HostEvent {
     },
 
     // --- Splits ---
+    /// `target` joins the viewport's single tab in a split.
+    SplitCreate {
+        target: TabTarget,
+    },
     SplitClose {
         target: TabTarget,
     },
@@ -598,6 +632,36 @@ mod tests {
         )
     }
 
+    /// The host parses `id` and `command` by these exact spellings.
+    #[test]
+    fn a_download_command_names_the_download_and_the_command() {
+        let wire = |command| {
+            HostEvent::DownloadsCommand { id: 7, command }
+                .to_json()
+                .unwrap()
+        };
+        assert_eq!(
+            wire(DownloadCommand::Pause),
+            r#"{"type":"downloads_command","id":7,"command":"pause"}"#
+        );
+        assert_eq!(
+            wire(DownloadCommand::Resume),
+            r#"{"type":"downloads_command","id":7,"command":"resume"}"#
+        );
+        assert_eq!(
+            wire(DownloadCommand::Cancel),
+            r#"{"type":"downloads_command","id":7,"command":"cancel"}"#
+        );
+        assert_eq!(
+            wire(DownloadCommand::Retry),
+            r#"{"type":"downloads_command","id":7,"command":"retry"}"#
+        );
+        assert_eq!(
+            HostEvent::DownloadsShowMore.to_json().unwrap(),
+            r#"{"type":"downloads_show_more"}"#
+        );
+    }
+
     #[test]
     fn page_info_from_the_menu_keeps_its_bare_wire_shape() {
         assert_eq!(
@@ -658,6 +722,33 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"tab_reordered","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_tab_id":"11111111-1111-4111-8111-111111111111"}"#
+        );
+        let anchor = uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        assert_eq!(
+            HostEvent::SpaceReordered {
+                space_id: "11111111-1111-4111-8111-111111111111".into(),
+                before_space_id: InsertBefore::space(Some(anchor)),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"space_reordered","space_id":"11111111-1111-4111-8111-111111111111","before_space_id":"22222222-2222-4222-8222-222222222222"}"#
+        );
+        assert_eq!(
+            HostEvent::SpaceReordered {
+                space_id: "11111111-1111-4111-8111-111111111111".into(),
+                before_space_id: InsertBefore::APPEND,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"space_reordered","space_id":"11111111-1111-4111-8111-111111111111","before_space_id":null}"#
+        );
+        assert_eq!(
+            HostEvent::SplitCreate {
+                target: tab_target(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_create","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
             HostEvent::TabSaveRequested {
