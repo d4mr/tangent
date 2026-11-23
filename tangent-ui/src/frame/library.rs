@@ -68,6 +68,8 @@ impl SidebarView {
                 .justify_center()
                 .size(px(28.0))
                 .cursor_pointer()
+                .role(gpui::Role::Button)
+                .aria_label(LIBRARY_BUTTON_LABEL)
                 .child(crate::squircle::hover_plate("downloads-zone", theme.radius.md, Some(theme.surface_hover), None))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -191,6 +193,7 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.lib_search_fresh += 1;
         self.downloads_search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             if section != LibrarySection::Spaces {
@@ -198,7 +201,9 @@ impl SidebarView {
             }
         });
         if section == LibrarySection::Spaces {
-            window.blur(cx);
+            // The root, not nothing: with no focus GPUI's key dispatch stops
+            // at its tree's root, short of the frame's key listener.
+            cx.emit(SidebarEvent::FocusRoot);
         }
     }
 
@@ -274,8 +279,12 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keystroke = &event.keystroke;
-        let key = keystroke.key.as_str();
+        self.downloads_key(&event.keystroke.key, event.keystroke.modifiers.platform, window, cx);
+    }
+
+    /// One key on the open Library: Escape, Cmd-1 to 3, the arrows and
+    /// Cmd-Backspace.
+    pub(super) fn downloads_key(&mut self, key: &str, platform: bool, window: &mut Window, cx: &mut Context<Self>) {
         if key == "escape" {
             match self.downloads_panel.as_ref().filter(|_| self.lib_motion.filter.is_open()) {
                 Some(p) => self.set_filter(p.kind, false, cx),
@@ -283,7 +292,7 @@ impl SidebarView {
             }
             return;
         }
-        if keystroke.modifiers.platform {
+        if platform {
             let section = match key {
                 "1" => Some(LibrarySection::Media),
                 "2" => Some(LibrarySection::Downloads),
@@ -312,7 +321,7 @@ impl SidebarView {
             "up" => step_selection(current, -columns, count),
             "right" if grid_keys => step_selection(current, 1, count),
             "left" if grid_keys => step_selection(current, -1, count),
-            "backspace" if keystroke.modifiers.platform && current > 0 => {
+            "backspace" if platform && current > 0 => {
                 if let Some(id) = armed_download_id(&items, current) {
                     self.bridge.emit(HostEvent::DownloadsRemove { id });
                 }
@@ -368,10 +377,13 @@ impl SidebarView {
             components::activation(cx, |this, _, cx| this.close_downloads_panel(cx)),
         )
         .role(gpui::Role::Button)
-        .aria_label("Back to tabs")
+        .aria_label(LIBRARY_BACK_LABEL)
         .child(crate::icons::icon(crate::icons::CHEVRON_LEFT, px(16.0), theme.text_secondary));
 
         div()
+            .id("library-panel")
+            .role(gpui::Role::Group)
+            .aria_label(LIBRARY_LABEL)
             .absolute()
             .inset_0()
             .flex()
@@ -423,7 +435,7 @@ impl SidebarView {
             .w(px(LIBRARY_RAIL_W))
             .px(px(RAIL_INSET))
             .role(gpui::Role::TabList)
-            .aria_label("Library")
+            .aria_label(LIBRARY_SECTIONS_LABEL)
             .child(
                 div()
                     .absolute()
@@ -455,6 +467,7 @@ impl SidebarView {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
+                                window.prevent_default();
                                 this.set_library_section(target, false, window, cx);
                             }),
                         ),
@@ -495,9 +508,19 @@ impl SidebarView {
         let field = components::compact_search_field(theme, "lib-search", &self.downloads_search)
             .flex_1()
             .min_w(px(0.0))
+            .capture_action(cx.listener(
+                |this, _: &gpui_component::input::DeleteToBeginningOfLine, window, cx| {
+                    if this.downloads_panel.as_ref().is_some_and(|p| p.selection > 0) {
+                        cx.stop_propagation();
+                        this.downloads_key("backspace", true, window, cx);
+                    }
+                },
+            ))
             .when(has_text, |pill| {
                 pill.child(
                     components::row_control(theme, "lib-search-clear", crate::icons::X, theme.text_muted)
+                        .role(gpui::Role::Button)
+                        .aria_label(LIBRARY_CLEAR_LABEL)
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -505,6 +528,7 @@ impl SidebarView {
                                 cx.stop_propagation();
                                 this.downloads_search
                                     .update(cx, |search, cx| search.set_value("", window, cx));
+                                this.downloads_search_changed(String::new(), cx);
                             }),
                         ),
                 )
@@ -546,7 +570,8 @@ impl SidebarView {
                 }),
             )
             .role(gpui::Role::Button)
-            .aria_label("Filter downloads")
+            .aria_label(LIBRARY_FILTER_LABEL)
+            .aria_expanded(open)
             .child(crate::icons::space_icon(
                 "funnel",
                 px(13.0),
@@ -575,6 +600,9 @@ impl SidebarView {
             };
             div()
                 .id(ElementId::Name(format!("lib-kind-{pick:?}").into()))
+                .role(gpui::Role::MenuItem)
+                .aria_label(pick.map_or(LIBRARY_ALL_KINDS, DownloadKind::plural))
+                .aria_selected(current == pick)
                 .group("lib-kind")
                 .relative()
                 .flex()
@@ -594,7 +622,7 @@ impl SidebarView {
                     }),
                 )
                 .child(plate)
-                .child(div().flex_1().child(pick.map_or("All downloads", DownloadKind::plural)))
+                .child(div().flex_1().child(pick.map_or(LIBRARY_ALL_KINDS, DownloadKind::plural)))
                 .child(div().text_color(theme.text_muted).child(n.to_string()))
                 .child(div().w(px(14.0)).flex_none().when(current == pick, |c| {
                     c.child(crate::icons::icon(crate::icons::CHECK, px(13.0), theme.accent))
@@ -613,6 +641,8 @@ impl SidebarView {
             .child(components::presented(
                 components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
                     .id("lib-filter-menu")
+                    .role(gpui::Role::Menu)
+                    .aria_label(LIBRARY_FILTER_LABEL)
                     .absolute()
                     // Under the pill, a small gap between.
                     .top(px(components::BUTTON_HEIGHT) + theme.space.sm)
@@ -788,6 +818,8 @@ impl SidebarView {
                 .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
                 .child(
                     components::row_control(theme, "lib-dl-del", crate::icons::X, theme.text_muted)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Remove {}", row.filename))
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -851,6 +883,200 @@ impl SidebarView {
     }
 }
 
+/// The open Library as its panel shows it: the section, the strip's slide, the
+/// search, the filter and the section's items in screen order, each already
+/// worded (day headers, subtitles). The sidebar state stays the authority.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LibraryProjection {
+    pub section: LibrarySection,
+    /// How far the strip has slid off the panel, and the panel's width.
+    pub shift: f32,
+    pub panel_width: f32,
+    /// Opening or open, not leaving: its parts take input.
+    pub interactive: bool,
+    /// Counts each fresh search (an opening, a section switch): the field
+    /// starts empty and takes focus once for each.
+    pub search_fresh: u64,
+    pub input: String,
+    /// The kind in force.
+    pub kind: Option<DownloadKind>,
+    /// The kinds to filter by, `None` (All) first, when more than one is
+    /// present.
+    pub filter: Option<Vec<Option<DownloadKind>>>,
+    /// The live download: its name, kind, fraction and subtitle.
+    pub live: Option<(String, DownloadKind, Option<f32>, String)>,
+    pub items: Vec<LibraryItem>,
+    /// What an empty section says: a search with no match, or what the
+    /// section is for (title, body, the fanned kinds).
+    pub empty: Option<LibraryEmpty>,
+}
+
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LibraryItem {
+    /// A day header, and whether it is the first.
+    Header(String, bool),
+    /// A download row: id, name, subtitle, kind, armed, thumbnail.
+    Row { id: u32, filename: String, subtitle: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
+    /// A Media tile: id, name, kind, armed, thumbnail.
+    Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
+}
+
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LibraryEmpty {
+    NoMatch(String),
+    Nothing { kinds: [DownloadKind; 3], title: &'static str, body: &'static str },
+}
+
+/// A press, edit or key on the Library's panel.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LibraryPress {
+    /// Back to tabs.
+    Close,
+    /// A rail section, by pointer.
+    Section(LibrarySection),
+    /// The search field holds this now.
+    Search(String),
+    /// Enter in the search field.
+    OpenArmed,
+    /// The kind to filter by, or `None` for all of them.
+    Filter(Option<DownloadKind>),
+    Open(u32),
+    Remove(u32),
+    /// A key the panel routes (`downloads_key`).
+    Key(String, bool),
+}
+
+#[cfg(feature = "secant-overlay")]
+impl SidebarView {
+    pub(crate) fn library_projection(&self) -> Option<LibraryProjection> {
+        let state = self.state.borrow();
+        let lib = state.library.clone()?;
+        let panel_width = f32::from(state.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
+        let e = eased_out_cubic(lib.leg_progress(anim::PANEL_ENTER_MS));
+        let shift = panel_width * if lib.closing.is_some() { 1.0 - e } else { e };
+        let panel = self.downloads_panel.clone().unwrap_or_default();
+        let downloads = state.downloads_list.clone();
+        let now = local_now();
+        let mut items = Vec::new();
+        let mut filter = None;
+        let mut live = None;
+        let mut empty = None;
+        match lib.section {
+            LibrarySection::Downloads => {
+                let mut counts: Vec<(DownloadKind, usize)> = DownloadKind::ALL
+                    .iter()
+                    .map(|kind| (*kind, downloads.iter().filter(|r| DownloadKind::of(r) == *kind).count()))
+                    .filter(|(_, n)| *n > 0)
+                    .collect();
+                counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                if counts.len() > 1 {
+                    filter = Some(std::iter::once(None).chain(counts.iter().map(|(k, _)| Some(*k))).collect());
+                }
+                live = state.download.clone().filter(|dl| dl.state != 1).map(|dl| {
+                    let fraction = (dl.progress >= 0.0).then_some(dl.progress.clamp(0.0, 1.0));
+                    let subtitle = fraction.map_or("Downloading…".into(), |f| format!("{}%", (f * 100.0).round() as i32));
+                    (dl.filename.clone(), DownloadKind::of_name(&dl.filename), fraction, subtitle)
+                });
+                let mut last_group = None;
+                for (ix, row) in visible_downloads(&downloads, panel.kind).enumerate() {
+                    let when = LocalTime::of(row.time_unix_sec);
+                    let group = DayGroup::of(&when, &now);
+                    if last_group != Some(group) {
+                        last_group = Some(group);
+                        items.push(LibraryItem::Header(group.label(&now), ix == 0));
+                    }
+                    let kind = DownloadKind::of(row);
+                    let host = row.host.trim_start_matches("www.");
+                    let place = if host.is_empty() { when.short_label(&now) } else { host.to_string() };
+                    items.push(LibraryItem::Row {
+                        id: row.id,
+                        filename: row.filename.clone(),
+                        subtitle: format!("{} · {place}", kind_label(kind, &row.kind)),
+                        kind,
+                        armed: panel.selection == ix + 1,
+                        icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
+                    });
+                }
+                if items.is_empty() && live.is_none() {
+                    empty = Some(if panel.input.is_empty() {
+                        LibraryEmpty::Nothing {
+                            kinds: [DownloadKind::Image, DownloadKind::Archive, DownloadKind::Pdf],
+                            title: "No downloads yet",
+                            body: "Anything you save from the web lands here, sorted by day and searchable.",
+                        }
+                    } else {
+                        LibraryEmpty::NoMatch(format!("Nothing matches “{}”", panel.input.trim()))
+                    });
+                }
+            }
+            LibrarySection::Media => {
+                for (ix, row) in media_rows(&downloads).enumerate() {
+                    let kind = DownloadKind::of(row);
+                    items.push(LibraryItem::Tile {
+                        id: row.id,
+                        filename: row.filename.clone(),
+                        kind,
+                        armed: panel.selection == ix + 1,
+                        icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
+                    });
+                }
+                if items.is_empty() {
+                    empty = Some(if panel.input.is_empty() {
+                        LibraryEmpty::Nothing {
+                            kinds: [DownloadKind::Image, DownloadKind::Video, DownloadKind::Image],
+                            title: "No images or video yet",
+                            body: "Pictures and clips you download collect here as a contact sheet.",
+                        }
+                    } else {
+                        LibraryEmpty::NoMatch(format!("Nothing matches “{}”", panel.input.trim()))
+                    });
+                }
+            }
+            LibrarySection::Spaces => {}
+        }
+        Some(LibraryProjection {
+            section: lib.section,
+            shift,
+            panel_width,
+            interactive: lib.closing.is_none(),
+            search_fresh: self.lib_search_fresh,
+            input: panel.input,
+            kind: panel.kind,
+            filter,
+            live,
+            items,
+            empty,
+        })
+    }
+
+    /// One press, edit or key on the Library's panel.
+    pub(crate) fn library_from_chrome(&mut self, press: LibraryPress, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            LibraryPress::Close => self.close_downloads_panel(cx),
+            LibraryPress::Section(section) => self.set_library_section(section, false, window, cx),
+            LibraryPress::Search(query) => self.downloads_search_changed(query, cx),
+            LibraryPress::OpenArmed => self.open_armed_download(cx),
+            LibraryPress::Filter(kind, open) => self.set_filter(kind, open, cx),
+            LibraryPress::Open(id) => self.open_download(id, cx),
+            LibraryPress::Remove(id) => {
+                self.bridge.emit(HostEvent::DownloadsRemove { id });
+                cx.notify();
+            }
+            LibraryPress::Key(key, platform) => self.downloads_key(&key, platform, window, cx),
+        }
+    }
+}
+
+/// (plate, ink) for a kind, for the Secant panel.
+#[cfg(feature = "secant-overlay")]
+pub(crate) fn kind_look(kind: DownloadKind, theme: &Theme) -> (Hsla, Hsla) {
+    kind_colors(kind, theme)
+}
+
 /// The Library's own motion state, on the sidebar view.
 pub(super) struct LibraryMotion {
     /// The rail's selection plate, in item units (0 = Media).
@@ -873,6 +1099,15 @@ impl Default for LibraryMotion {
         }
     }
 }
+
+/// The Library's words, shared with the Secant panel: what each part shows
+/// and what assistive technology calls it.
+pub(crate) const LIBRARY_LABEL: &str = "Library";
+pub(crate) const LIBRARY_BUTTON_LABEL: &str = "Downloads";
+pub(crate) const LIBRARY_SECTIONS_LABEL: &str = "Library sections";
+pub(crate) const LIBRARY_BACK_LABEL: &str = "Back to tabs";
+pub(crate) const LIBRARY_CLEAR_LABEL: &str = "Clear search";
+pub(crate) const LIBRARY_SEARCH_PLACEHOLDER: &str = "Search";
 
 /// The panel's top inset, clearing the traffic lights.
 pub(super) const TRAFFIC_LIGHTS_CLEAR: f32 = 40.0;

@@ -315,9 +315,27 @@ impl BrowserFrame {
         event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
-        let (library_open, fullscreen, momentum) = {
+        let momentum = self.state.borrow().scroll_is_momentum;
+        let (dx, dy) = match event.delta {
+            gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            gpui::ScrollDelta::Lines(l) => (l.x * 20.0, l.y * 20.0),
+        };
+        self.apply_swipe_scroll(dx, dy, event.touch_phase, momentum, cx);
+    }
+
+    /// One scroll on the sidebar, from whichever chrome took it: the single
+    /// entry to the gesture machine.
+    pub(super) fn apply_swipe_scroll(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        phase: gpui::TouchPhase,
+        momentum: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (library_open, fullscreen) = {
             let s = self.state.borrow();
-            (s.library.is_some(), s.fullscreen, s.scroll_is_momentum)
+            (s.library.is_some(), s.fullscreen)
         };
         let draft_presented = self.space_draft.borrow().is_presented();
         let now = Instant::now();
@@ -328,15 +346,10 @@ impl BrowserFrame {
             .map(|t| now.duration_since(t).as_millis());
         self.swipe_scroll_last = Some(now);
 
-        let (dx, dy) = match event.delta {
-            gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
-            gpui::ScrollDelta::Lines(l) => (l.x * 20.0, l.y * 20.0),
-        };
-
         let action = swipe_decision(SwipeDecisionInputs {
             inert: library_open || fullscreen || draft_presented,
             momentum,
-            phase: event.touch_phase,
+            phase,
             swipe_live: self.swipe_ui.borrow().is_some(),
             dragging: self.swipe_dragging(),
             armed_age_ms: self

@@ -34,6 +34,7 @@ mount
   names Tab "Gamma"
   names Button "Mute Gamma"
   names Button "Close Gamma"
+  names Button "Downloads"
   names TabList "Spaces"
   names Tab "Work" selected
   names Tab "Home"

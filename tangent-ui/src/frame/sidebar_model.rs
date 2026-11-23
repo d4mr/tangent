@@ -106,6 +106,12 @@ pub(crate) struct SidebarModel {
 
 impl SidebarModel {
     pub(crate) fn capture(state: &WindowState, drag: Option<&TabDrag>) -> Self {
+        Self::capture_space(state, drag, state.active_space_id)
+    }
+
+    /// The same facts with `space`'s rows: a column of the sheet that slides
+    /// between spaces, which is not always the active space's.
+    pub(crate) fn capture_space(state: &WindowState, drag: Option<&TabDrag>, space: Option<Uuid>) -> Self {
         let presence = Presence {
             width: f32::from(state.sidebar_width),
             collapsed: state.sidebar_collapsed,
@@ -131,7 +137,7 @@ impl SidebarModel {
             source: drag.source,
             active: drag.active,
         });
-        let Some(space) = state.active_space_id else {
+        let Some(space) = space else {
             return Self { presence, spaces, drag, ..Self::default() };
         };
         let live = |key: &TabKey| {

@@ -1,0 +1,44 @@
+script profile_sheet_cancel
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command NewSpace
+  event {"type":"palette_closed"}
+  zones cleared
+  event {"type":"space_draft_opened","generation":1}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  focus TextInput "Space name…"
+step 1: click Button "Profile"
+  took down false, up false
+  glass shown
+  focus Navigation "Sidebar"
+step 2: click MenuItem "New Profile…"
+  took down true, up false
+  event {"type":"profile_creation_sheet_opened"}
+  glass hidden
+  names + Dialog "Create a Profile"
+  names + TextInput "Profile name…"
+  names + Button "Cancel"
+  names + Button "Create Profile" disabled
+  focus TextInput "Profile name…"
+step 3: key l
+  took key true
+  names - Button "Create Profile" disabled
+  names + Button "Create Profile"
+step 4: click the scrim (1100, 700)
+  took down true, up false
+step 5: click Button "Cancel"
+  took down true, up false

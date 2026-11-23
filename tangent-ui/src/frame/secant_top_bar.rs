@@ -7,9 +7,9 @@
 //! the site menu, the animated sidebar toggle, the copy path that confirms in
 //! the pill) is asked of it as a [`RootRequest`], as the sidebar asks.
 //!
-//! Ported: the window's bar (not a Peek's), its navigation, the address
-//! and copy link, the site marker and its page-info press, the zoom chip,
-//! pinned extension actions, the site-settings button, the inline "Show
+//! This is the window's bar (a Peek's is `secant_peek`'s): its navigation, the
+//! address and copy link, the site marker and its page-info press, the zoom
+//! chip, pinned extension actions, the site-settings button, the inline "Show
 //! sidebar", the Landing/draft strip surfaces, a Peek's recede and the host
 //! notice.
 
@@ -52,10 +52,34 @@ pub(crate) struct RootFacts {
     pub landing: Option<super::landing::LandingProjection>,
     /// A new space's draft, while it is presented.
     pub draft: Option<super::space_ftux::DraftProjection>,
+    /// The Library, while it is open or leaving.
+    pub library: Option<super::library::LibraryProjection>,
+    /// The History browse panel, while it is open or leaving.
+    pub history: Option<super::history::HistoryProjection>,
+    /// The Reading List section, while it has entries to show.
+    pub reading_list: Option<super::sections::ReadingListProjection>,
+    /// The Spaces overview, while it is wanted or still leaving.
+    pub overview: Option<super::library_overview::OverviewProjection>,
+    /// The extension popup, while its page shows.
+    pub extension_popup: Option<super::extension_popup::ExtensionPopupProjection>,
+    /// The profile rebind notice, until it is pressed.
+    pub rebind_notice: Option<String>,
+    /// The Create a Profile sheet, while it is open.
+    pub profile_sheet: Option<super::space_ftux::ProfileSheetProjection>,
+    /// The icon picker, while it is mounted.
+    pub icon_picker: Option<super::spaces::IconPickerProjection>,
+    /// The theme picker, while it is mounted.
+    pub theme_picker: Option<super::theme_picker::ThemePickerProjection>,
+    /// The Peek's motion this frame, while one is attached.
+    pub peek: Option<super::secant_peek::PeekFrame>,
+    /// How the sheet of space columns stands, while it is moving.
+    pub sheet: Option<super::secant_sidebar::SheetMotion>,
+    /// Counts the switches of active space.
+    pub scroll_visit: u64,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).
-const COPIED_FOR: f64 = 1.2;
+pub(super) const COPIED_FOR: f64 = 1.2;
 
 /// Everything the bar shows for one window.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -172,7 +196,7 @@ fn emit(host: &Rc<Host>, event: HostEvent) -> impl Fn(&mut Act) + 'static {
     move |_| host.emit(event.clone())
 }
 
-fn kit_marker(marker: SiteMarker) -> KitMarker {
+pub(super) fn kit_marker(marker: SiteMarker) -> KitMarker {
     match marker {
         SiteMarker::Secure => KitMarker::Secure,
         SiteMarker::File => KitMarker::File,

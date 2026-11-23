@@ -20,6 +20,21 @@ pub(crate) fn paint(color: Hsla) -> Paint {
     Paint::hsla(color.h, color.s, color.l, color.a)
 }
 
+/// One band of the frame fill, as GPUI paints it: its Oklab gradient
+/// (`Interpolation::Gpui`), undithered.
+pub(crate) fn slice_fill(slice: &crate::theme::FrameSlice) -> secant::prelude::Fill {
+    use secant::prelude::{Gradient, Interpolation};
+    match *slice {
+        crate::theme::FrameSlice::Solid(color) => paint(color).into(),
+        crate::theme::FrameSlice::Gradient([(color0, p0), (color1, p1)]) => Gradient::linear(180.0)
+            .interpolation(Interpolation::Gpui)
+            .undithered()
+            .stop(p0, paint(color0))
+            .stop(p1, paint(color1))
+            .into(),
+    }
+}
+
 thread_local! {
     /// One device for every Secant surface in the process (the GPUI side
     /// keeps its own; wgpu 29 and 30 cannot share one).

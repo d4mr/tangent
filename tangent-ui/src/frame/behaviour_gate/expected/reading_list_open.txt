@@ -1,0 +1,42 @@
+script reading_list_open
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Group "Reading list"
+  names Button "Reading list" expanded
+  names Button "Article 1"
+  names Button "Mark Article 1 as read"
+  names Button "Remove Article 1 from Reading list"
+  names Button "Article 2"
+  names Button "Mark Article 2 as unread"
+  names Button "Remove Article 2 from Reading list"
+  names Button "Article 3"
+  names Button "Mark Article 3 as read"
+  names Button "Remove Article 3 from Reading list"
+  names Button "Article 4"
+  names Button "Mark Article 4 as read"
+  names Button "Remove Article 4 from Reading list"
+  names Button "Article 5"
+  names Button "Mark Article 5 as read"
+  names Button "Remove Article 5 from Reading list"
+  names Button "Article 6"
+  names Button "Mark Article 6 as read"
+  names Button "Remove Article 6 from Reading list"
+  names Button "2 more"
+  focus Window
+step 0: click Button "Article 3"
+  took down false, up false
+  event {"type":"reading_list_open","url":"https://site3.example/article"}
+  focus Navigation "Sidebar"

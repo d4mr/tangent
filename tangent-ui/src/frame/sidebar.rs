@@ -29,6 +29,9 @@ mod rows;
 /// Events the sidebar emits to its parent frame (subscribed in
 /// `BrowserFrame::subscribe_to_children`, held in `_subscriptions`).
 pub(super) enum SidebarEvent {
+    /// Library · Spaces has no field: the keyboard goes to the root, whose
+    /// key router gives it to the overview.
+    FocusRoot,
     /// The New Tab row was clicked: open the command palette (a sibling
     /// entity only the root can reach) in the given mode.
     OpenPalette(PaletteMode),
@@ -71,7 +74,27 @@ impl gpui::EventEmitter<SidebarEvent> for SidebarView {}
 /// The spaces rail's fixed height: it renders as an absolute bottom footer
 /// (outside the swipe sheet) and the sheet's clip region ends exactly on it.
 pub(super) const SPACES_RAIL_HEIGHT: f32 = 36.0;
-pub(super) const MEDIA_CHIP_HEIGHT: f32 = 42.0;
+pub(crate) const MEDIA_CHIP_HEIGHT: f32 = 42.0;
+
+/// The inline rename field's name.
+pub(crate) const RENAME_LABEL: &str = "Rename";
+
+/// What the Secant rename field asks of the rename.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RenamePress {
+    /// The field's text is now this.
+    Edit(String),
+    /// Enter: the rename commits with the text.
+    Commit,
+    /// Escape: it closes unchanged.
+    Cancel,
+}
+
+/// The name of a split pair's unsplit control, by its top tab.
+pub(crate) fn unsplit_label(title: &str) -> String {
+    format!("Unsplit {title}")
+}
 
 /// Which part a space column plays in the swipe sheet ([`SidebarView`]'s
 /// render): the anchor column keeps every behavior; the neighbor sliding in
@@ -271,6 +294,8 @@ pub(super) struct SidebarView {
     /// The Library's Downloads search field. Its `Change` is the one
     /// query source.
     pub(super) downloads_search: Entity<InputState>,
+    /// Counts each fresh Library search (an opening, a section switch).
+    pub(super) lib_search_fresh: u64,
     _downloads_search_subscription: gpui::Subscription,
     /// The inline rename editor, shared by every rename target. The
     /// host seeds [`WindowState::rename`]; render loads the seed here once.
@@ -310,6 +335,9 @@ pub(super) struct SidebarView {
     /// `overflow_hidden` (display-only, from the top); the handle stays with
     /// whichever column is Active.
     scroll_handle: gpui::ScrollHandle,
+    /// Counts the resets of the scroll region: a chrome with its own scroll
+    /// offset starts again from the top on each.
+    scroll_visit: u64,
     /// The space the scroll offset currently belongs to; a space switch
     /// resets the region to the top (matching the neighbor-column preview a
     /// swipe showed).
@@ -457,7 +485,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let downloads_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(super::library::LIBRARY_SEARCH_PLACEHOLDER));
         let downloads_search_subscription = cx.subscribe(
             &downloads_search,
             |this: &mut SidebarView, input, event, cx| match event {
@@ -506,6 +534,7 @@ impl SidebarView {
             space_draft,
             space_name_input,
             downloads_search,
+            lib_search_fresh: 0,
             _downloads_search_subscription: downloads_search_subscription,
             rename_input,
             rename_loaded: None,
@@ -519,6 +548,7 @@ impl SidebarView {
             folder_open: std::collections::HashMap::new(),
             motion_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
+            scroll_visit: 0,
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
             hairline_top: (false, std::time::Instant::now()),
@@ -587,6 +617,130 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// Follow the window's active space: the slide's outgoing column, and
+    /// the scroll region back at the top.
+    fn follow_active_space(&mut self, active_space_id: Option<uuid::Uuid>, space_slide: Option<crate::state::SpaceSlide>) {
+        // A space switch resets the scroll region to the top — matching the
+        // from-the-top preview a swipe's neighbor column showed — and settles
+        // the hairline fades instantly (the next paint probe re-derives their
+        // targets for the new content).
+        if self.scroll_space != active_space_id {
+            // The space we were showing is the slide's outgoing column —
+            // but only when a slide is actually armed (a swipe commit
+            // suppresses the arm and must not replay).
+            self.slide_from = if space_slide.is_some_and(|slide| {
+                slide.from == crate::state::SpaceSlideSurface::Space
+                    && slide.to == crate::state::SpaceSlideSurface::Space
+            }) {
+                self.scroll_space
+            } else {
+                None
+            };
+            self.scroll_space = active_space_id;
+            self.scroll_visit += 1;
+            self.scroll_handle.set_offset(gpui::Point::default());
+            self.hairline_targets.set((false, false));
+            let settled = std::time::Instant::now()
+                - std::time::Duration::from_millis(super::anim::FADE_MS as u64 + 30);
+            self.hairline_top = (false, settled);
+            self.hairline_bottom = (false, settled);
+        }
+        if !space_slide.is_some_and(|slide| {
+            slide.from == crate::state::SpaceSlideSurface::Space
+                && slide.to == crate::state::SpaceSlideSurface::Space
+        }) {
+            self.slide_from = None;
+        }
+    }
+
+    /// The slides showing this frame. The discrete one's columns are
+    /// (outgoing space, direction, eased progress): None once drained, when
+    /// the outgoing space vanished from the registry, or while a swipe sheet
+    /// is live (the gesture owns the sheet; the swipe-commit push never arms
+    /// `space_slide` anyway). The draft one is a slide between a space and
+    /// the new-space draft.
+    fn resolve_slides(
+        &self,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        space_slide: Option<crate::state::SpaceSlide>,
+        swipe_live: bool,
+        reduce_motion: bool,
+    ) -> (
+        Option<(crate::state::Space, f32, f32)>,
+        Option<(crate::state::SpaceSlide, f32)>,
+    ) {
+        if swipe_live {
+            return (None, None);
+        }
+        let discrete = space_slide.and_then(|slide| {
+            if slide.from != crate::state::SpaceSlideSurface::Space
+                || slide.to != crate::state::SpaceSlideSurface::Space
+            {
+                return None;
+            }
+            let dir = slide.direction;
+            let started = slide.started;
+            let from_id = self.slide_from?;
+            if dir == 0.0 || Some(from_id) == active_space_id {
+                return None;
+            }
+            let from_space = spaces.iter().find(|space| space.id == from_id).cloned()?;
+            let t = super::motion_progress(started, super::SPACE_SLIDE_MS, reduce_motion);
+            (t < 1.0).then(|| (from_space, dir, eased_out_cubic(t)))
+        });
+        let draft = space_slide.and_then(|slide| {
+            if slide.from == slide.to {
+                return None;
+            }
+            let t = super::motion_progress(slide.started, super::SPACE_SLIDE_MS, reduce_motion);
+            (t < 1.0).then(|| (slide, eased_out_cubic(t)))
+        });
+        (discrete, draft)
+    }
+
+    /// How many times the scroll region has been reset.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn scroll_visit(&self) -> u64 {
+        self.scroll_visit
+    }
+
+    /// How the sheet of space columns stands this frame, for a chrome
+    /// drawing it from the same facts this view's render reads.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn sheet_motion(&self, cx: &App) -> Option<super::secant_sidebar::SheetMotion> {
+        use super::secant_sidebar::SheetMotion;
+        let swipe = self.swipe_ui.borrow().as_ref().map(|swipe| (swipe.anchor, swipe.display_progress()));
+        if let Some((anchor, progress)) = swipe {
+            return Some(SheetMotion::Swipe { anchor, progress });
+        }
+        let (spaces, active, slide) = {
+            let state = self.state.borrow();
+            (state.presented_spaces(), state.active_space_id, state.space_slide)
+        };
+        let (discrete, draft) = self.resolve_slides(&spaces, active, slide, false, cx.reduce_motion());
+        if let Some((slide, eased)) = draft {
+            return Some(SheetMotion::Draft {
+                to_draft: slide.to == crate::state::SpaceSlideSurface::Draft,
+                direction: slide.direction,
+                eased,
+            });
+        }
+        discrete.map(|(from, direction, eased)| SheetMotion::Slide { from: from.id, direction, eased })
+    }
+
+    /// What this view's render settles for a chrome drawing it with no GPUI
+    /// frame: the active space it follows, a rename opening into the editor.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn advance_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (active_space_id, space_slide) = {
+            let state = self.state.borrow();
+            (state.active_space_id, state.space_slide)
+        };
+        self.follow_active_space(active_space_id, space_slide);
+        self.load_rename(window, cx);
+    }
+
     /// Keystrokes while an inline rename is active: Escape cancels. Text
     /// editing and Enter (commit) belong to the rename [`InputState`].
     pub(super) fn handle_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -625,6 +779,7 @@ impl SidebarView {
             .child(crate::components::caret_follows_text())
             .child(
                 gpui_component::input::Input::new(&self.rename_input)
+                    .aria_label(RENAME_LABEL)
                     .appearance(false)
                     .bordered(false)
                     .focus_bordered(false)
@@ -651,6 +806,17 @@ impl SidebarView {
             .text_color(title_ink)
             .child(title)
             .into_any_element()
+    }
+
+    /// The rename, as the Secant field asks: its text goes in the one rename
+    /// input, and it ends through [`Self::end_rename`].
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn rename_from_chrome(&mut self, press: RenamePress, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            RenamePress::Edit(text) => self.rename_input.update(cx, |input, cx| input.set_value(text, window, cx)),
+            RenamePress::Commit => self.end_rename(true, cx),
+            RenamePress::Cancel => self.end_rename(false, cx),
+        }
     }
 
     /// Tear down the inline rename. On commit, emit the target's typed rename
@@ -1689,7 +1855,11 @@ impl SidebarView {
                             if swipe_live {
                                 scroll.overflow_hidden()
                             } else {
-                                scroll.overflow_y_scroll()
+                                // A horizontal delta is the space swipe's:
+                                // unrestricted, a column-scroll takes it as
+                                // vertical travel and the list jumps as the
+                                // swipe begins.
+                                scroll.overflow_y_scroll().restrict_scroll_to_axis()
                             }
                         } else {
                             scroll.overflow_hidden()
@@ -2124,7 +2294,7 @@ impl SidebarView {
                         .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
                         .into_any_element();
                     let pair =
-                        self.render_split_pair(tab.split_group, tab.key.clone(), top, bottom, cx);
+                        self.render_split_pair(tab.split_group, tab.key.clone(), &tab.title, top, bottom, cx);
                     rows.push(self.probed_row(
                         super::drag::RowList::Today,
                         ix..ix + 2,
@@ -2328,30 +2498,7 @@ impl Render for SidebarView {
         // before the push arrived.
         let space_slide = self.state.borrow().space_slide;
 
-        // A space switch resets the scroll region to the top — matching the
-        // from-the-top preview a swipe's neighbor column showed — and settles
-        // the hairline fades instantly (the next paint probe re-derives their
-        // targets for the new content).
-        if self.scroll_space != active_space_id {
-            // The space we were showing is the slide's outgoing column —
-            // but only when a slide is actually armed (a swipe commit
-            // suppresses the arm and must not replay).
-            self.slide_from = if space_slide.is_some_and(|slide| {
-                slide.from == crate::state::SpaceSlideSurface::Space
-                    && slide.to == crate::state::SpaceSlideSurface::Space
-            }) {
-                self.scroll_space
-            } else {
-                None
-            };
-            self.scroll_space = active_space_id;
-            self.scroll_handle.set_offset(gpui::Point::default());
-            self.hairline_targets.set((false, false));
-            let settled = std::time::Instant::now()
-                - std::time::Duration::from_millis(super::anim::FADE_MS as u64 + 30);
-            self.hairline_top = (false, settled);
-            self.hairline_bottom = (false, settled);
-        }
+        self.follow_active_space(active_space_id, space_slide);
 
         // Swipe-sheet snapshot: anchor + display progress, under a scoped
         // borrow. The machine (begin/move/release/settle/commit) lives on
@@ -2364,48 +2511,8 @@ impl Render for SidebarView {
             .map(|swipe| (swipe.anchor, swipe.display_progress()));
         let swipe_live = sheet_swipe.is_some();
 
-        // Resolve the discrete slide's columns for this frame: (outgoing
-        // space, direction, eased progress). None once drained, when the
-        // outgoing space vanished from the registry, or while a swipe sheet
-        // is live (the gesture owns the sheet; the swipe-commit push never
-        // arms `space_slide` anyway).
-        if !space_slide.is_some_and(|slide| {
-            slide.from == crate::state::SpaceSlideSurface::Space
-                && slide.to == crate::state::SpaceSlideSurface::Space
-        }) {
-            self.slide_from = None;
-        }
-        let discrete_slide: Option<(crate::state::Space, f32, f32)> = if swipe_live {
-            None
-        } else {
-            space_slide.and_then(|slide| {
-                if slide.from != crate::state::SpaceSlideSurface::Space
-                    || slide.to != crate::state::SpaceSlideSurface::Space
-                {
-                    return None;
-                }
-                let dir = slide.direction;
-                let started = slide.started;
-                let from_id = self.slide_from?;
-                if dir == 0.0 || Some(from_id) == active_space_id {
-                    return None;
-                }
-                let from_space = spaces.iter().find(|space| space.id == from_id).cloned()?;
-                let t = super::motion_progress(started, super::SPACE_SLIDE_MS, reduce_motion);
-                (t < 1.0).then(|| (from_space, dir, eased_out_cubic(t)))
-            })
-        };
-        let draft_slide = if swipe_live {
-            None
-        } else {
-            space_slide.and_then(|slide| {
-                if slide.from == slide.to {
-                    return None;
-                }
-                let t = super::motion_progress(slide.started, super::SPACE_SLIDE_MS, reduce_motion);
-                (t < 1.0).then(|| (slide, eased_out_cubic(t)))
-            })
-        };
+        let (discrete_slide, draft_slide) =
+            self.resolve_slides(&spaces, active_space_id, space_slide, swipe_live, reduce_motion);
 
         // §3.1 tab arrival: diff this frame's tab ids against last frame's to
         // find fresh arrivals, and stamp each with a birth Instant so its row

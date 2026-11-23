@@ -34,6 +34,7 @@ mount
   names Tab "Gamma"
   names Button "Mute Gamma"
   names Button "Close Gamma"
+  names Button "Downloads"
   names TabList "Spaces"
   names Tab "Work" selected
   names Tab "Home"
@@ -46,7 +47,7 @@ step 1: key tab
   focus TextInput "Address"
 step 2: key tab
   took key true
-  focus Button "Reload"
+  focus Button "Site settings"
 step 3: key tab
   took key true
   focus Button "Reading"
@@ -73,8 +74,17 @@ step 10: key tab
   focus TextInput "Address"
 step 11: key tab
   took key true
-  focus Button "Reload"
+  focus Button "Site settings"
 step 12: key tab
+  took key true
+  focus Button "Reading"
+step 13: key tab
+  took key true
+  focus Button "New Tab"
+step 14: key tab
+  took key true
+  focus Tab "Alpha"
+step 15: key tab
   took key true
   focus Tab "Beta"
 step 16: key enter

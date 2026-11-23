@@ -219,6 +219,21 @@ impl EmbeddedWindowInner {
         true
     }
 
+    /// A frame of work in place of a draw, behind `fire_frame`'s firewall:
+    /// a panic marks this window dead. Returns false once it is.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn run_unseen_frame(&self, work: impl FnOnce()) -> bool {
+        if self.poisoned.get() {
+            return false;
+        }
+        let _guard = crate::frame::DispatchGuard::enter();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            self.poison("unseen frame panicked");
+            return false;
+        }
+        true
+    }
+
     /// Dispatch a host-translated input event into GPUI. Returns true when
     /// GPUI handled it (i.e. the default host processing should be skipped).
     pub fn dispatch_input(&self, input: PlatformInput) -> bool {

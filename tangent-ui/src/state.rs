@@ -2074,6 +2074,46 @@ impl WindowState {
         })
     }
 
+    /// A press on pane `pane`'s divider at window point (`x`, `y`) starts a
+    /// drag, from what is shown rather than the stored extent (a pane that
+    /// clamped it would otherwise jump on the first step). Whether it began.
+    pub fn begin_divider_drag(&mut self, pane: usize, x: f32, y: f32) -> bool {
+        let layout = self.page_layout()[pane];
+        if self.divider_drag.is_some() || layout.divider().is_none() {
+            return false;
+        }
+        let (origin, shown) = if layout.is_column() { (x, layout.devtools_w) } else { (y, layout.devtools_h) };
+        self.divider_drag = Some(crate::devtools_dock::DividerDrag {
+            pane,
+            side: self.devtools_dock.side,
+            origin,
+            start_extent: shown as f32,
+            span: layout.span(),
+        });
+        true
+    }
+
+    /// One pointer step of the live divider drag. Whether it committed.
+    pub fn step_divider_drag(state: &Rc<RefCell<Self>>, x: f32, y: f32) -> bool {
+        let next = {
+            let state = state.borrow();
+            let Some(drag) = state.divider_drag else {
+                return false;
+            };
+            let along = if drag.side.is_column() { x } else { y };
+            state.devtools_dock.with_extent(drag.extent_at(along))
+        };
+        // No borrow is held: the gateway reports geometry, which re-enters
+        // the host.
+        Self::commit_devtools_dock(state, crate::devtools_dock::DockCause::DragStep, next)
+    }
+
+    /// The divider was released: the drag ends, persisting what it reached.
+    pub fn end_divider_drag(state: &Rc<RefCell<Self>>) {
+        let dock = state.borrow().devtools_dock;
+        Self::commit_devtools_dock(state, crate::devtools_dock::DockCause::DragEnd, dock);
+    }
+
     /// A layout change that invalidates the live drag (its panel closed, a
     /// split or ratio change, a resize) ends it, persisting what it reached.
     fn end_stale_divider_drag(state: &Rc<RefCell<Self>>) {

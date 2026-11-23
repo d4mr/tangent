@@ -1,0 +1,71 @@
+script history_dismiss
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command History
+  event {"type":"history_query","text":"","generation":1}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
+  zones cleared
+  names + Dialog "History"
+  names + Button "Done"
+  names + TextInput "Search history…"
+  names + RadioGroup "Show"
+  names + RadioButton "All"
+  names + RadioButton "Archived"
+  names + ProgressIndicator "Loading"
+  focus TextInput "Search history…"
+step 1: key escape
+  took key false
+  event {"type":"history_closed"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+  zones present
+  names - Dialog "History"
+  names - Button "Done"
+  names - TextInput "Search history…"
+  names - RadioGroup "Show"
+  names - RadioButton "All"
+  names - RadioButton "Archived"
+  names - ProgressIndicator "Loading"
+  focus Window
+step 2: command History
+  event {"type":"history_query","text":"","generation":2}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
+  zones cleared
+  names + Dialog "History"
+  names + Button "Done"
+  names + TextInput "Search history…"
+  names + RadioGroup "Show"
+  names + RadioButton "All"
+  names + RadioButton "Archived"
+  names + ProgressIndicator "Loading"
+  focus TextInput "Search history…"
+step 3: click Button "Done"
+  took down true, up true
+  event {"type":"history_closed"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+  zones present
+  names - Dialog "History"
+  names - Button "Done"
+  names - TextInput "Search history…"
+  names - RadioGroup "Show"
+  names - RadioButton "All"
+  names - RadioButton "Archived"
+  names - ProgressIndicator "Loading"
+  focus Window

@@ -1,0 +1,63 @@
+script history_search
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command History
+  event {"type":"history_query","text":"","generation":1}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
+  zones cleared
+  names + Dialog "History"
+  names + Button "Done"
+  names + TextInput "Search history…"
+  names + RadioGroup "Show"
+  names + RadioButton "All"
+  names + RadioButton "Archived"
+  names + ProgressIndicator "Loading"
+  focus TextInput "Search history…"
+step 1: key s
+  took key true
+  event {"type":"history_query","text":"s","generation":2}
+  names + Button "Clear search"
+step 2: key e
+  took key true
+  event {"type":"history_query","text":"se","generation":3}
+step 3: key c
+  took key true
+  event {"type":"history_query","text":"sec","generation":4}
+step 4: host: matching visits arrive
+  names - ProgressIndicator "Loading"
+  names + Button "Select"
+  names + Button "Secant Guide"
+  names + Button "Delete Secant Guide"
+step 5: key enter
+  took key true
+  event {"type":"history_open","url":"https://docs.tangent.example/secant"}
+  event {"type":"history_closed"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+  zones present
+  names - Dialog "History"
+  names - Button "Select"
+  names - Button "Done"
+  names - TextInput "Search history…"
+  names - RadioGroup "Show"
+  names - RadioButton "All"
+  names - RadioButton "Archived"
+  names - Button "Clear search"
+  names - Button "Secant Guide"
+  names - Button "Delete Secant Guide"
+  focus Window

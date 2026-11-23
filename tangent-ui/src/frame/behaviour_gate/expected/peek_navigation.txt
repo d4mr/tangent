@@ -1,0 +1,57 @@
+script peek_navigation
+mount
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Toolbar "Peek navigation"
+  names Button "Back"
+  names Button "Forward" disabled
+  names Button "Reload"
+  names Button "Copy link"
+  names TextInput "Address"
+  focus Window
+step 0: read the frame facts
+  fact theme 0.659 0.391 0.094 1.000
+  fact drag zones gated
+  fact peek report recede 0.00 presented Some((312, 44, 969, 848)) snapshot 0.00 plate ff000000 scrim 000f101c
+step 1: click Button "Back" in "Peek navigation"
+  took down true, up false
+  event {"type":"peek_nav_back","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}
+  focus Button "Back"
+step 2: click Button "Forward" in "Peek navigation"
+  took down true, up false
+step 3: click Button "Reload" in "Peek navigation"
+  took down true, up false
+  event {"type":"peek_nav_reload","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}
+  focus Button "Reload"
+step 4: host: the Peek loads
+  names - Button "Reload"
+  names + Button "Stop"
+  focus Button "Stop"
+step 5: click Button "Stop" in "Peek navigation"
+  took down true, up false
+  event {"type":"peek_nav_stop","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}
+step 6: host: the Peek's history moves
+  names - Button "Back"
+  names - Button "Forward" disabled
+  names - Button "Stop"
+  names + Button "Back" disabled
+  names + Button "Forward"
+  names + Button "Reload"
+  focus Button "Reload"
+step 7: click Button "Back" in "Peek navigation"
+  took down true, up false
+step 8: click Button "Forward" in "Peek navigation"
+  took down true, up false
+  event {"type":"peek_nav_forward","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}
+  focus Button "Forward"

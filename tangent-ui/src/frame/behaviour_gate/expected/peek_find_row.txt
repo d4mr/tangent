@@ -1,0 +1,40 @@
+script peek_find_row
+mount
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names Toolbar "Peek navigation"
+  names Button "Back"
+  names Button "Forward" disabled
+  names Button "Reload"
+  names Button "Copy link"
+  names TextInput "Address"
+  focus Window
+step 0: host: find opens on the Peek
+  claims 1
+  event {"type":"keyboard_claim_changed","claimed":true}
+  focus TextInput "Find in page"
+step 1: read the frame facts
+  fact theme 0.659 0.391 0.094 1.000
+  fact drag zones gated
+  fact peek report recede 0.00 presented Some((312, 84, 969, 808)) snapshot 0.00 plate ff000000 scrim 000f101c
+step 2: click Button "Close find" in "Peek navigation"
+  missing target
+step 3: host: find closes
+  claims 0
+  event {"type":"keyboard_claim_changed","claimed":false}
+  focus Window
+step 4: read the frame facts
+  fact theme 0.659 0.391 0.094 1.000
+  fact drag zones gated
+  fact peek report recede 0.00 presented Some((312, 44, 969, 848)) snapshot 0.00 plate ff000000 scrim 000f101c

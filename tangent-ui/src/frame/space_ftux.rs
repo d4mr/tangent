@@ -35,6 +35,13 @@ pub(crate) const DRAFT_PROFILE_INFO_LABEL: &str = "About Profiles";
 pub(crate) const DRAFT_PROFILE_INFO: &str = "Profiles keep browsing data separate.";
 pub(crate) const DRAFT_PROFILE_MENU_LABEL: &str = "Profiles";
 pub(crate) const DRAFT_NEW_PROFILE_LABEL: &str = "New Profile…";
+/// The profile sheet's words.
+pub(crate) const PROFILE_SHEET_TITLE: &str = "Create a Profile";
+pub(crate) const PROFILE_SHEET_NOTE: &str = "Profiles keep browsing data separate.";
+pub(crate) const PROFILE_NAME_LABEL: &str = "Profile name…";
+pub(crate) const PROFILE_CANCEL_LABEL: &str = "Cancel";
+pub(crate) const PROFILE_CREATE_LABEL: &str = "Create Profile";
+pub(crate) const PROFILE_CREATING_LABEL: &str = "Creating…";
 pub(crate) const DRAFT_THEME_LABEL: &str = "Choose a Theme";
 pub(crate) const DRAFT_CREATE_LABEL: &str = "Create Space";
 pub(crate) const DRAFT_CREATING_LABEL: &str = "Creating…";
@@ -157,6 +164,15 @@ impl ProfileCreationController {
         )
     }
 
+    /// The open sheet's generation: a failed create keeps it, so the name
+    /// stays; each opening has its own.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn generation(&self) -> Option<u64> {
+        match self.state.as_ref()? {
+            ProfileCreationState::Editing { generation, .. } | ProfileCreationState::Creating { generation, .. } => Some(*generation),
+        }
+    }
+
     pub(crate) fn error(&self) -> Option<&str> {
         match self.state.as_ref()? {
             ProfileCreationState::Editing { error, .. } => error.as_deref(),
@@ -244,7 +260,7 @@ impl SpaceDraftController {
         self.state.is_some() || self.exiting.is_some()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "secant-overlay"))]
     pub(crate) fn is_submitting(&self) -> bool {
         matches!(self.state, Some(SpaceDraftState::Submitting { .. }))
     }
@@ -1094,6 +1110,7 @@ impl BrowserFrame {
             return gpui::Empty.into_any_element();
         };
         let theme = self.theme.clone();
+        let notice_label = notice.clone();
         // Where the top bar's notices stand: the same pill, just below the
         // strip at the window's right. It stays until clicked, so opaque.
         components::pinned_notice_pill(&theme, "profile-rebind-notice", notice)
@@ -1102,13 +1119,9 @@ impl BrowserFrame {
             .top(theme.metrics.edge_padding + theme.metrics.top_bar_height + theme.space.md + theme.space.xs)
             .right(theme.space.lg)
             .max_w(theme.space.xl * 22.0)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.rebind_notice = None;
-                    cx.notify();
-                }),
-            )
+            .role(gpui::Role::Button)
+            .aria_label(notice_label)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_rebind_notice(cx)))
             .into_any_element()
     }
 
@@ -1137,6 +1150,8 @@ impl BrowserFrame {
                 // A floating panel's corner and edge, opaque like a card.
                 components::card_surface(&theme, theme.radius.panel)
                     .id("profile-creation-sheet")
+                    .role(gpui::Role::Dialog)
+                    .aria_label(PROFILE_SHEET_TITLE)
                     .w(theme.space.xl * 24.0)
                     .p(theme.space.xl + theme.space.md)
                     .flex()
@@ -1146,16 +1161,14 @@ impl BrowserFrame {
                             .text_size(theme.text.greeting)
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme.text_primary)
-                            .child("Create a Profile"),
+                            .child(PROFILE_SHEET_TITLE),
                     )
                     .child(
                         div()
                             .mt(theme.space.md)
                             .text_size(theme.text.sidebar_row)
                             .text_color(theme.text_muted)
-                            .child(
-                                "Profiles keep browsing data separate.",
-                            ),
+                            .child(PROFILE_SHEET_NOTE),
                     )
                     .child(
                         div()
@@ -1176,6 +1189,7 @@ impl BrowserFrame {
                             .child(crate::components::caret_follows_text())
                             .child(
                                 Input::new(&self.profile_name_input)
+                                    .aria_label(PROFILE_NAME_LABEL)
                                     .appearance(false)
                                     .bordered(false)
                                     .focus_bordered(false)
@@ -1200,6 +1214,9 @@ impl BrowserFrame {
                             .gap(theme.space.md)
                             .child(
                                 components::secondary_button("profile-creation-cancel", &theme, !creating)
+                                    .role(gpui::Role::Button)
+                                    .aria_label(PROFILE_CANCEL_LABEL)
+                                    .aria_disabled(creating)
                                     .when(!creating, |button| {
                                         button.on_mouse_down(
                                             MouseButton::Left,
@@ -1208,7 +1225,7 @@ impl BrowserFrame {
                                             }),
                                         )
                                     })
-                                    .child("Cancel"),
+                                    .child(PROFILE_CANCEL_LABEL),
                             )
                             .child(
                                 components::primary_button(
@@ -1216,6 +1233,9 @@ impl BrowserFrame {
                                     &theme,
                                     !creating && !name_empty,
                                 )
+                                    .role(gpui::Role::Button)
+                                    .aria_label(if creating { PROFILE_CREATING_LABEL } else { PROFILE_CREATE_LABEL })
+                                    .aria_disabled(creating || name_empty)
                                     .px(theme.space.xl)
                                     .when(!creating && !name_empty, |button| {
                                         button.on_mouse_down(
@@ -1225,11 +1245,7 @@ impl BrowserFrame {
                                             }),
                                         )
                                     })
-                                    .child(if creating {
-                                        "Creating…"
-                                    } else {
-                                        "Create Profile"
-                                    }),
+                                    .child(if creating { PROFILE_CREATING_LABEL } else { PROFILE_CREATE_LABEL }),
                             ),
                     ),
             )
@@ -1555,8 +1571,51 @@ pub(crate) enum DraftPress {
     ThemePicker,
 }
 
+/// The profile sheet's facts for the Secant chrome.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProfileSheetProjection {
+    pub generation: u64,
+    pub creating: bool,
+    pub error: Option<String>,
+    pub name_empty: bool,
+}
+
+/// A press or edit on the Secant profile sheet.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ProfilePress {
+    /// The name field holds this now.
+    Name(String),
+    /// Enter in the field, or Create Profile.
+    Submit,
+    /// Cancel, or Escape while no draft owns it.
+    Cancel,
+}
+
 #[cfg(feature = "secant-overlay")]
 impl BrowserFrame {
+    pub(crate) fn profile_sheet_projection(&self, cx: &App) -> Option<ProfileSheetProjection> {
+        let controller = self.profile_creation.borrow();
+        Some(ProfileSheetProjection {
+            generation: controller.generation()?,
+            creating: controller.is_creating(),
+            error: controller.error().map(str::to_string),
+            name_empty: self.profile_name_input.read(cx).value().trim().is_empty(),
+        })
+    }
+
+    /// One press or edit on the profile sheet.
+    pub(crate) fn profile_sheet_from_chrome(&mut self, press: ProfilePress, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            ProfilePress::Name(name) => self.profile_name_input.update(cx, |input, cx| input.set_value(name, window, cx)),
+            ProfilePress::Submit => self.submit_profile_creation(cx),
+            ProfilePress::Cancel => {
+                self.close_profile_creation(cx);
+            }
+        }
+    }
+
     pub(crate) fn space_draft_projection(&self, cx: &App) -> Option<DraftProjection> {
         let (presentation, interactive, generation) = {
             let controller = self.space_draft.borrow();

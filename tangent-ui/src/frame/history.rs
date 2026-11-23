@@ -17,6 +17,54 @@ use crate::host_event::HostEvent;
 use crate::state::HistoryPanel;
 use gpui_component::input::{InputEvent, InputState};
 
+/// The History dialog's accessible name, and its search field's placeholder.
+#[cfg(any(test, feature = "secant-overlay"))]
+pub(crate) const HISTORY_LABEL: &str = "History";
+pub(crate) const HISTORY_SEARCH_PLACEHOLDER: &str = "Search history…";
+
+/// One entry in the History panel's list: a day heading or a visit row.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HistoryItem {
+    Header(String),
+    Row {
+        /// 1-based arming index matching `HistoryPanel::selection`.
+        arm: usize,
+        url: String,
+        title: String,
+        host: String,
+        armed: bool,
+    },
+}
+
+/// Everything the History panel shows, read from [`HistoryPanelView`] once
+/// per frame for the Secant overlay.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HistoryProjection {
+    /// Bumped on every `open()`: the Secant overlay focuses its search field
+    /// on each new opening.
+    pub opened: u64,
+    pub interactive: bool,
+    pub visibility: f32,
+    pub input: String,
+    pub items: Vec<HistoryItem>,
+}
+
+/// A press, edit or key on the Secant History panel, routed back through
+/// [`HistoryPanelView`]'s own paths.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HistoryPress {
+    Search(String),
+    Arm(usize),
+    Open(String),
+    OpenArmed,
+    Delete(String),
+    Key(String),
+    Close,
+}
+
 /// Events the panel emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
 pub(super) enum HistoryPanelEvent {
@@ -45,6 +93,8 @@ pub(super) struct HistoryPanelView {
     panel: Option<HistoryPanel>,
     /// Open or closed (the input fact), and the entry/exit it is in.
     presence: anim::Presence,
+    /// Bumped on every `open()` so Secant focuses a freshly opened search field.
+    opened: u64,
     /// The search field: gpui-component's editor, so paste, cursor movement,
     /// selection and IME work. Its `Change` is the one query source.
     search: Entity<InputState>,
@@ -69,22 +119,13 @@ impl HistoryPanelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(HISTORY_SEARCH_PLACEHOLDER));
         let search_subscription = cx.subscribe(
             &search,
             |this: &mut HistoryPanelView, input, event, cx| match event {
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
-                    let Some(panel) = this.panel.as_mut() else {
-                        return;
-                    };
-                    if panel.input == text {
-                        return;
-                    }
-                    panel.input = text.clone();
-                    panel.selection = 0;
-                    this.query(text);
-                    cx.notify();
+                    this.search_changed(text, cx);
                 }
                 InputEvent::PressEnter { .. } => this.open_armed(cx),
                 InputEvent::Focus | InputEvent::Blur => {}
@@ -97,9 +138,23 @@ impl HistoryPanelView {
             overlay_glass,
             panel: None,
             presence: anim::Presence::default(),
+            opened: 0,
             search,
             _search_subscription: search_subscription,
         }
+    }
+
+    fn search_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        if panel.input == text {
+            return;
+        }
+        panel.input = text.clone();
+        panel.selection = 0;
+        self.query(text);
+        cx.notify();
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -109,6 +164,7 @@ impl HistoryPanelView {
     /// Open the panel: seed empty search state, grab keys (the host runs the
     /// initial query on history_opened), and rise in.
     pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened += 1;
         self.panel = Some(HistoryPanel {
             input: String::new(),
             selection: 0,
@@ -171,8 +227,11 @@ impl HistoryPanelView {
     /// through `frame::dispatch_keystroke`), which emits the query and opens
     /// the armed row.
     pub(super) fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
+        self.history_key(&event.keystroke.key, cx);
+    }
+
+    fn history_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
             "escape" => {
                 self.close(cx);
                 return;
@@ -191,6 +250,83 @@ impl HistoryPanelView {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Everything the Secant History panel shows while mounted.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn projection(&self) -> Option<HistoryProjection> {
+        let panel = self.panel.as_ref().filter(|_| self.presence.is_mounted())?;
+        let (history, midnight) = {
+            let s = self.state.borrow();
+            (s.history.clone(), s.history_midnight_unix_sec)
+        };
+        let selection = panel.selection;
+        let mut items = Vec::new();
+        let mut last_bucket: i64 = -999;
+        for (ix, entry) in history.iter().enumerate() {
+            let v = entry.visit_time_unix_sec;
+            let bucket = if midnight == 0 || v >= midnight {
+                0
+            } else {
+                1 + ((midnight - v - 1) / 86400)
+            };
+            if bucket != last_bucket {
+                last_bucket = bucket;
+                let label = match bucket {
+                    0 => "Today".to_string(),
+                    1 => "Yesterday".to_string(),
+                    n => format!("{n} days ago"),
+                };
+                items.push(HistoryItem::Header(label));
+            }
+            let armed = selection == ix + 1 || (selection == 0 && ix == 0);
+            let title = if entry.title.trim().is_empty() {
+                entry.url.clone()
+            } else {
+                entry.title.clone()
+            };
+            items.push(HistoryItem::Row {
+                arm: ix + 1,
+                url: entry.url.clone(),
+                title,
+                host: entry.host.clone(),
+                armed,
+            });
+        }
+        Some(HistoryProjection {
+            opened: self.opened,
+            interactive: self.presence.is_open(),
+            visibility: self.presence.visibility(),
+            input: panel.input.clone(),
+            items,
+        })
+    }
+
+    /// One press, edit or key on the Secant History panel, routed through
+    /// the GPUI panel's own paths.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn history_from_chrome(&mut self, press: HistoryPress, cx: &mut Context<Self>) {
+        match press {
+            HistoryPress::Search(text) => self.search_changed(text, cx),
+            HistoryPress::Arm(arm) => {
+                if let Some(panel) = self.panel.as_mut()
+                    && panel.selection != arm
+                {
+                    panel.selection = arm;
+                    cx.notify();
+                }
+            }
+            HistoryPress::Open(url) => {
+                self.bridge.emit(HostEvent::HistoryOpen { url });
+                self.close(cx);
+            }
+            HistoryPress::OpenArmed => self.open_armed(cx),
+            HistoryPress::Delete(url) => {
+                self.bridge.emit(HostEvent::HistoryDelete { url });
+            }
+            HistoryPress::Key(key) => self.history_key(&key, cx),
+            HistoryPress::Close => self.close(cx),
+        }
     }
 
     /// The open panel: search field over time-grouped, deletable visit rows,
@@ -256,6 +392,9 @@ impl HistoryPanelView {
             let row = components::list_row(theme, format!("hist-{ix}"), armed)
                 .group("hist-row")
                 .relative()
+                .role(gpui::Role::Button)
+                .aria_label(title.clone())
+                .aria_selected(armed)
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(panel) = this.panel.as_mut()
                         && panel.selection != arm
@@ -292,6 +431,8 @@ impl HistoryPanelView {
                                 crate::icons::X,
                                 components::list_row_quiet(theme, armed),
                             )
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Delete {title}"))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -323,6 +464,8 @@ impl HistoryPanelView {
             .child(components::presented(
                 components::list_panel(theme, &self.overlay_glass)
                     .id("history-panel")
+                    .role(gpui::Role::Dialog)
+                    .aria_label("History")
                     .max_h(px(480.0))
                     .flex()
                     .flex_col()

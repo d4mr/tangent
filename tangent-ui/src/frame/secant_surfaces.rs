@@ -488,6 +488,13 @@ fn auth_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, auth: &HttpAuth) -> El
 /// field takes Chromium's text when the card appears or Chromium replaces it;
 /// what the user types is theirs.
 fn find_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
+    let controls = find_controls(cx, host, id, find);
+    shell(cx, id, "Find in page").child(controls)
+}
+
+/// The find controls both presentations share: a card's, and the Peek
+/// card's find row.
+pub(super) fn find_controls(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
     let query = cx.state(&format!("find-query-{}-{}", id.0, find.text_serial), || find.text.clone());
     let has_text = !query.get(cx).is_empty();
     let can_step = has_text && !find.no_match();
@@ -517,7 +524,7 @@ fn find_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
         controls = controls.child(if can_step { step.on_press_down(send(action)) } else { step });
     }
     controls = controls.child(El::from(toolbar_button(cx, Glyph::Close, "Close find").key("find-close")).on_press_down(send(SurfaceAction::Dismiss)));
-    shell(cx, id, "Find in page").child(controls)
+    controls
 }
 
 /// An extension refusal's feedback form, or its saved note. Its answers go to

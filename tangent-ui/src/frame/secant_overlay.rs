@@ -67,9 +67,39 @@ pub(crate) struct OverlayPaint {
     pub landing: Option<super::secant_landing::LandingModel>,
     /// A new space's draft, while it is presented (in the sidebar's sheet).
     pub draft: Option<super::secant_space_draft::DraftModel>,
+    /// The Library, while it is open or leaving (in the sidebar's place).
+    pub library: Option<super::secant_library::LibraryModel>,
+    /// The History browse panel, while it is open or leaving.
+    pub history: Option<super::secant_history::HistoryModel>,
+    /// The Reading List section, while it has entries.
+    pub reading_list: Option<secant_sidebar::ReadingListModel>,
+    /// Library · Spaces, while it is wanted or still leaving.
+    pub overview: Option<super::library_overview::OverviewProjection>,
+    /// The extension popup's panel, while its page shows.
+    pub extension_popup: Option<super::extension_popup::ExtensionPopupProjection>,
+    /// The docked DevTools dividers, one per pane with a panel.
+    pub dividers: Vec<super::secant_devtools_divider::DividerModel>,
+    /// The sidebar's edge: the resize handle and the auto-hide strip.
+    pub edge: Option<super::secant_sidebar_edge::EdgeModel>,
+    /// The sidebar's parts beyond its model.
+    pub sidebar_extras: secant_sidebar::SidebarExtras,
+    /// The profile rebind notice, until it is pressed.
+    pub rebind: Option<super::secant_rebind_notice::RebindModel>,
+    /// The Create a Profile sheet, while it is open.
+    pub profile_sheet: Option<super::secant_profile_sheet::ProfileSheetModel>,
+    /// The space icon picker, while it is mounted.
+    pub icon_picker: Option<super::secant_icon_picker::IconPickerModel>,
+    /// The space theme picker, while it is mounted.
+    pub theme_picker: Option<super::secant_theme_picker::ThemePickerModel>,
     /// The window's width in points (the command bar sizes from it).
     pub width: f32,
+    /// The window's height in points (the Spaces stage's).
+    pub height: f32,
     pub scrim: Option<StripScrim>,
+    /// The Peek card, while it shows.
+    pub peek: Option<super::secant_peek::PeekModel>,
+    /// A Peek is attached: its keys are live, card shown or not.
+    pub peek_attached: bool,
     pub agent: AgentOverlayPaint,
     /// The kit theme the chrome wears: the frame's resolved theme (a draft, a
     /// swipe's blend and a slide included).
@@ -98,11 +128,13 @@ impl OverlayPaint {
         };
         // The drag in progress is the GPUI root's (its DragUi); the Secant
         // sidebar's own drags are Secant's, so none comes from there.
-        // Put away, the sidebar is not drawn, as GPUI's is not; a space
-        // draft overrides that, as there (the Library, which does too, is
-        // not ported yet).
+        // Put away, the sidebar is not drawn; a space draft or the Library
+        // overrides that.
         let draft = facts.draft.clone().map(|draft| super::secant_space_draft::DraftModel::capture(draft, theme));
-        let put_away = draft.is_none() && super::sidebar_put_away(
+        let library = facts.library.clone().map(|lib| {
+            super::secant_library::LibraryModel::capture(lib, theme, state.sidebar_width.into(), state.effective_sidebar_width().into(), state.height as f32)
+        });
+        let put_away = draft.is_none() && library.is_none() && super::sidebar_put_away(
             state.sidebar_collapsed,
             state.sidebar_transition_width.is_some(),
             state.sidebar_autohide,
@@ -111,6 +143,11 @@ impl OverlayPaint {
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state, None));
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
+        let history = if state.fullscreen {
+            None
+        } else {
+            facts.history.clone().map(|history| super::secant_history::HistoryModel::capture(history, theme))
+        };
         let site_menu = if state.fullscreen {
             None
         } else {
@@ -120,9 +157,31 @@ impl OverlayPaint {
             .landing
             .clone()
             .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into()));
+        let reading_list = facts.reading_list.clone().map(|list| secant_sidebar::ReadingListModel::capture(list, theme));
+        let overview = if state.fullscreen { None } else { facts.overview.clone() };
+        let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
+        let dividers = if state.fullscreen { Vec::new() } else { super::secant_devtools_divider::capture(state, theme) };
+        let edge = (!state.fullscreen).then(|| super::secant_sidebar_edge::EdgeModel::capture(state));
+        let sidebar_extras = secant_sidebar::SidebarExtras {
+            media: state.media.as_ref().map(|media| super::secant_media_chip::MediaChipModel::capture(media, theme)),
+            split: Some(secant_sidebar::SplitLook::capture(theme)),
+            rename: state.rename().cloned().map(|rename| super::secant_rename::RenameModel::capture(rename, theme)),
+            sheet: facts.sheet.and_then(|motion| secant_sidebar::SheetModel::capture(state, motion, facts.draft_open)),
+            scroll_visit: facts.scroll_visit,
+        };
+        let rebind = if state.fullscreen {
+            None
+        } else {
+            facts.rebind_notice.clone().map(|message| super::secant_rebind_notice::RebindModel::capture(message, theme))
+        };
+        let theme_picker = if state.fullscreen { None } else { facts.theme_picker.clone().map(|picker| super::secant_theme_picker::ThemePickerModel::capture(picker, theme)) };
+        let icon_picker = if state.fullscreen { None } else { facts.icon_picker.clone().map(|picker| super::secant_icon_picker::IconPickerModel::capture(picker, theme)) };
+        let profile_sheet = facts.profile_sheet.clone().map(|sheet| super::secant_profile_sheet::ProfileSheetModel::capture(sheet, theme));
         let agent = AgentOverlayPaint::capture(state, theme);
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, width: state.width as f32, scrim, agent, theme: Some(theme_spec(theme)) }
+        let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
+        let peek_attached = state.peek.is_some();
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)) }
     }
 }
 
@@ -174,24 +233,41 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             root = root.child(secant_top_bar::element(cx, model, host));
         }
         if let Some(model) = &overlay.sidebar {
-            root = root.child(secant_sidebar::element(cx, model, host, overlay.draft.as_ref()));
+            root = root.child(secant_sidebar::element(cx, model, host, overlay.draft.as_ref(), overlay.library.as_ref(), overlay.reading_list.as_ref(), &overlay.sidebar_extras));
         }
-        // The cards over the page, under the Peek scrim and the command
-        // bar, as GPUI's layer sits.
-        if let Some(model) = &overlay.prompts {
-            root = root.child(super::secant_surfaces::element(cx, model, host));
+        // After the sidebar and the bar, so it wins the hit test at the edge.
+        if let Some(edge) = &overlay.edge {
+            root = root.child(super::secant_sidebar_edge::element(edge, host));
         }
     }
     if let Some(scrim) = &overlay.scrim {
         root = root.child(scrim_element(scrim));
     }
+    // The card over the scrim, under Landing.
+    if let (Some(peek), Some(host)) = (&overlay.peek, &host) {
+        root = root.child(super::secant_peek::element(cx, peek, host));
+    }
     // Landing over the empty island, above the Peek scrim.
     if let (Some(landing), Some(host)) = (&overlay.landing, &host) {
         root = root.child(super::secant_landing::element(cx, landing, host));
     }
+    if let Some(host) = &host {
+        // The dividers in the page's gaps, then the cards over the page, under
+        // every chrome overlay.
+        root = root.child(super::secant_devtools_divider::element(&overlay.dividers, host));
+        if let Some(model) = &overlay.overview {
+            root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
+        }
+        if let Some(model) = &overlay.prompts {
+            root = root.child(super::secant_surfaces::element(cx, model, host));
+        }
+    }
     root = root.child(agent_element(&overlay.agent));
     if let (Some(menu), Some(host)) = (&overlay.site_menu, &host) {
         root = root.child(super::secant_site_menu::element(cx, menu, host));
+    }
+    if let (Some(popup), Some(host)) = (&overlay.extension_popup, &host) {
+        root = root.child(super::secant_extension_popup::element(cx, popup, host));
     }
     if let (Some(draft), Some(host)) = (&overlay.draft, &host)
         && let Some(menu) = super::secant_space_draft::menu_layer(cx, draft, host)
@@ -201,6 +277,21 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(palette), Some(host)) = (&overlay.command_bar, &host) {
         root = root.child(secant_command_bar::element(cx, palette, host, overlay.width));
     }
+    if let (Some(picker), Some(host)) = (&overlay.theme_picker, &host) {
+        root = root.child(super::secant_theme_picker::element(cx, picker, host));
+    }
+    if let (Some(picker), Some(host)) = (&overlay.icon_picker, &host) {
+        root = root.child(super::secant_icon_picker::element(cx, picker, host));
+    }
+    if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
+        root = root.child(super::secant_profile_sheet::element(cx, sheet, host));
+    }
+    if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
+        root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
+    }
+    if let (Some(history), Some(host)) = (&overlay.history, &host) {
+        root = root.child(super::secant_history::element(cx, history, host, overlay.width));
+    }
     // Escape discards an open draft wherever the keyboard is, as the GPUI
     // root's key routing puts it first.
     if let (Some(draft), Some(host)) = (&overlay.draft, &host)
@@ -208,6 +299,54 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     {
         let host = host.clone();
         root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::Draft(super::space_ftux::DraftPress::Cancel)));
+    } else if let (Some(_), Some(host)) = (&overlay.profile_sheet, &host) {
+        // With no draft around it, the sheet's own Escape.
+        let host = host.clone();
+        root = root.shortcut_through("escape", move |act| {
+            act.blur();
+            host.request(secant_sidebar::RootRequest::Profile(super::space_ftux::ProfilePress::Cancel));
+        });
+    } else if let (Some(_), Some(host)) = (&overlay.sidebar_extras.rename, &host) {
+        // An open rename's Escape, wherever the keyboard is.
+        let host = host.clone();
+        root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Cancel)));
+    } else if let (Some(picker), Some(host)) = (&overlay.icon_picker, &host)
+        && picker.picker.interactive
+    {
+        let host = host.clone();
+        root = root.shortcut_through("escape", move |act| {
+            act.blur();
+            host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
+        });
+    } else if let (Some(history), Some(host)) = (&overlay.history, &host)
+        && history.history.interactive
+    {
+        for chord in ["escape", "up", "down"] {
+            let host = host.clone();
+            root = root.shortcut_through(chord, move |_| {
+                host.request(secant_sidebar::RootRequest::History(super::history::HistoryPress::Key(chord.to_string())))
+            });
+        }
+    } else if let (Some(library), Some(host)) = (&overlay.library, &host)
+        && library.lib.interactive
+    {
+        // The Library takes Escape and its section keys wherever the keyboard
+        // is (not taken).
+        for (chord, key, platform) in [("escape", "escape", false), ("cmd-1", "1", true), ("cmd-2", "2", true), ("cmd-3", "3", true)] {
+            let host = host.clone();
+            root = root.shortcut_through(chord, move |_| {
+                host.request(secant_sidebar::RootRequest::Library(super::library::LibraryPress::Key(key.to_string(), platform)))
+            });
+        }
+    }
+    // The picker's Tab, under a draft too: only Escape is the draft's.
+    if let (Some(picker), Some(host), None) = (&overlay.icon_picker, &host, &overlay.sidebar_extras.rename)
+        && picker.picker.interactive
+    {
+        for chord in ["tab", "shift-tab"] {
+            let host = host.clone();
+            root = root.shortcut(chord, move |_| host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::SwitchTab)));
+        }
     }
     root
 }
@@ -327,9 +466,62 @@ pub(crate) struct OverlayRoot {
     /// The draft's profile row in the last layout, and its menu's radius.
     draft_profile_row: Option<[f32; 4]>,
     draft_menu_radius: f32,
+    /// The Library's fresh search as the paint shows it (none on Spaces or
+    /// leaving), the one its field last took focus for, and its kind menu's
+    /// radius.
+    library_fresh: Option<u64>,
+    library_focused_for: u64,
+    library_menu_radius: f32,
+    /// The History panel's opening on screen (none while leaving), and the
+    /// opening its search field last took focus for.
+    history_opened: Option<u64>,
+    history_focused_for: u64,
     /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
     /// Tab walks its controls and Escape gives the keyboard back.
     chrome_keyboard: bool,
+    /// Where the shown extension popup's place goes, once this root is the
+    /// overlay; its page's and its panel's corner radius.
+    popup: Option<(super::extension_popup::PopupPlaced, HostBridge)>,
+    popup_radius: f32,
+    popup_panel_radius: f32,
+    /// The dividers the paint shows: each claims its gap from the page.
+    divider_keys: Vec<String>,
+    /// The Spaces stage shows (it claims the page under it), and has the
+    /// Library's arrows and Enter.
+    overview_shown: bool,
+    overview_keys: bool,
+    /// A button went down on the stage: only the press is answered, so its
+    /// release is not taken.
+    overview_pressed: bool,
+    /// The sidebar's edge as the paint shows it.
+    edge: Option<super::secant_sidebar_edge::EdgeModel>,
+    /// The Today rows standing in split pairs, with their groups.
+    split_rows: Vec<(String, u32)>,
+    /// The rename the paint shows, its opening's count, and the opening
+    /// its field took the keyboard for.
+    rename: Option<crate::state::Rename>,
+    rename_serial: u64,
+    rename_focused_for: u64,
+    /// The profile sheet's opening as the paint shows it, and the opening
+    /// its field took the keyboard for.
+    profile_sheet: Option<u64>,
+    profile_sheet_focused_for: u64,
+    /// The icon picker's search reset as the paint shows it, and the one
+    /// its field took the keyboard for.
+    icon_picker_reset: Option<u64>,
+    icon_picker_focused_for: u64,
+    /// The icon picker's corner radius.
+    icon_picker_radius: f32,
+    /// The theme picker's corner radius while it is mounted, and whether it
+    /// is open, not leaving.
+    theme_picker_radius: f32,
+    theme_picker_open: bool,
+    /// A Peek is attached: Escape, Cmd-W and Cmd-O may be its.
+    peek_attached: bool,
+    /// A swipe holds the sheet.
+    swiping: bool,
+    /// The space whose column takes input (`Some(None)`: the draft's).
+    live_space: Option<Option<uuid::Uuid>>,
 }
 
 /// secant-kit's command bar panel: its key and corner radius.
@@ -364,7 +556,13 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .map(|i| ui.rect_of_key_in(probe_keys::TOP_BAR, &format!("pinned-{i}")))
         .take_while(Option::is_some)
         .map(|rect| (probe_keys::RIGHT_CLUSTER, rect));
-    for (key, rect) in own.chain(parts).chain(pinned) {
+    // The media chip stands on the rail: one footer for the zones, as GPUI's
+    // footer holds both. Its empty slot adds nothing.
+    let chip = ui
+        .rect_of_key(super::secant_media_chip::CHIP)
+        .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
+        .map(|rect| (probe_keys::SIDEBAR_FOOTER, Some(rect)));
+    for (key, rect) in own.chain(parts).chain(pinned).chain(chip) {
         let Some([x, y, w, h]) = rect else { continue };
         rects
             .entry(key)
@@ -380,7 +578,11 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
 
 impl OverlayRoot {
     pub(crate) fn new(scale: f32) -> Self {
-        Self { ui: new_ui(scale), size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, chrome_keyboard: false }
+        Self::with_ui(new_ui(scale))
+    }
+
+    fn with_ui(ui: Ui) -> Self {
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None }
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -406,17 +608,36 @@ impl OverlayRoot {
         self.claims = Some((cell, bridge));
     }
 
-    /// Each shown card's rect, as the window's input claims.
+    /// Take the extension popup's placement: from now on it is the shown
+    /// panel's page.
+    pub(crate) fn take_over_popup(&mut self, cell: super::extension_popup::PopupPlaced, bridge: HostBridge) {
+        cell.take_over();
+        self.popup = Some((cell, bridge));
+    }
+
+    /// Tell the host where the shown popup's page is, as laid out.
+    fn publish_popup(&self) {
+        if let Some((cell, bridge)) = &self.popup
+            && let Some(rect) = self.ui.rect_of_key(super::secant_extension_popup::PAGE)
+        {
+            cell.report(bridge, rect, self.popup_radius);
+        }
+    }
+
+    /// Each shown card's and divider's rect, as the window's input claims.
     fn publish_claims(&self) {
         if let Some((cell, bridge)) = &self.claims {
-            let rects = self.prompt_cards.iter().filter_map(|key| self.ui.rect_of_key(key)).collect();
+            let stage = self
+                .overview_shown
+                .then(|| self.ui.rect_of_key(super::secant_library_overview::STAGE))
+                .flatten()
+                .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+            let rects = self.divider_keys.iter().chain(&self.prompt_cards).filter_map(|key| self.ui.rect_of_key(key)).chain(stage).collect();
             super::surfaces::publish_claims(cell, bridge, rects);
         }
     }
 
-    /// The frontmost glass panel shown: the command bar's. (The site menu
-    /// and the other panels are not ported yet; GPUI's unseen ones are
-    /// never published.)
+    /// The frontmost glass panel shown.
     fn publish_glass(&self) {
         if let Some((cell, bridge)) = &self.glass {
             // The frontmost glass shown: the command bar over the bar's
@@ -425,9 +646,13 @@ impl OverlayRoot {
                 .ui
                 .rect_of_key(PALETTE_PANEL)
                 .map(|rect| (rect, PALETTE_RADIUS))
+                .or_else(|| self.ui.rect_of_key(super::secant_history::PANEL).map(|rect| (rect, super::secant_history::PANEL_RADIUS)))
+                .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
                 .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
+                .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, self.icon_picker_radius)))
+                .or_else(|| self.ui.rect_of_key(super::secant_theme_picker::PANEL).map(|rect| (rect, self.theme_picker_radius)))
                 .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
-                .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
+                    .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
                 .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, crate::state::ISLAND_RADIUS)));
             super::overlay_glass::publish(cell, bridge, panel);
         }
@@ -453,6 +678,12 @@ impl OverlayRoot {
     /// What the chrome asked of the frame's root since the last call.
     pub(crate) fn take_requests(&mut self) -> Vec<secant_sidebar::RootRequest> {
         self.sidebar.as_ref().map(|host| host.take_requests()).unwrap_or_default()
+    }
+
+    /// Whether the chrome has asked the root for something not yet run.
+    #[cfg(test)]
+    pub(crate) fn has_requests(&self) -> bool {
+        self.sidebar.as_ref().is_some_and(|host| host.has_requests())
     }
 
     /// Push the zones this root's last layout and the frame's gating flags
@@ -481,6 +712,7 @@ impl OverlayRoot {
         }
         self.publish_glass();
         self.publish_claims();
+        self.publish_popup();
         // A command bar opening takes the keyboard, its text selected.
         if self.opening != self.focused_opening {
             self.focused_opening = match self.opening {
@@ -502,6 +734,41 @@ impl OverlayRoot {
             && self.ui.focus_key(super::secant_space_draft::FIELD)
         {
             self.draft_focused_for = generation;
+        }
+        // A fresh Library search takes the keyboard.
+        if let Some(fresh) = self.library_fresh
+            && fresh != self.library_focused_for
+            && self.ui.focus_key(super::secant_library::FIELD)
+        {
+            self.library_focused_for = fresh;
+        }
+        // A freshly opened History panel's search field takes the keyboard.
+        if let Some(opened) = self.history_opened
+            && opened != self.history_focused_for
+            && self.ui.focus_key(super::secant_history::FIELD)
+        {
+            self.history_focused_for = opened;
+        }
+        // An inline rename's field takes the keyboard, its text selected.
+        if self.rename.is_some()
+            && self.rename_serial != self.rename_focused_for
+            && self.ui.focus_key(super::secant_rename::FIELD)
+        {
+            self.rename_focused_for = self.rename_serial;
+        }
+        // The icon picker's search takes the keyboard each time it starts over.
+        if let Some(reset) = self.icon_picker_reset
+            && reset != self.icon_picker_focused_for
+            && self.ui.focus_key(super::secant_icon_picker::FIELD)
+        {
+            self.icon_picker_focused_for = reset;
+        }
+        // The profile sheet's name takes the keyboard as it opens.
+        if let Some(generation) = self.profile_sheet
+            && generation != self.profile_sheet_focused_for
+            && self.ui.focus_key(super::secant_profile_sheet::FIELD)
+        {
+            self.profile_sheet_focused_for = generation;
         }
         // Landing's field focused holds the keyboard: the root's claim.
         let on_landing = self.ui.focused_key().is_some_and(|key| key == super::secant_landing::FIELD);
@@ -541,7 +808,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn with_tree(tree: impl Fn() -> El + 'static) -> Self {
         let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| tree());
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, chrome_keyboard: false }
+        Self::with_ui(ui)
     }
 
     pub(crate) fn ui(&mut self) -> &mut Ui {
@@ -555,12 +822,81 @@ impl OverlayRoot {
             self.theme = Some(theme);
         }
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
+        self.popup_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.page_radius);
+        self.popup_panel_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.panel_radius);
+        self.divider_keys = paint_spec.dividers.iter().map(|divider| super::secant_devtools_divider::key(divider.pane)).collect();
+        self.edge = paint_spec.edge;
+        self.icon_picker_reset = paint_spec.icon_picker.as_ref().filter(|picker| picker.picker.interactive).map(|picker| picker.picker.reset);
+        self.icon_picker_radius = paint_spec.icon_picker.as_ref().map_or(0.0, |picker| picker.radius);
+        self.theme_picker_radius = paint_spec.theme_picker.as_ref().map_or(0.0, |picker| picker.radius);
+        self.theme_picker_open = paint_spec.theme_picker.as_ref().is_some_and(|picker| picker.picker.interactive);
+        self.profile_sheet = paint_spec.profile_sheet.as_ref().map(|sheet| sheet.sheet.generation);
+        // A row that joins or leaves a pair is rebuilt where it stands: the
+        // keyboard does not stay on it.
+        let split_rows = paint_spec.sidebar.as_ref().map(secant_sidebar::split_rows).unwrap_or_default();
+        if let Some(focused) = self.ui.focused_key().map(str::to_string) {
+            let group = |rows: &[(String, u32)]| rows.iter().find(|(key, _)| *key == focused).map(|(_, group)| *group);
+            if group(&self.split_rows) != group(&split_rows) {
+                self.ui.blur();
+            }
+        }
+        self.split_rows = split_rows;
+        // A row that left the column takes the keyboard with it, to no one (not
+        // up to the sidebar).
+        if let (Some(model), Some(focused)) = (paint_spec.sidebar.as_ref(), self.ui.focused_key().map(str::to_string))
+            && secant_sidebar::row_is_gone(&focused, model, paint_spec.sidebar_extras.sheet.as_ref())
+        {
+            self.ui.blur();
+        }
+        // Each column is keyed by its space: when the live column becomes
+        // another space's, whatever in it held the keyboard (New Tab too) lets
+        // it go.
+        let live_space = paint_spec.sidebar.as_ref().map(|model| secant_sidebar::live_space(model, paint_spec.sidebar_extras.sheet.as_ref()));
+        if live_space != self.live_space {
+            if let Some(focused) = self.ui.focused_key().map(str::to_string)
+                && self.ui.rect_of_key_in("space-column", &focused).is_some()
+            {
+                self.ui.blur();
+            }
+            self.live_space = live_space;
+        }
+        self.overview_shown = paint_spec.overview.is_some();
+        self.peek_attached = paint_spec.peek_attached;
+        self.swiping = paint_spec.sidebar_extras.sheet.as_ref().is_some_and(|sheet| sheet.swiping);
+        self.overview_keys = paint_spec.overview.as_ref().is_some_and(|overview| overview.takes_keys) && paint_spec.command_bar.is_none();
         self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.keys()).unwrap_or_default();
         self.find_focus = paint_spec.prompts.as_ref().map(|prompts| prompts.find_focus()).unwrap_or_default();
+        if let Some(peek) = &paint_spec.peek {
+            self.prompt_cards.extend(peek.claim_key().map(str::to_string));
+            self.find_focus.extend(peek.find_focus());
+        }
         self.landing_fresh = paint_spec.landing.as_ref().map(|landing| landing.landing.fresh);
         self.draft_menu_radius = paint_spec.draft.as_ref().map_or(0.0, |draft| draft.panel_radius);
         self.draft_generation = paint_spec.draft.as_ref().filter(|draft| draft.draft.interactive).map(|draft| draft.draft.generation);
+        self.library_menu_radius = paint_spec.library.as_ref().map_or(0.0, |library| library.radius_panel);
+        self.library_fresh = paint_spec
+            .library
+            .as_ref()
+            .filter(|library| library.lib.interactive && library.lib.section != crate::state::LibrarySection::Spaces)
+            .map(|library| library.lib.search_fresh);
+        self.history_opened = paint_spec
+            .history
+            .as_ref()
+            .filter(|history| history.history.interactive)
+            .map(|history| history.history.opened);
         let mut paint_spec = paint_spec;
+        // A rename opening, as GPUI's `load_rename` tells them apart: each
+        // is a fresh field that takes the keyboard.
+        let rename = paint_spec.sidebar_extras.rename.as_ref().map(|model| model.rename.clone());
+        if rename != self.rename {
+            if rename.is_some() {
+                self.rename_serial += 1;
+            }
+            self.rename = rename;
+        }
+        if let Some(model) = &mut paint_spec.sidebar_extras.rename {
+            model.serial = self.rename_serial;
+        }
         if let Some(draft) = &mut paint_spec.draft {
             draft.anchor = self.draft_profile_row;
         }
@@ -620,8 +956,121 @@ impl OverlayRoot {
     /// surface is the page's.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
+        if kind == 0 {
+            self.overview_pressed = self.stage_is_at(x as f32, y as f32);
+        }
+        // The open icon picker: GPUI's backdrop consumes the scroll outside
+        // its panel, and closes on a press there that still lands below.
+        let outside_picker = self.icon_picker_reset.is_some()
+            && !self.ui.rect_of_key(super::secant_icon_picker::PANEL).is_some_and(|[rx, ry, w, h]| {
+                (x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h
+            });
+        // The theme picker's catcher closes on a left press outside its
+        // panel, which still lands below.
+        let outside_theme = self.theme_picker_open
+            && !self.ui.rect_of_key(super::secant_theme_picker::PANEL).is_some_and(|[rx, ry, w, h]| {
+                (x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h
+            });
+        if outside_picker && matches!(kind, 3 | 5 | 6 | 7) {
+            return self.settle(true);
+        }
+        // A scroll on the sidebar feeds the space swipe, the one machine
+        // (frame/swipe.rs). While it holds the sheet the deltas stop there:
+        // they do not scroll a column riding under the finger. Either way
+        // the host hears "not taken", as GPUI's scroll listeners never stop
+        // an event.
+        let on_sidebar = matches!(kind, 3 | 5 | 6 | 7) && self.sidebar_is_at(x as f32, y as f32);
+        if on_sidebar && let Some(host) = &self.sidebar {
+            let phase = match kind {
+                5 => gpui::TouchPhase::Started,
+                6 => gpui::TouchPhase::Ended,
+                _ => gpui::TouchPhase::Moved,
+            };
+            host.request(secant_sidebar::RootRequest::SwipeScroll { dx: dx as f32, dy: dy as f32, phase, momentum: kind == 7 });
+        }
+        if on_sidebar {
+            if !self.swiping && let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) {
+                self.ui.input(input);
+            }
+            return self.settle(false);
+        }
         let handled = mouse_input(kind, x, y, button, bits, clicks, dx, dy).is_some_and(|input| self.ui.input(input).yes());
+        let handled = handled && !(kind == 1 && std::mem::take(&mut self.overview_pressed));
+        // A window-level drag's moves leave the pointer to the host too.
+        let handled = handled && !(kind == 2 && self.sidebar.as_ref().is_some_and(|host| host.chrome_drag_live()));
+        // A press no control took, outside the Peek, dismisses it: GPUI's
+        // root listener, under every control that stops the press.
+        if kind == 0 && button == 0 && !handled
+            && let Some(host) = &self.sidebar
+        {
+            host.press_outside_peek(x as f32, y as f32);
+        }
+        if outside_theme && kind == 0 && !matches!(button, 1 | 2)
+            && let Some(host) = &self.sidebar
+        {
+            host.request(secant_sidebar::RootRequest::ThemePicker(super::theme_picker::ThemePress::Dismiss));
+        }
+        if outside_picker && kind == 0 && button != 2 {
+            if self.ui.focused_key() == Some(super::secant_icon_picker::FIELD) {
+                self.ui.blur();
+            }
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
+            }
+        }
+        // The live divider drag is tracked at the window's level, wherever the
+        // pointer has gone.
+        if let Some(host) = &self.sidebar {
+            host.track_divider_drag(kind, x as f32, y as f32, button, clicks);
+            host.track_theme_drag(kind, x as f32, y as f32, button);
+            host.track_sidebar_edge(self.edge, kind, x as f32, y as f32, button, self.size);
+        }
         self.settle(handled)
+    }
+
+    /// A floating surface is drawn over this point.
+    fn panel_is_at(&self, x: f32, y: f32) -> bool {
+        let within = |rect: Option<[f32; 4]>| rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h);
+        let above = [
+            PALETTE_PANEL,
+            super::secant_history::PANEL,
+            super::secant_extension_popup::PANEL,
+            secant_kit::chrome::SITE_MENU_GLASS,
+            super::secant_icon_picker::PANEL,
+            super::secant_theme_picker::PANEL,
+        ];
+        above.into_iter().chain(self.prompt_cards.iter().map(String::as_str)).any(|key| within(self.ui.rect_of_key(key)))
+    }
+
+    /// The Spaces stage is what the pointer is on: inside it, under none of
+    /// the surfaces drawn above it.
+    fn stage_is_at(&self, x: f32, y: f32) -> bool {
+        let within = |rect: Option<[f32; 4]>| rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h);
+        self.overview_shown && within(self.ui.rect_of_key(super::secant_library_overview::STAGE)) && !self.panel_is_at(x, y)
+    }
+
+    /// The sidebar is what the pointer is on: inside it, under no surface
+    /// or stage drawn above it, and not on a Peek's card.
+    fn sidebar_is_at(&self, x: f32, y: f32) -> bool {
+        let within = |rect: Option<[f32; 4]>| rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h);
+        within(self.ui.rect_of_key(probe_keys::SIDEBAR))
+            && !self.panel_is_at(x, y)
+            && !self.stage_is_at(x, y)
+            && !within(self.ui.rect_of_key(super::secant_peek::CARD))
+    }
+
+    /// An arrow or Enter for the Spaces overview, wherever the keyboard is (not
+    /// taken). The kit's cursor reads keys only through focus, so its stage
+    /// holds focus for this one key.
+    fn overview_key(&mut self, key: Key, modifiers: Modifiers) {
+        let before = self.ui.focused_key().map(str::to_string);
+        if self.ui.focus_key(super::secant_library_overview::STAGE) {
+            self.ui.input(Input::KeyDown { key, modifiers, repeat: false });
+            match before {
+                Some(before) if self.ui.focus_key(&before) => {}
+                _ => self.ui.blur(),
+            }
+        }
     }
 
     /// One host key event; whether a surface took it. An unclaimed printable
@@ -633,6 +1082,9 @@ impl OverlayRoot {
         let modifiers = modifiers(bits);
         let handled = if !is_down {
             self.ui.input(Input::KeyUp { key, modifiers }).yes()
+        } else if self.overview_keys && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
+            self.overview_key(key, modifiers);
+            false
         } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
             true
         } else if self.chrome_keyboard && key == Key::Escape && modifiers == Modifiers::NONE {
@@ -650,7 +1102,31 @@ impl OverlayRoot {
                 _ => false,
             }
         };
+        if is_down && !handled {
+            self.route_peek_key(key, modifiers);
+        }
         self.settle(handled)
+    }
+
+    /// A key no surface took, while a Peek is attached and the chrome holds the
+    /// keyboard: the root's one key precedence decides whether it is the
+    /// Peek's.
+    fn route_peek_key(&self, key: Key, modifiers: Modifiers) {
+        if !self.peek_attached || !(self.chrome_keyboard || self.ui.focused_key().is_some()) {
+            return;
+        }
+        let command = Modifiers { cmd: true, ..Modifiers::NONE };
+        let (name, platform) = match key {
+            Key::Escape if modifiers == Modifiers::NONE => ("escape", false),
+            Key::Char('w') if modifiers == command => ("w", true),
+            Key::Char('o') if modifiers == command => ("o", true),
+            _ => return,
+        };
+        // A surface already acted on this key (the command bar's Escape asked
+        // to close): it runs first and would hide who owned the key.
+        if let Some(host) = self.sidebar.as_ref().filter(|host| !host.has_requests()) {
+            host.request(secant_sidebar::RootRequest::PeekKey { key: name, platform });
+        }
     }
 }
 
@@ -802,8 +1278,23 @@ mod tests {
             site_menu: None,
             landing: None,
             draft: None,
+            library: None,
+            history: None,
+            reading_list: None,
+            overview: None,
+            extension_popup: None,
+            dividers: Vec::new(),
+            edge: None,
+            sidebar_extras: Default::default(),
+            rebind: None,
+            profile_sheet: None,
+            icon_picker: None,
+            theme_picker: None,
             width: s.width as f32,
+            height: s.height as f32,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
+            peek: None,
+            peek_attached: false,
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
             theme: None,
         }

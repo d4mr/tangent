@@ -54,7 +54,7 @@ pub(crate) mod anim;
 mod devtools_divider;
 mod drag;
 mod drag_regions;
-mod extension_popup;
+pub(crate) mod extension_popup;
 mod history;
 mod landing;
 mod library;
@@ -106,6 +106,32 @@ pub(crate) mod secant_site_menu;
 pub(crate) mod secant_landing;
 #[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_space_draft;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_library;
+#[cfg(feature = "secant-overlay")]
+mod secant_library_overview;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_history;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_extension_popup;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_devtools_divider;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_sidebar_edge;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_rebind_notice;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_media_chip;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_rename;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_profile_sheet;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_icon_picker;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_theme_picker;
+#[cfg(feature = "secant-overlay")]
+pub(crate) mod secant_peek;
 #[cfg(all(test, feature = "secant-overlay"))]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
@@ -868,9 +894,9 @@ pub(crate) fn host_now() -> f64 {
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
-/// Drive one host frame for BOTH of a window's surfaces: the overlay's
-/// embedded window first (its render writes the shared theme and runs the
-/// animation clocks), then the underlay — drawn only when a fact it paints
+/// Drive one host frame for BOTH of a window's surfaces: the overlay first
+/// (GPUI's draw, or under the Secant overlay the same frame facts advanced
+/// with no draw: [`BrowserFrame::advance_unseen`]), then the underlay — drawn only when a fact it paints
 /// changed since its last draw ([`UnderlayFacts`], the same capture its
 /// render reads) or its renderer still owes a presentation. Returns the
 /// OVERLAY's liveness: a poisoned underlay logs and is simply not drawn
@@ -882,6 +908,9 @@ pub fn fire_window_frame(entry: &WindowEntry) -> bool {
     // Secant surfaces run their own clocks on it (embed-first: the host
     // owns the clock).
     let now = host_now();
+    #[cfg(feature = "secant-overlay")]
+    let alive = if entry.secant_overlay().is_some() { advance_unseen_frame(entry) } else { entry.window.fire_frame() };
+    #[cfg(not(feature = "secant-overlay"))]
     let alive = entry.window.fire_frame();
     tick_underlay(entry, now);
     #[cfg(feature = "secant-overlay")]
@@ -889,8 +918,19 @@ pub fn fire_window_frame(entry: &WindowEntry) -> bool {
     alive
 }
 
-/// The Secant overlay's tick, after the GPUI root's frame (which wrote the
-/// shared theme and ran the clocks): attach once the wait is over, then
+/// A host frame with the Secant overlay live: the root's frame facts advance
+/// and no GPUI frame is drawn. A tick that re-enters a live dispatch skips,
+/// as `fire_frame` does; a panic poisons the window, as a draw's does.
+#[cfg(feature = "secant-overlay")]
+fn advance_unseen_frame(entry: &WindowEntry) -> bool {
+    let gpui_window = entry.gpui_window;
+    entry.window.run_unseen_frame(|| {
+        with_app(|cx| gpui_window.update(cx, |frame, window, cx| frame.advance_unseen(window, cx)).ok());
+    })
+}
+
+/// The Secant overlay's tick, after the root advanced this frame's facts
+/// (the shared theme, the clocks, the zones' gate): attach once the wait is over, then
 /// draw what the window's state and theme say the ported surfaces paint.
 #[cfg(feature = "secant-overlay")]
 fn tick_secant_overlay(entry: &WindowEntry, now: f64) {
@@ -929,6 +969,11 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) {
                     Some(cell) => overlay.root().take_over_claims(cell, HostBridge::for_window(entry.state.clone())),
                     None => log::error!("the Secant overlay could not take the input claims over; GPUI keeps them"),
                 }
+                // And the extension popup's placement: the shown panel's.
+                match with_app(|cx| gpui_window.read(cx).map(|frame| frame.extension_popup_placed.clone()).ok()).flatten() {
+                    Some(cell) => overlay.root().take_over_popup(cell, HostBridge::for_window(entry.state.clone())),
+                    None => log::error!("the Secant overlay could not take the popup's placement over; GPUI keeps it"),
+                }
                 overlay.root().attach_sidebar(entry.state.clone(), HostBridge::for_window(entry.state.clone()));
                 SecantOverlaySlot::Live(Rc::new(RefCell::new(overlay)))
             }
@@ -961,22 +1006,33 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) {
         // laying out (a palette opening). Deduped, so only changes leave.
         overlay.root().push_drag_zones(fullscreen);
     }
+    // A layout can ask too (a field that took focus reports it).
+    run_overlay_requests(entry, &overlay);
 }
 
-/// Run what the Secant overlay's input asked of the GPUI root, after the
-/// input, as the run-command FFI does.
+/// Run what the Secant overlay's input or layout asked of the GPUI root,
+/// after it, as the run-command FFI does.
 #[cfg(feature = "secant-overlay")]
 pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
     let requests = match overlay.try_borrow_mut() {
         Ok(mut overlay) => overlay.root().take_requests(),
         Err(_) => return,
     };
-    let gpui_window = entry.gpui_window;
-    for request in requests {
-        update_app_later(move |cx| {
-            gpui_window.update(cx, |frame, window, cx| frame.run_root_request(request, window, cx)).ok();
-        });
+    if requests.is_empty() {
+        return;
     }
+    let gpui_window = entry.gpui_window;
+    // One input's requests are one dispatch, as GPUI's listeners for one
+    // event are: no frame can be drawn between them.
+    update_app_later(move |cx| {
+        gpui_window
+            .update(cx, |frame, window, cx| {
+                for request in requests {
+                    frame.run_root_request(request, window, cx);
+                }
+            })
+            .ok();
+    });
 }
 
 #[cfg_attr(not(feature = "secant-underlay"), allow(unused_variables))]
@@ -1832,6 +1888,10 @@ impl BrowserFrame {
             peek_origin_image: None,
             peek_first_frame_logged: 0,
             last_presentation: None,
+            #[cfg(feature = "secant-overlay")]
+            peek_frame: None,
+            #[cfg(all(test, feature = "secant-overlay"))]
+            render_nothing: false,
             prev_empty_state: false,
             ghost_morph: None,
             prev_as_tile: false,
@@ -1839,6 +1899,10 @@ impl BrowserFrame {
             site_menu: menus::SiteMenu::new(),
             icon_picker_presence: anim::Presence::default(),
             icon_picker_shown: None,
+            #[cfg(feature = "secant-overlay")]
+            icon_picker_reset: 0,
+            #[cfg(feature = "secant-overlay")]
+            icon_picker_cells: RefCell::new(None),
             extension_pending_id: None,
             extension_popup: None,
             extension_popup_right: None,
@@ -1953,6 +2017,16 @@ impl BrowserFrame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_overview_event(event, window, cx);
+    }
+
+    /// The one gateway for what the overview asks, from either chrome.
+    fn run_overview_event(
+        &mut self,
+        event: &library_overview::OverviewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use library_overview::{OverviewEvent, OverviewItem};
         match event {
             OverviewEvent::Go { space, item } => {
@@ -2028,6 +2102,7 @@ impl BrowserFrame {
                 );
                 cx.notify();
             }
+            SidebarEvent::FocusRoot => window.focus(&self.focus_handle, cx),
             SidebarEvent::OpenSpaceDraft => self.open_space_draft(window, cx),
             SidebarEvent::CancelSpaceDraft => {
                 self.discard_space_draft(cx);
@@ -2573,6 +2648,12 @@ pub struct BrowserFrame {
     /// a callback installed late still receives the current facts on the
     /// next render.
     last_presentation: Option<crate::state::PeekPresentationReport>,
+    /// This frame's Peek motion, for the chrome that paints the card.
+    #[cfg(feature = "secant-overlay")]
+    peek_frame: Option<PeekMotion>,
+    /// The gate's Secant driver: this root renders nothing at all.
+    #[cfg(all(test, feature = "secant-overlay"))]
+    render_nothing: bool,
     /// Tracks the previous frame's empty_state to detect the arrival edge.
     prev_empty_state: bool,
     /// Favorite drag morph: the flip Instant + target form (true = tile)
@@ -2590,6 +2671,12 @@ pub struct BrowserFrame {
     /// through the exit, after WindowState's target is gone).
     icon_picker_presence: anim::Presence,
     icon_picker_shown: Option<crate::state::IconPickerTarget>,
+    /// Counts each time the picker's search starts over.
+    #[cfg(feature = "secant-overlay")]
+    icon_picker_reset: u64,
+    /// The Secant grid's results, for this tab, query and group.
+    #[cfg(feature = "secant-overlay")]
+    icon_picker_cells: RefCell<Option<(crate::state::IconPickerTab, String, u8, Rc<[spaces::IconCell]>)>>,
     /// Extension whose popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -2646,9 +2733,54 @@ impl BrowserFrame {
                 self.card_field_focused_in_chrome(focused, cx);
             }
             secant_sidebar::RootRequest::LandingFocused(focused) => self.landing_focused_in_chrome(focused, cx),
+            secant_sidebar::RootRequest::ClosePeek { peek, promote } => self.begin_peek_close(&peek, promote, cx),
+            secant_sidebar::RootRequest::PeekKey { key, platform } => {
+                if let KeyOwner::ClosePeek { promote } = KeySurfaces::read(self, cx).owner(key, platform) {
+                    let peek = self.state.borrow().peek.clone();
+                    if let Some(peek) = peek {
+                        self.begin_peek_close(&peek, promote, cx);
+                    }
+                }
+            }
+            secant_sidebar::RootRequest::CopyPeekUrl => self.peek_bar.update(cx, |bar, cx| bar.copy_url(cx)),
+            secant_sidebar::RootRequest::SwipeScroll { dx, dy, phase, momentum } => self.apply_swipe_scroll(dx, dy, phase, momentum, cx),
             secant_sidebar::RootRequest::LandingSubmit(input) => self.landing_submit_from_chrome(input, window, cx),
             secant_sidebar::RootRequest::Draft(press) => self.space_draft_from_chrome(press, window, cx),
+            secant_sidebar::RootRequest::OpenLibrary(section) => self.open_library(section, window, cx),
+            secant_sidebar::RootRequest::Library(press) => self.sidebar.update(cx, |sidebar, cx| sidebar.library_from_chrome(press, window, cx)),
+            secant_sidebar::RootRequest::History(press) => self.history_panel.update(cx, |panel, cx| panel.history_from_chrome(press, cx)),
+            secant_sidebar::RootRequest::CloseTransientUi => self.close_transient_ui(cx),
+            secant_sidebar::RootRequest::Overview(event) => self.run_overview_event(&event, window, cx),
+            secant_sidebar::RootRequest::ReadingList(press) => self.sidebar.update(cx, |sidebar, cx| sidebar.reading_list_from_chrome(press, cx)),
+            secant_sidebar::RootRequest::SidebarResize(step) => match step {
+                secant_sidebar_edge::SidebarResize::Begin => self.begin_sidebar_resize(cx),
+                secant_sidebar_edge::SidebarResize::Move(x) => self.update_sidebar_resize(px(x), cx),
+                secant_sidebar_edge::SidebarResize::End => self.end_sidebar_resize(cx),
+            },
+            secant_sidebar::RootRequest::SidebarPeek(peek) => self.set_sidebar_peek(peek, cx),
+            secant_sidebar::RootRequest::DismissRebindNotice => self.dismiss_rebind_notice(cx),
+            secant_sidebar::RootRequest::IconPicker(press) => self.icon_picker_from_chrome(press, window, cx),
+            secant_sidebar::RootRequest::ThemePicker(press) => self.theme_picker.update(cx, |picker, cx| picker.from_chrome(press, cx)),
+            secant_sidebar::RootRequest::Profile(press) => self.profile_sheet_from_chrome(press, window, cx),
+            secant_sidebar::RootRequest::Rename(press) => self.sidebar.update(cx, |sidebar, cx| sidebar.rename_from_chrome(press, window, cx)),
         }
+    }
+
+    /// The auto-hidden sidebar's peek: the one write, from the edge's reveal
+    /// and retract in either chrome.
+    fn set_sidebar_peek(&mut self, peek: bool, cx: &mut Context<Self>) {
+        let mut state = self.state.borrow_mut();
+        if state.sidebar_peek != peek {
+            state.sidebar_peek = peek;
+            drop(state);
+            cx.notify();
+        }
+    }
+
+    /// A press on the rebind notice clears it.
+    fn dismiss_rebind_notice(&mut self, cx: &mut Context<Self>) {
+        self.rebind_notice = None;
+        cx.notify();
     }
 
     /// The site-menu button: flip the root-owned overlay and mirror the new
@@ -2657,6 +2789,65 @@ impl BrowserFrame {
         self.toggle_site_menu(cx);
         let held = self.site_menu.is_open();
         self.top_bar.update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
+    }
+
+    /// The Spaces overview for the Secant root; it has the arrows and Enter
+    /// exactly while the key router gives them to the Library.
+    #[cfg(feature = "secant-overlay")]
+    fn overview_projection(&self, cx: &App) -> Option<library_overview::OverviewProjection> {
+        let keys = KeySurfaces::read(self, cx).owner("down", false) == KeyOwner::Downloads;
+        self.spaces_overview.read(cx).projection(keys)
+    }
+
+    /// The frame facts the root publishes, for the behavioural gate.
+    #[cfg(all(test, feature = "secant-overlay"))]
+    pub(super) fn frame_fact_lines(&self) -> Vec<String> {
+        let base = self.theme_shared.borrow().frame_base;
+        let zones = self.drag_regions.borrow().enabled;
+        let mut lines = vec![
+            format!("theme {:.3} {:.3} {:.3} {:.3}", base.h, base.s, base.l, base.a),
+            format!("drag zones {}", if zones { "enabled" } else { "gated" }),
+        ];
+        lines.push(match &self.last_presentation {
+            Some(report) => format!(
+                "peek report recede {:.2} presented {:?} snapshot {:.2} plate {:08x} scrim {:08x}",
+                report.recede, report.presented, report.snapshot_alpha, report.plate_argb, report.scrim_argb
+            ),
+            None => "peek report none".into(),
+        });
+        // Only while a swipe is up. A settling swipe's progress runs on real
+        // time, so it reads as where it is going.
+        if let Some(swipe) = self.swipe_ui.borrow().as_ref() {
+            lines.push(match swipe.phase {
+                swipe::SwipePhase::Dragging => format!("swipe from {} dragging at {:.3}", swipe.anchor, swipe.display_progress()),
+                swipe::SwipePhase::Settling { target } => format!("swipe from {} settling to {target:.0}", swipe.anchor),
+            });
+        }
+        lines
+    }
+
+    /// One host frame of everything the GPUI tree's render used to work out,
+    /// with no GPUI draw: the Secant overlay's frame facts. Each stage is the
+    /// one GPUI's render runs, so the two chromes cannot drift.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn advance_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_site_menu(cx);
+        let frame = self.advance_frame(window, cx);
+        if frame.fullscreen {
+            return;
+        }
+        self.top_bar.update(cx, |bar, cx| bar.advance_transients(cx));
+        self.peek_bar.update(cx, |bar, cx| bar.advance_transients(cx));
+        if !frame.layout.hidden {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.advance_unseen(window, cx));
+        }
+        self.sync_landing_arrival(frame.empty_state, frame.draft_open, cx);
+        self.spaces_overview.update(cx, |overview, cx| overview.follow(cx));
+        self.sync_surfaces(window, cx);
+        self.theme_picker.update(cx, |picker, cx| {
+            picker.advance(cx);
+        });
+        self.sync_icon_picker(cx);
     }
 
     /// The facts the Secant chrome shows that only this root holds.
@@ -2672,6 +2863,25 @@ impl BrowserFrame {
             palette: self.palette.read(cx).projection(),
             landing: self.landing_projection(cx),
             draft: self.space_draft_projection(cx),
+            library: self.sidebar.read(cx).library_projection(),
+            history: self.history_panel.read(cx).projection(),
+            reading_list: self.sidebar.read(cx).reading_list_projection(),
+            overview: self.overview_projection(cx),
+            extension_popup: self.extension_popup_projection(),
+            rebind_notice: self.rebind_notice.clone(),
+            profile_sheet: self.profile_sheet_projection(cx),
+            icon_picker: self.icon_picker_projection(),
+            theme_picker: self.theme_picker.read(cx).chrome_projection(),
+            peek: self.peek_frame.as_ref().filter(|_| self.state.borrow().peek.is_some()).map(|motion| secant_peek::PeekFrame {
+                progress: motion.progress,
+                card_visible: motion.card_visible,
+                opening: motion.opening,
+                plate: motion.plate,
+                closing: self.peek_close.is_some(),
+                copied_ago: self.peek_bar.read(cx).copied_ago(),
+            }),
+            sheet: self.sidebar.read(cx).sheet_motion(cx),
+            scroll_visit: self.sidebar.read(cx).scroll_visit(),
         }
     }
 
@@ -2756,7 +2966,7 @@ impl BrowserFrame {
         let was_open = self.site_menu.close(cx) || self.extension_popup.is_some();
         self.extension_pending_id = None;
         self.extension_popup = None;
-        self.extension_popup_placed.set(None);
+        self.extension_popup_placed.close();
         if was_open {
             // It folds back into its button; the facts stay for that motion.
             // Every close path funnels through here, so this is the one place
@@ -2973,16 +3183,24 @@ impl BrowserFrame {
         &self,
         peek: &PeekSnapshot,
         name: &'static str,
+        label: &'static str,
         glyph: &'static str,
         promote: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (_, disc_hover, ink) = self.theme.peek_control();
         let target = peek.clone();
+        let from_reader = peek.clone();
         div()
             .id(ElementId::Name(
                 format!("peek-{name}-{}", peek.generation).into(),
             ))
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                components::a11y_press(cx, move |this, _, cx| this.begin_peek_close(&from_reader, promote, cx)),
+            )
             .size(px(PEEK_CONTROL_SIZE))
             .flex()
             .items_center()
@@ -3251,6 +3469,7 @@ impl BrowserFrame {
                         .child(self.peek_margin_control(
                             &peek,
                             "dismiss",
+                            PEEK_CLOSE_LABEL,
                             crate::icons::X,
                             false,
                             cx,
@@ -3258,6 +3477,7 @@ impl BrowserFrame {
                         .child(self.peek_margin_control(
                             &peek,
                             "promote",
+                            PEEK_PROMOTE_LABEL,
                             crate::icons::EXTERNAL,
                             true,
                             cx,
@@ -3473,6 +3693,9 @@ pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.02;
 /// edge, so the pill is 36pt wide.
 const PEEK_CONTROL_SIZE: f32 = 32.0;
 const PEEK_PILL_INSET: f32 = 2.0;
+/// The margin controls' accessible names.
+const PEEK_CLOSE_LABEL: &str = "Close Peek";
+const PEEK_PROMOTE_LABEL: &str = "Open Peek as Tab";
 
 /// The Peek PAGE's currently PRESENTED rect `(x, y, width, height)`: the page
 /// part — below the card's scaled bar ([`peek_bar_height`]) — of the growing
@@ -3776,8 +3999,255 @@ struct IslandFrame {
     bar_height: gpui::Pixels,
 }
 
+/// What [`BrowserFrame::advance_frame`] worked out, for the frame's paint.
+struct FrameAdvance {
+    viewport_size: gpui::Size<gpui::Pixels>,
+    sidebar_width: gpui::Pixels,
+    ghost: Option<crate::state::RemoteActiveOverlay>,
+    peeks: Option<PeekSnapshot>,
+    peek_recede: f32,
+    empty_state: bool,
+    fullscreen: bool,
+    content_frame: Option<crate::state::ContentFrame>,
+    peek_motion: PeekMotion,
+    draft_open: bool,
+    tab_drag: Option<crate::state::TabDrag>,
+    drag_over_favorites: bool,
+    theme: Theme,
+    layout: SidebarLayout,
+    island: IslandFrame,
+}
+
 /// `render`'s stages, in the order it runs them.
 impl BrowserFrame {
+    /// What a frame works out before it paints, in `render`'s order: the
+    /// slides' drains, the Peek clocks, the resolved theme, the presentation
+    /// report, the keyboard claim and the drag-zone gate. GPUI's render runs
+    /// it first; under the Secant overlay the host tick runs it with no GPUI
+    /// draw at all ([`Self::advance_unseen`]).
+    fn advance_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FrameAdvance {
+        // Window size in logical px: the Peek card's margin geometry and the
+        // drag-zone assembler read it. (The frame fill itself is the
+        // underlay's, one full-window stack — this root slices nothing.)
+        let viewport_size = window.viewport_size();
+        // Library exit-slide drain FIRST, before any other state borrow this
+        // frame: at t>=1 the library is gone and this very frame paints the
+        // plain sidebar at the snapped-back width. This stays ROOT-side even
+        // though the library renders inside the sidebar view: the root
+        // renders on every window redraw, while the view unmounts whenever
+        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
+        // strand `WindowState::library` (and the widened content reflow)
+        // behind a hidden sidebar.
+        let library_open = self.drain_library_slide();
+
+        // Space-switch/draft slide clock + drain. The positional sheet lives
+        // in the sidebar view; this root owns the one shared clock and the
+        // matching color travel. A Draft→Space drain also retires the inert
+        // draft snapshot and releases its exact layout lease on this frame.
+        let slide_live = self.drain_space_slide(cx);
+
+        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
+            let state = self.state.borrow();
+            (
+                state.effective_sidebar_width(),
+                state.ghost.clone(),
+                state.peek.clone(),
+                state.peek_recede,
+                state.empty_state,
+                state.fullscreen_hides_chrome(),
+                state.content_frame.clone(),
+            )
+        };
+        // Peek recede clock. The target is a pure function of whether a Peek
+        // is attached, so opening, dismissing, and dismissing an open that is
+        // still in flight are all one transition — no state machine, and no
+        // path that leaves the island parked halfway.
+        //
+        // Render only ARMS the clock; the tick owns the write. The recede is
+        // a PRESENTATION fact: the reported content rect
+        // never moves with it — the host shrinks the page by a native layer
+        // transform from the presentation report below — so nothing is
+        // republished here at either edge.
+        //
+        // A close melt in flight (`peek_close`) belongs to exactly one
+        // snapshot generation: if the snapshot is gone or a different Peek is
+        // showing, the melt is over. While it runs, the recede target is 0
+        // on the MELT's clock shape (220ms ease-in), so the island comes
+        // back in sync with the card.
+        let peek_motion = self.advance_peek_motion(peeks.as_ref(), peek_recede, window, cx);
+        let closing = self.peek_close.is_some();
+
+        // One scoped snapshot drives every draft projection in this frame.
+        // The draft is root-owned ephemeral state, never a host/workspace fact.
+        let draft_presentation = self.space_draft.borrow().presentation();
+        let draft_open = draft_presentation.is_some();
+        // Auto-hide: the sidebar is a floating overlay, shown only while the
+        // left edge is peeked. Real width + flags read directly (effective
+        // width is 0 in autohide, which would otherwise look "collapsed").
+        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
+            let s = self.state.borrow();
+            (
+                s.sidebar_autohide && !draft_open,
+                s.sidebar_peek && !draft_open,
+                s.sidebar_width,
+                s.sidebar_collapsed && !draft_open,
+                s.sidebar_transition_width.is_some() && !draft_open,
+            )
+        };
+
+        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
+        // Favorites-zone hover for the live drag: the root still renders the
+        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
+        // rest of the zone-hover state is consumed inside the sidebar view.
+        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
+            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
+        // The active space is PER-WINDOW (windows can host different
+        // profiles); only the space list is global.
+        let (active_space_id, spaces) = {
+            let state = self.state.borrow();
+            (state.active_space_id, state.presented_spaces())
+        };
+
+        self.resolve_frame_theme(
+            &spaces,
+            active_space_id,
+            draft_presentation.as_ref(),
+            cx.reduce_motion(),
+        );
+        let theme = self.theme.clone();
+        // Mirror root-read display inputs into the sidebar view: the active
+        // space's brightened seed accent (split-pair rail; the accent math
+        // stays root-side — `active_space_accent`, theme_picker.rs) and the
+        // palette's mode (New Tab button active state; the palette is a
+        // sibling entity). The setter dedups.
+        let space_accent = self.active_space_accent();
+        let palette_mode = self.palette.read(cx).mode();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
+        });
+
+        // THE Peek presentation report: the one site that hands the host the
+        // live recede, the scrim colour, and the Peek page's presented rect
+        // (scale-to-fill transform + clip). It sits here, after the theme is
+        // resolved (the scrim samples it) and BEFORE the fullscreen
+        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
+        // has a fullscreen branch, and its page must be placed and clipped
+        // there as well). Delivered only when a fact changed since the last
+        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
+        // (`advance_peek_recede`), so each edge is reported exactly once; a
+        // late-installed callback receives the current facts on the next
+        // render because the memo is written only on delivery. No borrow is
+        // held across the callback — the gateway releases its own before
+        // calling, and `settled` below is a scoped read.
+        self.report_peek_presentation_frame(peeks.as_ref(), peek_recede, &peek_motion, closing);
+
+        let edge = theme.metrics.edge_padding;
+        let bar_height = theme.metrics.top_bar_height;
+        // Peek recede: the island CHROME (this root's URL strip, the
+        // underlay's plate) draws inset while a Peek sits above it, and the
+        // host transforms the page by the same live value from the
+        // presentation report — so strip, plate, and page recede as one
+        //. The
+        // reported content rect stays flush.
+        //
+        // The SIDEBAR is deliberately untouched. Receding it too would read as
+        // the whole browser stepping back, and the point of a Peek is that the
+        // rest of the session is still right there.
+        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
+        let island_left = sidebar_width + recede;
+        let island_edge = edge + recede;
+
+        // Sidebar: the child entity (E5a) wrapped in the root's positioned
+        // container. The root keeps the width math and the two-finger swipe
+        // listener (it drives root-owned space switching); everything inside
+        // — backdrop, library, chrome column, downloads sheet — is the
+        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
+        // auto-hidden and not currently peeked. When auto-hidden it renders
+        // at its REAL width (effective is 0 so content fills) as a floating
+        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
+        // column (which the library renders inside) must exist at the eased
+        // library width even though the sidebar proper is put away.
+        let sidebar_hidden = fullscreen
+            || (!library_open
+                && sidebar_put_away(collapsed_flag, sidebar_animating, sidebar_autohide, sidebar_peek));
+
+        let layout = SidebarLayout {
+            width: sidebar_width,
+            real_width: real_sidebar_width,
+            autohide: sidebar_autohide,
+            peek: sidebar_peek,
+            collapsed: collapsed_flag,
+            animating: sidebar_animating,
+            library_open,
+            hidden: sidebar_hidden,
+        };
+        let island = IslandFrame {
+            left: island_left,
+            edge: island_edge,
+            frame_edge: edge,
+            recede,
+            bar_height,
+        };
+
+        // Fullscreen paints no chrome: no claim to derive, no zones to gate.
+        if !fullscreen {
+            // Keyboard claim: derived every render from every surface
+            // that takes typing, sent only when it changes. One fact, one owner:
+            // a surface closing cannot release keys another open surface uses.
+            self.update_keyboard_claim(cx);
+
+            // Window-drag dead zones (frame/drag_regions.rs): write this frame's
+            // enable/geometry flags into the probe cell; the assembler (the LAST
+            // child below) reads it at paint time. `enabled` goes false in every
+            // state where an overlay, a live gesture, or an animation could make
+            // the probed bounds lie about what is on screen — the zones push
+            // empty then, so interactive surfaces always win.
+            //
+            // INVARIANT: every term of the `zones_enabled` expression must be
+            // either derived from live layout/state-machine facts each frame
+            // (modal Options with explicit dismiss paths, gesture machines with
+            // always-registered window listeners, entity `is_open()`s) or a
+            // `Transient` read through `is_live()`. A bare stored
+            // `bool`/`Option` whose clear rides a skippable event could latch
+            // every window-drag zone empty for a whole session.
+            // A Peek makes the probed strip geometry a lie twice over: the
+            // recede slides the very chrome the probes measured (in-flight
+            // both ways), and while attached/scrimmed a press there must
+            // dismiss the Peek, not drag the window. Both terms are live
+            // per-frame facts (host-pushed snapshot; tick-written recede).
+            let peek_inert = peeks.is_none() && peek_recede == 0.0;
+            self.write_drag_zone_gate(
+                layout,
+                slide_live,
+                draft_open,
+                peek_inert,
+                viewport_size,
+                cx,
+            );
+        }
+        #[cfg(feature = "secant-overlay")]
+        {
+            self.peek_frame = Some(peek_motion.clone());
+        }
+        FrameAdvance {
+            viewport_size,
+            sidebar_width,
+            ghost,
+            peeks,
+            peek_recede,
+            empty_state,
+            fullscreen,
+            content_frame,
+            peek_motion,
+            draft_open,
+            tab_drag,
+            drag_over_favorites,
+            theme,
+            layout,
+            island,
+        }
+    }
+
     /// Drain the library's exit slide. Returns whether the library is open.
     fn drain_library_slide(&self) -> bool {
         let (done, animating, open) = {
@@ -4466,14 +4936,7 @@ impl BrowserFrame {
                         .w(px(8.0))
                         // No fill: the underlay's frame fill is behind it
                         //; this is a hit zone only.
-                        .on_mouse_move(cx.listener(|this, _, _, cx| {
-                            let mut s = this.state.borrow_mut();
-                            if !s.sidebar_peek {
-                                s.sidebar_peek = true;
-                                drop(s);
-                                cx.notify();
-                            }
-                        })),
+                        .on_mouse_move(cx.listener(|this, _, _, cx| this.set_sidebar_peek(true, cx))),
                 )
             })
             // While peeked, hide again once the pointer moves clear of the
@@ -4486,25 +4949,13 @@ impl BrowserFrame {
                 root.on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                         if event.position.x >= layout.real_width - px(6.0) {
-                            let mut s = this.state.borrow_mut();
-                            if s.sidebar_peek {
-                                s.sidebar_peek = false;
-                                drop(s);
-                                cx.notify();
-                            }
+                            this.set_sidebar_peek(false, cx);
                         }
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        let mut s = this.state.borrow_mut();
-                        if s.sidebar_peek {
-                            s.sidebar_peek = false;
-                            drop(s);
-                            cx.notify();
-                        }
-                    }),
+                    cx.listener(|this, _, _, cx| this.set_sidebar_peek(false, cx)),
                 )
             })
             // Top bar: frame gutter (loading pill) + URL strip, a child
@@ -4639,14 +5090,18 @@ impl BrowserFrame {
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let mut layer = None;
+        self.sync_landing_arrival(empty_state, draft_open, cx);
+        (empty_state && !draft_open).then(|| self.render_landing(sidebar_width).into_any_element())
+    }
+
+    /// Landing's arrival clock: stamped on the edge into the empty state,
+    /// kept running until the field settles.
+    fn sync_landing_arrival(&mut self, empty_state: bool, draft_open: bool, cx: &mut Context<Self>) {
         if empty_state && !self.prev_empty_state {
             self.landing_clock.stamp(cx);
         }
         self.prev_empty_state = empty_state;
         if empty_state && !draft_open {
-            let landing = self.render_landing(sidebar_width);
-            layer = Some(landing.into_any_element());
             // 16ms arrival clock, alive until the field settles (<400ms).
             let arriving = self.landing_clock.progress(400.0) < 1.0;
             if arriving {
@@ -4666,7 +5121,19 @@ impl BrowserFrame {
         } else {
             self.landing_clock.stop();
         }
-        layer
+    }
+
+    /// The icon picker's target is WindowState's; its motion follows it,
+    /// and it leaves showing the target it had.
+    fn sync_icon_picker(&mut self, cx: &mut Context<Self>) {
+        let icon_target = self.state.borrow().icon_picker_target().cloned();
+        self.icon_picker_presence.set(icon_target.is_some(), cx, |frame: &Self| &frame.icon_picker_presence);
+        if icon_target.is_some() {
+            self.icon_picker_shown = icon_target;
+        }
+        if !self.icon_picker_presence.is_mounted() {
+            self.icon_picker_shown = None;
+        }
     }
 
     /// Every chrome overlay above the page and its owned surfaces, ending
@@ -4691,17 +5158,9 @@ impl BrowserFrame {
         // so it is unconditionally mounted at the picker's z-position.
         root = root.child(self.theme_picker.clone());
 
-        // The icon picker's target is WindowState's; its motion follows it,
-        // and it leaves showing the target it had.
-        let icon_target = self.state.borrow().icon_picker_target().cloned();
-        self.icon_picker_presence.set(icon_target.is_some(), cx, |frame: &Self| &frame.icon_picker_presence);
-        if icon_target.is_some() {
-            self.icon_picker_shown = icon_target;
-        }
+        self.sync_icon_picker(cx);
         if self.icon_picker_presence.is_mounted() {
             root = root.child(self.render_space_icon_picker(cx));
-        } else {
-            self.icon_picker_shown = None;
         }
 
         if self.site_menu.is_visible() {
@@ -4825,16 +5284,19 @@ impl BrowserFrame {
 
 impl Render for BrowserFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI's test mode draws every dirty window on each effect flush,
+        // which a host with the overlay live never does. The gate's Secant
+        // driver takes the whole tree away so no fact can come from a render.
+        #[cfg(all(test, feature = "secant-overlay"))]
+        if self.render_nothing {
+            return div().id("browser-frame");
+        }
         // Record the backing scale before anything builds a backdrop: the
         // grain tile must land one texel per DEVICE pixel, and the
         // renderers that draw it hold no Window.
         crate::components::set_scale_factor(window.scale_factor());
         // Render-time motion state goes first, before any other borrow.
         self.sync_site_menu(cx);
-        // Window size in logical px: the Peek card's margin geometry and the
-        // drag-zone assembler read it. (The frame fill itself is the
-        // underlay's, one full-window stack — this root slices nothing.)
-        let viewport_size = window.viewport_size();
         // Native overlay glass follows the frontmost glass panel: reset the
         // probe slot once per render; paint repopulates it, last panel wins.
         self.overlay_glass.borrow_mut().begin_frame();
@@ -4842,116 +5304,24 @@ impl Render for BrowserFrame {
         // frame's, this paint's probes record what is on screen.
         let refuses_durable = self.state.borrow().seal.refuses_durable();
         self.drag_ui.borrow_mut().zones.begin_frame(refuses_durable);
-        // Library exit-slide drain FIRST, before any other state borrow this
-        // frame: at t>=1 the library is gone and this very frame paints the
-        // plain sidebar at the snapped-back width. This stays ROOT-side even
-        // though the library renders inside the sidebar view: the root
-        // renders on every window redraw, while the view unmounts whenever
-        // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
-        // strand `WindowState::library` (and the widened content reflow)
-        // behind a hidden sidebar.
-        let library_open = self.drain_library_slide();
-
-        // Space-switch/draft slide clock + drain. The positional sheet lives
-        // in the sidebar view; this root owns the one shared clock and the
-        // matching color travel. A Draft→Space drain also retires the inert
-        // draft snapshot and releases its exact layout lease on this frame.
-        let slide_live = self.drain_space_slide(cx);
-
-        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
-            let state = self.state.borrow();
-            (
-                state.effective_sidebar_width(),
-                state.ghost.clone(),
-                state.peek.clone(),
-                state.peek_recede,
-                state.empty_state,
-                state.fullscreen_hides_chrome(),
-                state.content_frame.clone(),
-            )
-        };
-        // Peek recede clock. The target is a pure function of whether a Peek
-        // is attached, so opening, dismissing, and dismissing an open that is
-        // still in flight are all one transition — no state machine, and no
-        // path that leaves the island parked halfway.
-        //
-        // Render only ARMS the clock; the tick owns the write. The recede is
-        // a PRESENTATION fact: the reported content rect
-        // never moves with it — the host shrinks the page by a native layer
-        // transform from the presentation report below — so nothing is
-        // republished here at either edge.
-        //
-        // A close melt in flight (`peek_close`) belongs to exactly one
-        // snapshot generation: if the snapshot is gone or a different Peek is
-        // showing, the melt is over. While it runs, the recede target is 0
-        // on the MELT's clock shape (220ms ease-in), so the island comes
-        // back in sync with the card.
-        let peek_motion = self.advance_peek_motion(peeks.as_ref(), peek_recede, window, cx);
-        let closing = self.peek_close.is_some();
-
-        // One scoped snapshot drives every draft projection in this frame.
-        // The draft is root-owned ephemeral state, never a host/workspace fact.
-        let draft_presentation = self.space_draft.borrow().presentation();
-        let draft_open = draft_presentation.is_some();
-        // Auto-hide: the sidebar is a floating overlay, shown only while the
-        // left edge is peeked. Real width + flags read directly (effective
-        // width is 0 in autohide, which would otherwise look "collapsed").
-        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
-            let s = self.state.borrow();
-            (
-                s.sidebar_autohide && !draft_open,
-                s.sidebar_peek && !draft_open,
-                s.sidebar_width,
-                s.sidebar_collapsed && !draft_open,
-                s.sidebar_transition_width.is_some() && !draft_open,
-            )
-        };
-
-        let tab_drag = self.drag_ui.borrow().tab_drag.clone();
-        // Favorites-zone hover for the live drag: the root still renders the
-        // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
-        // rest of the zone-hover state is consumed inside the sidebar view.
-        let drag_over_favorites = tab_drag.as_ref().is_some_and(|drag| drag.active)
-            && self.drag_ui.borrow().drag_hover_zone == drag::DropZone::Favorites;
-        // The active space is PER-WINDOW (windows can host different
-        // profiles); only the space list is global.
-        let (active_space_id, spaces) = {
-            let state = self.state.borrow();
-            (state.active_space_id, state.presented_spaces())
-        };
-
-        self.resolve_frame_theme(
-            &spaces,
-            active_space_id,
-            draft_presentation.as_ref(),
-            cx.reduce_motion(),
-        );
-        let theme = self.theme.clone();
-        // Mirror root-read display inputs into the sidebar view: the active
-        // space's brightened seed accent (split-pair rail; the accent math
-        // stays root-side — `active_space_accent`, theme_picker.rs) and the
-        // palette's mode (New Tab button active state; the palette is a
-        // sibling entity). The setter dedups.
-        let space_accent = self.active_space_accent();
-        let palette_mode = self.palette.read(cx).mode();
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_root_mirrors(space_accent, palette_mode, cx)
-        });
-
-        // THE Peek presentation report: the one site that hands the host the
-        // live recede, the scrim colour, and the Peek page's presented rect
-        // (scale-to-fill transform + clip). It sits here, after the theme is
-        // resolved (the scrim samples it) and BEFORE the fullscreen
-        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
-        // has a fullscreen branch, and its page must be placed and clipped
-        // there as well). Delivered only when a fact changed since the last
-        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
-        // (`advance_peek_recede`), so each edge is reported exactly once; a
-        // late-installed callback receives the current facts on the next
-        // render because the memo is written only on delivery. No borrow is
-        // held across the callback — the gateway releases its own before
-        // calling, and `settled` below is a scoped read.
-        self.report_peek_presentation_frame(peeks.as_ref(), peek_recede, &peek_motion, closing);
+        let FrameAdvance {
+            viewport_size,
+            sidebar_width,
+            ghost,
+            peeks,
+            peek_recede,
+            empty_state,
+            fullscreen,
+            content_frame,
+            peek_motion,
+            draft_open,
+            tab_drag,
+            drag_over_favorites,
+            theme,
+            layout,
+            island,
+        } = self.advance_frame(window, cx);
+        let (island_left, island_edge, bar_height) = (island.left, island.edge, island.bar_height);
 
         // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
         // The reported content rect is the whole window
@@ -4973,90 +5343,6 @@ impl Render for BrowserFrame {
                 cx,
             );
         }
-
-        let edge = theme.metrics.edge_padding;
-        let bar_height = theme.metrics.top_bar_height;
-        // Peek recede: the island CHROME (this root's URL strip, the
-        // underlay's plate) draws inset while a Peek sits above it, and the
-        // host transforms the page by the same live value from the
-        // presentation report — so strip, plate, and page recede as one
-        //. The
-        // reported content rect stays flush.
-        //
-        // The SIDEBAR is deliberately untouched. Receding it too would read as
-        // the whole browser stepping back, and the point of a Peek is that the
-        // rest of the session is still right there.
-        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
-        let island_left = sidebar_width + recede;
-        let island_edge = edge + recede;
-
-        // Sidebar: the child entity (E5a) wrapped in the root's positioned
-        // container. The root keeps the width math and the two-finger swipe
-        // listener (it drives root-owned space switching); everything inside
-        // — backdrop, library, chrome column, downloads sheet — is the
-        // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
-        // auto-hidden and not currently peeked. When auto-hidden it renders
-        // at its REAL width (effective is 0 so content fills) as a floating
-        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
-        // column (which the library renders inside) must exist at the eased
-        // library width even though the sidebar proper is put away.
-        let sidebar_hidden = fullscreen
-            || (!library_open
-                && sidebar_put_away(collapsed_flag, sidebar_animating, sidebar_autohide, sidebar_peek));
-
-        let layout = SidebarLayout {
-            width: sidebar_width,
-            real_width: real_sidebar_width,
-            autohide: sidebar_autohide,
-            peek: sidebar_peek,
-            collapsed: collapsed_flag,
-            animating: sidebar_animating,
-            library_open,
-            hidden: sidebar_hidden,
-        };
-        let island = IslandFrame {
-            left: island_left,
-            edge: island_edge,
-            frame_edge: edge,
-            recede,
-            bar_height,
-        };
-
-        // Keyboard claim: derived every render from every surface
-        // that takes typing, sent only when it changes. One fact, one owner:
-        // a surface closing cannot release keys another open surface uses.
-        self.update_keyboard_claim(cx);
-
-        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
-        // enable/geometry flags into the probe cell; the assembler (the LAST
-        // child below) reads it at paint time. `enabled` goes false in every
-        // state where an overlay, a live gesture, or an animation could make
-        // the probed bounds lie about what is on screen — the zones push
-        // empty then, so interactive surfaces always win.
-        //
-        // INVARIANT (idioms.md "Transient UI state"): every term of the
-        // `zones_enabled` expression must be either derived from live
-        // layout/state-machine facts each frame (modal Options with explicit
-        // dismiss paths, gesture machines with always-registered window
-        // listeners, entity `is_open()`s) or a `Transient` (docs/idioms.md)
-        // read through `is_live()`. A bare stored `bool`/`Option` whose
-        // clear rides a skippable event is a review rejection — one such
-        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
-        // every window-drag zone empty for a whole session.
-        // A Peek makes the probed strip geometry a lie twice over: the
-        // recede slides the very chrome the probes measured (in-flight
-        // both ways), and while attached/scrimmed a press there must
-        // dismiss the Peek, not drag the window. Both terms are live
-        // per-frame facts (host-pushed snapshot; tick-written recede).
-        let peek_inert = peeks.is_none() && peek_recede == 0.0;
-        self.write_drag_zone_gate(
-            layout,
-            slide_live,
-            draft_open,
-            peek_inert,
-            viewport_size,
-            cx,
-        );
 
         let root = self.chrome_focus_actions(self.frame_root(cx), cx);
         let mut root = self.frame_chrome(root, layout, island, content_frame, draft_open, cx);

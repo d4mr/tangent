@@ -1142,7 +1142,7 @@ impl Theme {
     /// the first stop sits at the window top (0) and the last at the bottom
     /// (1), ascending. Falls back to an even spread when offsets are
     /// missing/degenerate.
-    fn window_offsets(&self) -> Vec<f32> {
+    pub(crate) fn window_offsets(&self) -> Vec<f32> {
         let n = self.frame_stops.len();
         if self.frame_offsets.len() != n || n < 2 {
             return even_offsets(n.max(1));

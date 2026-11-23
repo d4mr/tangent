@@ -790,19 +790,10 @@ fn claims_assembler(cell: Rc<RefCell<SurfacesUi>>, bridge: HostBridge) -> impl I
 }
 
 impl BrowserFrame {
-    /// The owned-surface layer: one column of cards per pane, anchored to the
-    /// pane's top edge inside the page. Always mounted, so the claims drop to
-    /// empty the frame the last card goes away.
-    pub(super) fn render_surfaces(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let (surfaces, panes) = {
-            let state = self.state.borrow();
-            (state.surfaces.clone(), state.page_layout())
-        };
+    /// What the frame keeps of the cards it shows: their presentation, their
+    /// fields, and a find card following the host. Returns what it read.
+    pub(super) fn sync_surfaces(&self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<Surface>, Vec<FeedbackCard>) {
+        let surfaces = self.state.borrow().surfaces.clone();
         let now = Instant::now();
         let app_cards = self.feedback_cards();
         self.surfaces_ui.borrow_mut().set_app_cards(app_cards.clone(), now);
@@ -827,6 +818,20 @@ impl BrowserFrame {
         if fields_dropped && self.surfaces_ui.borrow().keys_claimed {
             self.sync_surface_keyboard(window, cx);
         }
+        (surfaces, app_cards)
+    }
+
+    /// The owned-surface layer: one column of cards per pane, anchored to the
+    /// pane's top edge inside the page. Always mounted, so the claims drop to
+    /// empty the frame the last card goes away.
+    pub(super) fn render_surfaces(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = &self.theme;
+        let (surfaces, app_cards) = self.sync_surfaces(window, cx);
+        let panes = self.state.borrow().page_layout();
 
         let mut layer = div().id("page-prompts").absolute().inset_0();
         for pane in [Pane::Leading, Pane::Trailing] {

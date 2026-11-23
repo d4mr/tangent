@@ -5,7 +5,115 @@ use super::*;
 use crate::host_event::HostEvent;
 use crate::theme::InkRole;
 
+/// The section's accessible name (and its header's).
+pub(super) const READING_LIST_LABEL: &str = "Reading list";
+
+/// How many rows the section shows until "more" is pressed.
+const READING_LIST_CAP: usize = 6;
+
+/// The rows the section shows of `len`, and what its "more" row offers.
+fn reading_list_extent(len: usize, show_all: bool) -> (usize, Option<usize>) {
+    if show_all {
+        return (len, None);
+    }
+    (READING_LIST_CAP.min(len), Some(len.saturating_sub(READING_LIST_CAP)).filter(|more| *more > 0))
+}
+
+/// A row's mark-read control, named for what a press does.
+pub(super) fn reading_mark_label(title: &str, is_read: bool) -> String {
+    format!("Mark {title} as {}", if is_read { "unread" } else { "read" })
+}
+
+pub(super) fn reading_remove_label(title: &str) -> String {
+    format!("Remove {title} from Reading list")
+}
+
+/// What a row shows: the title (its URL while it has none), the host and
+/// the host's first letter.
+fn reading_row_text(entry: &crate::state::ReadingListEntry) -> (String, String, String) {
+    let host = format_url(&entry.url);
+    let title = if entry.title.is_empty() { entry.url.clone() } else { entry.title.clone() };
+    let monogram = host.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    (title, host, monogram)
+}
+
+/// A press on the section the sidebar view keeps the state of.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ReadingListPress {
+    ToggleCollapsed,
+    ShowAll,
+}
+
+/// The section as it is drawn.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReadingListProjection {
+    pub collapsed: bool,
+    pub unread: usize,
+    pub rows: Vec<ReadingListRow>,
+    pub more: Option<usize>,
+}
+
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReadingListRow {
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    pub monogram: String,
+    pub is_read: bool,
+}
+
 impl SidebarView {
+    /// The header's press: fold or unfold, a fold forgetting "more".
+    fn toggle_reading_list(&mut self, cx: &mut Context<Self>) {
+        self.rl_collapsed = !self.rl_collapsed;
+        if self.rl_collapsed {
+            self.rl_show_all = false;
+        }
+        cx.notify();
+    }
+
+    fn show_all_reading_list(&mut self, cx: &mut Context<Self>) {
+        self.rl_show_all = true;
+        cx.notify();
+    }
+
+    /// The section for the sidebar: none while it has nothing to show, or in a
+    /// sealed window (no durable surfaces).
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn reading_list_projection(&self) -> Option<ReadingListProjection> {
+        let state = self.state.borrow();
+        if state.reading_list.is_empty() || state.seal.refuses_durable() {
+            return None;
+        }
+        let list = &state.reading_list;
+        let (visible, more) = reading_list_extent(list.len(), self.rl_show_all);
+        let rows = list
+            .iter()
+            .take(visible)
+            .map(|entry| {
+                let (title, host, monogram) = reading_row_text(entry);
+                ReadingListRow { url: entry.url.clone(), title, host, monogram, is_read: entry.is_read }
+            })
+            .collect();
+        Some(ReadingListProjection {
+            collapsed: self.rl_collapsed,
+            unread: list.iter().filter(|entry| !entry.is_read).count(),
+            rows,
+            more,
+        })
+    }
+
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn reading_list_from_chrome(&mut self, press: ReadingListPress, cx: &mut Context<Self>) {
+        match press {
+            ReadingListPress::ToggleCollapsed => self.toggle_reading_list(cx),
+            ReadingListPress::ShowAll => self.show_all_reading_list(cx),
+        }
+    }
+
     pub(super) fn render_reading_list_section(
         &self,
         cx: &mut Context<Self>,
@@ -16,17 +124,18 @@ impl SidebarView {
         let theme = &theme;
         let list = self.state.borrow().reading_list.clone();
         if list.is_empty() {
-            return div();
+            return div().id("rl-section");
         }
         let unread = list.iter().filter(|e| !e.is_read).count();
         let collapsed = self.rl_collapsed;
-        let cap = 6usize;
-        let show_all = self.rl_show_all;
-        let overflow = list.len().saturating_sub(cap);
+        let (visible, more) = reading_list_extent(list.len(), self.rl_show_all);
 
         // Header: label + unread chip + hover chevron; whole row toggles collapse.
         let mut header = div()
             .id("rl-header")
+            .role(gpui::Role::Button)
+            .aria_label(READING_LIST_LABEL)
+            .aria_expanded(!collapsed)
             .group("rl-header")
             .flex()
             .items_center()
@@ -71,13 +180,7 @@ impl SidebarView {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.rl_collapsed = !this.rl_collapsed;
-                    if this.rl_collapsed {
-                        this.rl_show_all = false;
-                    }
-                    cx.notify();
-                }),
+                cx.listener(|this, _, _, cx| this.toggle_reading_list(cx)),
             );
 
         // flex_none: this section is a scroll-region child now — it must
@@ -86,24 +189,24 @@ impl SidebarView {
         // trailing: the divider beneath owns its own symmetric spacing and
         // a section pb would stack on it (vertical rhythm).
         let mut section = div()
+            .id("rl-section")
+            .role(gpui::Role::Group)
+            .aria_label(READING_LIST_LABEL)
             .flex_none()
             .flex()
             .flex_col()
             .pt(theme.space.md)
             .child(header);
         if !collapsed {
-            let visible = if show_all {
-                list.len()
-            } else {
-                cap.min(list.len())
-            };
             for entry in list.iter().take(visible) {
                 section = section.child(self.render_reading_list_row(entry, cx));
             }
-            if overflow > 0 && !show_all {
+            if let Some(overflow) = more {
                 section = section.child(
                     div()
                         .id("rl-overflow")
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{overflow} more"))
                         .h(px(24.0))
                         .px(theme.space.md)
                         .flex()
@@ -115,10 +218,7 @@ impl SidebarView {
                         .child(format!("＋ {overflow} more"))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.rl_show_all = true;
-                                cx.notify();
-                            }),
+                            cx.listener(|this, _, _, cx| this.show_all_reading_list(cx)),
                         ),
                 );
             }
@@ -137,17 +237,8 @@ impl SidebarView {
         let theme = &theme;
         let is_read = entry.is_read;
         let url = entry.url.clone();
-        let host = format_url(&url);
-        let title = if entry.title.is_empty() {
-            url.clone()
-        } else {
-            entry.title.clone()
-        };
-        let mono = host
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
+        let (title, host, mono) = reading_row_text(entry);
+        let (mark_label, remove_label) = (reading_mark_label(&title, is_read), reading_remove_label(&title));
         let (title_role, host_ink, fav_op) = if is_read {
             (InkRole::RowTitleDormant, theme.text_disabled, 0.45)
         } else {
@@ -193,6 +284,8 @@ impl SidebarView {
         let url_remove = url.clone();
         div()
             .id(ElementId::Name(format!("rl-{url}").into()))
+            .role(gpui::Role::Button)
+            .aria_label(title.clone())
             .group("rl-row")
             .relative()
             .flex()
@@ -258,6 +351,8 @@ impl SidebarView {
                                 theme.text_muted
                             },
                         )
+                        .role(gpui::Role::Button)
+                        .aria_label(mark_label)
                         .group("rl-read-ctl")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -277,6 +372,8 @@ impl SidebarView {
                             crate::icons::X,
                             theme.text_muted,
                         )
+                        .role(gpui::Role::Button)
+                        .aria_label(remove_label)
                         .group("rl-remove-ctl")
                         .on_mouse_down(
                             MouseButton::Left,

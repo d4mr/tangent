@@ -844,7 +844,13 @@ struct TooltipLabel {
 impl Render for TooltipLabel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Outer padding offsets the pill from the cursor anchor gpui uses.
-        div().pl(px(6.0)).pt(px(12.0)).child(tooltip_pill(&self.theme).child(self.label.clone()))
+        div()
+            .id("tooltip")
+            .role(gpui::Role::Tooltip)
+            .aria_label(self.label.clone())
+            .pl(px(6.0))
+            .pt(px(12.0))
+            .child(tooltip_pill(&self.theme).child(self.label.clone()))
     }
 }
 

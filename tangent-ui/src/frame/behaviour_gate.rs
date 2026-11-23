@@ -52,6 +52,12 @@ pub(super) enum At {
     Named(Role, &'static str),
     /// A window point (logical px), named for the log: a page/chrome probe.
     Point(&'static str, f32, f32),
+    /// A point inside the named node, as fractions of its bounds: where on
+    /// a field or slider a press lands, whatever the two layouts' origins.
+    Within(Role, &'static str, f32, f32),
+    /// The centre of the node called `label`, inside the surface labelled
+    /// by the first name: a control two surfaces both have.
+    In(&'static str, Role, &'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -75,13 +81,47 @@ pub(super) enum Step {
     Host(&'static str, fn(&mut WindowState)),
     /// Real time passes (a prompt card's arming delay runs on the clock).
     Wait(u64),
+    /// A host fact that lands on the root frame (not the window's state),
+    /// described for the log.
+    Frame(&'static str, FramePush),
+    /// Press on the first, move to the second, and never release: the
+    /// release was missed.
+    DragHeld(At, At),
+    /// A host fact or command that needs the root frame and its window,
+    /// described for the log.
+    Root(&'static str, RootPush),
+    /// The pointer rests this long, on the clock tooltips run on.
+    Dwell(u64),
+    /// Log the tooltip showing now (or that none is).
+    Tooltip,
+    /// Time passes for the root's animation clocks: real time, which they
+    /// read, and the executor's, which fires their timers.
+    Clock(u64),
+    /// Log what the clipboard holds.
+    Clipboard,
+    /// Log the frame facts the root publishes: the resolved theme, the
+    /// drag-zone gate, the Peek presentation report.
+    Facts,
+    /// A trackpad or wheel event on the sidebar: the host's scroll kind
+    /// (3 moved, 5 began, 6 ended, 7 momentum) and its deltas.
+    Scroll(u32, f32, f32),
+    /// Log how far this control has moved from where it stood at mount.
+    Moved(Role, &'static str),
 }
+
+/// A host push that goes through the root frame.
+pub(super) type FramePush = fn(&mut BrowserFrame, &mut Context<BrowserFrame>);
+
+/// A host push that needs the root frame's window too.
+pub(super) type RootPush = fn(&mut BrowserFrame, &mut Window, &mut Context<BrowserFrame>);
 
 impl Step {
     fn describe(&self) -> String {
         let at = |at: &At| match at {
             At::Named(role, label) => format!("{role:?} {label:?}"),
             At::Point(name, x, y) => format!("{name} ({x}, {y})"),
+            At::Within(role, label, x, y) => format!("{role:?} {label:?} at ({x}, {y})"),
+            At::In(scope, role, label) => format!("{role:?} {label:?} in {scope:?}"),
         };
         match self {
             Step::Click(a) => format!("click {}", at(a)),
@@ -95,6 +135,16 @@ impl Step {
             Step::Command(command) => format!("command {command:?}"),
             Step::Host(what, _) => format!("host: {what}"),
             Step::Wait(ms) => format!("wait {ms} ms"),
+            Step::Frame(what, _) => format!("host: {what}"),
+            Step::DragHeld(a, b) => format!("drag {} to {} and hold", at(a), at(b)),
+            Step::Root(what, _) => format!("host: {what}"),
+            Step::Dwell(ms) => format!("pointer rests {ms} ms"),
+            Step::Tooltip => "read the tooltip".into(),
+            Step::Clock(ms) => format!("clocks run {ms} ms"),
+            Step::Clipboard => "read the clipboard".into(),
+            Step::Facts => "read the frame facts".into(),
+            Step::Scroll(kind, dx, dy) => format!("scroll kind {kind} by ({dx}, {dy})"),
+            Step::Moved(role, label) => format!("read how far {role:?} {label:?} moved"),
         }
     }
 }
@@ -147,6 +197,32 @@ impl A11y {
         Some((((rect.x0 + rect.x1) / 2.0 / self.scale) as f32, ((rect.y0 + rect.y1) / 2.0 / self.scale) as f32))
     }
 
+    /// The centre of the node called `label` inside the surface `scope`.
+    fn centre_in(&self, scope: &str, role: Role, label: &str) -> Option<(f32, f32)> {
+        let scope = self.surface(scope)?;
+        let node = self.walk(scope).into_iter().filter_map(|id| self.nodes.get(&id)).find(|node| node.role() == role && node.label() == Some(label))?;
+        let rect = node.bounds()?;
+        Some((((rect.x0 + rect.x1) / 2.0 / self.scale) as f32, ((rect.y0 + rect.y1) / 2.0 / self.scale) as f32))
+    }
+
+    /// The point `(fx, fy)` of the named node's bounds, in logical window
+    /// points.
+    fn within(&self, role: Role, label: &str, fx: f32, fy: f32) -> Option<(f32, f32)> {
+        let rect = self.named(role, label)?.bounds()?;
+        let at = |from: f64, to: f64, t: f32| ((from + (to - from) * f64::from(t)) / self.scale) as f32;
+        Some((at(rect.x0, rect.x1, fx), at(rect.y0, rect.y1, fy)))
+    }
+
+    /// The words of the tooltip showing, if one is: its own label, or the
+    /// first label under it.
+    fn tooltip(&self) -> Option<String> {
+        let tip = self.order.iter().copied().find(|id| self.nodes[id].role() == Role::Tooltip)?;
+        self.walk(tip).into_iter().find_map(|id| {
+            let node = self.nodes.get(&id)?;
+            node.label().or_else(|| node.value()).map(str::to_string)
+        })
+    }
+
     /// Every labelled node of the surface labelled `scope` (none while it is
     /// not shown), in the order assistive technology walks it.
     ///
@@ -155,10 +231,10 @@ impl A11y {
     /// Secant's run on the host clock. They cannot be compared until both
     /// sides share one clock (the tooltip port's job).
     pub(super) fn names(&self, scope: &str) -> Vec<String> {
-        let Some(scope) = self.order.iter().copied().find(|id| self.nodes[id].label() == Some(scope)) else {
+        let Some(scope) = self.surface(scope) else {
             return Vec::new();
         };
-        self.walk(scope)
+        self.walk_named(scope)
             .into_iter()
             .filter_map(|id| {
                 let node = self.nodes.get(&id)?;
@@ -186,6 +262,28 @@ impl A11y {
             .collect()
     }
 
+    /// [`Self::walk`], stopping at the icon picker's results: GPUI builds
+    /// every cell and Secant's virtual grid only those in view, so the grid
+    /// is read by pressing its cells, never listed.
+    fn walk_named(&self, from: NodeId) -> Vec<NodeId> {
+        let mut out = vec![from];
+        if let Some(node) = self.nodes.get(&from)
+            && node.label() != Some(super::spaces::ICON_PICKER_RESULTS)
+        {
+            for child in node.children() {
+                out.extend(self.walk_named(*child));
+            }
+        }
+        out
+    }
+
+    /// The surface labelled `label`. A control can share a surface's name (a
+    /// section's header; the rail tab that opens it): the surface is the one
+    /// holding the most, the first of equals.
+    fn surface(&self, label: &str) -> Option<NodeId> {
+        self.order.iter().rev().copied().filter(|id| self.nodes[id].label() == Some(label)).max_by_key(|id| self.walk(*id).len())
+    }
+
     /// The controls a drag zone may not cover: what a press acts on,
     /// labelled, with their bounds in logical window points.
     fn controls(&self) -> Vec<(String, [f32; 4])> {
@@ -194,14 +292,28 @@ impl A11y {
 
     /// The controls inside the surface labelled `scope`.
     fn controls_in(&self, scope: &str) -> Vec<(String, [f32; 4])> {
-        match self.order.iter().copied().find(|id| self.nodes[id].label() == Some(scope)) {
+        match self.surface(scope) {
             Some(scope) => self.controls_of(&self.walk(scope)),
             None => Vec::new(),
         }
     }
 
+    /// The labelled dialogs, with their bounds in logical window points.
+    fn dialogs(&self) -> Vec<(String, [f32; 4])> {
+        let s = self.scale;
+        self.order
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .filter(|node| node.role() == Role::Dialog)
+            .filter_map(|node| {
+                let (label, r) = (node.label()?, node.bounds()?);
+                Some((format!("{:?} {label:?}", node.role()), [(r.x0 / s) as f32, (r.y0 / s) as f32, ((r.x1 - r.x0) / s) as f32, ((r.y1 - r.y0) / s) as f32]))
+            })
+            .collect()
+    }
+
     fn controls_of(&self, ids: &[NodeId]) -> Vec<(String, [f32; 4])> {
-        const CONTROLS: [Role; 12] = [
+        const CONTROLS: [Role; 13] = [
             Role::Button,
             Role::Switch,
             Role::Tab,
@@ -214,6 +326,7 @@ impl A11y {
             Role::Link,
             Role::MenuItem,
             Role::ComboBox,
+            Role::Splitter,
         ];
         ids.iter()
             .filter_map(|id| self.nodes.get(id))
@@ -251,6 +364,21 @@ pub(super) trait Driver {
     fn chrome_keyboard(&mut self, held: bool);
     fn command(&mut self, command: Command);
     fn host(&mut self, push: fn(&mut WindowState));
+    /// A host fact that lands on the root frame.
+    fn frame(&mut self, push: FramePush);
+    /// A host push that needs the root frame's window.
+    fn root(&mut self, push: RootPush);
+    /// The pointer rests for `ms` on the clock tooltips run on.
+    fn dwell(&mut self, ms: u64);
+    /// Time passes for the root's animation clocks.
+    fn clock(&mut self, ms: u64);
+    /// A scroll event at a point; whether the chrome took it.
+    fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool;
+    fn clipboard(&mut self) -> Option<String>;
+    /// The frame facts the root publishes, one per line.
+    fn facts(&mut self) -> Vec<String>;
+    /// The window's width, logical points.
+    fn width(&mut self) -> f32;
     fn a11y(&mut self) -> A11y;
     fn model(&mut self) -> SidebarModel;
 }
@@ -349,6 +477,62 @@ impl Driver for GpuiDriver<'_> {
         self.settle();
     }
 
+    fn frame(&mut self, push: FramePush) {
+        let frame = frame_of(self.cx);
+        {
+            let _guard = DispatchGuard::enter();
+            frame.update(self.cx, |frame, cx| push(frame, cx));
+        }
+        self.settle();
+    }
+
+    fn root(&mut self, push: RootPush) {
+        let frame = frame_of(self.cx);
+        {
+            let _guard = DispatchGuard::enter();
+            frame.update_in(self.cx, |frame, window, cx| push(frame, window, cx));
+        }
+        self.settle();
+    }
+
+    fn dwell(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        self.settle();
+    }
+
+    fn clock(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        self.cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        self.settle();
+    }
+
+    fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let Some(input) = crate::platform_mouse_input(kind, x as f64, y as f64, 0, 0, 0, dx as f64, dy as f64) else {
+            return false;
+        };
+        // The FFI's momentum side-channel, written before the dispatch.
+        self.state.borrow_mut().scroll_is_momentum = kind == 7;
+        let took = {
+            let _guard = DispatchGuard::enter();
+            self.cx.update(|window, cx| !window.dispatch_event(input, cx).propagate)
+        };
+        self.settle();
+        took
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
+    fn facts(&mut self) -> Vec<String> {
+        let frame = frame_of(self.cx);
+        self.cx.update(|_, cx| frame.read(cx).frame_fact_lines())
+    }
+
+    fn width(&mut self) -> f32 {
+        self.state.borrow().width as f32
+    }
+
     fn a11y(&mut self) -> A11y {
         self.cx.run_until_parked();
         let scale = self.cx.update(|window, _| window.scale_factor()) as f64;
@@ -385,7 +569,7 @@ pub(super) struct SecantDriver<'a> {
     size: (f32, f32),
     /// What the root shows, from the window's state and the GPUI root's
     /// own facts.
-    paint: fn(&WindowState, &RootFacts) -> OverlayPaint,
+    paint: fn(&WindowState, &crate::theme::Theme, &RootFacts) -> OverlayPaint,
     /// The Secant clock as of the last settle: every settle must move it,
     /// as every host frame does in the product.
     clock: f64,
@@ -404,7 +588,7 @@ impl<'a> SecantDriver<'a> {
         let (cx, state) = mount(cx, seed);
         let (tree_state, bridge) = (state.clone(), HostBridge::for_window(state.clone()));
         let root = OverlayRoot::with_tree(move || surface(tree_state.clone(), bridge.clone()));
-        Self::attach(cx, state, root, |_, _| OverlayPaint::default())
+        Self::attach(cx, state, root, |_, _, _| OverlayPaint::default())
     }
 
     /// The product's root, showing the surfaces ported so far.
@@ -412,7 +596,7 @@ impl<'a> SecantDriver<'a> {
         let (cx, state) = mount(cx, seed);
         let mut root = OverlayRoot::new(1.0);
         root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
-        Self::attach(cx, state, root, |state, facts| OverlayPaint::capture(state, &active_theme(state), facts))
+        Self::attach(cx, state, root, OverlayPaint::capture)
     }
 
     /// As the overlay does when it attaches: the GPUI root's own mount
@@ -422,7 +606,7 @@ impl<'a> SecantDriver<'a> {
         cx: &'a mut VisualTestContext,
         state: Rc<RefCell<WindowState>>,
         root: OverlayRoot,
-        paint: fn(&WindowState, &RootFacts) -> OverlayPaint,
+        paint: fn(&WindowState, &crate::theme::Theme, &RootFacts) -> OverlayPaint,
     ) -> Self {
         let size = {
             let state = state.borrow();
@@ -430,12 +614,21 @@ impl<'a> SecantDriver<'a> {
         };
         let root = Rc::new(RefCell::new(root));
         let frame = frame_of(cx);
+        // From here no GPUI render runs: the mounted tree is gone, so a fact
+        // Secant still took from one goes missing and its script fails.
+        frame.update_in(cx, |frame, _, cx| {
+            frame.render_nothing = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
         let cell = cx.update(|_, cx| frame.read(cx).drag_regions.clone());
         root.borrow_mut().take_over_drag_zones(cell, HostBridge::for_window(state.clone()));
         let glass = cx.update(|_, cx| frame.read(cx).overlay_glass.clone());
         root.borrow_mut().take_over_glass(glass, HostBridge::for_window(state.clone()));
         let claims = cx.update(|_, cx| frame.read(cx).surfaces_ui.clone());
         root.borrow_mut().take_over_claims(claims, HostBridge::for_window(state.clone()));
+        let placed = cx.update(|_, cx| frame.read(cx).extension_popup_placed.clone());
+        root.borrow_mut().take_over_popup(placed, HostBridge::for_window(state.clone()));
         let mut driver = Self { cx, state, root, size, paint, clock: f64::NEG_INFINITY, ahead: 0.0 };
         driver.settle();
         driver
@@ -447,24 +640,47 @@ impl<'a> SecantDriver<'a> {
         super::host_now() + self.ahead
     }
 
-    /// The unseen GPUI frame ticks, then the Secant root lays out at the
-    /// window's size, as a host tick runs them.
+    /// Host ticks until the chrome has nothing left to ask: a layout can
+    /// ask the root for something (a field that took focus reports it), and
+    /// the next tick runs it.
     fn settle(&mut self) {
+        for _ in 0..4 {
+            self.host_tick();
+            if !self.root.borrow().has_requests() {
+                return;
+            }
+        }
+        panic!("the Secant chrome kept asking the root across host ticks");
+    }
+
+    /// The root's frame facts advance, then the Secant root lays out at the
+    /// window's size, as a host tick runs them.
+    fn host_tick(&mut self) {
         // What the chrome asked of the GPUI root.
         let requests = self.root.borrow_mut().take_requests();
         let frame = frame_of(self.cx);
-        for request in requests {
-            frame.update_in(self.cx, |frame, window, cx| frame.run_root_request(request, window, cx));
-        }
+        // One dispatch, as `run_overlay_requests` runs them.
+        frame.update_in(self.cx, |frame, window, cx| {
+            for request in requests {
+                frame.run_root_request(request, window, cx);
+            }
+        });
         self.cx.run_until_parked();
+        // No GPUI draw: what follows is the host tick with the overlay live,
+        // so every log below proves Secant needs no unseen GPUI frame.
         for _ in 0..3 {
-            test_window::tick(self.cx);
+            frame.update_in(self.cx, |frame, window, cx| frame.advance_unseen(window, cx));
+            self.cx.run_until_parked();
         }
         let (width, height) = self.size;
-        let facts = self.cx.update(|_, cx| frame.read(cx).root_facts(cx));
+        // The theme the root resolved this frame, as the host tick reads it.
+        let (facts, theme) = self.cx.update(|_, cx| {
+            let frame = frame.read(cx);
+            (frame.root_facts(cx), frame.theme_shared.borrow().clone())
+        });
         let (fullscreen, paint) = {
             let state = self.state.borrow();
-            (state.fullscreen, (self.paint)(&state, &facts))
+            (state.fullscreen, (self.paint)(&state, &theme, &facts))
         };
         let _guard = DispatchGuard::enter();
         let mut root = self.root.borrow_mut();
@@ -542,6 +758,54 @@ impl Driver for SecantDriver<'_> {
         self.settle();
     }
 
+    fn frame(&mut self, push: FramePush) {
+        let frame = frame_of(self.cx);
+        {
+            let _guard = DispatchGuard::enter();
+            frame.update(self.cx, |frame, cx| push(frame, cx));
+        }
+        self.settle();
+    }
+
+    fn root(&mut self, push: RootPush) {
+        let frame = frame_of(self.cx);
+        {
+            let _guard = DispatchGuard::enter();
+            frame.update_in(self.cx, |frame, window, cx| push(frame, window, cx));
+        }
+        self.settle();
+    }
+
+    fn dwell(&mut self, ms: u64) {
+        self.ahead += ms as f64 / 1000.0;
+        self.settle();
+    }
+
+    fn clock(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        self.cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        self.settle();
+    }
+
+    fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let took = secant_overlay::dispatch(&self.root, |root| root.handle_mouse(kind, x as f64, y as f64, 0, 0, 0, dx as f64, dy as f64));
+        self.settle();
+        took
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
+    fn facts(&mut self) -> Vec<String> {
+        let frame = frame_of(self.cx);
+        self.cx.update(|_, cx| frame.read(cx).frame_fact_lines())
+    }
+
+    fn width(&mut self) -> f32 {
+        self.state.borrow().width as f32
+    }
+
     fn a11y(&mut self) -> A11y {
         let mut root = self.root.borrow_mut();
         A11y::new(secant::a11y::Bridge::new().full(root.ui()), 1.0)
@@ -584,6 +848,9 @@ struct Zones {
     /// The anchor an event placed a surface by, waiting for this step's
     /// layout to say where it sits ([`Zones::anchored`]).
     anchor: Option<[f32; 4]>,
+    /// Where the extension popup's page was last placed, waiting for this
+    /// step's layout ([`Zones::popup_placed`]).
+    placed: Option<([f32; 4], f32)>,
 }
 
 impl Zones {
@@ -611,6 +878,11 @@ impl Zones {
                     log.push(format!("  claims {}", claims.len()));
                 }
                 self.claims = claims;
+                continue;
+            }
+            if parsed["type"] == "extension_popup_placed" {
+                let rect = ["x", "y", "w", "h"].map(|k| parsed[k].as_f64().unwrap_or(0.0) as f32);
+                self.placed = Some((rect, parsed["radius"].as_f64().unwrap_or(0.0) as f32));
                 continue;
             }
             if parsed["type"] == "haptic" && parsed["pattern"] == "alignment" {
@@ -690,6 +962,22 @@ impl Zones {
         log.push(format!("  address group {}", if centred { "centred between the clusters" } else { "off centre" }));
     }
 
+    /// Where the popup's page was placed: its size, top and radius exactly,
+    /// and its panel's right edge as what it hangs from. A button's x is the
+    /// look's (text widths), so the edge is logged as on that button, or as
+    /// its inset from the window's edge (the site menu's slot).
+    fn popup_placed(&mut self, a11y: &A11y, width: f32, log: &mut Vec<String>) {
+        let Some(([x, y, w, h], radius)) = self.placed.take() else { return };
+        let inset = super::extension_popup::PAGE_INSET;
+        let right = x + w + inset;
+        let button = a11y.named(Role::Button, "Translate").and_then(|node| node.bounds()).map(|r| (r.x1 / a11y.scale) as f32);
+        let hangs = match button {
+            Some(edge) if (edge - right).abs() <= 1.0 => "on the Translate button".to_string(),
+            _ => format!("{} from the window's edge", width - right),
+        };
+        log.push(format!("  popup page {w}x{h} at y {y}, radius {radius}, panel's right edge {hangs}"));
+    }
+
     /// A new step: its alignment taps are logged afresh.
     fn step(&mut self) {
         self.aligned = false;
@@ -701,7 +989,11 @@ impl Zones {
     fn glass_on_panel(&self, a11y: &A11y, log: &mut Vec<String>) {
         let Some([gx, gy, gw, gh]) = self.glass else { return };
         let holds = |[x, y, w, h]: [f32; 4]| x >= gx - 0.5 && y >= gy - 0.5 && x + w <= gx + gw + 0.5 && y + h <= gy + gh + 0.5;
-        if !a11y.controls().into_iter().any(|(_, rect)| holds(rect)) {
+        // A panel with no control of its own (the extension popup's glass,
+        // around a page the host shows) is known by its dialog, whose
+        // hairline border the glass lies just inside.
+        let holds_dialog = |[x, y, w, h]: [f32; 4]| x >= gx - 1.5 && y >= gy - 1.5 && x + w <= gx + gw + 1.5 && y + h <= gy + gh + 1.5;
+        if !a11y.controls().into_iter().any(|(_, rect)| holds(rect)) && !a11y.dialogs().into_iter().any(|(_, rect)| holds_dialog(rect)) {
             log.push("  glass off its panel".to_string());
         }
     }
@@ -736,6 +1028,7 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
     let mut names = a11y.names(script.scope);
     let mut focus = a11y.focused();
     let mut zones = Zones::default();
+    let at_mount = driver.a11y();
     log.push("mount".into());
     zones.digest(take_events(), &mut log);
     zones.overlaps(&a11y, &mut log);
@@ -751,6 +1044,8 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
         let locate = |at: &At, a11y: &A11y| match at {
             At::Named(role, label) => a11y.centre(*role, label),
             At::Point(_, x, y) => Some((*x, *y)),
+            At::Within(role, label, x, y) => a11y.within(*role, label, *x, *y),
+            At::In(scope, role, label) => a11y.centre_in(scope, *role, label),
         };
         let press = |driver: &mut dyn Driver, took: &mut Vec<String>, zones: &Zones, at: (f32, f32), button: u32, bits: u32| {
             if zones.contains(at) {
@@ -776,7 +1071,7 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
                     _ => {}
                 }
             }
-            Step::Drag(from, to) => {
+            Step::Drag(from, to) | Step::DragHeld(from, to) => {
                 let Some(to) = locate(to, &a11y) else {
                     log.push("  missing target".into());
                     continue;
@@ -798,7 +1093,9 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
                     moved.push(driver.mouse(2, x, y, 0, 0, 1).to_string());
                 }
                 took.push(format!("drag {}", moved.join(" ")));
-                took.push(format!("up {}", driver.mouse(1, to.0, to.1, 0, 0, 1)));
+                if matches!(step, Step::Drag(..)) {
+                    took.push(format!("up {}", driver.mouse(1, to.0, to.1, 0, 0, 1)));
+                }
                 pointer = to;
             }
             Step::Exit => took.push(format!("exit {}", driver.mouse(4, pointer.0, pointer.1, u32::MAX, 0, 0))),
@@ -809,6 +1106,29 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
             Step::ChromeKeyboard(held) => driver.chrome_keyboard(*held),
             Step::Command(command) => driver.command(*command),
             Step::Host(_, push) => driver.host(*push),
+            Step::Frame(_, push) => driver.frame(*push),
+            Step::Root(_, push) => driver.root(*push),
+            Step::Dwell(ms) => driver.dwell(*ms),
+            Step::Tooltip => match driver.a11y().tooltip() {
+                Some(words) => log.push(format!("  tooltip {words:?}")),
+                None => log.push("  tooltip none".into()),
+            },
+            Step::Clock(ms) => driver.clock(*ms),
+            Step::Clipboard => log.push(format!("  clipboard {:?}", driver.clipboard())),
+            Step::Facts => {
+                let facts = driver.facts();
+                log.extend(facts.into_iter().map(|line| format!("  fact {line}")));
+            }
+            Step::Scroll(kind, dx, dy) => took.push(format!("scroll {}", driver.scroll(*kind, pointer.0, pointer.1, *dx, *dy))),
+            Step::Moved(role, label) => match (at_mount.centre(*role, label), driver.a11y().centre(*role, label)) {
+                // To two points: a fractional offset is snapped to the pixel,
+                // and a wrong travel is far more.
+                (Some(from), Some(to)) => {
+                    let near = |v: f32| (v / 2.0).round() * 2.0 + 0.0;
+                    log.push(format!("  moved {}, {}", near(to.0 - from.0), near(to.1 - from.1)));
+                }
+                _ => log.push("  moved: not shown".into()),
+            },
             Step::Wait(ms) => {
                 std::thread::sleep(std::time::Duration::from_millis(*ms));
                 // A frame after the wait, as the host's next tick runs one.
@@ -821,6 +1141,8 @@ pub(super) fn run(driver: &mut dyn Driver, script: &Script) -> Vec<String> {
         zones.digest(take_events(), &mut log);
         a11y = driver.a11y();
         zones.anchored(&a11y, &mut log);
+        let width = driver.width();
+        zones.popup_placed(&a11y, width, &mut log);
         zones.overlaps(&a11y, &mut log);
         let next = driver.model().lines();
         log.extend(model.iter().filter(|line| !next.contains(line)).map(|line| format!("  model - {line}")));
@@ -847,6 +1169,8 @@ fn aim(driver: &mut dyn Driver, at: &At) -> Option<(f32, f32)> {
     let locate = |driver: &mut dyn Driver| match at {
         At::Named(role, label) => driver.a11y().centre(*role, label),
         At::Point(_, x, y) => Some((*x, *y)),
+        At::Within(role, label, x, y) => driver.a11y().within(*role, label, *x, *y),
+        At::In(scope, role, label) => driver.a11y().centre_in(scope, *role, label),
     };
     let mut point = locate(driver)?;
     for _ in 0..3 {
@@ -1001,6 +1325,137 @@ pub(super) const GPUI_FIXES: &[(&str, &str, &str)] = &[
          menu), About Profiles, Choose a Theme, Create Space and Cancel are buttons, disabled as they are; the menu is \
          Profiles, its rows menu items (the chosen one selected) and New Profile…",
     ),
+    (
+        "rename_tab, rename_saved, rename_folder, rename_space",
+        "the inline rename field had no accessible name",
+        "sidebar.rs: the rename input is named Rename",
+    ),
+    (
+        "profile_sheet_create, profile_sheet_error, profile_sheet_cancel, profile_sheet_rebind",
+        "the Create a Profile sheet had no accessible names: not the dialog, its field, Cancel or Create Profile",
+        "space_ftux.rs: the sheet is the Create a Profile dialog, its field named by its placeholder; Cancel and Create Profile \
+         (Creating… while it runs) are buttons, disabled as they are",
+    ),
+    (
+        "site_menu_tooltips",
+        "a tooltip was a bare label with no accessible role, so it could not be told from the page's text",
+        "components.rs: the tooltip is a Tooltip named by its words",
+    ),
+    (
+        "icon_picker_choose, icon_picker_tabs, icon_picker_clear, icon_picker_dismiss",
+        "the space icon picker had no accessible names: not the panel, its tabs, Remove Icon, the emoji groups or any result",
+        "spaces.rs: the panel is the Choose an Icon dialog, its results a named list of buttons (the chosen one selected); the \
+         tabs and groups are buttons, selected as they are",
+    ),
+    (
+        "theme_picker_presets, theme_picker_appearance, theme_picker_seeds, theme_picker_field, theme_picker_depth, theme_picker_knob, theme_picker_glass",
+        "the theme picker had no accessible names: not the panel, the theme's name, the appearances, the disc or its pucks, the seed controls, the wave, the presets, the knob or the slider",
+        "theme_picker.rs: the panel is the Theme dialog, its name a status, its pressable controls buttons (chosen ones selected) and its three drag surfaces named groups",
+    ),
+    (
+        "theme_picker_dismiss",
+        "a right press inside the theme picker also reached whatever lay under the panel, so it could open the menu of a hidden row",
+        "theme_picker.rs: the open panel stops the right button",
+    ),
+    (
+        "icon_picker_dismiss",
+        "a right press inside the icon picker also reached whatever lay under the panel, so it could open the menu of a hidden row",
+        "spaces.rs: the panel closes on the right button and stops it there",
+    ),
+    (
+        "rebind_notice",
+        "the profile rebind notice had no accessible name or role, though a press on it dismisses it",
+        "space_ftux.rs: the pill is a button named by its message",
+    ),
+    (
+        "media_chip, media_chip_paused",
+        "the sidebar's media chip had no accessible names: not its artwork, which goes to the playing tab, nor its controls",
+        "spaces.rs: Go to <title>, Previous track, Play or Pause and Next track are buttons",
+    ),
+    (
+        "split_pair",
+        "a split pair's unsplit control had no accessible role or name",
+        "sidebar/rows.rs: the control is a button named Unsplit <top tab>",
+    ),
+    (
+        "library_remove",
+        "Cmd-Backspace while a download row was armed was swallowed by the search InputState's DeleteToBeginningOfLine binding \
+         instead of removing the armed download",
+        "library.rs: capture DeleteToBeginningOfLine on the search field wrapper when an item is armed (selection > 0) and \
+         route it to downloads_key",
+    ),
+    (
+        "library_sections",
+        "clicking a section tab on the Library rail stole focus onto the tab via chrome_control's default mouse-down focus \
+         after set_library_section focused the search field, so typing immediately after clicking Media was lost; and clicking \
+         Clear search called set_value without notifying downloads_search_changed, leaving the query and clear button stuck",
+        "library.rs: prevent_default on the rail tab's mouse-down so search keeps focus while keyboard Tab navigation stays; \
+         call downloads_search_changed(\"\") when Clear search runs",
+    ),
+    (
+        "history_search, history_navigate, history_delete, history_dismiss",
+        "the History panel, its visit rows and its delete buttons had no accessible roles or names",
+        "history.rs: the panel is the History dialog, each visit row is a named button (selected when armed), and each delete \
+         button is named Delete <title>",
+    ),
+    (
+        "extension_popup_dismiss, extension_popup_right_click, extension_popup_resize_and_close, extension_popup_from_site_menu",
+        "the extension popup's panel had no accessible role or name",
+        "extension_popup.rs: the panel is the Extension popup dialog",
+    ),
+    (
+        "devtools_divider_drag, devtools_divider_below, devtools_divider_menu, devtools_divider_two_panes, \
+         devtools_divider_missed_release, devtools_divider_panel_closes",
+        "the docked DevTools dividers had no accessible role or name",
+        "devtools_divider.rs: each divider is a named splitter (Resize DevTools, or the second pane's), in a DevTools dividers \
+         group named only while it holds one",
+    ),
+    (
+        "reading_list_open, reading_list_mark, reading_list_remove, reading_list_collapse",
+        "the Reading List section, its header, rows, mark-read and remove controls and its more row had no accessible role or name",
+        "sections.rs: the section is the Reading list group, its header a button with its expanded state, a row a button named \
+         by its title, the controls Mark <title> as read/unread and Remove <title> from Reading list, the overflow N more",
+    ),
+    (
+        "spaces_overview_keys, spaces_overview_header_key, spaces_overview_new_space, spaces_overview_header, spaces_overview_saved, \
+         spaces_overview_folder, spaces_overview_tab, spaces_overview_drag, spaces_overview_escape",
+        "the Spaces overview, its columns, headers, rows and New Space had no accessible role or name",
+        "library_overview.rs: the stage is the Spaces group, a column a group named by its space, its header and rows buttons by \
+         name and title, and New Space a button",
+    ),
+    (
+        "spaces_overview_keys, spaces_overview_header_key, spaces_overview_new_space, spaces_overview_escape",
+        "Library · Spaces took no keys at all: opening the section blurred the window, and with no focus GPUI's key dispatch stops at \
+         its tree's root, short of the frame's key listener, so the arrows, Enter and Escape did nothing",
+        "library.rs: Spaces hands the keyboard to the root (SidebarEvent::FocusRoot), whose key router gives it to the overview",
+    ),
+    (
+        "spaces_overview_escape",
+        "under Reduce Motion the stage still moved on its spring's next frame loop tick, so the first frame showed its start state",
+        "library_overview.rs: under Reduce Motion the reveal goes to its target at once, as AnimClock's contract has it",
+    ),
+    (
+        "peek_close_control, peek_promote_control",
+        "the Peek's two margin controls had no accessibility role, name or press: assistive technology could not close or \
+         promote a Peek",
+        "frame.rs: peek_margin_control is a named Button with an AT press, and takes no Tab stop, so the keyboard walk is unchanged",
+    ),
+    (
+        "swipe_holds_the_region",
+        "a long sidebar list jumped vertically as a swipe began: the scroll region took the swipe's first horizontal delta as \
+         vertical travel (gpui maps a cross-axis delta onto the only scrolling axis unless told not to)",
+        "sidebar.rs: the region scrolls with restrict_scroll_to_axis",
+    ),
+    (
+        "peek_copy_link",
+        "Copy link in the Peek's bar copied the window's page URL, not the Peek's",
+        "top_bar.rs: copy_url copies the address of the bar it is pressed on",
+    ),
+    (
+        "spaces_overview_tab",
+        "a right or middle press on the Spaces stage fell through to the Library panel under it and moved focus to the sidebar",
+        "library_overview.rs: the stage takes the press of every button",
+    ),
 ];
 
 /// Where the two sides differ for a reason that is neither's bug, and how
@@ -1062,6 +1517,34 @@ impl Driver for Intended<'_> {
     }
     fn host(&mut self, push: fn(&mut WindowState)) {
         self.inner.host(push)
+    }
+    fn frame(&mut self, push: FramePush) {
+        self.inner.frame(push)
+    }
+    fn root(&mut self, push: RootPush) {
+        self.inner.root(push)
+    }
+    fn dwell(&mut self, ms: u64) {
+        self.inner.dwell(ms)
+    }
+    fn clock(&mut self, ms: u64) {
+        self.inner.clock(ms);
+    }
+
+    fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.inner.scroll(kind, x, y, dx, dy)
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.inner.clipboard()
+    }
+
+    fn facts(&mut self) -> Vec<String> {
+        self.inner.facts()
+    }
+
+    fn width(&mut self) -> f32 {
+        self.inner.width()
     }
     fn a11y(&mut self) -> A11y {
         self.inner.a11y()
@@ -1591,15 +2074,883 @@ pub(super) fn space_draft_scripts() -> Vec<Script> {
     ]
 }
 
+/// The page's seed with four downloads from a minute ago (the day header
+/// reads "Today" whenever the gate runs): two images, a PDF, an archive.
+pub(super) fn downloads_seed(state: &mut WindowState) {
+    page_seed(state);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let row = |id: u32, filename: &str, kind: &str, host: &str| crate::state::DownloadRow {
+        filename: filename.into(),
+        kind: kind.into(),
+        host: host.into(),
+        time_unix_sec: now - 60 - i64::from(id),
+        id,
+        icon_png: None,
+    };
+    state.downloads_list = vec![
+        row(1, "receipt.pdf", "PDF document", "www.shop.example"),
+        row(2, "photo.png", "PNG image", "beta.example"),
+        row(3, "release.zip", "ZIP archive", "github.example"),
+        row(4, "render.jpg", "JPEG image", "beta.example"),
+    ];
+}
+
+pub(super) fn library_scripts() -> Vec<Script> {
+    use Role::{Button, Tab};
+    use Step::*;
+    let s = |name, steps| Script { name, seed: downloads_seed, scope: super::library::LIBRARY_LABEL, steps };
+    let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
+    vec![
+        s("library_search", [
+            vec![Click(At::Named(Button, super::library::LIBRARY_BUTTON_LABEL))],
+            typed("re"),
+            vec![Key("down"), Key("down"), Key("up"), Key("enter")],
+        ]
+        .concat()),
+        s("library_filter", vec![
+            Command(crate::commands::Command::Downloads),
+            Click(At::Named(Button, "Images")),
+            Click(At::Named(Button, "photo.png")),
+        ]),
+        s("library_remove", vec![
+            Command(crate::commands::Command::Downloads),
+            Hover(At::Named(Button, "release.zip")),
+            Click(At::Named(Button, "Remove release.zip")),
+            Key("down"),
+            Key("cmd-backspace"),
+            Key("escape"),
+        ]),
+        s("library_sections", [
+            vec![Command(crate::commands::Command::Downloads), Click(At::Named(Tab, "Media")), Key("right"), Key("down")],
+            typed("ph"),
+            vec![Click(At::Named(Button, super::library::LIBRARY_CLEAR_LABEL)), Key("cmd-2"), Key("cmd-1"), Click(At::Named(Button, super::library::LIBRARY_BACK_LABEL))],
+        ]
+        .concat()),
+    ]
+}
+
+fn history_seed(state: &mut WindowState) {
+    page_seed(state);
+    let midnight = 1_780_000_000;
+    state.history_midnight_unix_sec = midnight;
+    let entry = |url: &str, title: &str, host: &str, visit_time_unix_sec| crate::state::HistoryEntry {
+        url: url.into(),
+        title: title.into(),
+        host: host.into(),
+        visit_time_unix_sec,
+    };
+    state.history = vec![
+        entry("https://rust-lang.example/book", "The Rust Book", "rust-lang.example", midnight + 3600),
+        entry("https://docs.tangent.example/secant", "Secant Guide", "docs.tangent.example", midnight + 600),
+        entry("https://news.example/story", "Daily Digest", "news.example", midnight - 7200),
+    ];
+}
+
+pub(super) fn history_scripts() -> Vec<Script> {
+    use Role::Button;
+    use Step::*;
+    let s = |name, steps| Script { name, seed: history_seed, scope: super::history::HISTORY_LABEL, steps };
+    let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
+    vec![
+        s("history_search", [
+            vec![Command(crate::commands::Command::History)],
+            typed("sec"),
+            vec![Key("enter")],
+        ]
+        .concat()),
+        s("history_navigate", vec![
+            Command(crate::commands::Command::History),
+            Key("down"),
+            Key("down"),
+            Key("up"),
+            Key("enter"),
+        ]),
+        s("history_delete", vec![
+            Command(crate::commands::Command::History),
+            Hover(At::Named(Button, "Secant Guide")),
+            Click(At::Named(Button, "Delete Secant Guide")),
+            Click(At::Named(Button, "Daily Digest")),
+        ]),
+        s("history_dismiss", vec![
+            Command(crate::commands::Command::History),
+            Key("escape"),
+            Command(crate::commands::Command::History),
+            Click(At::Point("the scrim below the panel", 700.0, 800.0)),
+        ]),
+    ]
+}
+
+fn popup_shows(frame: &mut BrowserFrame, cx: &mut Context<BrowserFrame>) {
+    frame.set_extension_popup(Some(gpui::size(px(240.0), px(120.0))), cx);
+}
+
+pub(super) fn extension_popup_scripts() -> Vec<Script> {
+    use Role::{Button, Dialog};
+    use Step::*;
+    let label = super::extension_popup::EXTENSION_POPUP_LABEL;
+    let s = |name, steps| Script { name, seed: parts_seed, scope: super::extension_popup::EXTENSION_POPUP_LABEL, steps };
+    vec![
+        s("extension_popup_dismiss", vec![
+            Click(At::Named(Button, "Translate")),
+            Frame("the popup's page shows", popup_shows),
+            Click(At::Named(Dialog, label)),
+            Click(At::Point("the page beside the popup", 500.0, 500.0)),
+        ]),
+        s("extension_popup_right_click", vec![
+            Click(At::Named(Button, "Translate")),
+            Frame("the popup's page shows", popup_shows),
+            RightClick(At::Point("the page beside the popup", 500.0, 500.0)),
+        ]),
+        s("extension_popup_resize_and_close", vec![
+            Click(At::Named(Button, "Translate")),
+            Frame("the popup's page shows", popup_shows),
+            Frame("the page grows", |frame, cx| frame.set_extension_popup(Some(gpui::size(px(320.0), px(200.0))), cx)),
+            Frame("the page closes itself", |frame, cx| frame.set_extension_popup(None, cx)),
+        ]),
+        s("extension_popup_from_site_menu", vec![
+            Click(At::Named(Button, "Site settings")),
+            Frame("the menu's action runs", |frame, cx| frame.run_extension_action("translate-extension".into(), None, cx)),
+            Frame("the popup's page shows", popup_shows),
+            Click(At::Point("the page beside the popup", 500.0, 500.0)),
+        ]),
+    ]
+}
+
+fn docked(state: &mut WindowState) {
+    page_seed(state);
+    state.page_panes.devtools = [true, false];
+}
+
+fn docked_below(state: &mut WindowState) {
+    docked(state);
+    state.devtools_dock.side = crate::devtools_dock::DockSide::Bottom;
+}
+
+fn docked_in_both_panes(state: &mut WindowState) {
+    page_seed(state);
+    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), devtools: [true, true] };
+}
+
+pub(super) fn devtools_divider_scripts() -> Vec<Script> {
+    use Role::Splitter;
+    use Step::*;
+    let label = super::devtools_divider::DIVIDERS_LABEL;
+    let first = At::Named(Splitter, "Resize DevTools");
+    let second = At::Named(Splitter, "Resize second pane's DevTools");
+    let s = |name, seed, steps| Script { name, seed, scope: label, steps };
+    vec![
+        s("devtools_divider_drag", docked as fn(&mut WindowState), vec![Drag(first, At::Point("toward the page", 620.0, 450.0))]),
+        s("devtools_divider_below", docked_below, vec![Drag(first, At::Point("up the page", 800.0, 380.0))]),
+        s("devtools_divider_menu", docked, vec![RightClick(first)]),
+        s("devtools_divider_two_panes", docked_in_both_panes, vec![Drag(second, At::Point("toward its page", 1000.0, 450.0)), RightClick(second)]),
+        s("devtools_divider_missed_release", docked, vec![
+            DragHeld(first, At::Point("toward the page", 620.0, 450.0)),
+            Hover(At::Point("the button is up", 600.0, 450.0)),
+        ]),
+        s("devtools_divider_panel_closes", docked, vec![
+            DragHeld(first, At::Point("toward the page", 620.0, 450.0)),
+            Frame("the panel closes", |frame, _| {
+                frame.state.borrow_mut().page_panes.devtools = [false, false];
+                WindowState::deliver_viewport_geometry(&frame.state);
+            }),
+        ]),
+    ]
+}
+
+/// The page's seed with eight reading-list entries, the second one read.
+fn reading_seed(state: &mut WindowState) {
+    page_seed(state);
+    state.reading_list = (1..=8)
+        .map(|n| crate::state::ReadingListEntry {
+            url: format!("https://site{n}.example/article"),
+            title: format!("Article {n}"),
+            is_read: n == 2,
+        })
+        .collect();
+}
+
+pub(super) fn reading_list_scripts() -> Vec<Script> {
+    use Role::Button;
+    use Step::*;
+    let s = |name, steps| Script { name, seed: reading_seed, scope: super::sections::READING_LIST_LABEL, steps };
+    let header = At::Named(Button, super::sections::READING_LIST_LABEL);
+    vec![
+        s("reading_list_open", vec![Click(At::Named(Button, "Article 3"))]),
+        s("reading_list_mark", vec![
+            Hover(At::Named(Button, "Article 1")),
+            Click(At::Named(Button, "Mark Article 1 as read")),
+            Hover(At::Named(Button, "Article 2")),
+            Click(At::Named(Button, "Mark Article 2 as unread")),
+            Host("Chromium marks the first read", |state| state.reading_list[0].is_read = true),
+        ]),
+        s("reading_list_remove", vec![
+            Hover(At::Named(Button, "Article 4")),
+            Click(At::Named(Button, "Remove Article 4 from Reading list")),
+            Host("Chromium removes it", |state| {
+                state.reading_list.remove(3);
+            }),
+        ]),
+        s("reading_list_collapse", vec![
+            Click(At::Named(Button, "2 more")),
+            Click(header),
+            Click(header),
+            Host("the list empties", |state| state.reading_list.clear()),
+        ]),
+    ]
+}
+
+/// The Library on Spaces (under Reduce Motion, as every script runs, its
+/// stage is in at once).
+fn overview_open() -> Vec<Step> {
+    vec![Step::Command(crate::commands::Command::Downloads), Step::Click(At::Named(Role::Tab, super::library_overview::OVERVIEW_LABEL))]
+}
+
+pub(super) fn overview_scripts() -> Vec<Script> {
+    use Role::{Button, Group};
+    use Step::*;
+    let s = |name, steps: Vec<Step>| Script {
+        name,
+        seed: page_seed,
+        scope: super::library_overview::OVERVIEW_LABEL,
+        steps: [overview_open(), steps].concat(),
+    };
+    vec![
+        s("spaces_overview_keys", vec![Key("down"), Key("down"), Key("right"), Key("left"), Key("up"), Key("down"), Key("enter")]),
+        s("spaces_overview_header_key", vec![Key("right"), Key("right"), Key("enter")]),
+        s("spaces_overview_past_the_last", vec![Key("right"), Key("right"), Key("right"), Key("enter")]),
+        s("spaces_overview_header", vec![Click(At::Named(Button, "Home"))]),
+        s("spaces_overview_saved", vec![Click(At::Named(Button, "Notes"))]),
+        s("spaces_overview_folder", vec![Click(At::Named(Button, "Reading"))]),
+        s("spaces_overview_tab", vec![RightClick(At::Named(Button, "Beta")), Click(At::Named(Button, "Gamma"))]),
+        s("spaces_overview_drag", vec![Drag(At::Named(Button, "Alpha"), At::Named(Group, "Home"))]),
+        s("spaces_overview_escape", vec![Key("escape")]),
+    ]
+}
+
+/// The sidebar's edge: the resize handle's drag, its limits, and the
+/// auto-hidden sidebar's reveal and retract.
+pub(super) fn sidebar_edge_scripts() -> Vec<Script> {
+    use Step::*;
+    fn autohidden(state: &mut WindowState) {
+        sidebar_seed(state);
+        state.sidebar_autohide = true;
+    }
+    fn collapsed(state: &mut WindowState) {
+        sidebar_seed(state);
+        state.sidebar_collapsed = true;
+    }
+    let edge = |x| At::Point("the sidebar's edge", x, 500.0);
+    let to = |x| At::Point("the pointer's way", x, 500.0);
+    let s = |name, seed: fn(&mut WindowState), steps| Script { name, seed, scope: "Sidebar", steps };
+    vec![
+        s("sidebar_resize", sidebar_seed, vec![Drag(edge(200.0), to(260.0)), Drag(edge(263.0), to(230.0)), Hover(to(600.0))]),
+        s("sidebar_resize_limits", sidebar_seed, vec![Drag(edge(200.0), to(900.0)), Drag(edge(420.0), to(20.0))]),
+        s("sidebar_resize_released_outside", sidebar_seed, vec![Drag(edge(200.0), At::Point("past the window", 1600.0, 500.0)), Hover(to(700.0))]),
+        s("sidebar_resize_right_button", sidebar_seed, vec![RightClick(edge(200.0)), RightClick(edge(197.0)), Hover(to(320.0))]),
+        s("sidebar_resize_collapsed", collapsed, vec![Drag(edge(8.0), to(200.0))]),
+        s("sidebar_autohide", autohidden, vec![
+            Hover(At::Point("the window's left edge", 4.0, 400.0)),
+            Hover(At::Point("inside the peeked sidebar", 120.0, 400.0)),
+            Hover(At::Point("just inside the retract line", 190.0, 400.0)),
+            Hover(At::Point("near the peeked sidebar's edge", 196.0, 400.0)),
+            Hover(At::Point("off the edge strip", 40.0, 400.0)),
+            Hover(At::Point("the window's left edge", 2.0, 400.0)),
+            Exit,
+        ]),
+        s("sidebar_autohide_released_outside", autohidden, vec![
+            Hover(At::Point("the window's left edge", 4.0, 400.0)),
+            Drag(At::Point("the peeked sidebar", 120.0, 640.0), At::Point("past the window", 1600.0, 640.0)),
+        ]),
+    ]
+}
+
+/// The notice, the media chip and a split pair.
+pub(super) fn sidebar_part_scripts() -> Vec<Script> {
+    use Role::{Button, Tab as T};
+    use Step::*;
+    const NOTICE: &str = "Space moved to Work";
+    fn with_media(state: &mut WindowState, playing: bool, can_previous: bool, can_next: bool) {
+        sidebar_seed(state);
+        state.media = Some(crate::state::MediaStatus { key: key(3), title: "Song".into(), playing, can_previous, can_next, artwork_png: None });
+    }
+    fn playing(state: &mut WindowState) {
+        with_media(state, true, true, true);
+    }
+    fn paused(state: &mut WindowState) {
+        with_media(state, false, false, false);
+    }
+    fn split(state: &mut WindowState) {
+        sidebar_seed(state);
+        state.tabs[0].split_group = 7;
+        state.tabs[1].split_group = 7;
+    }
+    let s = |name, seed: fn(&mut WindowState), steps| Script { name, seed, scope: "Sidebar", steps };
+    vec![
+        Script {
+            name: "rebind_notice",
+            seed: sidebar_seed,
+            scope: NOTICE,
+            steps: vec![
+                Root("the host says a profile changed", |frame, _, cx| {
+                    frame.rebind_notice = Some(NOTICE.to_string());
+                    cx.notify();
+                }),
+                Hover(At::Named(Button, NOTICE)),
+                Click(At::Named(Button, NOTICE)),
+            ],
+        },
+        s("media_chip", playing, vec![
+            Click(At::Named(Button, "Go to Song")),
+            Click(At::Named(Button, "Previous track")),
+            Click(At::Named(Button, "Pause")),
+            Host("the session pauses", |state| {
+                if let Some(media) = &mut state.media {
+                    media.playing = false;
+                }
+            }),
+            Click(At::Named(Button, "Play")),
+            Click(At::Named(Button, "Next track")),
+            Host("the session ends", |state| state.media = None),
+        ]),
+        s("media_chip_paused", paused, vec![Click(At::Named(Button, "Play")), RightClick(At::Named(Button, "Go to Song"))]),
+        s("split_pair", split, vec![
+            Click(At::Named(T, "Beta")),
+            Hover(At::Named(T, "Alpha")),
+            Click(At::Named(Button, "Unsplit Alpha")),
+            Host("the pair dissolves", |state| {
+                state.tabs[0].split_group = 0;
+                state.tabs[1].split_group = 0;
+            }),
+        ]),
+        s("split_pair_drag", split, vec![Drag(At::Named(T, "Alpha"), At::Named(T, "Gamma"))]),
+    ]
+}
+
+/// The inline rename, for each kind of row: typing, Enter, Escape, and the
+/// empty name each treats its own way.
+pub(super) fn rename_scripts() -> Vec<Script> {
+    use crate::state::{Rename, RenameTarget};
+    use Step::*;
+    fn open(state: &mut WindowState, target: RenameTarget, seed: &str) {
+        state.begin_rename(Rename { target, seed: seed.to_string() });
+    }
+    fn tab_opens(state: &mut WindowState) {
+        open(state, RenameTarget::Tab(key(2)), "Beta");
+    }
+    fn saved_opens(state: &mut WindowState) {
+        let target = state.saved_tabs[2].target();
+        open(state, RenameTarget::Saved { target, is_folder: false }, "Notes");
+    }
+    fn folder_opens(state: &mut WindowState) {
+        let target = state.saved_tabs[3].target();
+        open(state, RenameTarget::Saved { target, is_folder: true }, "Reading");
+    }
+    fn space_opens(state: &mut WindowState) {
+        let space = state.active_space_id.expect("an active space");
+        open(state, RenameTarget::Space(space), "Work");
+    }
+    let s = |name, steps| Script { name, seed: sidebar_seed, scope: "Sidebar", steps };
+    vec![
+        s("rename_tab", vec![Host("a tab's rename opens", tab_opens), Key("n"), Key("e"), Key("w"), Key("enter")]),
+        s("rename_tab_cancel", vec![Host("a tab's rename opens", tab_opens), Key("n"), Key("escape")]),
+        s("rename_tab_empty", vec![Host("a tab's rename opens", tab_opens), Key("backspace"), Key("enter")]),
+        s("rename_saved", vec![Host("a saved row's rename opens", saved_opens), Key("n"), Key("enter")]),
+        s("rename_saved_empty", vec![Host("a saved row's rename opens", saved_opens), Key("backspace"), Key("enter")]),
+        s("rename_folder", vec![Host("a folder's rename opens", folder_opens), Key("n"), Key("enter")]),
+        s("rename_folder_cancel", vec![Host("a folder's rename opens", folder_opens), Key("n"), Key("escape")]),
+        s("rename_space", vec![Host("the space's rename opens", space_opens), Key("n"), Key("enter")]),
+        s("rename_space_empty", vec![Host("the space's rename opens", space_opens), Key("backspace"), Key("enter")]),
+        s("rename_reopens", vec![
+            Host("a tab's rename opens", tab_opens),
+            Key("n"),
+            Key("escape"),
+            Host("it opens again", tab_opens),
+            Key("m"),
+            Key("enter"),
+        ]),
+    ]
+}
+
+/// The Create a Profile sheet, from a draft and to rebind a space.
+pub(super) fn profile_sheet_scripts() -> Vec<Script> {
+    use super::space_ftux::{DRAFT_NEW_PROFILE_LABEL, PROFILE_CANCEL_LABEL, PROFILE_CREATE_LABEL, PROFILE_SHEET_TITLE, ProfileCreationTarget};
+    use Role::{Button, MenuItem};
+    use Step::*;
+    fn finish(frame: &mut BrowserFrame, error: Option<&str>, cx: &mut Context<BrowserFrame>) {
+        let generation = frame.profile_creation.borrow().generation().expect("the sheet is open");
+        let (key, name) = if error.is_none() { (Some("lab".to_string()), Some("Lab".to_string())) } else { (None, None) };
+        frame.finish_profile_creation(generation, key, name, error.map(str::to_string), cx);
+    }
+    fn rebind(frame: &mut BrowserFrame, window: &mut Window, cx: &mut Context<BrowserFrame>) {
+        frame.open_profile_creation(ProfileCreationTarget::Rebind { space_id: HOME.to_string() }, window, cx);
+    }
+    let s = |name, steps| Script { name, seed: profiles_seed, scope: PROFILE_SHEET_TITLE, steps };
+    let opened = || {
+        vec![
+            Command(crate::commands::Command::NewSpace),
+            Click(At::Named(Button, "Profile")),
+            Click(At::Named(MenuItem, DRAFT_NEW_PROFILE_LABEL)),
+        ]
+    };
+    let create = At::Named(Button, PROFILE_CREATE_LABEL);
+    let cancel = At::Named(Button, PROFILE_CANCEL_LABEL);
+    vec![
+        s("profile_sheet_create", [opened(), vec![
+            Click(create),
+            Key("l"),
+            Key("a"),
+            Click(create),
+            Key("b"),
+            Root("the profile is created", |frame, _, cx| finish(frame, None, cx)),
+        ]]
+        .concat()),
+        s("profile_sheet_error", [opened(), vec![
+            Key("l"),
+            Key("enter"),
+            Root("the create fails", |frame, _, cx| finish(frame, Some("That name is taken"), cx)),
+            Key("a"),
+            Key("enter"),
+            Root("the create succeeds", |frame, _, cx| finish(frame, None, cx)),
+        ]]
+        .concat()),
+        s("profile_sheet_cancel", [opened(), vec![Key("l"), Click(At::Point("the scrim", 1100.0, 700.0)), Click(cancel)]].concat()),
+        s("profile_sheet_escape_discards_draft", [opened(), vec![Key("l"), Key("escape")]].concat()),
+        s("profile_sheet_rebind", vec![
+            Root("a space's rebind opens the sheet", rebind),
+            Key("w"),
+            Key("enter"),
+            Root("the profile is created", |frame, _, cx| finish(frame, None, cx)),
+        ]),
+        s("profile_sheet_rebind_escape", vec![Root("a space's rebind opens the sheet", rebind), Key("w"), Key("escape")]),
+    ]
+}
+
+/// The site menu's keys are named by their tooltips: each shows after the
+/// pointer rests on it, follows it to the next key and goes when it leaves.
+pub(super) fn site_tooltip_scripts() -> Vec<Script> {
+    use Role::Button;
+    use Step::*;
+    vec![Script {
+        name: "site_menu_tooltips",
+        seed: page_seed,
+        scope: "Site controls",
+        steps: vec![
+            Click(At::Named(Button, "Site settings")),
+            Hover(At::Named(Button, "Find in Page")),
+            Tooltip,
+            Dwell(700),
+            Tooltip,
+            Hover(At::Named(Button, "Print")),
+            Dwell(700),
+            Tooltip,
+            Hover(At::Point("the page beside the menu", 600.0, 500.0)),
+            Dwell(700),
+            Tooltip,
+        ],
+    }]
+}
+
+/// The space icon picker: search, the two tabs, the emoji groups, the three
+/// kinds of target, and its dismissals.
+pub(super) fn icon_picker_scripts() -> Vec<Script> {
+    use super::spaces::{ICON_PICKER_CLEAR_LABEL, ICON_PICKER_TITLE};
+    use crate::state::IconPickerTarget;
+    use Role::Button;
+    use Step::*;
+    fn for_space(frame: &mut BrowserFrame, window: &mut Window, cx: &mut Context<BrowserFrame>) {
+        frame.open_icon_picker(IconPickerTarget::Space(HOME), window, cx);
+    }
+    fn for_folder(frame: &mut BrowserFrame, window: &mut Window, cx: &mut Context<BrowserFrame>) {
+        let target = frame.state.borrow().saved_tabs[3].target();
+        frame.open_icon_picker(IconPickerTarget::SavedFolder(target), window, cx);
+    }
+    let s = |name, steps| Script { name, seed: profiles_seed, scope: ICON_PICKER_TITLE, steps };
+    let open = || Root("the host opens the picker for a space", for_space);
+    let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
+    vec![
+        s("icon_picker_choose", [vec![open()], typed("heart"), vec![Click(At::Named(Button, "heart"))]].concat()),
+        s("icon_picker_enter", [vec![open()], typed("heart"), vec![Key("enter")]].concat()),
+        s("icon_picker_no_results", [vec![open()], typed("zzzzqq"), vec![Key("enter"), Key("escape")]].concat()),
+        s("icon_picker_tabs", vec![
+            open(),
+            Click(At::Named(Button, "Emoji")),
+            Click(At::Named(Button, "Flags")),
+            Key("a"),
+            Click(At::Named(Button, "Food")),
+            Click(At::Named(Button, "Icon")),
+            Key("tab"),
+            Key("tab"),
+            Key("escape"),
+        ]),
+        s("icon_picker_emoji", [vec![open(), Click(At::Named(Button, "Emoji"))], typed("rocket"), vec![Key("enter")]].concat()),
+        s("icon_picker_clear", vec![open(), Click(At::Named(Button, ICON_PICKER_CLEAR_LABEL))]),
+        s("icon_picker_dismiss", vec![
+            open(),
+            Click(At::Point("the page beside the panel", 1000.0, 300.0)),
+            Wait(300),
+            open(),
+            RightClick(At::Point("the page beside the panel", 1000.0, 300.0)),
+            Wait(300),
+            open(),
+            Click(At::Within(Role::Dialog, ICON_PICKER_TITLE, 0.02, 0.5)),
+            RightClick(At::Within(Role::Dialog, ICON_PICKER_TITLE, 0.02, 0.5)),
+        ]),
+        s("icon_picker_through_rows", vec![
+            open(),
+            Click(At::Named(Role::Tab, "Alpha")),
+            Wait(300),
+            open(),
+            RightClick(At::Named(Role::Tab, "Gamma")),
+            Key("escape"),
+            Wait(300),
+            open(),
+            Click(At::Named(Button, "New Tab")),
+        ]),
+        s("icon_picker_folder", [vec![Root("the host opens the picker for a folder", for_folder)], typed("heart"), vec![Key("enter")]].concat()),
+        s("icon_picker_draft", [
+            vec![Command(crate::commands::Command::NewSpace), Click(At::Named(Button, "Choose Icon"))],
+            typed("heart"),
+            vec![Key("tab"), Key("tab"), Key("enter")],
+        ]
+        .concat()),
+        s("icon_picker_draft_escape", vec![Command(crate::commands::Command::NewSpace), Click(At::Named(Button, "Choose Icon")), Key("escape")]),
+    ]
+}
+
+/// The space theme picker: presets, appearance, seeds, the four drags, and
+/// what a press outside it does.
+pub(super) fn theme_picker_scripts() -> Vec<Script> {
+    use super::theme_picker::{THEME_ADD_LABEL, THEME_COLOUR_LABEL, THEME_DEPTH_LABEL, THEME_GLASS_LABEL, THEME_LINK_LABEL, THEME_PICKER_TITLE, THEME_REMOVE_LABEL, THEME_TEXTURE_LABEL};
+    use Role::{Button, Group};
+    use Step::*;
+    fn for_space(frame: &mut BrowserFrame, _: &mut Window, cx: &mut Context<BrowserFrame>) {
+        frame.open_theme_picker_for_space(HOME, cx);
+    }
+    fn for_draft(frame: &mut BrowserFrame, _: &mut Window, cx: &mut Context<BrowserFrame>) {
+        frame.open_theme_picker_for_draft(cx);
+    }
+    let s = |name, steps| Script { name, seed: profiles_seed, scope: THEME_PICKER_TITLE, steps };
+    let open = || Root("the host opens the theme picker", for_space);
+    let on = |label: &'static str, x: f32, y: f32| At::Within(Group, label, x, y);
+    let page = At::Point("the page beside the panel", 1000.0, 300.0);
+    vec![
+        s("theme_picker_presets", vec![
+            open(),
+            Click(At::Named(Button, "Mauve")),
+            Click(At::Named(Button, "Linen")),
+            Click(At::Named(Button, "Midnight")),
+            Click(page),
+        ]),
+        s("theme_picker_appearance", vec![
+            open(),
+            Click(At::Named(Button, "Light")),
+            Click(At::Named(Button, "Light")),
+            Click(At::Named(Button, "Dark")),
+        ]),
+        s("theme_picker_seeds", vec![
+            open(),
+            Click(At::Named(Button, THEME_ADD_LABEL)),
+            Click(At::Named(Button, THEME_ADD_LABEL)),
+            Click(At::Named(Button, THEME_LINK_LABEL)),
+            Click(At::Named(Button, THEME_REMOVE_LABEL)),
+            Click(At::Named(Button, THEME_REMOVE_LABEL)),
+        ]),
+        s("theme_picker_field", vec![
+            open(),
+            Drag(on(THEME_COLOUR_LABEL, 0.5, 0.5), on(THEME_COLOUR_LABEL, 0.85, 0.3)),
+            Drag(on(THEME_COLOUR_LABEL, 0.2, 0.7), page),
+            Click(on(THEME_COLOUR_LABEL, 0.5, 0.5)),
+        ]),
+        s("theme_picker_pucks", vec![
+            open(),
+            Click(At::Named(Button, THEME_ADD_LABEL)),
+            Drag(At::Named(Button, "Colour 2"), on(THEME_COLOUR_LABEL, 0.8, 0.2)),
+            Click(At::Named(Button, THEME_LINK_LABEL)),
+            Drag(At::Named(Button, "Colour 1"), on(THEME_COLOUR_LABEL, 0.2, 0.3)),
+        ]),
+        s("theme_picker_depth", vec![
+            open(),
+            Drag(on(THEME_DEPTH_LABEL, 0.1, 0.5), on(THEME_DEPTH_LABEL, 0.9, 0.5)),
+            Drag(on(THEME_DEPTH_LABEL, 0.5, 0.5), page),
+        ]),
+        s("theme_picker_knob", vec![
+            open(),
+            Drag(on(THEME_TEXTURE_LABEL, 0.95, 0.5), on(THEME_TEXTURE_LABEL, 0.05, 0.2)),
+            Drag(on(THEME_TEXTURE_LABEL, 0.5, 0.5), on(THEME_TEXTURE_LABEL, 0.5, -1.0)),
+        ]),
+        s("theme_picker_glass", vec![
+            open(),
+            Drag(on(THEME_GLASS_LABEL, 0.1, 0.5), on(THEME_GLASS_LABEL, 0.9, 0.5)),
+            Click(on(THEME_GLASS_LABEL, 0.5, 0.5)),
+        ]),
+        s("theme_picker_dismiss", vec![
+            open(),
+            RightClick(page),
+            RightClick(At::Within(Role::Dialog, THEME_PICKER_TITLE, 0.02, 0.5)),
+            Click(At::Within(Role::Dialog, THEME_PICKER_TITLE, 0.02, 0.5)),
+            Click(page),
+            Wait(300),
+        ]),
+        s("theme_picker_through_rows", vec![
+            open(),
+            Click(At::Named(Role::Tab, "Alpha")),
+            Wait(300),
+            open(),
+            RightClick(At::Named(Role::Tab, "Gamma")),
+            Key("escape"),
+        ]),
+        s("theme_picker_draft", vec![
+            Command(crate::commands::Command::NewSpace),
+            Root("the host opens the theme picker for the draft", for_draft),
+            Click(At::Named(Button, "Mauve")),
+            Key("escape"),
+        ]),
+    ]
+}
+
+/// A Peek on the page, grown from `origin`.
+pub(super) fn peek_snapshot(origin: Option<crate::state::ViewportRect>) -> crate::state::PeekSnapshot {
+    crate::state::PeekSnapshot {
+        generation: 7,
+        anchor: crate::state::TabTarget::parse(crate::state::ProfileKey::new("Default"), uuid::Uuid::from_u128(0xA2)).expect("a tab target"),
+        peek_tab_id: uuid::Uuid::from_u128(0xBEEF),
+        title: "Article".into(),
+        url: "https://peek.example/article".into(),
+        favicon_png: None,
+        is_loading: false,
+        is_audible: false,
+        is_muted: false,
+        can_go_back: true,
+        can_go_forward: false,
+        origin,
+        is_opening: false,
+        strip_color: None,
+        origin_snapshot: None,
+        security_level: crate::state::SecurityLevel::default(),
+    }
+}
+
+/// The page, with a settled Peek attached over it.
+pub(super) fn peek_seed(state: &mut WindowState) {
+    page_seed(state);
+    state.peek = Some(peek_snapshot(None));
+    state.peek_presentation_callback = Some(peek_report_sink);
+}
+
+/// The page, with a Peek that grew from a link.
+pub(super) fn peek_origin_seed(state: &mut WindowState) {
+    page_seed(state);
+    state.peek = Some(peek_snapshot(Some((400, 300, 120, 24, 4))));
+    state.peek_presentation_callback = Some(peek_report_sink);
+}
+
+/// A host taking the Peek presentation report: the root remembers what it
+/// delivered, which is what the log reads.
+extern "C" fn peek_report_sink(_: *mut std::ffi::c_void, _: f32, _: u32, _: i32, _: i32, _: i32, _: i32, _: f32, _: u32) {}
+
+/// A find surface on the attached Peek's page.
+fn peek_find_surface() -> crate::surfaces::Surface {
+    crate::surfaces::Surface {
+        id: crate::surfaces::SurfaceId(7),
+        pane: crate::surfaces::Pane::Peek,
+        facts: crate::surfaces::SurfaceFacts::Find(crate::surfaces::Find {
+            text: String::new(),
+            text_serial: 0,
+            focus_serial: 1,
+            result: None,
+            final_update: false,
+        }),
+    }
+}
+
+pub(super) fn peek_scripts() -> Vec<Script> {
+    use Role::Button;
+    use Step::*;
+    const SCOPE: &str = "Peek navigation";
+    const CLOSE: At = At::Named(Button, super::PEEK_CLOSE_LABEL);
+    const PROMOTE: At = At::Named(Button, super::PEEK_PROMOTE_LABEL);
+    const BACK: At = At::In(SCOPE, Button, "Back");
+    const FORWARD: At = At::In(SCOPE, Button, "Forward");
+    const RELOAD: At = At::In(SCOPE, Button, "Reload");
+    const STOP: At = At::In(SCOPE, Button, "Stop");
+    let s = |name, steps| Script { name, seed: peek_seed, scope: "Peek navigation", steps };
+    let o = |name, steps| Script { name, seed: peek_origin_seed, scope: "Peek navigation", steps };
+    let gone: fn(&mut WindowState) = |state| state.peek = None;
+    vec![
+        s("peek_navigation", vec![
+            Facts,
+            Click(BACK),
+            Click(FORWARD),
+            Click(RELOAD),
+            Host("the Peek loads", |state| state.peek.as_mut().expect("a Peek").is_loading = true),
+            Click(STOP),
+            Host("the Peek's history moves", |state| {
+                let peek = state.peek.as_mut().expect("a Peek");
+                (peek.is_loading, peek.can_go_back, peek.can_go_forward) = (false, false, true);
+            }),
+            Click(BACK),
+            Click(FORWARD),
+        ]),
+        s("peek_close_control", vec![Click(CLOSE), Host("the host detaches the Peek", gone), Facts]),
+        s("peek_promote_control", vec![Click(PROMOTE), Host("the host adopts the Peek", gone), Facts]),
+        o("peek_close_melts", vec![Facts, Click(CLOSE), Click(At::Point("outside the card again", 280.0, 400.0)), Clock(220), Facts, Host("the host detaches the Peek", gone), Clock(220), Facts]),
+        o("peek_promote_skips_the_melt", vec![Click(PROMOTE), Facts]),
+        s("peek_outside_press", vec![Click(At::Point("the island beside the card", 280.0, 400.0)), Host("the host detaches the Peek", gone)]),
+        s("peek_inside_press", vec![Click(At::Point("the card's page", 700.0, 400.0)), Facts, ChromeKeyboard(true), Key("escape")]),
+        s("peek_sidebar_press", vec![Click(At::Named(Role::Tab, "Alpha")), Facts]),
+        s("peek_keys_need_the_keyboard", vec![Key("escape"), Key("cmd-w"), Key("cmd-o"), ChromeKeyboard(true), Key("cmd-w")]),
+        s("peek_key_escape", vec![ChromeKeyboard(true), Key("escape"), Host("the host detaches the Peek", gone), Key("escape")]),
+        s("peek_key_close", vec![ChromeKeyboard(true), Key("cmd-w")]),
+        s("peek_key_promote", vec![ChromeKeyboard(true), Key("cmd-o")]),
+        s("peek_keys_below_the_palette", vec![Command(crate::commands::Command::NewTab), Key("escape"), Key("escape")]),
+        s("peek_copy_link", vec![Click(At::In(SCOPE, Button, "Copy link")), Clipboard, Facts, Click(CLOSE)]),
+        s("peek_zoom", vec![
+            Host("the Peek is zoomed", |state| (state.zoom_on_peek, state.zoom_percent) = (true, 150)),
+            Click(At::In(SCOPE, Button, "Zoom 150%, reset")),
+            Host("the zoom is reset", |state| state.zoom_percent = 100),
+        ]),
+        s("peek_find_row", vec![
+            Host("find opens on the Peek", |state| state.surfaces.push(peek_find_surface())),
+            Facts,
+            Click(At::In(SCOPE, Button, "Close find")),
+            Host("find closes", |state| state.surfaces.clear()),
+            Facts,
+        ]),
+        s("peek_recedes_and_returns", vec![Clock(220), Facts, Host("the host detaches the Peek", gone), Clock(220), Facts]),
+    ]
+}
+
+/// The sidebar's seed with Home in a theme of its own, so the frame's travel
+/// between the two spaces shows in its facts.
+fn swipe_seed(state: &mut WindowState) {
+    sidebar_seed(state);
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        let home = browser.spaces.iter_mut().find(|space| space.id == HOME).expect("Home");
+        home.theme = crate::theme::PRESETS[3].space_theme();
+    });
+}
+
+/// The swipe's seed with more rows than the sidebar holds: its region
+/// scrolls.
+fn long_list_seed(state: &mut WindowState) {
+    swipe_seed(state);
+    state.tabs.extend((100..140).map(|n| tab(n, &format!("Row {n}"))));
+}
+
+/// The space swipe and its sheet: the gesture through the one machine in
+/// `swipe.rs`, the columns' travel, and everything that must not swipe.
+pub(super) fn swipe_scripts() -> Vec<Script> {
+    use Role::Tab as T;
+    use Step::*;
+    const ON: At = At::Point("the sidebar", 100.0, 700.0);
+    const BEGAN: Step = Scroll(5, 0.0, 0.0);
+    const ENDED: Step = Scroll(6, 0.0, 0.0);
+    // Everything after a gesture still works: the column is live again.
+    let after = || Click(tabbed(T, "Gamma"));
+    let lands: fn(&mut WindowState) = |state| {
+        crate::apply_active_space_projection(state, Some(HOME));
+    };
+    // Named by no surface: only the live column's rows have names.
+    let s = |name, steps| Script { name, seed: swipe_seed, scope: "no surface", steps };
+    vec![
+        s("swipe_commits", vec![
+            Hover(ON), BEGAN, Scroll(3, -40.0, 0.0), Facts, Moved(T, "Beta"), Scroll(3, -100.0, 0.0), Facts, Moved(T, "Beta"), ENDED, Facts,
+            Host("the host selects Home", lands), Clock(500), Facts,
+        ]),
+        s("swipe_springs_back", vec![Hover(ON), BEGAN, Scroll(3, -30.0, 0.0), Facts, Moved(T, "Beta"), ENDED, Clock(500), Facts, Moved(T, "Beta"), after()]),
+        s("swipe_rubber_bands", vec![Hover(ON), BEGAN, Scroll(3, 60.0, 0.0), Facts, Moved(T, "Beta"), ENDED, Clock(500), Facts, after()]),
+        s("swipe_ignores_momentum", vec![Hover(ON), Scroll(7, -100.0, 0.0), Facts, Moved(T, "Beta"), after()]),
+        s("swipe_ignores_vertical", vec![Hover(ON), BEGAN, Scroll(3, 0.0, -60.0), Facts, ENDED, Facts, after()]),
+        s("swipe_wheel", vec![Hover(ON), Scroll(3, -140.0, 2.0), Facts, Moved(T, "Beta"), Clock(200), Facts, Host("the host selects Home", lands), Clock(500), Facts]),
+        Script {
+            name: "swipe_inert_under_the_draft",
+            seed: profiles_seed,
+            scope: "no surface",
+            steps: vec![Command(crate::commands::Command::NewSpace), Hover(ON), BEGAN, Scroll(3, -100.0, 0.0), Facts, ENDED, Facts],
+        },
+        s("swipe_inert_in_the_library", vec![
+            Click(At::Named(Role::Button, super::library::LIBRARY_BUTTON_LABEL)),
+            Hover(ON), BEGAN, Scroll(3, -100.0, 0.0), Facts, ENDED, Facts,
+        ]),
+        Script {
+            name: "swipe_holds_the_region",
+            seed: long_list_seed,
+            scope: "no surface",
+            steps: vec![Hover(ON), BEGAN, Scroll(3, -40.0, 0.0), Scroll(3, 0.0, -60.0), Moved(T, "Beta"), ENDED, Clock(500), Moved(T, "Beta"), after()],
+        },
+        Script {
+            name: "sidebar_region_scrolls",
+            seed: long_list_seed,
+            scope: "no surface",
+            steps: vec![
+                Hover(ON), Scroll(3, 0.0, -60.0), Clock(400), Moved(T, "Beta"), Moved(T, "Docs"),
+                Click(tabbed(T, "Gamma")),
+                Host("the host selects Home", |state| { crate::apply_active_space_projection(state, Some(HOME)); }),
+                Clock(400),
+                Host("the host selects Work", |state| { crate::apply_active_space_projection(state, Some(SPACE)); }),
+                Clock(400),
+                Moved(T, "Beta"),
+            ],
+        },
+        s("swipe_below_the_palette", vec![Command(crate::commands::Command::NewTab), Hover(ON), BEGAN, Scroll(3, -100.0, 0.0), Facts, ENDED, Clock(500), Facts]),
+        s("space_switch_keeps_new_tab_focused", vec![
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"),
+            Host("the host selects Home", lands), Clock(400), Key("tab"),
+        ]),
+        s("space_switch_drops_a_focused_row", vec![
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
+            Host("the host selects Home", lands), Clock(400), Key("tab"),
+        ]),
+        s("a_focused_row_closes", vec![
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
+            Host("the host closes Alpha", |state| state.tabs.retain(|tab| tab.key != key(1))),
+            Key("tab"),
+        ]),
+        s("space_slide_settles", vec![Click(tabbed(T, "Home")), Host("the host selects Home", lands), Clock(400), Facts, Moved(T, "Home")]),
+    ]
+}
+
+fn all_scripts() -> Vec<Script> {
+    [
+        sidebar_scripts(),
+        top_bar_scripts(),
+        command_bar_scripts(),
+        prompt_scripts(),
+        space_draft_scripts(),
+        library_scripts(),
+        history_scripts(),
+        extension_popup_scripts(),
+        devtools_divider_scripts(),
+        reading_list_scripts(),
+        overview_scripts(),
+        sidebar_edge_scripts(),
+        sidebar_part_scripts(),
+        rename_scripts(),
+        profile_sheet_scripts(),
+        site_tooltip_scripts(),
+        icon_picker_scripts(),
+        theme_picker_scripts(),
+        peek_scripts(),
+        swipe_scripts(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 // ---- tests -------------------------------------------------------------------------
 
 /// GPUI's sidebar matches its checked-in logs: the expected behaviour the
 /// Secant sidebar is held to.
 #[gpui::test]
 fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
-    let bless = std::env::var_os("TANGENT_BEHAVIOUR_BLESS").is_some();
+    let bless_all = std::env::var_os("TANGENT_BEHAVIOUR_BLESS").is_some();
+    // A comma list blesses only those scripts; the rest are still compared.
+    let only = std::env::var("TANGENT_BEHAVIOUR_BLESS_ONLY").ok();
     let mut failures = String::new();
-    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()).chain(space_draft_scripts()) {
+    for script in all_scripts() {
+        let bless = bless_all && only.as_deref().is_none_or(|names| names.split(',').any(|name| name == script.name));
         let log = {
             let mut driver = GpuiDriver::mount(cx, script.seed);
             run(&mut driver, &script)
@@ -1643,7 +2994,7 @@ fn gpui_sidebar_matches_the_expected_logs(cx: &mut TestAppContext) {
 /// fresh window.
 #[gpui::test]
 fn the_gate_passes_gpui_against_gpui(cx: &mut TestAppContext) {
-    for script in sidebar_scripts().into_iter().chain(top_bar_scripts()).chain(command_bar_scripts()).chain(prompt_scripts()).chain(space_draft_scripts()) {
+    for script in all_scripts() {
         let first = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         let second = run(&mut GpuiDriver::mount(cx, script.seed), &script);
         assert_eq!(diff(&first, &second), None, "{}", script.name);
@@ -1737,6 +3088,88 @@ fn the_secant_sidebar_matches_gpui(cx: &mut TestAppContext) {
     assert!(failures.is_empty(), "{failures}");
 }
 
+/// The Peek card does what its logs say.
+#[gpui::test]
+fn the_secant_peek_matches_gpui(cx: &mut TestAppContext) {
+    let scripts = peek_scripts();
+    let names: Vec<&str> = scripts.iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, scripts, &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The sheet swipes as its logs say.
+#[gpui::test]
+fn the_secant_swipe_matches_gpui(cx: &mut TestAppContext) {
+    let scripts = swipe_scripts();
+    let names: Vec<&str> = scripts.iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, scripts, &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// Mid-swipe the sheet holds both columns side by side, clipped to the
+/// sidebar's full width, with the display column inert.
+#[gpui::test]
+fn the_secant_sheet_places_its_columns(cx: &mut TestAppContext) {
+    let mut driver = SecantDriver::mount_product(cx, sidebar_seed);
+    let (x, y) = (100.0, 700.0);
+    driver.mouse(2, x, y, u32::MAX, 0, 0);
+    driver.scroll(5, x, y, 0.0, 0.0);
+    driver.scroll(3, x, y, -50.0, 0.0);
+    let rect = |driver: &SecantDriver, key: &str| driver.root.borrow_mut().ui().rect_of_key(key).expect(key);
+    let sheet = rect(&driver, "space-sheet");
+    let (live, inert) = (rect(&driver, "space-column"), rect(&driver, "inert-column"));
+    assert_eq!((sheet[0], sheet[2]), (0.0, 200.0), "the sheet clips at the sidebar's edges");
+    assert_eq!((live[0], live[2]), (-50.0, 200.0), "the anchor follows the finger");
+    assert_eq!((inert[0], inert[2]), (150.0, 200.0), "the neighbour rides in one width behind it");
+    // A press on the display column stops there.
+    assert!(driver.mouse(0, 175.0, 300.0, 0, 0, 1), "the display column's shield takes the press");
+    driver.mouse(1, 175.0, 300.0, 0, 0, 1);
+    assert!(take_events().iter().all(|event| !event.contains("tab_selected")), "no row under the shield acted");
+    driver.scroll(6, x, y, 0.0, 0.0);
+}
+
+/// Where the sheet's columns stand, in every motion.
+#[gpui::test]
+fn the_sheet_model_places_columns_as_gpui_does(cx: &mut TestAppContext) {
+    use super::secant_sidebar::{SheetColumn, SheetModel, SheetMotion};
+    let driver = SecantDriver::mount_product(cx, swipe_seed);
+    let state = driver.state.borrow();
+    let space_of = |column: &SheetColumn| match column {
+        SheetColumn::Space(model, _) => model.space,
+        SheetColumn::Draft => None,
+    };
+    let at = |motion, draft| SheetModel::capture(&state, motion, draft);
+
+    let next = at(SheetMotion::Swipe { anchor: SPACE, progress: 0.25 }, false).expect("a sheet");
+    assert_eq!((space_of(&next.live), next.live_x, next.rail), (Some(SPACE), -50.0, Some((0, 0.25))));
+    let (column, x) = next.inert.as_ref().expect("the next space");
+    assert_eq!((space_of(column), *x), (Some(HOME), 150.0));
+
+    let edge = at(SheetMotion::Swipe { anchor: SPACE, progress: -0.1 }, false).expect("a sheet");
+    assert_eq!((edge.live_x, edge.inert.is_none()), (20.0, true), "no space before the first");
+
+    let back = at(SheetMotion::Swipe { anchor: HOME, progress: -0.25 }, false).expect("a sheet");
+    let (column, x) = back.inert.as_ref().expect("the previous space");
+    assert_eq!((back.live_x, space_of(column), *x), (50.0, Some(SPACE), -150.0));
+
+    let slide = at(SheetMotion::Slide { from: HOME, direction: -1.0, eased: 0.25 }, false).expect("a sheet");
+    let (column, x) = slide.inert.as_ref().expect("the outgoing space");
+    assert_eq!((space_of(&slide.live), slide.live_x, space_of(column), *x), (Some(SPACE), -150.0, Some(HOME), 50.0));
+
+    let into = at(SheetMotion::Draft { to_draft: true, direction: 1.0, eased: 0.5 }, true).expect("a sheet");
+    let (column, x) = into.inert.as_ref().expect("the outgoing space");
+    assert!(matches!(into.live, SheetColumn::Draft));
+    assert_eq!((into.live_x, space_of(column), *x), (100.0, Some(SPACE), -100.0));
+
+    let out = at(SheetMotion::Draft { to_draft: false, direction: 1.0, eased: 0.5 }, true).expect("a sheet");
+    let (column, x) = out.inert.as_ref().expect("the outgoing draft");
+    assert!(matches!(column, SheetColumn::Draft));
+    assert_eq!((space_of(&out.live), out.live_x, *x), (Some(SPACE), 100.0, -100.0));
+
+    assert!(at(SheetMotion::Swipe { anchor: SPACE, progress: 0.25 }, true).is_none(), "the draft holds the sheet");
+    assert!(at(SheetMotion::Draft { to_draft: true, direction: 1.0, eased: 0.5 }, false).is_none(), "no draft to slide to");
+}
+
 /// The top bar does what its logs say.
 #[gpui::test]
 fn the_secant_top_bar_matches_gpui(cx: &mut TestAppContext) {
@@ -1792,6 +3225,134 @@ fn the_secant_command_bar_matches_gpui(cx: &mut TestAppContext) {
 fn the_secant_space_draft_matches_gpui(cx: &mut TestAppContext) {
     let names = ["space_create", "space_create_keys", "space_create_cancel"];
     let failures = secant_differences(cx, space_draft_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The Library does what its logs say.
+#[gpui::test]
+fn the_secant_library_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["library_search", "library_filter", "library_remove", "library_sections"];
+    let failures = secant_differences(cx, library_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The Secant History panel does what GPUI's does, for the scripts it passes.
+#[gpui::test]
+fn the_secant_history_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["history_search", "history_navigate", "history_delete", "history_dismiss"];
+    let failures = secant_differences(cx, history_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The extension popup does what its logs say.
+#[gpui::test]
+fn the_secant_extension_popup_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["extension_popup_dismiss", "extension_popup_right_click", "extension_popup_resize_and_close", "extension_popup_from_site_menu"];
+    let failures = secant_differences(cx, extension_popup_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The sidebar edge does what its logs say.
+#[gpui::test]
+fn the_secant_sidebar_edge_matches_gpui(cx: &mut TestAppContext) {
+    let names = [
+        "sidebar_resize",
+        "sidebar_resize_limits",
+        "sidebar_resize_released_outside",
+        "sidebar_resize_right_button",
+        "sidebar_resize_collapsed",
+        "sidebar_autohide",
+        "sidebar_autohide_released_outside",
+    ];
+    let failures = secant_differences(cx, sidebar_edge_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The rebind notice, media chip and split pair do what their logs say.
+#[gpui::test]
+fn the_secant_sidebar_parts_match_gpui(cx: &mut TestAppContext) {
+    let names = ["rebind_notice", "media_chip", "media_chip_paused", "split_pair", "split_pair_drag"];
+    let failures = secant_differences(cx, sidebar_part_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The inline rename does what its logs say.
+#[gpui::test]
+fn the_secant_rename_matches_gpui(cx: &mut TestAppContext) {
+    let names: Vec<&str> = rename_scripts().iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, rename_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The profile sheet does what its logs say.
+#[gpui::test]
+fn the_secant_profile_sheet_matches_gpui(cx: &mut TestAppContext) {
+    let names: Vec<&str> = profile_sheet_scripts().iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, profile_sheet_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The site menu's tooltips do what their logs say.
+#[gpui::test]
+fn the_secant_site_menu_tooltips_match_gpui(cx: &mut TestAppContext) {
+    let failures = secant_differences(cx, site_tooltip_scripts(), &["site_menu_tooltips"]);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The theme picker does what its logs say.
+#[gpui::test]
+fn the_secant_theme_picker_matches_gpui(cx: &mut TestAppContext) {
+    let names: Vec<&str> = theme_picker_scripts().iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, theme_picker_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The icon picker does what its logs say.
+#[gpui::test]
+fn the_secant_icon_picker_matches_gpui(cx: &mut TestAppContext) {
+    let names: Vec<&str> = icon_picker_scripts().iter().map(|script| script.name).collect();
+    let failures = secant_differences(cx, icon_picker_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The DevTools dividers do what their logs say.
+#[gpui::test]
+fn the_secant_devtools_dividers_match_gpui(cx: &mut TestAppContext) {
+    let names = [
+        "devtools_divider_drag",
+        "devtools_divider_below",
+        "devtools_divider_menu",
+        "devtools_divider_two_panes",
+        "devtools_divider_missed_release",
+        "devtools_divider_panel_closes",
+    ];
+    let failures = secant_differences(cx, devtools_divider_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The Reading List does what its logs say.
+#[gpui::test]
+fn the_secant_reading_list_matches_gpui(cx: &mut TestAppContext) {
+    let names = ["reading_list_open", "reading_list_mark", "reading_list_remove", "reading_list_collapse"];
+    let failures = secant_differences(cx, reading_list_scripts(), &names);
+    assert!(failures.is_empty(), "{failures}");
+}
+
+/// The Spaces overview does what its logs say.
+#[gpui::test]
+fn the_secant_spaces_overview_matches_gpui(cx: &mut TestAppContext) {
+    let names = [
+        "spaces_overview_keys",
+        "spaces_overview_header_key",
+        "spaces_overview_past_the_last",
+        "spaces_overview_header",
+        "spaces_overview_saved",
+        "spaces_overview_folder",
+        "spaces_overview_tab",
+        "spaces_overview_drag",
+        "spaces_overview_escape",
+    ];
+    let failures = secant_differences(cx, overview_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
 
@@ -1884,11 +3445,8 @@ fn secant_overlay_pngs(cx: &mut TestAppContext) {
 /// Each GPUI fix names scripts the gate runs, whose expected logs hold it.
 #[test]
 fn gpui_fixes_name_scripts_the_gate_runs() {
-    let scripts: Vec<&str> = [sidebar_scripts(), top_bar_scripts(), prompt_scripts(), command_bar_scripts(), space_draft_scripts()]
-        .iter()
-        .flatten()
-        .map(|script| script.name)
-        .collect();
+    let all = all_scripts();
+    let scripts: Vec<&str> = all.iter().map(|script| script.name).collect();
     for (names, _, _) in GPUI_FIXES.iter().chain(GPUI_NOTES) {
         for name in names.split(", ") {
             assert!(scripts.contains(&name), "GPUI_FIXES or GPUI_NOTES names {name}, which no script is");

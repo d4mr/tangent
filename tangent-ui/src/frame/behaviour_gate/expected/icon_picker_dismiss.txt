@@ -1,0 +1,90 @@
+script icon_picker_dismiss
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: host: the host opens the picker for a space
+  event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
+  glass shown
+  names + Dialog "Choose an Icon"
+  names + Button "Icon" selected
+  names + Button "Emoji"
+  names + Button "Remove Icon"
+  names + TextInput "Search 1,500+ icons…"
+  names + List "Icon results"
+  focus TextInput "Search 1,500+ icons…"
+step 1: click the page beside the panel (1000, 300)
+  took down false, up false
+  event {"type":"keyboard_claim_changed","claimed":false}
+  zones present
+  glass hidden
+  names - Dialog "Choose an Icon"
+  names - Button "Icon" selected
+  names - Button "Emoji"
+  names - Button "Remove Icon"
+  names - TextInput "Search 1,500+ icons…"
+  names - List "Icon results"
+  focus Window
+step 2: wait 300 ms
+step 3: host: the host opens the picker for a space
+  event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
+  glass shown
+  names + Dialog "Choose an Icon"
+  names + Button "Icon" selected
+  names + Button "Emoji"
+  names + Button "Remove Icon"
+  names + TextInput "Search 1,500+ icons…"
+  names + List "Icon results"
+  focus TextInput "Search 1,500+ icons…"
+step 4: right-click the page beside the panel (1000, 300)
+  took down false, up false
+  event {"type":"keyboard_claim_changed","claimed":false}
+  zones present
+  glass hidden
+  names - Dialog "Choose an Icon"
+  names - Button "Icon" selected
+  names - Button "Emoji"
+  names - Button "Remove Icon"
+  names - TextInput "Search 1,500+ icons…"
+  names - List "Icon results"
+  focus Window
+step 5: wait 300 ms
+step 6: host: the host opens the picker for a space
+  event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
+  glass shown
+  names + Dialog "Choose an Icon"
+  names + Button "Icon" selected
+  names + Button "Emoji"
+  names + Button "Remove Icon"
+  names + TextInput "Search 1,500+ icons…"
+  names + List "Icon results"
+  focus TextInput "Search 1,500+ icons…"
+step 7: click Dialog "Choose an Icon" at (0.02, 0.5)
+  took down true, up false
+step 8: right-click Dialog "Choose an Icon" at (0.02, 0.5)
+  took down true, up false
+  event {"type":"keyboard_claim_changed","claimed":false}
+  zones present
+  glass hidden
+  names - Dialog "Choose an Icon"
+  names - Button "Icon" selected
+  names - Button "Emoji"
+  names - Button "Remove Icon"
+  names - TextInput "Search 1,500+ icons…"
+  names - List "Icon results"
+  focus Window

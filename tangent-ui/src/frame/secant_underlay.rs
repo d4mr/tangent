@@ -28,25 +28,12 @@ use secant::Rounding;
 use secant::prelude::*;
 
 pub(crate) use super::secant_host::Tick;
-use super::secant_host::{HostLayer, Schedule, paint};
+use super::secant_host::{HostLayer, Schedule, paint, slice_fill};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
-use crate::theme::FrameSlice;
 
 /// Whether this launch asked for the Secant underlay.
 pub(crate) fn requested() -> bool {
     std::env::var("TANGENT_SECANT_UNDERLAY").is_ok_and(|value| value == "1")
-}
-
-fn slice_fill(slice: &FrameSlice) -> Fill {
-    match *slice {
-        FrameSlice::Solid(color) => paint(color).into(),
-        FrameSlice::Gradient([(color0, p0), (color1, p1)]) => Gradient::linear(180.0)
-            .interpolation(Interpolation::Gpui)
-            .undithered()
-            .stop(p0, paint(color0))
-            .stop(p1, paint(color1))
-            .into(),
-    }
 }
 
 /// The underlay as a Secant tree. Mirrors `UnderlayFrame::render`: a

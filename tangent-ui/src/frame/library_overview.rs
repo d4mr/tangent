@@ -24,7 +24,8 @@ use gpui::{Bounds, Pixels, Point};
 use uuid::Uuid;
 
 /// What the overview asks of its parent frame.
-pub(super) enum OverviewEvent {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OverviewEvent {
     /// Go to `space` and show `item` there, then close the Library.
     Go { space: Uuid, item: Option<OverviewItem> },
     /// Move a live tab to another space of its profile.
@@ -37,7 +38,7 @@ impl gpui::EventEmitter<OverviewEvent> for SpacesOverview {}
 
 /// A row the overview can open.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum OverviewItem {
+pub(crate) enum OverviewItem {
     Tab(TabTarget),
     Saved(SavedTarget),
 }
@@ -77,6 +78,9 @@ struct TabDrag {
 /// Each column's painted rect, written by its paint probe.
 type ColumnBounds = Rc<RefCell<Vec<(Uuid, Bounds<Pixels>)>>>;
 
+/// The stage's accessible name.
+pub(super) const OVERVIEW_LABEL: &str = "Spaces";
+
 /// Pointer travel before a press becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.0;
 const COLUMN_GAP: f32 = 12.0;
@@ -107,7 +111,93 @@ struct Entry {
     active: bool,
 }
 
+/// The overview as a chrome draws it: while it is wanted or still leaving.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OverviewProjection {
+    /// It grows in (or draws back).
+    pub wanted: bool,
+    /// The Library's arrows and Enter are the overview's now.
+    pub takes_keys: bool,
+    /// The panel's width: where the stage's right edge starts.
+    pub panel_width: f32,
+    /// The active space's theme, opaque: the stage.
+    pub stage: secant::theme::ThemeSpec,
+    pub columns: Vec<OverviewColumnProjection>,
+}
+
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OverviewColumnProjection {
+    pub id: Uuid,
+    pub name: String,
+    /// An emoji; none for a Phosphor icon (the kit draws text marks only).
+    pub icon: Option<String>,
+    pub profile: String,
+    pub current: bool,
+    pub theme: secant::theme::ThemeSpec,
+    /// Favourites and saved rows (the first `saved_count`), then open tabs.
+    pub rows: Vec<OverviewRowProjection>,
+    pub saved_count: usize,
+}
+
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OverviewRowProjection {
+    pub title: String,
+    pub favicon: Option<crate::state::Png>,
+    pub item: Option<OverviewItem>,
+    pub folder: bool,
+    pub active: bool,
+}
+
+/// A space's icon value, its default face when it has none.
+fn column_icon(space: &Space) -> String {
+    if space.icon.trim().is_empty() {
+        crate::space_icon::default_emoji(&space.id).to_string()
+    } else {
+        space.icon.clone()
+    }
+}
+
 impl SpacesOverview {
+    /// The overview for the root. `keys`: the Library has the keyboard.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn projection(&self, keys: bool) -> Option<OverviewProjection> {
+        let (wanted, stage, panel_width) = {
+            let state = self.state.borrow();
+            let wanted = state.library.as_ref().is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.closing.is_none());
+            let active = state.active_space_id.and_then(|id| state.presented_space(id)).map(|space| space.theme).unwrap_or_default();
+            (wanted, super::secant_overlay::theme_spec(&opaque(&active)), f32::from(state.effective_sidebar_width()))
+        };
+        if !wanted && !self.is_visible() {
+            return None;
+        }
+        let columns = self
+            .columns()
+            .into_iter()
+            .map(|column| {
+                let icon = column_icon(&column.space);
+                let icon = matches!(crate::space_icon::parse(&icon), crate::space_icon::SpaceIconValue::Emoji(_)).then_some(icon);
+                OverviewColumnProjection {
+                    id: column.space.id,
+                    name: column.space.name.clone(),
+                    icon,
+                    profile: column.space.profile_id.clone(),
+                    current: column.current,
+                    theme: super::secant_overlay::theme_spec(&opaque(&column.space.theme)),
+                    saved_count: column.saved_count,
+                    rows: column
+                        .rows
+                        .into_iter()
+                        .map(|row| OverviewRowProjection { title: row.title, favicon: row.favicon, item: row.item, folder: row.folder, active: row.active })
+                        .collect(),
+                }
+            })
+            .collect();
+        Some(OverviewProjection { wanted, takes_keys: keys && wanted, panel_width, stage, columns })
+    }
+
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
@@ -139,7 +229,7 @@ impl SpacesOverview {
 
     /// Follow the Library: aim the spring at the stage's wanted state, and
     /// start each visit from a fresh cursor and scroll.
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, cx: &mut Context<Self>) {
         let wanted = self.state.borrow().library.as_ref().is_some_and(|lib| {
             lib.section == LibrarySection::Spaces && lib.closing.is_none()
         });
@@ -154,8 +244,13 @@ impl SpacesOverview {
         if !wanted {
             self.drag = None;
         }
-        self.reveal.set_target(target);
         self.reveal_target = target;
+        // Reduce Motion: the first frame shows the end state.
+        if cx.reduce_motion() {
+            self.reveal = Spring::at(target);
+            return;
+        }
+        self.reveal.set_target(target);
         self.clock.start(cx, |view| {
             let reduced = view.clock.reduced();
             view.reveal.step(std::time::Instant::now(), REVEAL_SPRING, reduced)
@@ -357,6 +452,8 @@ impl Render for SpacesOverview {
         });
         div()
             .id("spaces-overview")
+            .role(gpui::Role::Group)
+            .aria_label(OVERVIEW_LABEL)
             .absolute()
             .top_0()
             .left(px(left))
@@ -364,7 +461,11 @@ impl Render for SpacesOverview {
             .h(px(win_h))
             .overflow_hidden()
             .opacity(self.stage_opacity())
+            // Every button: a secondary press must not reach the Library
+            // panel under the stage.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 this.pointer_moved(e.position, cx);
             }))
@@ -442,13 +543,11 @@ impl SpacesOverview {
         let t = opaque(&space.theme);
         let dark = t.appearance.is_dark();
         let edge = if dark { gpui::white().opacity(0.08) } else { gpui::black().opacity(0.08) };
-        let icon = if space.icon.trim().is_empty() {
-            crate::space_icon::default_emoji(&space.id).to_string()
-        } else {
-            space.icon.clone()
-        };
+        let icon = column_icon(space);
         let count = column.rows.len() - column.saved_count;
         let header = components::sidebar_row(ElementId::Name(format!("ov-head-{space_id}").into()), &t, cursor_row == Some(0))
+            .role(gpui::Role::Button)
+            .aria_label(space.name.clone())
             .relative()
             .flex_none()
             .gap(t.space.md)
@@ -481,6 +580,8 @@ impl SpacesOverview {
             .map(|(ri, entry)| {
                 let id = ElementId::Name(format!("ov-row-{space_id}-{ri}").into());
                 let row = components::sidebar_row(id, &t, entry.active || cursor_row == Some(ri + 1))
+                    .role(gpui::Role::Button)
+                    .aria_label(entry.title.clone())
                     .relative()
                     .flex_none()
                     .gap(t.space.md);
@@ -537,6 +638,8 @@ impl SpacesOverview {
 
         div()
             .id(ElementId::Name(format!("ov-col-{space_id}").into()))
+            .role(gpui::Role::Group)
+            .aria_label(space.name.clone())
             .relative()
             .flex_none()
             .flex()
@@ -640,6 +743,8 @@ impl SpacesOverview {
             .border_color(t.border)
             .child(
                 components::sidebar_row("ov-new-space", &t, armed)
+                    .role(gpui::Role::Button)
+                    .aria_label("New Space")
                     .gap(t.space.md)
                     .h(px(HEADER_H))
                     .text_size(t.text.space_title)

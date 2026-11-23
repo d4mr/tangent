@@ -1,0 +1,79 @@
+script spaces_overview_keys
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names TabList "Spaces"
+  names Tab "Work" selected
+  names Tab "Home"
+  focus Window
+step 0: command Downloads
+  event {"type":"downloads_opened"}
+  zones cleared
+  focus TextInput "Search"
+step 1: click Tab "Spaces"
+  took down false, up true
+  event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
+  names - TabList "Spaces"
+  names - Tab "Work" selected
+  names - Tab "Home"
+  names + Group "Spaces"
+  names + Group "Work"
+  names + Button "Work"
+  names + Button "Docs"
+  names + Button "Mail"
+  names + Button "Notes"
+  names + Button "Reading"
+  names + Button "Alpha"
+  names + Button "Beta"
+  names + Button "Gamma"
+  names + Group "Home"
+  names + Button "Home"
+  focus Window
+step 2: key down
+  took key true
+  focus Button "Work"
+step 3: key down
+  took key false
+step 4: key right
+  took key false
+step 5: key left
+  took key false
+step 6: key up
+  took key false
+step 7: key down
+  took key false
+step 8: key enter
+  took key false
+  event {"type":"saved_tab_activated","target":{"profile_key":"Default","space_id":"00000000-0000-0000-0000-000000005ace","saved_id":"00000000-0000-0000-0000-000000001001"}}
+  event {"type":"downloads_closed"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+  zones present
+  names - Group "Spaces"
+  names - Group "Work"
+  names - Button "Work"
+  names - Button "Docs"
+  names - Button "Mail"
+  names - Button "Notes"
+  names - Button "Reading"
+  names - Button "Alpha"
+  names - Button "Beta"
+  names - Button "Gamma"
+  names - Group "Home"
+  names - Button "Home"
+  names + TabList "Spaces"
+  names + Tab "Work" selected
+  names + Tab "Home"

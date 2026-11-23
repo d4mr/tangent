@@ -762,13 +762,34 @@ impl TopBar {
     /// the pill's link button and Copy Current URL (palette, menu, ⇧⌘C) both
     /// land here, so every copy is confirmed in the same place.
     pub(super) fn copy_url(&mut self, cx: &mut Context<Self>) {
-        let url = self.state.borrow().url_text.clone();
+        // The bar's own address: a Peek's is the Peek's page, never the
+        // page receded behind it.
+        let url = {
+            let state = self.state.borrow();
+            match self.source {
+                TopBarSource::Window => state.url_text.clone(),
+                TopBarSource::Peek => state.peek.as_ref().map_or_else(String::new, |peek| peek.url.clone()),
+            }
+        };
         if url.is_empty() {
             return;
         }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
         self.copied_at = Some(std::time::Instant::now());
         cx.notify();
+    }
+
+    /// The copy confirmation and the host notice, advanced as this bar's
+    /// render does, for a chrome drawing them with no GPUI frame.
+    #[cfg(feature = "secant-overlay")]
+    pub(super) fn advance_transients(&mut self, cx: &mut Context<Self>) {
+        if self.space_draft.borrow().is_presented() {
+            self.copied_at = None;
+            self.copy_clock.stop();
+        } else {
+            self.copy_frame(cx);
+        }
+        self.notice_frame(cx);
     }
 
     /// Seconds since the address was last copied, for a chrome drawing the

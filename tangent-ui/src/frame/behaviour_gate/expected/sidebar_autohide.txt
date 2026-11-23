@@ -1,0 +1,133 @@
+script sidebar_autohide
+mount
+  zones present
+  model sidebar width 200 autohide
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: hover the window's left edge (4, 400)
+  model - sidebar width 200 autohide
+  model + sidebar width 200 autohide peek
+  names + Navigation "Sidebar"
+  names + Group "Favorites"
+  names + Tab "Docs"
+  names + Tab "Mail"
+  names + Tab "Notes"
+  names + Button "Unload Notes"
+  names + Button "Reading" expanded
+  names + Tab "Paper"
+  names + Button "Remove Paper"
+  names + Tab "Essay"
+  names + Button "Remove Essay"
+  names + Button "New Tab"
+  names + TabList "Tabs"
+  names + Tab "Alpha"
+  names + Button "Close Alpha"
+  names + Tab "Beta" selected
+  names + Button "Close Beta"
+  names + Tab "Gamma"
+  names + Button "Mute Gamma"
+  names + Button "Close Gamma"
+  names + Button "Downloads"
+  names + TabList "Spaces"
+  names + Tab "Work" selected
+  names + Tab "Home"
+  names + Button "New Space"
+step 1: hover inside the peeked sidebar (120, 400)
+step 2: hover just inside the retract line (190, 400)
+step 3: hover near the peeked sidebar's edge (196, 400)
+  model - sidebar width 200 autohide peek
+  model + sidebar width 200 autohide
+  names - Navigation "Sidebar"
+  names - Group "Favorites"
+  names - Tab "Docs"
+  names - Tab "Mail"
+  names - Tab "Notes"
+  names - Button "Unload Notes"
+  names - Button "Reading" expanded
+  names - Tab "Paper"
+  names - Button "Remove Paper"
+  names - Tab "Essay"
+  names - Button "Remove Essay"
+  names - Button "New Tab"
+  names - TabList "Tabs"
+  names - Tab "Alpha"
+  names - Button "Close Alpha"
+  names - Tab "Beta" selected
+  names - Button "Close Beta"
+  names - Tab "Gamma"
+  names - Button "Mute Gamma"
+  names - Button "Close Gamma"
+  names - Button "Downloads"
+  names - TabList "Spaces"
+  names - Tab "Work" selected
+  names - Tab "Home"
+  names - Button "New Space"
+step 4: hover off the edge strip (40, 400)
+step 5: hover the window's left edge (2, 400)
+  model - sidebar width 200 autohide
+  model + sidebar width 200 autohide peek
+  names + Navigation "Sidebar"
+  names + Group "Favorites"
+  names + Tab "Docs"
+  names + Tab "Mail"
+  names + Tab "Notes"
+  names + Button "Unload Notes"
+  names + Button "Reading" expanded
+  names + Tab "Paper"
+  names + Button "Remove Paper"
+  names + Tab "Essay"
+  names + Button "Remove Essay"
+  names + Button "New Tab"
+  names + TabList "Tabs"
+  names + Tab "Alpha"
+  names + Button "Close Alpha"
+  names + Tab "Beta" selected
+  names + Button "Close Beta"
+  names + Tab "Gamma"
+  names + Button "Mute Gamma"
+  names + Button "Close Gamma"
+  names + Button "Downloads"
+  names + TabList "Spaces"
+  names + Tab "Work" selected
+  names + Tab "Home"
+  names + Button "New Space"
+step 6: pointer exits to the page
+  took exit false
+  model - sidebar width 200 autohide peek
+  model + sidebar width 200 autohide
+  names - Navigation "Sidebar"
+  names - Group "Favorites"
+  names - Tab "Docs"
+  names - Tab "Mail"
+  names - Tab "Notes"
+  names - Button "Unload Notes"
+  names - Button "Reading" expanded
+  names - Tab "Paper"
+  names - Button "Remove Paper"
+  names - Tab "Essay"
+  names - Button "Remove Essay"
+  names - Button "New Tab"
+  names - TabList "Tabs"
+  names - Tab "Alpha"
+  names - Button "Close Alpha"
+  names - Tab "Beta" selected
+  names - Button "Close Beta"
+  names - Tab "Gamma"
+  names - Button "Mute Gamma"
+  names - Button "Close Gamma"
+  names - Button "Downloads"
+  names - TabList "Spaces"
+  names - Tab "Work" selected
+  names - Tab "Home"
+  names - Button "New Space"

@@ -13,7 +13,14 @@
 
 use super::*;
 use super::surfaces::card_probe;
-use crate::devtools_dock::{DividerDrag, DockCause, DockSide};
+use crate::devtools_dock::DockSide;
+
+/// What assistive technology calls the dividers' layer, and each divider.
+pub(super) const DIVIDERS_LABEL: &str = "DevTools dividers";
+
+pub(super) fn divider_label(pane: usize) -> &'static str {
+    if pane == 0 { "Resize DevTools" } else { "Resize second pane's DevTools" }
+}
 
 impl BrowserFrame {
     fn begin_divider_drag(
@@ -22,28 +29,9 @@ impl BrowserFrame {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        {
-            let mut state = self.state.borrow_mut();
-            let layout = state.page_layout()[pane];
-            if state.divider_drag.is_some() || layout.divider().is_none() {
-                return;
-            }
-            // Start from what is shown, not the stored extent: a pane that
-            // clamped it would otherwise jump on the first step.
-            let (origin, shown) = if layout.is_column() {
-                (position.x.into(), layout.devtools_w)
-            } else {
-                (position.y.into(), layout.devtools_h)
-            };
-            state.divider_drag = Some(DividerDrag {
-                pane,
-                side: state.devtools_dock.side,
-                origin,
-                start_extent: shown as f32,
-                span: layout.span(),
-            });
+        if self.state.borrow_mut().begin_divider_drag(pane, position.x.into(), position.y.into()) {
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(super) fn update_divider_drag(
@@ -51,30 +39,13 @@ impl BrowserFrame {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let next = {
-            let state = self.state.borrow();
-            let Some(drag) = state.divider_drag else {
-                return;
-            };
-            let along = if drag.side.is_column() {
-                position.x
-            } else {
-                position.y
-            };
-            state
-                .devtools_dock
-                .with_extent(drag.extent_at(along.into()))
-        };
-        // No borrow is held: the gateway reports geometry, which re-enters
-        // the host.
-        if WindowState::commit_devtools_dock(&self.state, DockCause::DragStep, next) {
+        if WindowState::step_divider_drag(&self.state, position.x.into(), position.y.into()) {
             cx.notify();
         }
     }
 
     pub(super) fn end_divider_drag(&mut self, cx: &mut Context<Self>) {
-        let dock = self.state.borrow().devtools_dock;
-        WindowState::commit_devtools_dock(&self.state, DockCause::DragEnd, dock);
+        WindowState::end_divider_drag(&self.state);
         cx.notify();
     }
 
@@ -91,7 +62,14 @@ impl BrowserFrame {
             (state.page_layout(), state.divider_drag.map(|drag| drag.pane))
         };
         let theme = &self.theme;
-        let mut layer = div().absolute().inset_0();
+        // Named only while it holds a divider: an empty group is noise to a
+        // screen reader.
+        let any = panes.iter().any(|layout| layout.divider().is_some());
+        let mut layer = div()
+            .id("devtools-dividers")
+            .absolute()
+            .inset_0()
+            .when(any, |layer| layer.role(gpui::Role::Group).aria_label(DIVIDERS_LABEL));
         for (pane, layout) in panes.iter().enumerate() {
             let Some((x, y, w, h)) = layout.divider() else {
                 continue;
@@ -119,6 +97,8 @@ impl BrowserFrame {
                 .group_hover(group, |style| style.bg(theme.text_muted));
             let divider = div()
                 .id(("devtools-divider", pane))
+                .role(gpui::Role::Splitter)
+                .aria_label(divider_label(pane))
                 .group(group)
                 .absolute()
                 .left(px(x as f32))

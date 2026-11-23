@@ -1,0 +1,49 @@
+script site_menu_tooltips
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: click Button "Site settings"
+  took down false, up false
+  event {"type":"transient_ui_opened"}
+  event {"type":"site_controls_opened","generation":1}
+  zones cleared
+  glass shown
+  names + Dialog "Site controls"
+  names + Button "Copy Link"
+  names + Button "Find in Page"
+  names + Button "Print"
+  names + Button "Developer Tools"
+  names + Button "Manage"
+  names + Button "Add Extensions"
+  names + Group "Zoom"
+  names + Button "Zoom Out"
+  names + Button "Zoom In"
+  names + Button "Site Settings"
+  focus Button "Site settings"
+step 1: hover Button "Find in Page"
+step 2: read the tooltip
+  tooltip none
+step 3: pointer rests 700 ms
+step 4: read the tooltip
+  tooltip "Find in Page"
+step 5: hover Button "Print"
+step 6: pointer rests 700 ms
+step 7: read the tooltip
+  tooltip "Print"
+step 8: hover the page beside the menu (600, 500)
+step 9: pointer rests 700 ms
+step 10: read the tooltip
+  tooltip none

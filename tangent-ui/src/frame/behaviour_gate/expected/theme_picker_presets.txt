@@ -1,0 +1,106 @@
+script theme_picker_presets
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: host: the host opens the theme picker
+  zones cleared
+  glass shown
+  names + Dialog "Theme"
+  names + Status "Midnight"
+  names + Button "Light"
+  names + Button "Dark" selected
+  names + Group "Colour"
+  names + Button "Colour 1" selected
+  names + Button "Add Colour"
+  names + Group "Depth"
+  names + Button "Midnight" selected
+  names + Button "Deep Sea"
+  names + Button "Pine"
+  names + Button "Merlot"
+  names + Button "Slate"
+  names + Button "Mauve"
+  names + Button "Sage"
+  names + Button "Clay"
+  names + Button "Linen"
+  names + Button "Shell"
+  names + Button "Graphite"
+  names + Button "Fog"
+  names + Group "Texture"
+  names + Group "Glass"
+step 1: click Button "Mauve"
+  took down true, up false
+  haptic alignment (one or more)
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#8d7086"],"grain":0.25,"appearance":0,"translucency":0.0}
+  names - Status "Midnight"
+  names - Button "Midnight" selected
+  names - Button "Mauve"
+  names + Status "Mauve"
+  names + Button "Midnight"
+  names + Button "Mauve" selected
+step 2: click Button "Linen"
+  took down true, up false
+  haptic alignment (one or more)
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#e3ddd2"],"grain":0.25,"appearance":1,"translucency":0.0}
+  names - Status "Mauve"
+  names - Button "Light"
+  names - Button "Dark" selected
+  names - Button "Mauve" selected
+  names - Button "Linen"
+  names + Status "Linen"
+  names + Button "Light" selected
+  names + Button "Dark"
+  names + Button "Mauve"
+  names + Button "Linen" selected
+step 3: click Button "Midnight"
+  took down true, up false
+  haptic alignment (one or more)
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21"],"grain":0.0,"appearance":0,"translucency":0.0}
+  names - Status "Linen"
+  names - Button "Light" selected
+  names - Button "Dark"
+  names - Button "Midnight"
+  names - Button "Linen" selected
+  names + Status "Midnight"
+  names + Button "Light"
+  names + Button "Dark" selected
+  names + Button "Midnight" selected
+  names + Button "Linen"
+step 4: click the page beside the panel (1000, 300)
+  took down false, up false
+  zones present
+  glass hidden
+  names - Dialog "Theme"
+  names - Status "Midnight"
+  names - Button "Light"
+  names - Button "Dark" selected
+  names - Group "Colour"
+  names - Button "Colour 1" selected
+  names - Button "Add Colour"
+  names - Group "Depth"
+  names - Button "Midnight" selected
+  names - Button "Deep Sea"
+  names - Button "Pine"
+  names - Button "Merlot"
+  names - Button "Slate"
+  names - Button "Mauve"
+  names - Button "Sage"
+  names - Button "Clay"
+  names - Button "Linen"
+  names - Button "Shell"
+  names - Button "Graphite"
+  names - Button "Fog"
+  names - Group "Texture"
+  names - Group "Glass"

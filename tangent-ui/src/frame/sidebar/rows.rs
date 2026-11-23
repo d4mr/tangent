@@ -291,6 +291,7 @@ impl SidebarView {
         &self,
         group: u32,
         target: crate::state::TabTarget,
+        title: &str,
         top: gpui::AnyElement,
         bottom: gpui::AnyElement,
         cx: &mut Context<Self>,
@@ -330,6 +331,8 @@ impl SidebarView {
             .child(
                 div()
                     .id(ElementId::Name(format!("pair-unsplit-{group}").into()))
+                    .role(gpui::Role::Button)
+                    .aria_label(unsplit_label(title))
                     .absolute()
                     .right(px(6.0))
                     .top(px(19.5))

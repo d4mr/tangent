@@ -1,0 +1,69 @@
+script swipe_commits
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: hover the sidebar (100, 700)
+step 1: scroll kind 5 by (0, 0)
+  took scroll false
+step 2: scroll kind 3 by (-40, 0)
+  took scroll false
+  zones cleared
+step 3: read the frame facts
+  fact theme 0.727 0.397 0.105 1.000
+  fact drag zones gated
+  fact peek report none
+  fact swipe from 00000000-0000-0000-0000-000000005ace dragging at 0.200
+step 4: read how far Tab "Beta" moved
+  moved -40, 0
+step 5: scroll kind 3 by (-100, 0)
+  took scroll false
+step 6: read the frame facts
+  fact theme 0.903 0.485 0.130 1.000
+  fact drag zones gated
+  fact peek report none
+  fact swipe from 00000000-0000-0000-0000-000000005ace dragging at 0.700
+step 7: read how far Tab "Beta" moved
+  moved -140, 0
+step 8: scroll kind 6 by (0, 0)
+  took scroll false
+  event {"type":"space_selected","space_id":"00000000-0000-0000-0000-00000000040e"}
+step 9: read the frame facts
+  fact theme 0.903 0.485 0.130 1.000
+  fact drag zones gated
+  fact peek report none
+  fact swipe from 00000000-0000-0000-0000-000000005ace settling to 1
+step 10: host: the host selects Home
+  model - space 00000000-0000-0000-0000-000000005ace "Work" active
+  model - space 00000000-0000-0000-0000-00000000040e "Home"
+  model - favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model - favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model - saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model - saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model - saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model - saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model - today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model - today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model - today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model - order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  model + space 00000000-0000-0000-0000-000000005ace "Work"
+  model + space 00000000-0000-0000-0000-00000000040e "Home" active
+  model + order 
+step 11: clocks run 500 ms
+  zones present
+step 12: read the frame facts
+  fact theme 0.977 0.535 0.161 1.000
+  fact drag zones enabled
+  fact peek report none

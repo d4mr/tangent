@@ -3,29 +3,39 @@
 //! (`behaviour_gate.rs`): the host events and their order, the took/not-taken
 //! answers, the names.
 //!
-//! Presses reach the host through the window's [`HostBridge`] (deferred:
-//! sent after the root's borrow is released). What only the GPUI root can
-//! do while it still runs unseen (its command executor, its space switch)
-//! is asked for as a [`RootRequest`] and run by the root's owner after the
-//! input (the FFI's input entry points, or the gate's driver).
-//!
-//! Ported so far: Today and the favourites. The other sections are present
-//! with their names and are wired section by section.
+//! Presses reach the host through the window's [`HostBridge`] (deferred: sent
+//! after the root's borrow is released). What only the frame's root can do (its
+//! command executor, its space switch) is asked for as a [`RootRequest`] and
+//! run by the root's owner after the input (the FFI's input entry points, or
+//! the gate's driver).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::{Audio, PressOn, RowEnd, action_row, favorite, favorites, folder_row, row_list, sidebar, space_rail, tab_row, SpaceIcon};
-use secant_kit::chrome::{Glyph, toolbar_button};
+use secant_kit::chrome::spacing::{FOOTER_GAP, SECTION_GAP, SIDEBAR_INSET};
+use secant_kit::chrome::{Audio, PressOn, RowEnd, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_X, WINDOW_INSET, action_row, favorite, favorites, folder_row, row_list, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{Glyph, glyph, toolbar_button};
 
 use super::HostBridge;
 use super::drag_regions::probe_keys;
+use super::secant_host::paint;
+use super::secant_library::on_down;
+use super::secant_media_chip::MediaChipModel;
+use super::secant_rename::RenameModel;
+use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
+use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
 use super::sidebar_model::{Entry, EntryId, SidebarModel};
 use crate::commands::Command;
 use super::drag::today_reorder_anchor;
 use crate::host_event::{HapticPattern, HostEvent, InsertBefore};
 use crate::state::{SavedKey, SavedTarget, WindowState};
+
+/// A kit row's height.
+const ROW_HEIGHT: f32 = secant_kit::chrome::spacing::ROW_HEIGHT;
+
+/// The Reading List header's hover group.
+const READING_HEADER: &str = "reading-list-header";
 
 /// What the chrome's presses (the sidebar's, the top bar's) act through:
 /// one per window.
@@ -34,6 +44,8 @@ pub(crate) struct Host {
     bridge: HostBridge,
     /// What the frame's root is asked to do, run after the input.
     requests: RefCell<Vec<RootRequest>>,
+    /// A theme picker drag this chrome began and has not yet released.
+    theme_drag: std::cell::Cell<bool>,
 }
 
 /// What the chrome asks of the frame's root, which owns the window's machinery.
@@ -86,11 +98,46 @@ pub(crate) enum RootRequest {
     LandingSubmit(String),
     /// A press or edit on the new space's draft.
     Draft(super::space_ftux::DraftPress),
+    /// The Library button: open the Library on this section.
+    OpenLibrary(crate::state::LibrarySection),
+    /// A press, edit or key on the Library.
+    Library(super::library::LibraryPress),
+    /// A press, edit or key on the History browse panel.
+    History(super::history::HistoryPress),
+    /// A press outside the extension popup: the transient UI closes.
+    CloseTransientUi,
+    /// What the Spaces overview asked: its one gateway on the root.
+    Overview(super::library_overview::OverviewEvent),
+    /// A press on the Reading List's header or its "more" row.
+    ReadingList(super::sections::ReadingListPress),
+    /// A step of the sidebar's resize drag.
+    SidebarResize(super::secant_sidebar_edge::SidebarResize),
+    /// The auto-hidden sidebar reveals or retracts.
+    SidebarPeek(bool),
+    /// A press on the profile rebind notice.
+    DismissRebindNotice,
+    /// A press or drag on the theme picker.
+    ThemePicker(super::theme_picker::ThemePress),
+    /// A press, edit or key on the icon picker.
+    IconPicker(super::spaces::IconPress),
+    /// A press or edit on the Create a Profile sheet.
+    Profile(super::space_ftux::ProfilePress),
+    /// An edit, Enter or Escape in the inline rename.
+    Rename(super::sidebar::RenamePress),
+    /// A margin control or a press outside the card: this Peek closes,
+    /// or becomes a tab.
+    ClosePeek { peek: Box<crate::state::PeekSnapshot>, promote: bool },
+    /// A key a Peek may own, routed by the root's one key precedence.
+    PeekKey { key: &'static str, platform: bool },
+    /// The Peek bar's copy-link button.
+    CopyPeekUrl,
+    /// A scroll on the sidebar, for the space swipe.
+    SwipeScroll { dx: f32, dy: f32, phase: gpui::TouchPhase, momentum: bool },
 }
 
 impl Host {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
-        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()) })
+        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()), theme_drag: std::cell::Cell::new(false) })
     }
 
     pub(super) fn emit(&self, event: HostEvent) {
@@ -138,6 +185,98 @@ impl Host {
         self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
     }
 
+    /// A press on pane `pane`'s DevTools divider starts its drag.
+    pub(super) fn begin_divider_drag(&self, pane: usize, x: f32, y: f32) {
+        self.state.borrow_mut().begin_divider_drag(pane, x, y);
+    }
+
+    /// The window-level tracking of a live divider drag, as GPUI's root
+    /// listeners track it: a move with the left button held steps it; the
+    /// left button's release, or a move without it (the release was
+    /// missed), ends it. The arguments are the host's mouse event's. No
+    /// drag, no effect.
+    pub(super) fn track_divider_drag(&self, kind: u32, x: f32, y: f32, button: u32, clicks: u32) {
+        if self.state.borrow().divider_drag.is_none() {
+            return;
+        }
+        let left = !matches!(button, 1 | 2);
+        match kind {
+            2 if left && button != u32::MAX && clicks > 0 => {
+                WindowState::step_divider_drag(&self.state, x, y);
+            }
+            2 => WindowState::end_divider_drag(&self.state),
+            1 if left => WindowState::end_divider_drag(&self.state),
+            _ => {}
+        }
+    }
+
+    /// Begin a theme picker drag on `control`, whose window rect is `rect`.
+    pub(super) fn begin_theme_drag(&self, control: super::theme_picker::ThemeControl, rect: (f32, f32, f32, f32), x: f32, y: f32) {
+        self.theme_drag.set(true);
+        self.request(RootRequest::ThemePicker(super::theme_picker::ThemePress::Begin { control, rect, x, y }));
+    }
+
+    /// Whether a window-level chrome drag is live (a theme picker control
+    /// or the sidebar's edge, begun this input or earlier).
+    pub(super) fn chrome_drag_live(&self) -> bool {
+        self.theme_drag.get()
+            || self.state.borrow().sidebar_resizing
+            || self.requests.borrow().iter().any(|request| *request == RootRequest::SidebarResize(SidebarResize::Begin))
+    }
+
+    /// The window-level tracking of a theme picker drag: every move steps it,
+    /// wherever the pointer has gone, and the left button's release ends it.
+    pub(super) fn track_theme_drag(&self, kind: u32, x: f32, y: f32, button: u32) {
+        use super::theme_picker::ThemePress;
+        if !self.theme_drag.get() {
+            return;
+        }
+        match kind {
+            2 => self.request(RootRequest::ThemePicker(ThemePress::Move { x, y })),
+            1 if !matches!(button, 1 | 2) => {
+                self.theme_drag.set(false);
+                self.request(RootRequest::ThemePicker(ThemePress::End));
+            }
+            _ => {}
+        }
+    }
+
+    /// The window-level tracking of the sidebar's edge: a resize follows the
+    /// pointer wherever it goes
+    /// and ends on the left button's release; the auto-hidden sidebar
+    /// reveals and retracts by where the pointer moves, and retracts on a
+    /// release outside the window. `edge` is what the paint shows.
+    pub(super) fn track_sidebar_edge(&self, edge: Option<EdgeModel>, kind: u32, x: f32, y: f32, button: u32, window: (f32, f32)) {
+        let left = !matches!(button, 1 | 2);
+        // A press taken this input has asked to begin; the root runs it after.
+        let resizing = self.state.borrow().sidebar_resizing
+            || self.requests.borrow().iter().any(|request| *request == RootRequest::SidebarResize(SidebarResize::Begin));
+        if resizing {
+            match kind {
+                2 => self.request(RootRequest::SidebarResize(SidebarResize::Move(x))),
+                1 if left => self.request(RootRequest::SidebarResize(SidebarResize::End)),
+                _ => {}
+            }
+        }
+        let Some(edge) = edge else { return };
+        match kind {
+            2 => {
+                if let Some(peek) = edge.peek_wanted(x) {
+                    self.request(RootRequest::SidebarPeek(peek));
+                }
+            }
+            1 if left && edge.autohide && edge.peek && (x < 0.0 || y < 0.0 || x >= window.0 || y >= window.1) => {
+                self.request(RootRequest::SidebarPeek(false));
+            }
+            _ => {}
+        }
+    }
+
+    /// The side DevTools is docked on, as the dock menu is told.
+    pub(super) fn dock_side(&self) -> crate::devtools_dock::DockSide {
+        self.state.borrow().devtools_dock.side
+    }
+
     pub(super) fn request(&self, request: RootRequest) {
         self.requests.borrow_mut().push(request);
     }
@@ -145,6 +284,21 @@ impl Host {
     /// What was asked of the frame's root since the last call, in order.
     pub(crate) fn take_requests(&self) -> Vec<RootRequest> {
         std::mem::take(&mut self.requests.borrow_mut())
+    }
+
+    /// A press outside an attached Peek's card closes it.
+    pub(crate) fn press_outside_peek(&self, x: f32, y: f32) {
+        let peek = {
+            let state = self.state.borrow();
+            state.peek.as_ref().filter(|_| !state.point_is_inside_peek_overlay(x, y)).cloned()
+        };
+        if let Some(peek) = peek {
+            self.request(RootRequest::ClosePeek { peek: Box::new(peek), promote: false });
+        }
+    }
+
+    pub(crate) fn has_requests(&self) -> bool {
+        !self.requests.borrow().is_empty()
     }
 }
 
@@ -172,13 +326,15 @@ fn row_key(id: &EntryId) -> String {
 
 /// A Today row: selects as the button goes down (and arms a drag), as
 /// GPUI's does; the press is not the chrome's alone.
-fn today_row(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> El {
+fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
     let EntryId::Live(target) = entry.id.clone() else {
         return el();
     };
+    let renaming = rename.filter(|model| model.rename.is_tab(&target));
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
-    tab_row(cx, entry.title.clone())
+    let selected = HostEvent::TabSelected { target: target.clone() };
+    let row: El = tab_row(cx, entry.title.clone())
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
@@ -192,7 +348,11 @@ fn today_row(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> El {
         .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
         .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
         .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
-        .into()
+        .into();
+    match renaming {
+        Some(model) => super::secant_rename::over_row(cx, row, 0, model, Some(selected), host),
+        None => row,
+    }
 }
 
 /// A favourite tile. A plain press activates it as the button comes up
@@ -242,15 +402,16 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
 /// and activates the row as it comes up (a drag out does not open it);
 /// the right button asks for its menu; the end control unloads a loaded
 /// row and removes an unloaded one. Not the chrome's alone.
-fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, host: &Rc<Host>) -> El {
+fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
     let EntryId::Saved(key) = entry.id.clone() else {
         return el();
     };
+    let renaming = rename.filter(|model| model.rename.is_saved(&key, false));
     let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
     let loaded = entry.loaded;
     let (activate, menu, control) = (host.clone(), host.clone(), host.clone());
     let (menu_key, control_key) = (key.clone(), key.clone());
-    tab_row(cx, entry.title.clone())
+    let row: El = tab_row(cx, entry.title.clone())
         .key(row_key(&entry.id))
         .selected(entry.active)
         .indent(depth)
@@ -273,16 +434,434 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, host: &Rc<Host>) -> El {
                 control.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
             }
         })
-        .into()
+        .into();
+    match renaming {
+        Some(model) => super::secant_rename::over_row(cx, row, depth, model, None, host),
+        None => row,
+    }
+}
+
+/// The Reading List as the sidebar draws it (its facts are `sections.rs`'s),
+/// with the measures it is drawn at.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReadingListModel {
+    pub list: ReadingListProjection,
+    pub row_height: f32,
+    pub xs: f32,
+    pub sm: f32,
+    pub md: f32,
+    pub radius_sm: f32,
+    pub caption: f32,
+    pub row_text: f32,
+    pub hover: gpui::Hsla,
+    pub accent: gpui::Hsla,
+}
+
+impl ReadingListModel {
+    pub(crate) fn capture(list: ReadingListProjection, theme: &crate::theme::Theme) -> Self {
+        Self {
+            list,
+            row_height: theme.metrics.sidebar_row_height.into(),
+            xs: theme.space.xs.into(),
+            sm: theme.space.sm.into(),
+            md: theme.space.md.into(),
+            radius_sm: theme.radius.sm.into(),
+            caption: theme.text.caption.into(),
+            row_text: theme.text.sidebar_row.into(),
+            hover: theme.surface_hover,
+            accent: theme.accent,
+        }
+    }
+}
+
+/// The collapsible "Reading list" shelf under the saved rows: its header
+/// with the unread count, up to six rows and the rest behind "more".
+fn reading_list(model: &ReadingListModel, host: &Rc<Host>) -> El {
+    let list = &model.list;
+    let hover = paint(model.hover);
+    let toggle = host.clone();
+    let mut header = row()
+        .fill_width()
+        .height(24.0)
+        .padding_xy(model.md, 0.0)
+        .gap(model.sm)
+        .align(Align::Center)
+        .group(READING_HEADER)
+        .cursor(Cursor::Pointer)
+        .role(Role::Button)
+        .label(READING_LIST_LABEL)
+        .expanded(!list.collapsed)
+        .child(text(READING_LIST_LABEL).font_size(11.0).weight(600.0).ink(Ink::Faint));
+    if list.unread > 0 {
+        header = header.child(
+            row()
+                .height(14.0)
+                .min_width(14.0)
+                .padding_xy(model.sm, 0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .radius(7.0)
+                .fill(hover.clone())
+                .decorative()
+                .child(text(list.unread.to_string()).font_size(model.caption).ink(Ink::Quiet)),
+        );
+    }
+    let chevron = if list.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
+    header = header.child(el().grow()).child(
+        icon(&glyph(chevron)).size(12.0, 12.0).ink(Ink::Faint).opacity(0.0).group_hover(READING_HEADER, |s| s.opacity(1.0)).decorative(),
+    );
+    let header = on_down(header, move |_| toggle.request(RootRequest::ReadingList(ReadingListPress::ToggleCollapsed)));
+    let mut section = column().key("reading-list").fill_width().role(Role::Group).label(READING_LIST_LABEL).child(header);
+    if !list.collapsed {
+        for entry in &list.rows {
+            section = section.child(reading_row(model, entry, host));
+        }
+        if let Some(more) = list.more {
+            let show = host.clone();
+            let line = row()
+                .fill_width()
+                .height(24.0)
+                .padding_xy(model.md, 0.0)
+                .align(Align::Center)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(format!("{more} more"))
+                .child(text(format!("＋ {more} more")).font_size(model.caption).ink(Ink::Faint));
+            section = section.child(on_down(line, move |_| show.request(RootRequest::ReadingList(ReadingListPress::ShowAll))));
+        }
+    }
+    section
+}
+
+/// One entry: its monogram (with an unread dot), title and host. Under the
+/// pointer the host gives way to mark-read and remove, which sit over the
+/// row, not in it: a named row is read as one control.
+fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>) -> El {
+    let group = format!("reading-row-{}", entry.url);
+    let dim = if entry.is_read { 0.45 } else { 1.0 };
+    let mut slot = stack().size(16.0, 16.0).decorative().child(
+        column()
+            .size(16.0, 16.0)
+            .radius(8.0)
+            .fill(paint(model.hover))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .opacity(dim)
+            .child(text(entry.monogram.clone()).font_size(model.caption).weight(600.0).ink(Ink::Quiet)),
+    );
+    if !entry.is_read {
+        slot = slot.child(el().top(-1.0).right(-1.0).size(4.0, 4.0).radius(2.0).fill(paint(model.accent)));
+    }
+    let ink = if entry.is_read { Ink::Faint } else { Ink::Quiet };
+    let hover = paint(model.hover);
+    let (open, open_url) = (host.clone(), entry.url.clone());
+    let line = row()
+        .fill_width()
+        .height(model.row_height)
+        .padding_xy(model.md, 0.0)
+        .gap(model.md)
+        .align(Align::Center)
+        .radius(model.radius_sm)
+        .squircle()
+        .cursor(Cursor::Pointer)
+        .hover(move |s| s.fill(hover.clone()))
+        .role(Role::Button)
+        .label(entry.title.clone())
+        .child(slot)
+        .child(text(entry.title.clone()).font_size(model.row_text).ink(ink).truncate().grow())
+        .child(
+            text(entry.host.clone())
+                .font_size(model.caption)
+                .ink(Ink::Faint)
+                .truncate()
+                .max_width(88.0)
+                .group_hover(&group, |s| s.opacity(0.0)),
+        );
+    let line = on_down(line, move |_| open.emit(HostEvent::ReadingListOpen { url: open_url.clone() }));
+    let control = |glyph_of: Glyph, ink: Ink, label: String, event: HostEvent| {
+        let host = host.clone();
+        column()
+            .size(18.0, 18.0)
+            .radius(model.radius_sm)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(label)
+            // Its press is its own.
+            .press_keeps_focus()
+            .on_press_down(move |_| host.emit(event.clone()))
+            .child(icon(&glyph(glyph_of)).size(13.0, 13.0).ink(ink).decorative())
+    };
+    let controls = row()
+        .right(model.md)
+        .top((model.row_height - 18.0) / 2.0)
+        .gap(model.xs)
+        .opacity(0.0)
+        .group_hover(&group, |s| s.opacity(1.0))
+        .child(control(
+            Glyph::Check,
+            if entry.is_read { Ink::Accent } else { Ink::Faint },
+            reading_mark_label(&entry.title, entry.is_read),
+            HostEvent::ReadingListMarkRead { url: entry.url.clone(), read: !entry.is_read },
+        ))
+        .child(control(Glyph::Close, Ink::Faint, reading_remove_label(&entry.title), HostEvent::ReadingListRemove { url: entry.url.clone() }));
+    stack().fill_width().height(model.row_height).group(&group).child(line).child(controls)
+}
+
+/// What the sidebar draws beyond its [`SidebarModel`], from the window's
+/// other facts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SidebarExtras {
+    /// The media chip over the rail.
+    pub media: Option<MediaChipModel>,
+    /// A split pair's plate and rail.
+    pub split: Option<SplitLook>,
+    /// The open inline rename.
+    pub rename: Option<super::secant_rename::RenameModel>,
+    /// The sheet of space columns, while it is moving.
+    pub sheet: Option<SheetModel>,
+    /// Counts the switches of active space: the scroll region starts again from
+    /// the top on each.
+    pub scroll_visit: u64,
+}
+
+/// How the sheet of space columns stands: the facts the sheet places its
+/// columns from. The arithmetic is [`SheetModel`]'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SheetMotion {
+    /// A swipe from `anchor`, at this display progress.
+    Swipe { anchor: uuid::Uuid, progress: f32 },
+    /// A switch of space (a pick on the rail) replaying the swipe's motion.
+    Slide { from: uuid::Uuid, direction: f32, eased: f32 },
+    /// Between a space and the new-space draft.
+    Draft { to_draft: bool, direction: f32, eased: f32 },
+}
+
+/// One column of the sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SheetColumn {
+    /// A space's rows, in that space's own theme: mid-swipe the frame's is a
+    /// blend, and a column adopting it would re-ink its rows.
+    Space(Box<SidebarModel>, ThemeSpec),
+    Draft,
+}
+
+/// The sheet this frame: the column that takes input, the display-only one
+/// beside it, each at its offset in points.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SheetModel {
+    pub live: SheetColumn,
+    pub live_x: f32,
+    pub inert: Option<(SheetColumn, f32)>,
+    /// The rail's blend: the anchor's index and the progress.
+    pub rail: Option<(usize, f32)>,
+    /// A swipe holds the sheet: wheel deltas do not scroll a column riding
+    /// under the finger.
+    pub swiping: bool,
+}
+
+impl SheetModel {
+    /// The columns for `motion`.
+    pub(crate) fn capture(state: &crate::state::WindowState, motion: SheetMotion, draft_presented: bool) -> Option<Self> {
+        let width = f32::from(state.sidebar_width);
+        let spaces = state.presented_spaces();
+        let column = |space: &crate::state::Space| {
+            SheetColumn::Space(
+                Box::new(SidebarModel::capture_space(state, None, Some(space.id))),
+                super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space.theme)),
+            )
+        };
+        let active = || spaces.iter().find(|space| Some(space.id) == state.active_space_id);
+        match motion {
+            SheetMotion::Swipe { anchor, progress } => {
+                if draft_presented {
+                    return None;
+                }
+                let at = spaces.iter().position(|space| space.id == anchor)?;
+                let sign: f32 = if progress >= 0.0 { 1.0 } else { -1.0 };
+                let neighbour = if sign > 0.0 { spaces.get(at + 1) } else { at.checked_sub(1).and_then(|i| spaces.get(i)) };
+                Some(Self {
+                    live: column(&spaces[at]),
+                    live_x: -progress * width,
+                    inert: neighbour.map(|space| (column(space), (sign - progress) * width)),
+                    rail: Some((at, progress)),
+                    swiping: true,
+                })
+            }
+            SheetMotion::Slide { from, direction, eased } => {
+                if draft_presented {
+                    return None;
+                }
+                let from = spaces.iter().find(|space| space.id == from)?;
+                Some(Self {
+                    live: column(active()?),
+                    live_x: direction * (1.0 - eased) * width,
+                    inert: Some((column(from), -direction * eased * width)),
+                    rail: None,
+                    swiping: false,
+                })
+            }
+            SheetMotion::Draft { to_draft, direction, eased } => {
+                if !draft_presented {
+                    return None;
+                }
+                let space = column(active()?);
+                let (live, outgoing) = if to_draft { (SheetColumn::Draft, space) } else { (space, SheetColumn::Draft) };
+                Some(Self {
+                    live,
+                    live_x: direction * (1.0 - eased) * width,
+                    inert: Some((outgoing, -direction * eased * width)),
+                    rail: None,
+                    swiping: false,
+                })
+            }
+        }
+    }
+}
+
+/// How a split pair is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SplitLook {
+    pub plate: gpui::Hsla,
+    pub rail: gpui::Hsla,
+    pub control: gpui::Hsla,
+    pub hover: gpui::Hsla,
+    pub border: gpui::Hsla,
+    pub radius: f32,
+    pub radius_sm: f32,
+}
+
+impl SplitLook {
+    pub(crate) fn capture(theme: &crate::theme::Theme) -> Self {
+        Self {
+            plate: theme.input_bg,
+            rail: theme.accent,
+            control: theme.palette_bg,
+            hover: theme.surface_hover,
+            border: theme.border,
+            radius: theme.radius.md.into(),
+            radius_sm: theme.radius.sm.into(),
+        }
+    }
+}
+
+/// Each Today row that stands in a split pair, by its key, with its group:
+/// two neighbours of one group make a pair, as GPUI's list reads them.
+/// The space whose column takes input: the sheet's live one while it moves.
+/// None is the new-space draft.
+pub(crate) fn live_space(model: &SidebarModel, sheet: Option<&SheetModel>) -> Option<uuid::Uuid> {
+    match sheet.map(|sheet| &sheet.live) {
+        Some(SheetColumn::Space(space, _)) => space.space,
+        Some(SheetColumn::Draft) => None,
+        None => model.space,
+    }
+}
+
+/// Whether `key` is a row of a space's column, and if so whether the column
+/// taking input holds it.
+pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetModel>) -> bool {
+    if !(key.starts_with("tab-") || key.starts_with("saved-")) {
+        return false;
+    }
+    let shown = match sheet.map(|sheet| &sheet.live) {
+        Some(SheetColumn::Space(space, _)) => space.as_ref(),
+        Some(SheetColumn::Draft) => return true,
+        None => model,
+    };
+    !shown.favorites.iter().chain(shown.saved.iter().map(|row| &row.entry)).chain(&shown.today).any(|entry| row_key(&entry.id) == key)
+}
+
+pub(crate) fn split_rows(model: &SidebarModel) -> Vec<(String, u32)> {
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while let Some(entry) = model.today.get(at) {
+        match model.today.get(at + 1).filter(|next| entry.split_group != 0 && next.split_group == entry.split_group) {
+            Some(next) => {
+                rows.push((row_key(&entry.id), entry.split_group));
+                rows.push((row_key(&next.id), entry.split_group));
+                at += 2;
+            }
+            None => at += 1,
+        }
+    }
+    rows
+}
+
+/// Two Today rows of one split group, fused on one plate with one rail. The
+/// unsplit control sits on their seam, showing under the pointer; it is
+/// placed directly in the pair so its press is its own.
+fn split_pair(cx: &mut Cx, top: &Entry, bottom: &Entry, extras: &SidebarExtras, host: &Rc<Host>) -> El {
+    let look = extras.split.as_ref();
+    let EntryId::Live(target) = top.id.clone() else {
+        return el();
+    };
+    let group = format!("split-pair-{}", top.split_group);
+    let (rows, unsplit) = (column().fill_width().padding_sides([0.0, 0.0, 0.0, 6.0]).gap(1.0), host.clone());
+    let rename = extras.rename.as_ref();
+    let rows = rows.child(today_row(cx, top, rename, host)).child(today_row(cx, bottom, rename, host));
+    let mut pair = stack().key(group.clone()).fill_width().height(2.0 * ROW_HEIGHT + 1.0).group(&group);
+    let mut control = column()
+        .right(6.0)
+        .top(ROW_HEIGHT + 0.5 - 9.0)
+        .size(18.0, 18.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .cursor(Cursor::Pointer)
+        .opacity(0.0)
+        .group_hover(&group, |s| s.opacity(1.0))
+        .role(Role::Button)
+        .label(super::sidebar::unsplit_label(&top.title))
+        .press_keeps_focus()
+        .on_press_down(move |_| unsplit.emit(HostEvent::SplitClose { target: target.clone() }))
+        .child(icon(&glyph(Glyph::Close)).size(10.0, 10.0).ink(Ink::Quiet).decorative());
+    if let Some(look) = look {
+        let hover = paint(look.hover);
+        pair = pair.radius(look.radius).fill(paint(look.plate));
+        control = control
+            .radius(look.radius_sm)
+            .fill(paint(look.control))
+            .border(1.0, paint(look.border))
+            .hover(move |s| s.fill(hover.clone()));
+        pair = pair.child(el().left(0.0).top(4.0).bottom(4.0).width(2.0).radius(1.0).fill(paint(look.rail)).decorative());
+    }
+    pair.child(rows).child(control)
 }
 
 /// The sidebar for `model`, its presses acting through `host`. While a new
 /// space's draft is presented its sheet takes the space's place (the rail
 /// stays).
-pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>) -> El {
+pub(crate) fn element(
+    cx: &mut Cx,
+    model: &SidebarModel,
+    host: &Rc<Host>,
+    draft: Option<&super::secant_space_draft::DraftModel>,
+    library: Option<&super::secant_library::LibraryModel>,
+    reading: Option<&ReadingListModel>,
+    extras: &SidebarExtras,
+) -> El {
+    let strip = strip(cx, model, host, draft, reading, extras);
+    match library {
+        Some(library) => super::secant_library::slide(cx, library, strip, host),
+        None => strip,
+    }
+}
+
+/// The media chip's place in the footer, held while no session plays so the
+/// rail never moves in the tree.
+fn media_slot(cx: &mut Cx, extras: &SidebarExtras, host: &Rc<Host>) -> El {
+    match &extras.media {
+        Some(media) => super::secant_media_chip::element(cx, media, host),
+        None => el().key(super::secant_media_chip::CHIP).decorative(),
+    }
+}
+
+/// One space's column: its name and favourites stay put, and everything
+/// between them and the rail scrolls as one surface. A
+/// display column (`live` false) shows the same rows and takes nothing.
+fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool) -> El {
     let width = model.presence.width;
-    let side = sidebar(cx).width(width);
-    let inner = side.inner_width();
+    let inner = width - 2.0 * SIDEBAR_INSET;
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
     let grid = favorites(cx).width(inner).tiles(tiles);
 
@@ -322,11 +901,19 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft:
                     })
                     .on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, at + 1 + slot));
                 while let Some((_, child)) = rows.next_if(|(_, child)| child.depth > row.depth) {
-                    folder = folder.child(saved_row(cx, &child.entry, 0, host));
+                    folder = folder.child(saved_row(cx, &child.entry, 0, extras.rename.as_ref(), host));
                 }
-                saved = saved.child(folder);
+                let renaming = extras.rename.as_ref().filter(|model| match &row.entry.id {
+                    EntryId::Saved(key) => model.rename.is_saved(key, true),
+                    EntryId::Live(_) => false,
+                });
+                saved = match renaming {
+                    // Over the folder's own row, its rows left as they are.
+                    Some(model) => saved.child(super::secant_rename::over_row(cx, folder.into(), row.depth + 1, model, None, host)),
+                    None => saved.child(folder),
+                };
             }
-            None => saved = saved.child(saved_row(cx, &row.entry, row.depth, host)),
+            None => saved = saved.child(saved_row(cx, &row.entry, row.depth, extras.rename.as_ref(), host)),
         }
     }
     starts.push(model.saved.len());
@@ -335,26 +922,104 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft:
         saved.on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, starts.get(slot).copied().unwrap_or(0)))
     };
 
+    // Keyed: the Reading List coming and going above it never moves its
+    // place in the tree (a focused New Tab keeps focus).
     let new_tab = {
         let host = host.clone();
-        action_row(cx, Glyph::Plus, "New Tab").claims(false).on_press(move |_, _| host.request(RootRequest::Command(Command::NewTab)))
+        // On the down.
+        on_down(El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)), move |_| host.request(RootRequest::Command(Command::NewTab))).key("new-tab")
     };
-    let today: Vec<El> = model.today.iter().map(|entry| today_row(cx, entry, host)).collect();
+    // A split pair is one item of the list, as GPUI's probed row is: a slot
+    // past it counts both of its rows.
+    let mut today: Vec<El> = Vec::with_capacity(model.today.len());
+    let mut today_starts: Vec<usize> = Vec::with_capacity(model.today.len() + 1);
+    let mut at = 0;
+    while let Some(entry) = model.today.get(at) {
+        today_starts.push(at);
+        match model.today.get(at + 1).filter(|next| entry.split_group != 0 && next.split_group == entry.split_group) {
+            Some(next) => {
+                today.push(split_pair(cx, entry, next, extras, host));
+                at += 2;
+            }
+            None => {
+                today.push(today_row(cx, entry, extras.rename.as_ref(), host));
+                at += 1;
+            }
+        }
+    }
+    today_starts.push(model.today.len());
     let keys: Vec<crate::state::TabKey> =
         model.today.iter().filter_map(|entry| if let EntryId::Live(key) = &entry.id { Some(key.clone()) } else { None }).collect();
     let today = {
         let drop = host.clone();
-        row_list(cx, "Tabs").children(today).on_drop::<EntryId>(move |_, dragged, slot| drop.today_dropped(&dragged, &keys, slot))
+        row_list(cx, "Tabs").children(today).on_drop::<EntryId>(move |_, dragged, slot| {
+            drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
+        })
     };
     let today = El::from(today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
+    // The space's name is edited over the content's top: a child of the
+    // zero-height probe, so nothing in the column moves while it is open.
+    let content = el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0);
+    let content = match extras.rename.as_ref().filter(|rename| model.space.is_some_and(|space| rename.rename.is_space(space))) {
+        Some(rename) => content.child(super::secant_rename::over_content(cx, rename, host)),
+        None => content.decorative(),
+    };
+
+    let body = column()
+        .fill_width()
+        .grow()
+        .padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0])
+        .gap(SECTION_GAP)
+        .child(saved)
+        .children(reading.map(|reading| reading_list(reading, host)))
+        .child(new_tab)
+        .child(today);
+    // A press on its bare part is not taken: the region scrolls and is
+    // otherwise the sidebar's.
+    let body = if live { body.key(format!("{SIDEBAR_BODY}-{}", extras.scroll_visit)).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
+    column()
+        .width(width)
+        .fill_height()
+        .child(column().fill_width().padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0]).gap(SECTION_GAP).child(content).child(grid))
+        .child(body)
+}
+
+/// The new-space draft as a column of the sheet.
+fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::DraftModel, host: &Rc<Host>) -> El {
+    column()
+        .width(width)
+        .fill_height()
+        .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
+        .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
+        .child(column().grow().fill_width().clip().child(super::secant_space_draft::element(cx, draft, host)))
+}
+
+/// The sheet's display-only column: drawn, and any press on it stops there
+/// (GPUI's event shield), so no row under the pointer acts mid-slide.
+fn inert_column(column: El, width: f32, x: f32) -> El {
+    stack()
+        .key("inert-column")
+        .width(width)
+        .fill_height()
+        .offset(x, 0.0)
+        .child(column.pass_through().decorative())
+        .child(el().fill_width().fill_height().press_keeps_focus().on_press_down(|_| {}).decorative())
+}
+
+/// The sidebar's own column: what the Library slides aside. The kit's
+/// `sidebar` layout, composed here because the sheet must clip at the
+/// sidebar's full width (the kit's slot clips inside its padding) and its
+/// live column may be the one riding in (the kit's neighbour is inert).
+fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>, reading: Option<&ReadingListModel>, extras: &SidebarExtras) -> El {
+    let width = model.presence.width;
     let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
     let ids: Rc<Vec<uuid::Uuid>> = Rc::new(model.spaces.iter().map(|space| space.id).collect());
     let spaces = {
-        let (pick, menu, add) = (host.clone(), host.clone(), host.clone());
+        let (pick, menu, add, library) = (host.clone(), host.clone(), host.clone(), host.clone());
         let menu_ids = ids.clone();
         let seed = cx.theme().seed();
-        let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active);
+        let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
         for space in &model.spaces {
             let icon = if space.icon.is_empty() { SpaceIcon::Glyph(Glyph::Globe) } else { SpaceIcon::Emoji(space.icon.clone()) };
             rail = rail.space(space.name.clone(), icon, seed);
@@ -371,6 +1036,9 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft:
                 }
             })
             .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)))
+            // The Library button: through the root (opening it first displaces
+            // the history panel).
+            .on_downloads(move |_| library.request(RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)))
             .build(cx)
     };
 
@@ -386,28 +1054,70 @@ pub(crate) fn element(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft:
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    if let Some(draft) = draft {
-        let sheet = super::secant_space_draft::element(cx, draft, host);
-        return El::from(
-            sidebar(cx)
-                .width(width)
-                .control(toggle)
-                .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
-                .sheet(sheet)
-                .footer(spaces.key(probe_keys::SIDEBAR_FOOTER)),
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0 };
+    let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
+        match column {
+            SheetColumn::Space(space, theme) => {
+                let theme = secant::theme::Theme::resolve(*theme);
+                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live)))
+            }
+            SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
+        }
+    };
+    let (live, live_is_draft, inert) = match extras.sheet.as_ref() {
+        Some(sheet) => {
+            let live = build(cx, &sheet.live, true).unwrap_or_else(|| el().decorative()).offset(sheet.live_x, 0.0);
+            let inert = sheet.inert.as_ref().and_then(|(column, x)| Some(inert_column(build(cx, column, false)?, width, *x)));
+            (live, matches!(sheet.live, SheetColumn::Draft), inert)
+        }
+        None => match draft {
+            Some(draft) => (draft_column(cx, width, draft, host), true, None),
+            None => (space_column(cx, model, host, reading, extras, true), false, None),
+        },
+    };
+    // Keyed by what it holds, so a focused row keeps its place in the tree
+    // as the sheet starts and stops moving.
+    let sheet = stack()
+        .key("space-sheet")
+        .fill_width()
+        .grow()
+        .clip()
+        .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
+        .children(inert);
+    let footer = column()
+        .fill_width()
+        .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
+        .gap(FOOTER_GAP)
+        .margin_sides([0.0, FOOTER_GAP, 0.0, 0.0])
+        .children((!live_is_draft).then(|| media_slot(cx, extras, host)))
+        .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
+    // The traffic-light row: the window's own buttons, then the toggle, on
+    // the card toolbar's centre line. Its bare space moves the window.
+    let lights = row()
+        .key("lights")
+        .fill_width()
+        .height(WINDOW_INSET + TOOLBAR_HEIGHT)
+        .padding_sides([LIGHTS_ROOM, WINDOW_INSET, SIDEBAR_INSET, 0.0])
+        .align(Align::Center)
+        .window_drag()
+        .child(toggle);
+    column()
+        .key(probe_keys::SIDEBAR)
+        .width(width)
+        .fill_height()
+        .child(lights)
+        .child(
+            column()
+                .fill_width()
+                .grow()
+                .padding_sides([0.0, 0.0, 0.0, SECTION_GAP])
+                .key(SIDEBAR_NAV)
+                .role(Role::Navigation)
+                .label("Sidebar")
+                .focus_on_press()
+                .child(sheet)
+                .child(footer),
         )
-        .key(probe_keys::SIDEBAR);
-    }
-    El::from(
-        sidebar(cx)
-            .width(width)
-            .control(toggle)
-            .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
-            .child(grid)
-            .child(saved)
-            .child(new_tab)
-            .child(today)
-            .footer(spaces.key(probe_keys::SIDEBAR_FOOTER)),
-    )
-    .key(probe_keys::SIDEBAR)
 }
+
+const LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_X + 2.0 * 23.0 + 14.0 + 10.0;

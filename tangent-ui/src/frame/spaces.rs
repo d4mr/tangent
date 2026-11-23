@@ -279,6 +279,84 @@ fn rail_entry_visual(
         .into_any_element()
 }
 
+/// The icon picker's names.
+pub(crate) const ICON_PICKER_TITLE: &str = "Choose an Icon";
+pub(crate) const ICON_PICKER_RESULTS: &str = "Icon results";
+pub(crate) const ICON_PICKER_CLEAR_LABEL: &str = "Remove Icon";
+/// The panel's width.
+pub(crate) const ICON_PICKER_WIDTH: f32 = 352.0;
+/// The nine emoji groups: the Phosphor mark, the group, and its name.
+pub(crate) const EMOJI_CATEGORIES: [(&str, u8, &str); 9] = [
+    ("smiley", 0, "Smileys"),
+    ("user-circle", 1, "People"),
+    ("paw-print", 2, "Animals"),
+    ("hamburger", 3, "Food"),
+    ("airplane-tilt", 4, "Travel"),
+    ("trophy", 5, "Activities"),
+    ("lightbulb", 6, "Objects"),
+    ("heart", 7, "Symbols"),
+    ("flag", 8, "Flags"),
+];
+
+/// One result of the picker's grid.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IconCell {
+    /// What choosing it stores.
+    pub value: String,
+    pub name: &'static str,
+}
+
+/// The icon picker's facts for the drawn picker.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct IconPickerProjection {
+    /// Open, not leaving.
+    pub interactive: bool,
+    pub visibility: f32,
+    /// Counts each time the search starts over and takes the keyboard.
+    pub reset: u64,
+    pub tab: crate::state::IconPickerTab,
+    pub group: u8,
+    pub selected: String,
+    pub placeholder: &'static str,
+    pub panel_left: f32,
+    pub pointer_left: f32,
+    pub cells: std::rc::Rc<[IconCell]>,
+}
+
+/// A press, edit or key on the icon picker.
+#[cfg(feature = "secant-overlay")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum IconPress {
+    Query(String),
+    /// Enter: the first result.
+    Submit,
+    Tab(crate::state::IconPickerTab),
+    /// The Tab key: the other tab.
+    SwitchTab,
+    Group(u8),
+    Choose(String),
+    Clear,
+    Dismiss,
+}
+
+/// The media chip's control names.
+pub(crate) const MEDIA_PREVIOUS_LABEL: &str = "Previous track";
+pub(crate) const MEDIA_PLAY_LABEL: &str = "Play";
+pub(crate) const MEDIA_PAUSE_LABEL: &str = "Pause";
+pub(crate) const MEDIA_NEXT_LABEL: &str = "Next track";
+
+/// What the chip shows for `media`.
+pub(crate) fn media_title(media: &crate::state::MediaStatus) -> String {
+    if media.title.is_empty() { "Playing media".to_string() } else { media.title.clone() }
+}
+
+/// The name of the chip's artwork, which goes to the playing tab.
+pub(crate) fn media_select_label(title: &str) -> String {
+    format!("Go to {title}")
+}
+
 impl BrowserFrame {
     pub fn open_icon_picker(
         &mut self,
@@ -363,7 +441,20 @@ impl BrowserFrame {
         self.close_icon_picker(cx);
     }
 
+    fn set_icon_picker_group(&mut self, group: u8, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.icon_picker_emoji_group = group;
+            state.icon_picker_query.clear();
+        }
+        self.reset_icon_picker_search(window, cx);
+    }
+
     fn reset_icon_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "secant-overlay")]
+        {
+            self.icon_picker_reset += 1;
+        }
         let tab = self.state.borrow().icon_picker_tab;
         let placeholder = match tab {
             crate::state::IconPickerTab::Icons => "Search 1,500+ icons…",
@@ -391,6 +482,83 @@ impl BrowserFrame {
         cx.notify();
     }
 
+    /// Tab: the other tab.
+    fn switch_icon_picker_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = match self.state.borrow().icon_picker_tab {
+            crate::state::IconPickerTab::Icons => crate::state::IconPickerTab::Emoji,
+            crate::state::IconPickerTab::Emoji => crate::state::IconPickerTab::Icons,
+        };
+        self.set_icon_picker_tab(tab, window, cx);
+    }
+
+    /// The picker as it is drawn, while it is mounted. The results are the
+    /// grid's own filters, kept until the tab, query or group moves.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn icon_picker_projection(&self) -> Option<IconPickerProjection> {
+        if !self.icon_picker_presence.is_mounted() {
+            return None;
+        }
+        let (query, tab, group, width) = {
+            let state = self.state.borrow();
+            (state.icon_picker_query.clone(), state.icon_picker_tab, state.icon_picker_emoji_group, f32::from(state.effective_sidebar_width()))
+        };
+        let (selected, panel_left, pointer_left) = self.icon_picker_anchor(self.icon_picker_shown.clone(), width);
+        let mut cache = self.icon_picker_cells.borrow_mut();
+        let fresh = cache.as_ref().is_some_and(|(t, q, g, _)| *t == tab && *q == query && *g == group);
+        if !fresh {
+            let cells: Vec<IconCell> = match tab {
+                crate::state::IconPickerTab::Icons => filtered_phosphor_icons(&query)
+                    .into_iter()
+                    .map(|icon| IconCell { value: format!("phosphor:{}", icon.name), name: icon.name })
+                    .collect(),
+                crate::state::IconPickerTab::Emoji => filtered_emojis(&query, group)
+                    .into_iter()
+                    .map(|emoji| IconCell { value: emoji.value.to_string(), name: emoji.name })
+                    .collect(),
+            };
+            *cache = Some((tab, query.clone(), group, cells.into()));
+        }
+        let cells = cache.as_ref().map(|(_, _, _, cells)| cells.clone())?;
+        Some(IconPickerProjection {
+            interactive: self.icon_picker_presence.is_open(),
+            visibility: self.icon_picker_presence.visibility(),
+            reset: self.icon_picker_reset,
+            tab,
+            group,
+            selected,
+            placeholder: match tab {
+                crate::state::IconPickerTab::Icons => "Search 1,500+ icons…",
+                crate::state::IconPickerTab::Emoji => "Search every emoji…",
+            },
+            panel_left,
+            pointer_left,
+            cells,
+        })
+    }
+
+    /// A press, edit or key on the picker.
+    #[cfg(feature = "secant-overlay")]
+    pub(crate) fn icon_picker_from_chrome(&mut self, press: IconPress, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            IconPress::Query(query) => {
+                self.icon_picker_input.update(cx, |input, cx| input.set_value(query.clone(), window, cx));
+                self.state.borrow_mut().icon_picker_query = query;
+                cx.notify();
+            }
+            IconPress::Submit => {
+                if let Some(value) = self.first_filtered_space_icon() {
+                    self.choose_icon(&value, cx);
+                }
+            }
+            IconPress::Tab(tab) => self.set_icon_picker_tab(tab, window, cx),
+            IconPress::SwitchTab => self.switch_icon_picker_tab(window, cx),
+            IconPress::Group(group) => self.set_icon_picker_group(group, window, cx),
+            IconPress::Choose(value) => self.choose_icon(&value, cx),
+            IconPress::Clear => self.choose_icon("", cx),
+            IconPress::Dismiss => self.close_icon_picker(cx),
+        }
+    }
+
     pub(super) fn handle_icon_picker_key(
         &mut self,
         event: &KeyDownEvent,
@@ -401,11 +569,7 @@ impl BrowserFrame {
         match key.key.as_str() {
             "escape" => self.close_icon_picker(cx),
             "tab" => {
-                let tab = match self.state.borrow().icon_picker_tab {
-                    crate::state::IconPickerTab::Icons => crate::state::IconPickerTab::Emoji,
-                    crate::state::IconPickerTab::Emoji => crate::state::IconPickerTab::Icons,
-                };
-                self.set_icon_picker_tab(tab, window, cx);
+                self.switch_icon_picker_tab(window, cx);
             }
             // InputState owns text editing and Enter submission.
             _ => {}
@@ -510,11 +674,14 @@ impl SidebarView {
         let control_button = |id: String,
                               glyph: &'static str,
                               control: &'static str,
+                              label: &'static str,
                               enabled: bool,
                               cx: &mut Context<Self>| {
             let target = media_target.clone();
             let mut button = div()
                 .id(ElementId::Name(id.into()))
+                .role(gpui::Role::Button)
+                .aria_label(label)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -566,6 +733,8 @@ impl SidebarView {
                     .child(
                         div()
                             .id("media-tab-select")
+                            .role(gpui::Role::Button)
+                            .aria_label(media_select_label(&media_title(media)))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -604,17 +773,14 @@ impl SidebarView {
                             .truncate()
                             .text_size(theme.text.caption)
                             .text_color(theme.text_secondary)
-                            .child(if media.title.is_empty() {
-                                "Playing media".to_string()
-                            } else {
-                                media.title.clone()
-                            }),
+                            .child(media_title(media)),
                     )
                     .children(media.can_previous.then(|| {
                         control_button(
                             format!("media-prev-{media_uuid}"),
                             crate::icons::SKIP_BACK,
                             "previous",
+                            MEDIA_PREVIOUS_LABEL,
                             true,
                             cx,
                         )
@@ -627,6 +793,7 @@ impl SidebarView {
                             crate::icons::PLAY
                         },
                         if media.playing { "pause" } else { "play" },
+                        if media.playing { MEDIA_PAUSE_LABEL } else { MEDIA_PLAY_LABEL },
                         true,
                         cx,
                     ))
@@ -635,6 +802,7 @@ impl SidebarView {
                             format!("media-next-{media_uuid}"),
                             crate::icons::SKIP_FORWARD,
                             "next",
+                            MEDIA_NEXT_LABEL,
                             true,
                             cx,
                         )
@@ -1073,21 +1241,13 @@ impl BrowserFrame {
         }
     }
 
-    pub(super) fn render_space_icon_picker(
+    /// The icon the picker's target wears, and where its panel and caret
+    /// stand so the caret follows that space on the rail.
+    fn icon_picker_anchor(
         &self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let (query, tab, emoji_group, picker_target, sidebar_width) = {
-            let state = self.state.borrow();
-            (
-                state.icon_picker_query.clone(),
-                state.icon_picker_tab,
-                state.icon_picker_emoji_group,
-                self.icon_picker_shown.clone(),
-                f32::from(state.effective_sidebar_width()),
-            )
-        };
+        picker_target: Option<crate::state::IconPickerTarget>,
+        sidebar_width: f32,
+    ) -> (String, f32, f32) {
         let (selected, rail_position, rail_count) = match picker_target {
             Some(crate::state::IconPickerTarget::Space(space_id)) => BROWSER.with(|browser| {
                 let browser = browser.borrow();
@@ -1133,18 +1293,38 @@ impl BrowserFrame {
         // The rail's icon run is centered and uses 28px items + the theme's
         // small gap. Reconstruct that anchor so the popover pointer follows
         // whichever space is being edited.
-        let rail_step = 28.0 + f32::from(theme.space.sm);
+        let rail_step = 28.0 + f32::from(self.theme.space.sm);
         let anchor_x = sidebar_width / 2.0
             - (rail_count.saturating_sub(1) as f32 * rail_step / 2.0)
             + rail_position as f32 * rail_step;
-        let panel_width = 352.0;
+        let panel_width = ICON_PICKER_WIDTH;
         let panel_left = (anchor_x - panel_width / 2.0).max(12.0);
         let pointer_left = (anchor_x - panel_left - 10.0).clamp(20.0, panel_width - 40.0);
+        (selected, panel_left, pointer_left)
+    }
+
+    pub(super) fn render_space_icon_picker(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = &self.theme;
+        let (query, tab, emoji_group, picker_target, sidebar_width) = {
+            let state = self.state.borrow();
+            (
+                state.icon_picker_query.clone(),
+                state.icon_picker_tab,
+                state.icon_picker_emoji_group,
+                self.icon_picker_shown.clone(),
+                f32::from(state.effective_sidebar_width()),
+            )
+        };
+        let panel_width = ICON_PICKER_WIDTH;
+        let (selected, panel_left, pointer_left) = self.icon_picker_anchor(picker_target, sidebar_width);
 
         // Both tabs share one cell: the stored value, its element id, and the
         // glyph. The 20px text size only reaches emoji; an icon's svg is
         // sized explicitly.
-        let (cells, empty_label): (Vec<(String, String, gpui::AnyElement)>, _) = match tab {
+        let (cells, empty_label): (Vec<(String, String, &'static str, gpui::AnyElement)>, _) = match tab {
             crate::state::IconPickerTab::Icons => (
                 filtered_phosphor_icons(&query)
                     .into_iter()
@@ -1156,7 +1336,7 @@ impl BrowserFrame {
                             theme.text_secondary
                         };
                         let glyph = crate::icons::space_icon(icon.name, px(19.0), ink);
-                        (format!("space-icon-{}", icon.name), value, glyph.into_any_element())
+                        (format!("space-icon-{}", icon.name), value, icon.name, glyph.into_any_element())
                     })
                     .collect(),
                 "No icons found",
@@ -1168,6 +1348,7 @@ impl BrowserFrame {
                         (
                             format!("space-emoji-{}", emoji.name),
                             emoji.value.to_string(),
+                            emoji.name,
                             emoji.value.into_any_element(),
                         )
                     })
@@ -1177,6 +1358,9 @@ impl BrowserFrame {
         };
         let grid = if cells.is_empty() {
             div()
+                .id("space-picker-results")
+                .role(gpui::Role::List)
+                .aria_label(ICON_PICKER_RESULTS)
                 .h_full()
                 .flex()
                 .items_center()
@@ -1187,14 +1371,20 @@ impl BrowserFrame {
                 .into_any_element()
         } else {
             div()
+                .id("space-picker-results")
+                .role(gpui::Role::List)
+                .aria_label(ICON_PICKER_RESULTS)
                 .flex()
                 .flex_wrap()
                 .content_start()
                 .gap(px(4.0))
-                .children(cells.into_iter().map(|(id, value, glyph)| {
+                .children(cells.into_iter().map(|(id, value, name, glyph)| {
                     let is_selected = value == selected;
                     div()
                         .id(ElementId::Name(id.into()))
+                        .role(gpui::Role::Button)
+                        .aria_label(name)
+                        .aria_selected(is_selected)
                         .group(PICKER_CELL)
                         .relative()
                         .size(px(34.0))
@@ -1221,18 +1411,6 @@ impl BrowserFrame {
                 .into_any_element()
         };
 
-        let categories: [(&str, u8); 9] = [
-            ("smiley", 0),
-            ("user-circle", 1),
-            ("paw-print", 2),
-            ("hamburger", 3),
-            ("airplane-tilt", 4),
-            ("trophy", 5),
-            ("lightbulb", 6),
-            ("heart", 7),
-            ("flag", 8),
-        ];
-
         let open = self.icon_picker_presence.is_open();
         let visibility = self.icon_picker_presence.visibility();
         components::dismiss_backdrop("space-icon-picker-layer")
@@ -1254,6 +1432,9 @@ impl BrowserFrame {
             .when(open, |layer| layer.on_scroll(|_, _, cx| cx.stop_propagation()))
             .child(components::arriving(
                 components::menu_surface(theme, &self.overlay_glass, theme.radius.panel)
+                    .id("space-icon-picker-panel")
+                    .role(gpui::Role::Dialog)
+                    .aria_label(ICON_PICKER_TITLE)
                     .absolute()
                     .left(px(panel_left))
                     .bottom(px(40.0))
@@ -1272,6 +1453,18 @@ impl BrowserFrame {
                     // the only overflow owner.
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // The right button closes here and goes no further: the
+                    // backdrop does not occlude, so it would otherwise open
+                    // the menu of a row hidden under the panel.
+                    .when(open, |panel| {
+                        panel.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_icon_picker(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .h(px(34.0))
@@ -1300,6 +1493,9 @@ impl BrowserFrame {
                                                     .id(ElementId::Name(
                                                         format!("space-picker-tab-{label}").into(),
                                                     ))
+                                                    .role(gpui::Role::Button)
+                                                    .aria_label(label)
+                                                    .aria_selected(active)
                                                     .w(px(82.0))
                                                     .h(px(28.0))
                                                     .flex()
@@ -1339,6 +1535,8 @@ impl BrowserFrame {
                             .child(
                                 div()
                                     .id("space-picker-clear")
+                                    .role(gpui::Role::Button)
+                                    .aria_label(ICON_PICKER_CLEAR_LABEL)
                                     .group("space-picker-clear")
                                     .absolute()
                                     .right_0()
@@ -1392,12 +1590,15 @@ impl BrowserFrame {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .children(categories.into_iter().map(|(glyph, group)| {
+                                .children(EMOJI_CATEGORIES.into_iter().map(|(glyph, group, label)| {
                                     let active = emoji_group == group;
                                     div()
                                         .id(ElementId::Name(
                                             format!("emoji-category-{group}").into(),
                                         ))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(label)
+                                        .aria_selected(active)
                                         .group(PICKER_CELL)
                                         .relative()
                                         .size(px(29.0))
@@ -1414,12 +1615,7 @@ impl BrowserFrame {
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, window, cx| {
-                                                {
-                                                    let mut state = this.state.borrow_mut();
-                                                    state.icon_picker_emoji_group = group;
-                                                    state.icon_picker_query.clear();
-                                                }
-                                                this.reset_icon_picker_search(window, cx);
+                                                this.set_icon_picker_group(group, window, cx);
                                             }),
                                         )
                                         .child(crate::icons::space_icon(
