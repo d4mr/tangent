@@ -1728,6 +1728,7 @@ mod tests {
             is_muted: false,
             split_group: 0,
             space_id: uuid::Uuid::new_v4(),
+            capture_flags: 0,
         });
         state.url_text = "https://tangent.place/private/path".into();
         state.can_go_back = true;

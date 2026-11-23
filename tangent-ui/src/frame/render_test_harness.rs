@@ -427,6 +427,7 @@ fn seed_state(fixture: &Fixture, empty: bool, state: &mut WindowState) {
                 is_muted: false,
                 split_group: 0,
                 space_id: space_id(tab.space.min(fixture.spaces.len().saturating_sub(1))),
+                capture_flags: 0,
             })
             .collect()
     };

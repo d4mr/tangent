@@ -42,6 +42,10 @@ constexpr size_t kMaxPersistenceAttempts = 4;
 constexpr size_t kMaxCatalogBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxSpaces = 512;
 constexpr size_t kMaxProfileKeyBytes = 255;
+// The catalog's on-disk shape. A file without the key predates versioning and
+// has exactly the version-1 shape. Bump only with a parser for the new shape.
+constexpr int kCatalogSchemaVersion = 1;
+constexpr char kSchemaVersionKey[] = "schema_version";
 constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
     kPersistenceRetryDelays = {
         base::Milliseconds(100),
@@ -134,8 +138,11 @@ std::vector<std::string> AvailableProfileKeys() {
   return keys;
 }
 
+// `from_newer_schema` is set when the file is a catalog this build is too old
+// to read, which is not corruption: its backup must not replace it.
 SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
-                                          bool* structurally_valid) {
+                                          bool* structurally_valid,
+                                          bool* from_newer_schema = nullptr) {
   *structurally_valid = false;
   SpaceRegistry::LoadedCatalog catalog;
   if (contents.size() > kMaxCatalogBytes) {
@@ -147,8 +154,22 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     return catalog;
   }
   const base::DictValue& root = parsed->GetDict();
+  const base::Value* schema_version = root.Find(kSchemaVersionKey);
+  if (schema_version) {
+    if (!schema_version->is_int() || schema_version->GetInt() < 1) {
+      return catalog;
+    }
+    if (schema_version->GetInt() > kCatalogSchemaVersion) {
+      if (from_newer_schema) {
+        *from_newer_schema = true;
+      }
+      return catalog;
+    }
+  }
   const bool has_active_space = root.Find("active_space") != nullptr;
-  if (root.size() != (has_active_space ? 2u : 1u) || !root.Find("spaces")) {
+  if (root.size() != 1u + (has_active_space ? 1u : 0u) +
+                         (schema_version ? 1u : 0u) ||
+      !root.Find("spaces")) {
     return catalog;
   }
   if (const base::Value* active = root.Find("active_space")) {
@@ -822,6 +843,11 @@ void SpaceRegistry::FlushPendingSnapshot() {
              << persistence_attempts_ << " attempts: " << error;
 }
 
+// static
+base::FilePath SpaceRegistry::BackupPathFor(const base::FilePath& path) {
+  return path.AddExtensionASCII("bak");
+}
+
 base::FilePath SpaceRegistry::StoragePath() const {
   if (!storage_path_for_testing_.empty()) {
     return storage_path_for_testing_;
@@ -831,6 +857,21 @@ base::FilePath SpaceRegistry::StoragePath() const {
     return base::FilePath();
   }
   return user_data_dir.Append("TangentSpaces.json");
+}
+
+bool SpaceRegistry::WriteDurably(const base::FilePath& path,
+                                 std::string_view contents) {
+  return write_callback_for_testing_
+             ? write_callback_for_testing_.Run(path, contents)
+             : base::ImportantFileWriter::WriteFileAtomically(path, contents);
+}
+
+void SpaceRegistry::AdoptLoadedCatalog(LoadedCatalog catalog,
+                                       std::string contents) {
+  load_outcome_ = LoadOutcome::kLoaded;
+  loaded_spaces_ = std::move(catalog.spaces);
+  startup_active_space_id_ = std::move(catalog.startup_active_space_id);
+  last_good_contents_ = std::move(contents);
 }
 
 void SpaceRegistry::Load() {
@@ -845,6 +886,8 @@ void SpaceRegistry::Load() {
   std::string contents;
   if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxCatalogBytes)) {
     if (base::PathExists(path)) {
+      // A failed read says nothing about the bytes, so the backup, which may
+      // be older than a perfectly good file, must not take over.
       LOG(ERROR) << "tangent-diag: TangentSpaces.json exceeds "
                  << kMaxCatalogBytes
                  << " bytes or could not be read; preserving the existing "
@@ -855,18 +898,49 @@ void SpaceRegistry::Load() {
     return;  // First run only when the storage object is genuinely absent.
   }
   bool structurally_valid = false;
-  LoadedCatalog catalog = ParseCatalog(contents, &structurally_valid);
-  if (!structurally_valid) {
-    LOG(ERROR) << "tangent-diag: TangentSpaces.json structurally invalid; "
-                  "using an empty in-memory startup projection and blocking "
-                  "replacement of the durable object until restart";
-    loaded_spaces_.clear();
-    startup_active_space_id_.clear();
+  bool from_newer_schema = false;
+  LoadedCatalog catalog =
+      ParseCatalog(contents, &structurally_valid, &from_newer_schema);
+  if (structurally_valid) {
+    AdoptLoadedCatalog(std::move(catalog), std::move(contents));
     return;
   }
-  load_outcome_ = LoadOutcome::kLoaded;
-  loaded_spaces_ = std::move(catalog.spaces);
-  startup_active_space_id_ = std::move(catalog.startup_active_space_id);
+  if (from_newer_schema) {
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json was written by a newer "
+                  "Tangent (schema above "
+               << kCatalogSchemaVersion
+               << "); preserving it and blocking replacement until restart";
+    return;
+  }
+
+  // The file was read in full and is not a catalog: truncated or corrupt.
+  const base::FilePath backup_path = BackupPathFor(path);
+  std::string backup;
+  bool backup_valid = false;
+  LoadedCatalog recovered;
+  if (base::ReadFileToStringWithMaxSize(backup_path, &backup,
+                                        kMaxCatalogBytes)) {
+    recovered = ParseCatalog(backup, &backup_valid);
+  }
+  if (!backup_valid) {
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json structurally invalid and "
+                  "no valid backup exists; using an empty in-memory startup "
+                  "projection and blocking replacement of the durable object "
+                  "until restart";
+    return;
+  }
+  // The next save replaces the rejected file, so its bytes move aside first.
+  // If they cannot, nothing may replace them.
+  if (!WriteDurably(path.AddExtensionASCII("corrupt"), contents)) {
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json is invalid and could not "
+                  "be preserved; refusing to recover from its backup";
+    return;
+  }
+  LOG(ERROR) << "tangent-diag: TangentSpaces.json structurally invalid; "
+                "recovered the catalog from its backup and kept the rejected "
+                "file as TangentSpaces.json.corrupt";
+  recovered_from_backup_ = true;
+  AdoptLoadedCatalog(std::move(recovered), std::move(backup));
 }
 
 bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
@@ -907,6 +981,7 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
     spaces.Append(std::move(entry));
   }
   base::DictValue root;
+  root.Set(kSchemaVersionKey, kCatalogSchemaVersion);
   root.Set("spaces", std::move(spaces));
   if (!startup_active_space_id_.empty()) {
     root.Set("active_space", startup_active_space_id_);
@@ -930,14 +1005,20 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
     *error = "serialized catalog does not round-trip through startup loader";
     return false;
   }
-  const bool written =
-      write_callback_for_testing_
-          ? write_callback_for_testing_.Run(path, *json)
-          : base::ImportantFileWriter::WriteFileAtomically(path, *json);
-  if (!written) {
+  // The rolling backup is the catalog this write replaces, from the bytes
+  // already proven readable, never a re-read of a file that may have been
+  // damaged since. It lands first: a crash between the two writes leaves the
+  // primary intact and a backup equal to it.
+  if (!last_good_contents_.empty() && last_good_contents_ != *json &&
+      !WriteDurably(BackupPathFor(path), last_good_contents_)) {
+    *error = "backup write failed for " + path.AsUTF8Unsafe();
+    return false;
+  }
+  if (!WriteDurably(path, *json)) {
     *error = "atomic write failed for " + path.AsUTF8Unsafe();
     return false;
   }
+  last_good_contents_ = std::move(*json);
   return true;
 }
 

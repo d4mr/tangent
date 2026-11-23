@@ -23,8 +23,8 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xbbff_b862_b7a9_d5ed;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8720_fc34_8ff3_5d1f;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x0b92_c390_4b3f_824d;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4818_0361_1aec_4c69;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x01ca_1315_0158_b5a1;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x3fc4_fe39_9584_8d59;
 
@@ -696,11 +696,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentTabInfo
     assert_layout!(TabInfo {
-        size: 80, align: 8,
+        size: 88, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             is_loading: 48, is_audible: 49, is_muted: 50,
-            split_group: 52, space_id: 56, profile_key: 72,
+            split_group: 52, space_id: 56, profile_key: 72, capture_flags: 80,
         }
     });
 

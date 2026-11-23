@@ -17,7 +17,6 @@ using browser_view_internal::LiveFaviconPng;
 using browser_view_internal::LoadedSpaceProfiles;
 using browser_view_internal::SavedProjectionSources;
 using browser_view_internal::SavedTargetForRow;
-using browser_view_internal::TabCustomTitles;
 using browser_view_internal::TabTargetForContents;
 using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::UuidBytesFromString;

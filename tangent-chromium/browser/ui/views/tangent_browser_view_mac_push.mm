@@ -180,6 +180,7 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.split_group = tab.split_group;
     std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
     ffi_tab.profile_key = tab.profile_key.c_str();
+    ffi_tab.capture_flags = tab.capture_flags;
     ffi_tabs.push_back(ffi_tab);
   }
 

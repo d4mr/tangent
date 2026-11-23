@@ -207,6 +207,12 @@ class SpaceRegistry : public ProfileManagerObserver {
     return load_outcome_ == LoadOutcome::kAuthorityUnestablished;
   }
 
+  // Startup found the primary file corrupt and loaded its rolling backup. The
+  // rejected bytes are kept beside it as TangentSpaces.json.corrupt.
+  bool recovered_from_backup() const { return recovered_from_backup_; }
+  // TangentSpaces.json.bak: the previous good catalog.
+  static base::FilePath BackupPathFor(const base::FilePath& path);
+
   const PersistenceReceipt& persistence_receipt() const {
     return persistence_receipt_;
   }
@@ -268,6 +274,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   friend class base::NoDestructor<SpaceRegistry>;
 
   void Load();
+  void AdoptLoadedCatalog(LoadedCatalog catalog, std::string contents);
+  bool WriteDurably(const base::FilePath& path, std::string_view contents);
   bool Save(const workspace::DurableCatalogSnapshot& snapshot,
             std::string* error);
   void FlushPendingSnapshot();
@@ -293,6 +301,10 @@ class SpaceRegistry : public ProfileManagerObserver {
   // moved into the one-shot hydration hand-off, so the shared save gate cannot
   // drift from the outcome observed by the workspace service.
   LoadOutcome load_outcome_ = LoadOutcome::kAuthorityUnestablished;
+  bool recovered_from_backup_ = false;
+  // The bytes of the catalog on disk, as last proven readable (parsed at load
+  // or written by Save). The next save's rolling backup.
+  std::string last_good_contents_;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;

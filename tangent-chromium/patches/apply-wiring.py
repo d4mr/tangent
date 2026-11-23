@@ -1772,13 +1772,13 @@ EDITS = [
         "      sessions::CreateSetTabWindowCommand(window_id, session_id));\n",
         "  command_storage_manager()->AppendRebuildCommand(\n"
         "      sessions::CreateSetTabWindowCommand(window_id, session_id));\n"
-        "  const base::Uuid& tangent_tab_id =\n"
-        "      tangent::TangentTabId::GetOrCreate(tab);\n"
-        "  command_storage_manager()->AppendRebuildCommand(\n"
-        "      sessions::CreateAddTabExtraDataCommand(\n"
-        "          session_id, std::string(tangent::TangentTabId::kExtraDataKey),\n"
-        "          tangent_tab_id.AsLowercaseString()));\n",
-        "const base::Uuid& tangent_tab_id",
+        "  std::map<std::string, std::string> tangent_extra_data;\n"
+        "  tangent::TangentTabId::PopulateExtraData(tab, &tangent_extra_data);\n"
+        "  for (const auto& [key, value] : tangent_extra_data) {\n"
+        "    command_storage_manager()->AppendRebuildCommand(\n"
+        "        sessions::CreateAddTabExtraDataCommand(session_id, key, value));\n"
+        "  }\n",
+        "tangent::TangentTabId::PopulateExtraData(tab, &tangent_extra_data)",
     ),
     (
         "chrome/browser/sessions/session_service_base.cc",
@@ -1792,15 +1792,15 @@ EDITS = [
         "  // clean quit restore the WebContents with a fresh UUID, so a saved favorite\n"
         "  // materializes a duplicate beside its unrecognized restored carrier.\n"
         "  if (session_service_type_ == SessionServiceType::kSessionRestore) {\n"
-        "    const base::Uuid& tangent_tab_id =\n"
-        "        tangent::TangentTabId::GetOrCreate(contents);\n"
-        "    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(\n"
-        "        session_tab_helper->session_id(),\n"
-        "        std::string(tangent::TangentTabId::kExtraDataKey),\n"
-        "        tangent_tab_id.AsLowercaseString()));\n"
+        "    std::map<std::string, std::string> tangent_extra_data;\n"
+        "    tangent::TangentTabId::PopulateExtraData(contents, &tangent_extra_data);\n"
+        "    for (const auto& [key, value] : tangent_extra_data) {\n"
+        "      ScheduleCommand(sessions::CreateAddTabExtraDataCommand(\n"
+        "          session_tab_helper->session_id(), key, value));\n"
+        "    }\n"
         "  }\n"
         "  std::string app_id = apps::GetAppIdForWebContents(contents);\n",
-        "durable identity must enter the incremental command log",
+        "tangent::TangentTabId::PopulateExtraData(contents, &tangent_extra_data)",
     ),
     # browser_live_tab_context.cc's one include tuple, for both hooks: a
     # closing tab's restore entry carries its durable TabId and owning space
@@ -6085,6 +6085,108 @@ EDITS = [
         "        [self shouldChangeCurrentCursor] &&\n"
         "        [NSCursor currentSystemCursor] != _currentCursor) {\n",
         "Tangent: a WindowServer round trip per event; fullscreen only.",
+    ),
+    # D10: the profile encryption key lives under Tangent's
+    # name. Changing these strings abandons data encrypted under the old item,
+    # which is why it landed before the first release that stores user data
+    # (docs/production-build.md, D10).
+    (
+        "components/os_crypt/common/keychain_password_mac.mm",
+        'const char kDefaultServiceName[] = "Chromium Safe Storage";\n'
+        'const char kDefaultAccountName[] = "Chromium";\n',
+        'const char kDefaultServiceName[] = "Tangent Safe Storage";\n'
+        'const char kDefaultAccountName[] = "Tangent";\n',
+        'kDefaultServiceName[] = "Tangent Safe Storage"',
+    ),
+    # The external-protocol prompt is a card of its tab
+    #. Every path funnels through this function;
+    # a contents that is not a tab (a Chrome App window) keeps the stock dialog.
+    (
+        "chrome/browser/ui/views/external_protocol_dialog.cc",
+        '#include "chrome/browser/ui/views/external_protocol_dialog.h"\n',
+        '#include "chrome/browser/ui/views/external_protocol_dialog.h"\n'
+        '\n'
+        '#include "tangent/browser/surfaces/tangent_external_protocol.h"\n',
+        "tangent/browser/surfaces/tangent_external_protocol.h",
+    ),
+    (
+        "chrome/browser/ui/views/external_protocol_dialog.cc",
+        "  // Windowing system takes ownership.\n"
+        "  new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,\n",
+        "  if (tangent::surfaces::ShowExternalProtocolPrompt(\n"
+        "          url, web_contents, initiating_origin, initiator_document,\n"
+        "          program_name)) {\n"
+        "    return;\n"
+        "  }\n"
+        "\n"
+        "  // Windowing system takes ownership.\n"
+        "  new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,\n",
+        "tangent::surfaces::ShowExternalProtocolPrompt(",
+    ),
+    # DEC-1: only the renderer knows a key system was refused,
+    # so it reports that one fact. The browser decides whether it means
+    # anything (tangent_protected_media.h).
+    (
+        "third_party/blink/renderer/modules/encryptedmedia/BUILD.gn",
+        '  deps = [ "//services/metrics/public/cpp:ukm_builders" ]\n',
+        '  deps = [\n'
+        '    "//services/metrics/public/cpp:ukm_builders",\n'
+        '    "//tangent/browser/surfaces:protected_media_mojom_blink",\n'
+        '  ]\n',
+        "//tangent/browser/surfaces:protected_media_mojom_blink",
+    ),
+    (
+        "third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc",
+        '#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"\n',
+        '#include "mojo/public/cpp/bindings/remote.h"\n'
+        '#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"\n'
+        '#include "tangent/browser/surfaces/protected_media.mojom-blink.h"\n'
+        '#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"\n'
+        '#include "third_party/blink/public/platform/task_type.h"\n',
+        "tangent/browser/surfaces/protected_media.mojom-blink.h",
+    ),
+    (
+        "third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc",
+        "  DVLOG(3) << __func__ << \" error: \" << error_message.Ascii();\n"
+        "\n"
+        "  if (!IsExecutionContextValid())\n"
+        "    return;\n"
+        "\n"
+        "  resolver_->Reject(MakeGarbageCollected<DOMException>(\n",
+        "  DVLOG(3) << __func__ << \" error: \" << error_message.Ascii();\n"
+        "\n"
+        "  if (!IsExecutionContextValid())\n"
+        "    return;\n"
+        "\n"
+        "  // Tangent: the browser cannot otherwise learn a key system was refused.\n"
+        "  // A real name is short; a page's megabyte string is not worth sending.\n"
+        "  if (DomWindow() && key_system_.length() <= 64) {\n"
+        "    mojo::Remote<tangent::mojom::blink::ProtectedMediaReporter> reporter;\n"
+        "    DomWindow()->GetBrowserInterfaceBroker().GetInterface(\n"
+        "        reporter.BindNewPipeAndPassReceiver(\n"
+        "            DomWindow()->GetTaskRunner(TaskType::kMediaElementEvent)));\n"
+        "    reporter->KeySystemRefused(key_system_);\n"
+        "  }\n"
+        "\n"
+        "  resolver_->Reject(MakeGarbageCollected<DOMException>(\n",
+        "tangent::mojom::blink::ProtectedMediaReporter",
+    ),
+    (
+        "chrome/browser/chrome_browser_interface_binders.cc",
+        '#include "chrome/browser/chrome_browser_interface_binders.h"\n',
+        '#include "chrome/browser/chrome_browser_interface_binders.h"\n'
+        '\n'
+        '#include "tangent/browser/surfaces/tangent_protected_media.h"\n',
+        "tangent/browser/surfaces/tangent_protected_media.h",
+    ),
+    (
+        "chrome/browser/chrome_browser_interface_binders.cc",
+        "    content::RenderFrameHost* render_frame_host) {\n"
+        "  map->Add<glic::mojom::WebClientHandler>(&glic::BindGlicWebClientHandler);\n",
+        "    content::RenderFrameHost* render_frame_host) {\n"
+        "  tangent::surfaces::AddProtectedMediaBinder(map);\n"
+        "  map->Add<glic::mojom::WebClientHandler>(&glic::BindGlicWebClientHandler);\n",
+        "tangent::surfaces::AddProtectedMediaBinder(map);",
     ),
 ]
 

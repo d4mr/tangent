@@ -6,20 +6,36 @@
 # source. This target carries only the focused unit suite, registered
 # directly in chrome/test/BUILD.gn.
 
+import("//mojo/public/tools/bindings/mojom.gni")
+import("//tangent/sources.gni")
+
+# The renderer's one report that a page's DRM key system was refused. Blink
+# links the _blink variant; the browser side is tangent_protected_media.cc.
+mojom("protected_media_mojom") {
+  sources = [ "protected_media.mojom" ]
+  generate_blink = true
+}
+
 source_set("unit_tests") {
   testonly = true
+
+  # tangent_tab_capture_unittest.cc reads the TANGENT_TAB_CAPTURE_* flags.
+  include_dirs = tangent_ui_include_dirs
 
   sources = [
     "tangent_content_chips_unittest.cc",
     "tangent_device_chooser_unittest.cc",
     "tangent_download_warning_unittest.cc",
+    "tangent_external_protocol_unittest.cc",
     "tangent_find_bar_unittest.cc",
     "tangent_infobars_unittest.cc",
     "tangent_javascript_dialog_unittest.cc",
     "tangent_login_handler_unittest.cc",
     "tangent_password_save_unittest.cc",
+    "tangent_protected_media_unittest.cc",
     "tangent_sad_tab_unittest.cc",
     "tangent_surface_audit_unittest.cc",
+    "tangent_tab_capture_unittest.cc",
     "tangent_tab_surfaces_unittest.cc",
   ]
 
@@ -59,6 +75,7 @@ source_set("unit_tests") {
     "//components/tabs:test_support",
     "//content/public/browser",
     "//content/public/common",
+    "//media/mojo/mojom",
     "//net",
     "//testing/gmock",
     "//testing/gtest",

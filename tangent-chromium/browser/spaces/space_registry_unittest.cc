@@ -3,12 +3,17 @@
 #include "tangent/browser/spaces/space_registry.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/strings/strcat.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -695,6 +700,213 @@ TEST(SpaceRegistryTest,
             SpaceRegistry::PersistenceStatus::kClean);
   EXPECT_EQ(registry->persistence_receipt().revision, 9u);
   EXPECT_EQ(registry->persistence_receipt().attempts, 1u);
+}
+
+
+// A complete catalog as an older Tangent wrote it: no schema_version.
+std::string UnversionedCatalog(std::string_view name) {
+  return base::StrCat(
+      {R"json({"spaces":[{"id":"11111111-1111-4111-8111-111111111111","name":")json",
+       name,
+       R"json(","icon":"","profile":"Default","theme":{"colors":[],"grain":0.0,"appearance":0,"translucency":0.0}}]})json"});
+}
+
+workspace::WorkspaceSnapshot NamedSnapshot(uint64_t revision,
+                                           const std::string& name) {
+  workspace::WorkspaceSnapshot snapshot;
+  snapshot.revision = revision;
+  snapshot.spaces.push_back(
+      {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
+       workspace::ProfileKey("Default"),
+       name,
+       "phosphor:house",
+       {"#112233"},
+       0.0,
+       0,
+       0.0,
+       std::nullopt});
+  return snapshot;
+}
+
+std::string ReadOrEmpty(const base::FilePath& path) {
+  std::string contents;
+  return base::ReadFileToString(path, &contents) ? contents : std::string();
+}
+
+TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndRollsItsBackup) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const base::FilePath backup = SpaceRegistry::BackupPathFor(path);
+  EXPECT_EQ(backup.BaseName().value(), "TangentSpaces.json.bak");
+
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(path, {});
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "First")));
+  task_environment.RunUntilIdle();
+  const std::string first = ReadOrEmpty(path);
+  EXPECT_NE(first.find("\"schema_version\": 1"), std::string::npos);
+  // The first save replaced nothing, so there is nothing to back up.
+  EXPECT_FALSE(base::PathExists(backup));
+
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(2, "Second")));
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(ReadOrEmpty(backup), first);
+
+  std::unique_ptr<SpaceRegistry> reloaded =
+      SpaceRegistry::CreateForTesting(path, {});
+  SpaceRegistry::LoadedCatalog loaded =
+      reloaded->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.outcome, SpaceRegistry::LoadOutcome::kLoaded);
+  ASSERT_EQ(loaded.spaces.size(), 1u);
+  EXPECT_EQ(loaded.spaces.front().name, "Second");
+  EXPECT_FALSE(reloaded->recovered_from_backup());
+}
+
+TEST(SpaceRegistryTest, UnversionedCatalogLoadsAndIsBackedUpByTheFirstSave) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const std::string unversioned = UnversionedCatalog("Old");
+  ASSERT_TRUE(base::WriteFile(path, unversioned));
+
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(path, {});
+  SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.outcome, SpaceRegistry::LoadOutcome::kLoaded);
+  ASSERT_EQ(loaded.spaces.size(), 1u);
+  EXPECT_EQ(loaded.spaces.front().name, "Old");
+  // Loading alone rewrites nothing.
+  EXPECT_EQ(ReadOrEmpty(path), unversioned);
+
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "Old")));
+  task_environment.RunUntilIdle();
+  EXPECT_NE(ReadOrEmpty(path).find("\"schema_version\": 1"), std::string::npos);
+  EXPECT_EQ(ReadOrEmpty(SpaceRegistry::BackupPathFor(path)), unversioned);
+}
+
+TEST(SpaceRegistryTest, CorruptPrimaryRecoversFromBackupAndKeepsTheBadBytes) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const std::string truncated = R"json({"spaces":[{"id":"1111)json";
+  ASSERT_TRUE(base::WriteFile(path, truncated));
+  ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
+                              UnversionedCatalog("Backup")));
+
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(path, {});
+
+  EXPECT_TRUE(registry->recovered_from_backup());
+  SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.outcome, SpaceRegistry::LoadOutcome::kLoaded);
+  ASSERT_EQ(loaded.spaces.size(), 1u);
+  EXPECT_EQ(loaded.spaces.front().name, "Backup");
+  EXPECT_EQ(ReadOrEmpty(path.AddExtensionASCII("corrupt")), truncated);
+}
+
+TEST(SpaceRegistryTest, CorruptPrimaryAndBackupRefuseWithoutWritingAnything) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const base::FilePath backup = SpaceRegistry::BackupPathFor(path);
+  ASSERT_TRUE(base::WriteFile(path, "not json"));
+  ASSERT_TRUE(base::WriteFile(backup, "also not json"));
+  size_t writes = 0;
+
+  std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
+      path, base::BindRepeating(
+                [](size_t* writes, const base::FilePath&, std::string_view) {
+                  ++*writes;
+                  return true;
+                },
+                &writes));
+
+  EXPECT_FALSE(registry->recovered_from_backup());
+  EXPECT_EQ(registry->TakeLoadedCatalogForHydration().outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+  EXPECT_EQ(writes, 0u);
+  EXPECT_EQ(ReadOrEmpty(path), "not json");
+  EXPECT_EQ(ReadOrEmpty(backup), "also not json");
+}
+
+TEST(SpaceRegistryTest, NewerSchemaIsRefusedAndNeverFallsBackToBackup) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const std::string newer = R"json({"schema_version":2,"spaces":[]})json";
+  ASSERT_TRUE(base::WriteFile(path, newer));
+  ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
+                              UnversionedCatalog("Backup")));
+
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(path, {});
+
+  EXPECT_FALSE(registry->recovered_from_backup());
+  EXPECT_EQ(registry->TakeLoadedCatalogForHydration().outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+  EXPECT_EQ(ReadOrEmpty(path), newer);
+  EXPECT_FALSE(base::PathExists(path.AddExtensionASCII("corrupt")));
+}
+
+TEST(SpaceRegistryTest, MalformedSchemaVersionIsACorruptCatalog) {
+  for (const char* catalog : {R"json({"schema_version":"1","spaces":[]})json",
+                              R"json({"schema_version":0,"spaces":[]})json",
+                              R"json({"schema_version":1.5,"spaces":[]})json"}) {
+    bool valid = true;
+    SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+    EXPECT_FALSE(valid) << catalog;
+  }
+}
+
+TEST(SpaceRegistryTest, UnreadablePrimaryNeverFallsBackToBackup) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  // A directory exists but cannot be read as a file: a read failure, which
+  // says nothing about whether the catalog is good.
+  ASSERT_TRUE(base::CreateDirectory(path));
+  ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
+                              UnversionedCatalog("Backup")));
+
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(path, {});
+
+  EXPECT_FALSE(registry->recovered_from_backup());
+  EXPECT_EQ(registry->TakeLoadedCatalogForHydration().outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+}
+
+TEST(SpaceRegistryTest, RecoveryIsRefusedWhenTheBadBytesCannotBePreserved) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  ASSERT_TRUE(base::WriteFile(path, "not json"));
+  ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
+                              UnversionedCatalog("Backup")));
+
+  std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
+      path, base::BindRepeating(
+                [](const base::FilePath&, std::string_view) { return false; }));
+
+  EXPECT_FALSE(registry->recovered_from_backup());
+  EXPECT_EQ(registry->TakeLoadedCatalogForHydration().outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+  EXPECT_EQ(ReadOrEmpty(path), "not json");
 }
 
 }  // namespace

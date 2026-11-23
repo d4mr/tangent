@@ -21,9 +21,7 @@ using browser_view_internal::ParseInsertAnchor;
 using browser_view_internal::ParsePeekCommandTarget;
 using browser_view_internal::ParseSavedTarget;
 using browser_view_internal::ParseTabTarget;
-using browser_view_internal::ParseTabUuid;
 using browser_view_internal::SavedInsertBefore;
-using browser_view_internal::TabCustomTitles;
 using browser_view_internal::VisibleProfiles;
 using browser_view_internal::kDevToolsDockSides;
 
@@ -698,21 +696,13 @@ void TangentBrowserView::OnEventSpaceReordered(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
-  // Commit against the exact committed host and stable tab UUID (or erase it
-  // when empty so the live page title is shown again).
+  // Commit against the exact committed host and stable tab UUID. An empty
+  // name clears it, so the live page title shows again.
   std::optional<workspace::TabTarget> command = ParseTabTarget(event);
   const std::string* name = event.FindString("name");
   if (command && name) {
-    const base::Uuid uuid = ParseTabUuid(command->tab_id.value());
     const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
-    if (target) {
-      const std::string key = ProfileScopedProjectionKey(
-          command->profile_key.value(), uuid.AsLowercaseString());
-      if (name->empty()) {
-        TabCustomTitles().erase(key);
-      } else {
-        TabCustomTitles()[key] = base::UTF8ToUTF16(*name);
-      }
+    if (target && TangentTabId::SetCustomTitle(target.contents, *name)) {
       SyncTabsToAllWindows();
     }
   }

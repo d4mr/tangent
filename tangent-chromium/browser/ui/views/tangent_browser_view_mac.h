@@ -65,6 +65,8 @@ struct GpuiTabInfo {
   // reconstructed through WorkspaceState's separate space/profile binding.
   // Appended LAST (append-only ABI).
   std::string profile_key;
+  // TANGENT_TAB_CAPTURE_* bits (surfaces::TabCaptureFlags).
+  uint8_t capture_flags = 0;
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome for

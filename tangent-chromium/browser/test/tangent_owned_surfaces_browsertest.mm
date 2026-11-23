@@ -34,7 +34,9 @@
 //     bubble for a tab no window presents stays on its host and is reported as
 //     hidden-host, which strict never admits;
 //   - an extension action's popup is Tangent's floating panel: its page
-//     shows in the window, above the GPUI chrome, never in a Views bubble.
+//     shows in the window, above the GPUI chrome, never in a Views bubble;
+//   - an external-protocol launch asks in a card of its tab (the wired seam),
+//     and a refused DRM key system ends in an honest, dismissible card.
 
 #include <algorithm>
 #include <cstdlib>
@@ -54,6 +56,7 @@
 #include "base/test/run_until.h"
 #include "base/uuid.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -102,6 +105,7 @@
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
@@ -1576,6 +1580,52 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(waiting_client.actions.empty());
+}
+
+// Through Chromium's own entry point: the stock dialog would fail the strict
+// audit. Only Cancel is pressed, so no real application can open.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExternalProtocolAsksInACardOfItsTab) {
+  ExternalProtocolHandler::RunExternalProtocolDialog(
+      GURL("tangent-test-app://open"), contents(), ui::PAGE_TRANSITION_LINK,
+      /*has_user_gesture=*/true, /*is_in_fenced_frame_tree=*/false,
+      url::Origin::Create(embedded_test_server()->GetURL("/")),
+      content::WeakDocumentPtr(), u"Test App");
+
+  std::vector<Surface> cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+  const auto& card = std::get<surfaces::InfoBarFacts>(cards.front().facts);
+  EXPECT_NE(card.title.find("127.0.0.1"), std::string::npos);
+  EXPECT_NE(card.ok_label.find("Test App"), std::string::npos);
+  EXPECT_FALSE(card.cancel_label.empty());
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kDeny));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// The whole path: Blink refuses the key system, reports it over the frame's
+// broker, and after the playback grace the tab has the card. Fails if a build
+// ever ships Widevine, which is when this card must go.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       RefusedDrmKeySystemShowsAnHonestCard) {
+  EXPECT_EQ(content::EvalJs(contents(), R"js(
+      navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+        initDataTypes: ['cenc'],
+        videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}],
+      }]).then(() => 'granted', error => error.name))js"),
+            "NotSupportedError");
+
+  std::vector<Surface> cards = SurfaceWaiter(contents()).Wait();
+  ASSERT_EQ(cards.size(), 1u);
+  const auto& card = std::get<surfaces::InfoBarFacts>(cards.front().facts);
+  EXPECT_EQ(card.title, "Protected content isn't supported yet");
+  EXPECT_NE(card.message.find("127.0.0.1"), std::string::npos);
+  EXPECT_TRUE(card.closeable);
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
 }  // namespace
