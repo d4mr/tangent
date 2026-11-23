@@ -959,6 +959,13 @@ public:
 
   const WorkspaceState &state() const { return state_; }
 
+  // Whether a host-local edit (reordering a tab, the active tab of a space no
+  // viewport commits) may run now. A running transition holds index receipts
+  // for its hosts, and a rebind carries this space's or profile's tabs, so an
+  // edit under either would make those receipts lie.
+  bool CanEditHostNow(const std::optional<SpaceId> &space_id,
+                      const ProfileKey &profile_key) const;
+
 private:
   void Enqueue(base::OnceClosure operation,
                std::optional<SpaceId> space_id = std::nullopt,

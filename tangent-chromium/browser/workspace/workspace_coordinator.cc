@@ -724,6 +724,13 @@ bool WorkspaceCoordinator::IsBlockedByPendingRebind(
                             pending_rebind_->affected_viewports, *viewport_id);
 }
 
+bool WorkspaceCoordinator::CanEditHostNow(
+    const std::optional<SpaceId> &space_id,
+    const ProfileKey &profile_key) const {
+  return !dispatching_ && !IsBlockedByPendingRebind(space_id, std::nullopt,
+                                                    std::nullopt, profile_key);
+}
+
 void WorkspaceCoordinator::ResumeRebindScopedQueue() {
   while (!rebind_scoped_queue_.empty()) {
     queue_.push_back(std::move(rebind_scoped_queue_.front()));

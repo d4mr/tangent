@@ -975,13 +975,15 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   if (target_index == static_cast<size_t>(from_index)) {
     return true;
   }
-  if (target_index >= static_cast<size_t>(model->count()) ||
-      model->MoveWebContentsAt(from_index, static_cast<int>(target_index),
-                               /*select_after_move=*/false) !=
-          static_cast<int>(target_index)) {
+  if (target_index >= static_cast<size_t>(model->count())) {
     return false;
   }
-  return true;
+  return TangentWorkspaceService::GetInstance()->ReorderTab(
+             workspace::TabTarget{
+                 workspace::ProfileKey(ProfileRuntimeKey(tab->profile.get())),
+                 workspace::TabId(
+                     tab->tangent_tab_id.value().AsLowercaseString())},
+             static_cast<int>(target_index)) == static_cast<int>(target_index);
 }
 
 // static
@@ -1097,19 +1099,21 @@ std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
   }
 
   // An inactive space with no committed viewport has no native presentation
-  // effect to transact. Its hidden host model is the sole active-tab
-  // authority, so activation can commit there directly.
+  // effect to transact, so its hidden host takes the activation directly,
+  // through the workspace's gateway for exactly this case.
   TabStripModel* model = SpaceHostModelOf(contents, space_id);
-  const int index =
-      model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
-  if (index == TabStripModel::kNoTab) {
+  if (!model ||
+      model->GetIndexOfWebContents(contents) == TabStripModel::kNoTab) {
     if (error) {
       *error = "Tangent could not resolve the tab's logical space.";
     }
     return false;
   }
-  model->ActivateTabAt(index);
-  if (model->active_index() != index) {
+  if (!TangentWorkspaceService::GetInstance()->ActivateTabInUnpresentedSpace(
+          workspace::TabTarget{
+              workspace::ProfileKey(ProfileRuntimeKey(tab->profile.get())),
+              workspace::TabId(
+                  tab->tangent_tab_id.value().AsLowercaseString())})) {
     if (error) {
       *error = "Tangent could not activate the tab.";
     }

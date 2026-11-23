@@ -4544,6 +4544,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 split_group,
                 space_id,
                 profile_key,
+                capture_flags,
             });
             abi_struct!(SpaceInfo {
                 id,

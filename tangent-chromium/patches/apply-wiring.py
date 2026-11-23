@@ -6123,6 +6123,193 @@ EDITS = [
         "  new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,\n",
         "tangent::surfaces::ShowExternalProtocolPrompt(",
     ),
+    # The form-resubmission warning is a card of its tab
+    #. Every reload of a POST page funnels through
+    # this delegate method; a contents that is not a tab keeps the stock dialog.
+    (
+        "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc",
+        '#include "chrome/browser/ui/tab_modal_confirm_dialog.h"\n',
+        '#include "chrome/browser/ui/tab_modal_confirm_dialog.h"\n'
+        '#include "tangent/browser/surfaces/tangent_repost_form.h"\n',
+        "tangent/browser/surfaces/tangent_repost_form.h",
+    ),
+    (
+        "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc",
+        "void BrowserWebContentsDelegate::ShowRepostFormWarningDialog(\n"
+        "    content::WebContents* source) {\n",
+        "void BrowserWebContentsDelegate::ShowRepostFormWarningDialog(\n"
+        "    content::WebContents* source) {\n"
+        "  if (tangent::surfaces::ShowRepostFormWarning(source)) {\n"
+        "    return;\n"
+        "  }\n",
+        "tangent::surfaces::ShowRepostFormWarning(",
+    ),
+    # "Page unresponsive" is a card of its tab.
+    # BrowserWebContentsDelegate raises and ends it through these TabDialogs
+    # methods alone; a contents that is not a tab keeps the stock path.
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/surfaces/tangent_hung_renderer.h"\n',
+        "tangent_hung_renderer.h",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "    base::RepeatingClosure hang_monitor_restarter) {\n"
+        "  HungRendererDialogView::Show(web_contents_, render_widget_host,\n",
+        "    base::RepeatingClosure hang_monitor_restarter) {\n"
+        "  if (tangent::surfaces::ShowHungRenderer(web_contents_, render_widget_host,\n"
+        "                                          hang_monitor_restarter)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  HungRendererDialogView::Show(web_contents_, render_widget_host,\n",
+        "tangent::surfaces::ShowHungRenderer(",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "void TabDialogsViews::HideHungRendererDialog(\n"
+        "    content::RenderWidgetHost* render_widget_host) {\n",
+        "void TabDialogsViews::HideHungRendererDialog(\n"
+        "    content::RenderWidgetHost* render_widget_host) {\n"
+        "  tangent::surfaces::HideHungRenderer(web_contents_, render_widget_host);\n",
+        "tangent::surfaces::HideHungRenderer(",
+    ),
+    (
+        "chrome/browser/ui/views/tab_dialogs_views.cc",
+        "  return HungRendererDialogView::IsShowingForWebContents(web_contents_);\n",
+        "  return tangent::surfaces::IsShowingHungRenderer(web_contents_) ||\n"
+        "         HungRendererDialogView::IsShowingForWebContents(web_contents_);\n",
+        "tangent::surfaces::IsShowingHungRenderer(",
+    ),
+    # Outbound network audit (docs/outbound-network-audit.md). Google's time
+    # service is asked in the background, over plain HTTP, by every Chromium
+    # build. With the feature off, StartTimeFetch reports false and certificate
+    # date errors judge the clock against the build time.
+    (
+        "components/network_time/network_time_tracker.cc",
+        "#else\n"
+        "BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_ENABLED_BY_DEFAULT);\n"
+        "#endif\n",
+        "#else\n"
+        "// Tangent: no background queries to Google's time service\n"
+        "// (docs/outbound-network-audit.md).\n"
+        "BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);\n"
+        "#endif\n",
+        "Tangent: no background queries to Google's time service",
+    ),
+    # Every page with a form otherwise sends its form signatures to Google,
+    # with no key and no consent. Autofill keeps its local heuristics.
+    (
+        "components/autofill/core/common/autofill_debug_features.cc",
+        "BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_ENABLED_BY_DEFAULT);\n",
+        "// Tangent: forms are not described to Google's Autofill server\n"
+        "// (docs/outbound-network-audit.md).\n"
+        "BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_DISABLED_BY_DEFAULT);\n",
+        "Tangent: forms are not described to Google's Autofill server",
+    ),
+    # key rule for the five Safe Browsing senders that still built
+    # their URL from the raw key: no request carries "dummytoken".
+    (
+        "components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc",
+        "      config.client_name.c_str(), config.version.c_str());\n"
+        "  std::string api_key = google_apis::GetAPIKey();\n",
+        "      config.client_name.c_str(), config.version.c_str());\n"
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "config.version.c_str());\n"
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();",
+    ),
+    (
+        "components/safe_browsing/core/browser/client_side_detection_service_base.cc",
+        '#include "components/safe_browsing/core/common/safe_browsing_prefs.h"\n',
+        '#include "components/safe_browsing/core/common/safe_browsing_prefs.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/client_side_detection_service_base.cc",
+        "  std::string api_key = google_apis::GetAPIKey();\n",
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/BUILD.gn",
+        '  public_deps = [ "//components/safe_browsing/core/common/fbs:client_model" ]\n'
+        "\n"
+        "  deps = [\n",
+        '  public_deps = [ "//components/safe_browsing/core/common/fbs:client_model" ]\n'
+        "\n"
+        "  deps = [\n"
+        '    "//tangent/browser/safe_browsing:sb_config",\n',
+        'fbs:client_model" ]\n\n  deps = [\n    "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
+    (
+        "components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc",
+        '#include "components/safe_browsing/core/browser/sync/sync_utils.h"\n',
+        '#include "components/safe_browsing/core/browser/sync/sync_utils.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc",
+        "  std::string api_key = google_apis::GetAPIKey();\n"
+        "  DCHECK(!api_key.empty());\n"
+        '  return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));\n',
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();\n"
+        "  if (api_key.empty()) {\n"
+        "    return url;\n"
+        "  }\n"
+        '  return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));\n',
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "components/safe_browsing/core/browser/password_protection/BUILD.gn",
+        '    ":password_protection_metrics_util",\n'
+        '    "//base",\n'
+        '    "//components/autofill/core/browser",\n',
+        '    ":password_protection_metrics_util",\n'
+        '    "//base",\n'
+        '    "//tangent/browser/safe_browsing:sb_config",\n'
+        '    "//components/autofill/core/browser",\n',
+        '"//base",\n    "//tangent/browser/safe_browsing:sb_config",\n    "//components/autofill/core/browser",\n',
+    ),
+    (
+        "chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "google_apis/google_api_keys.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc",
+        "  std::string api_key = google_apis::GetAPIKey();\n",
+        "  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc",
+        '#include "google_apis/google_api_keys.h"\n',
+        '#include "google_apis/google_api_keys.h"\n'
+        '#include "tangent/browser/safe_browsing/tangent_sb_config.h"\n',
+        "tangent/browser/safe_browsing/tangent_sb_config.h",
+    ),
+    (
+        "chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc",
+        "  std::string api_key(google_apis::GetAPIKey());\n",
+        "  std::string api_key(tangent::safe_browsing::ApiKeyForRequest());\n",
+        "tangent::safe_browsing::ApiKeyForRequest()",
+    ),
+    (
+        "chrome/browser/safe_browsing/BUILD.gn",
+        "      deps += [\n"
+        '        ":advanced_protection",\n'
+        '        ":verdict_cache_manager_factory",\n',
+        "      deps += [\n"
+        '        ":advanced_protection",\n'
+        '        ":verdict_cache_manager_factory",\n'
+        '        "//tangent/browser/safe_browsing:sb_config",\n',
+        '":verdict_cache_manager_factory",\n        "//tangent/browser/safe_browsing:sb_config",\n',
+    ),
     # DEC-1: only the renderer knows a key system was refused,
     # so it reports that one fact. The browser decides whether it means
     # anything (tangent_protected_media.h).

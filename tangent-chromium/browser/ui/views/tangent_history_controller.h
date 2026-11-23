@@ -9,6 +9,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "tangent/browser/ui/views/tangent_history_pager.h"
 
 namespace history {
 class QueryResults;
@@ -29,6 +30,9 @@ class TangentHistoryController {
 
   // `generation` names the query; the push answering it echoes it.
   void HandleHistoryQuery(const std::string& text, uint64_t generation);
+  // Loads the next older page of the panel's current query. A request for a
+  // superseded generation, or while a page is in flight, is dropped.
+  void HandleHistoryLoadMore(uint64_t generation);
   void HandleHistoryOpen(const std::string& url);
   void HandleHistoryDelete(const std::string& url);
   void RebindProfile(Profile* profile);
@@ -38,6 +42,9 @@ class TangentHistoryController {
   void CancelPendingQuery();
 
  private:
+  void RunQuery(Profile* profile,
+                history::QueryOptions options,
+                uint64_t generation);
   void OnHistoryQueryComplete(uint64_t generation,
                               history::QueryResults results);
 
@@ -53,6 +60,7 @@ class TangentHistoryController {
   std::string query_profile_key_;
   // The generation of the panel's current query.
   uint64_t query_generation_ = 0;
+  TangentHistoryPager pager_;
 
   base::WeakPtrFactory<TangentHistoryController> weak_factory_{this};
 };

@@ -306,6 +306,40 @@ class TangentSavedTabBridge final
       std::optional<size_t> index);
   bool UndoRowBetweenSpaces(const SpaceMoveReceipt& receipt);
 
+  // One imported item in depth-first order. An empty `url` is a folder, and
+  // `depth` is its nesting below the import's folder.
+  struct ImportedItem {
+    std::u16string title;
+    GURL url;
+    int depth = 0;
+
+    bool is_folder() const { return url.is_empty(); }
+  };
+
+  struct ImportReceipt {
+    // The folder the import made in the space; invalid when there was nothing
+    // to import.
+    base::Uuid folder_id;
+    size_t visible_rows = 0;
+    size_t overflow_rows = 0;
+  };
+
+  // The one write path for imported bookmarks, all or nothing. `visible`
+  // becomes one new folder at the end of the space. `overflow`, which must be
+  // flat URLs, goes to a folder of its own under a hidden holder in Other
+  // Bookmarks: outside the Tangent root, so it is never a row of any space, and
+  // still found by the palette's bookmark search. Observers see one change,
+  // after the result is read back. A failure removes everything this call
+  // created, freshly minted root and space folders included.
+  std::optional<ImportReceipt> ImportBookmarks(
+      const base::Uuid& space_id,
+      const std::string& space_name,
+      const std::u16string& folder_title,
+      const std::vector<ImportedItem>& visible,
+      const std::vector<ImportedItem>& overflow);
+  // Makes the next import fail after writing `items` of its items.
+  void FailNextImportAfterForTesting(size_t items);
+
   // Phase-4 transaction-internal projection barrier. This coalesces
   // BookmarkModel observer invalidations until the coordinator has moved the
   // live TabModel, committed folder membership, re-recorded displayed host
@@ -372,6 +406,16 @@ class TangentSavedTabBridge final
   const bookmarks::BookmarkNode* EnsureSpaceFolder(
       const base::Uuid& space_id,
       const std::string& space_name);
+
+  // The effect of ImportBookmarks. Every node it creates whose removal would
+  // undo it is appended to `created`, outermost first.
+  std::optional<ImportReceipt> WriteImport(
+      const base::Uuid& space_id,
+      const std::string& space_name,
+      const std::u16string& folder_title,
+      const std::vector<ImportedItem>& visible,
+      const std::vector<ImportedItem>& overflow,
+      std::vector<base::Uuid>* created);
 
   bool IsInTangentSubtree(const bookmarks::BookmarkNode* node) const;
   const bookmarks::BookmarkNode* NodeForSavedId(const base::Uuid& space_id,
@@ -462,6 +506,7 @@ class TangentSavedTabBridge final
                           bookmarks::BookmarkModelObserver>
       model_observation_{this};
   size_t traversal_node_limit_ = 1024 * 1024;
+  std::optional<size_t> fail_import_after_items_;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
   std::map<base::Uuid, PendingMetaInfoReceipt> pending_meta_info_receipts_;

@@ -52,6 +52,7 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
@@ -78,6 +79,7 @@
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/download_close_type.h"
 #include "chrome/browser/ui/extensions/reload_page_dialog_controller.h"
+#include "chrome/browser/ui/tab_dialogs.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -115,6 +117,12 @@
 #include "extensions/common/mojom/view_type.mojom.h"
 #include "extensions/test/test_extension_dir.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/reload_type.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/test/no_renderer_crashes_assertion.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_function.h"
@@ -126,6 +134,7 @@
 #include "ui/base/models/dialog_model.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
+#include "tangent/browser/surfaces/tangent_hung_renderer.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
@@ -1602,6 +1611,111 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
                                            SurfaceAction::kDeny));
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// Through Chromium's own reload path, on a page a real form POST reached: the
+// stock dialog would fail the strict audit.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ReloadingAPostPageAsksInACardOfItsTab) {
+  content::TestNavigationObserver posted(contents());
+  ASSERT_TRUE(content::ExecJs(contents(), R"js(
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/echoall';
+      document.body.appendChild(form);
+      form.submit();)js"));
+  posted.Wait();
+  content::NavigationController& controller = contents()->GetController();
+  ASSERT_TRUE(controller.GetLastCommittedEntry()->GetHasPostData());
+
+  // Cancel leaves the page as it is.
+  controller.Reload(content::ReloadType::NORMAL, /*check_for_repost=*/true);
+  std::vector<Surface> cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+  const auto& card = std::get<surfaces::InfoBarFacts>(cards.front().facts);
+  EXPECT_FALSE(card.title.empty());
+  EXPECT_FALSE(card.ok_label.empty());
+  EXPECT_FALSE(card.cancel_label.empty());
+  EXPECT_EQ(controller.GetPendingEntry(), nullptr);
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kDeny));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_EQ(controller.GetPendingEntry(), nullptr);
+
+  // Continue sends the form again.
+  controller.Reload(content::ReloadType::NORMAL, /*check_for_repost=*/true);
+  cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+  content::TestNavigationObserver resent(contents());
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kAllow));
+  resent.Wait();
+  EXPECT_TRUE(resent.last_navigation_succeeded());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// Through the real TabDialogs seam BrowserWebContentsDelegate calls.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       AHungPageAsksInACardAndGoesWhenItResponds) {
+  surfaces::BypassHungRendererForegroundCheckForTesting();
+  content::RenderWidgetHost* const widget =
+      contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  TabDialogs* const dialogs = TabDialogs::FromWebContents(contents());
+  int restarts = 0;
+  const base::RepeatingClosure restart =
+      base::BindLambdaForTesting([&restarts] { ++restarts; });
+
+  dialogs->ShowHungRendererDialog(widget, restart);
+  ASSERT_TRUE(dialogs->IsShowingHungRendererDialog());
+  std::vector<Surface> cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+  const auto& card = std::get<surfaces::InfoBarFacts>(cards.front().facts);
+  EXPECT_FALSE(card.title.empty());
+  EXPECT_FALSE(card.ok_label.empty());
+  EXPECT_FALSE(card.cancel_label.empty());
+  EXPECT_FALSE(card.closeable);
+
+  // The renderer answered: the card goes, and nothing was done to the page.
+  dialogs->HideHungRendererDialog(widget);
+  EXPECT_FALSE(dialogs->IsShowingHungRendererDialog());
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_EQ(restarts, 0);
+
+  // Wait restarts the hang monitor.
+  dialogs->ShowHungRendererDialog(widget, restart);
+  cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kAllow));
+  EXPECT_EQ(restarts, 1);
+  EXPECT_FALSE(dialogs->IsShowingHungRendererDialog());
+  EXPECT_FALSE(contents()->IsCrashed());
+}
+
+// Exit really ends the renderer, and the tab's Sad Tab card takes over.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest, ExitingAHungPageEndsItsRenderer) {
+  surfaces::BypassHungRendererForegroundCheckForTesting();
+  content::ScopedAllowRendererCrashes allow_renderer_crash;
+  content::RenderWidgetHost* const widget =
+      contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  TabDialogs* const dialogs = TabDialogs::FromWebContents(contents());
+  dialogs->ShowHungRendererDialog(widget, base::DoNothing());
+  std::vector<Surface> cards = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(cards.size(), 1u);
+
+  content::RenderProcessHostWatcher exited(
+      widget->GetProcess(),
+      content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), cards.front().id,
+                                           SurfaceAction::kDeny));
+  exited.Wait();
+
+  EXPECT_FALSE(dialogs->IsShowingHungRendererDialog());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::vector<Surface> now = TangentTabSurfaces::SurfacesOf(contents());
+    return now.size() == 1u &&
+           std::holds_alternative<surfaces::SadTabFacts>(now.front().facts);
+  }));
 }
 
 // The whole path: Blink refuses the key system, reports it over the frame's

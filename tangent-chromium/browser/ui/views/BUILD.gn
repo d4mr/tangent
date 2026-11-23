@@ -35,6 +35,21 @@ source_set("frame_clock_policy") {
   public_deps = [ "//base" ]
 }
 
+# The history panel's paging window. Pure over HistoryService's result types,
+# so its unit tests link it without a BrowserView.
+source_set("history_pager") {
+  sources = [
+    "tangent_history_pager.cc",
+    "tangent_history_pager.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//components/history/core/browser",
+    "//url",
+  ]
+}
+
 if (is_mac) {
   action("stage_tangent_ui_dylib") {
     script = "//tangent/packaging/stage-ui-dylib.py"
@@ -71,12 +86,14 @@ source_set("unit_tests") {
     "space_selection_request_receipt_unittest.cc",
     "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
+    "tangent_history_pager_unittest.cc",
     "tangent_image_ingest_unittest.cc",
   ]
 
   deps = [
     ":frame_clock_policy",
     ":gpui_boundary",
+    ":history_pager",
     "//base",
     "//testing/gtest",
     "//ui/gfx/codec",
