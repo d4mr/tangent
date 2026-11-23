@@ -1,9 +1,6 @@
 //! The window's underlay: a paint-only surface with the full-window frame fill
 //! and the island plate with its elevation, behind the page compositor, no
-//! input, no text, no accessibility. Compiled only
-//! with the `secant-underlay` feature and used only when
-//! `TANGENT_SECANT_UNDERLAY=1` is set at launch; otherwise the GPUI underlay
-//! is attached exactly as before.
+//! input, no text, no accessibility.
 //!
 //! Exactness. Every input is one [`UnderlayFacts`] capture plus the shared
 //! resolved theme, turned into an [`UnderlayPaint`] by the same theme calls
@@ -30,11 +27,6 @@ use secant::prelude::*;
 pub(crate) use super::secant_host::Tick;
 use super::secant_host::{HostLayer, Schedule, paint, report, slice_fill};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
-
-/// Whether this launch asked for the Secant underlay.
-pub(crate) fn requested() -> bool {
-    std::env::var("TANGENT_SECANT_UNDERLAY").is_ok_and(|value| value == "1")
-}
 
 /// The underlay as a Secant tree. Mirrors `UnderlayFrame::render`: a
 /// full-size stack; the frame fill as a pinned column of bands, each growing
@@ -144,6 +136,23 @@ mod tests {
         let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
         state.peek_recede = recede;
         UnderlayFacts::capture(&state, &Theme::default_dark())
+    }
+
+    /// The tree has no clock of its own: once drawn, an idle window's
+    /// underlay asks the host for nothing, so the frame clock can sleep.
+    #[test]
+    fn a_drawn_underlay_owes_no_further_frame() {
+        let theme = Theme::default_dark();
+        let facts = facts(0.0);
+        let mut ui = new_ui(2.0);
+        ui.provide(UnderlayPaint::new(&facts, &theme));
+        let mut schedule = Schedule::default();
+        assert!(schedule.wants(&facts, 1.0));
+        super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
+        assert_eq!(ui.wake_in(), None, "nothing in the underlay moves on its own");
+        assert_eq!(schedule.done(facts.clone(), true, 1.0, ui.wake_in()), Tick::Presented);
+        assert!(!schedule.wants(&facts, 2.0), "still facts draw nothing");
+        assert_eq!(schedule.demand(2.0), super::super::secant_host::Demand::Idle);
     }
 
     /// A frame sequence through the dirty edge: the first frame draws, a

@@ -28,7 +28,6 @@ const MARGIN: f32 = 8.0;
 use super::menus::{PANEL_RIGHT as SITE_MENU_RIGHT, PANEL_TOP as SITE_MENU_TOP};
 
 /// The border and pad between the panel's edge and the page.
-#[cfg(feature = "secant-overlay")]
 pub(super) const PAGE_INSET: f32 = 1.0 + PAD;
 
 /// The accessible name of the popup's panel.
@@ -49,9 +48,6 @@ enum Placement {
 #[derive(Default)]
 pub(crate) struct PopupPlacement {
     placement: Cell<Placement>,
-    /// The Secant overlay shows the panel: GPUI's unseen probe reports nothing.
-    #[cfg(feature = "secant-overlay")]
-    secant: Cell<bool>,
 }
 
 pub(crate) type PopupPlaced = Rc<PopupPlacement>;
@@ -81,7 +77,6 @@ impl PopupPlacement {
     }
 
     /// A root starts reporting: nothing has been reported from its layout yet.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn take_over(&self) {
         if let Placement::Open(_) = self.placement.get() {
             self.placement.set(Placement::Open(None));
@@ -89,7 +84,6 @@ impl PopupPlacement {
     }
 
     fn gpui_reports(&self) -> bool {
-        #[cfg(feature = "secant-overlay")]
         if self.secant.get() {
             return false;
         }
@@ -99,7 +93,6 @@ impl PopupPlacement {
 
 /// The open popup as it is drawn: the panel's top-left, the page's size and
 /// corner radius, and the panel's radius.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExtensionPopupProjection {
     pub left: f32,
@@ -202,7 +195,6 @@ impl BrowserFrame {
     }
 
     /// The open popup, for the Secant overlay.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn extension_popup_projection(&self) -> Option<ExtensionPopupProjection> {
         let page = self.extension_popup?;
         let (origin, radius) = self.popup_place(page);

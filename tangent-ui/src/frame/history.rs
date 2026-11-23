@@ -18,12 +18,12 @@ use crate::state::HistoryPanel;
 use gpui_component::input::{InputEvent, InputState};
 
 /// The History dialog's accessible name, and its search field's placeholder.
-#[cfg(any(test, feature = "secant-overlay"))]
 pub(crate) const HISTORY_LABEL: &str = "History";
 pub(crate) const HISTORY_SEARCH_PLACEHOLDER: &str = "Search history…";
+/// The button that loads the next older page of visits.
+pub(crate) const HISTORY_SHOW_MORE: &str = "Show more";
 
 /// One entry in the History panel's list: a day heading or a visit row.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryItem {
     Header(String),
@@ -39,7 +39,6 @@ pub(crate) enum HistoryItem {
 
 /// Everything the History panel shows, read from [`HistoryPanelView`] once
 /// per frame for the Secant overlay.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryProjection {
     /// Bumped on every `open()`: the Secant overlay focuses its search field
@@ -49,11 +48,12 @@ pub(crate) struct HistoryProjection {
     pub visibility: f32,
     pub input: String,
     pub items: Vec<HistoryItem>,
+    /// The host holds older visits: the list ends in "Show more".
+    pub has_more: bool,
 }
 
 /// A press, edit or key on the Secant History panel, routed back through
 /// [`HistoryPanelView`]'s own paths.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryPress {
     Search(String),
@@ -61,6 +61,7 @@ pub(crate) enum HistoryPress {
     Open(String),
     OpenArmed,
     Delete(String),
+    ShowMore,
     Key(String),
     Close,
 }
@@ -205,7 +206,23 @@ impl HistoryPanelView {
     fn query(&self, text: String) {
         let generation = self.state.borrow_mut().next_history_query();
         self.bridge
-            .emit(HostEvent::HistoryQuery { text, generation });
+            .emit(HostEvent::HistoryQuery { text, generation, more: false });
+    }
+
+    /// Ask the host for the next older page of the current query. It answers
+    /// with the whole loaded window under the same generation, so what is
+    /// shown stays put until then.
+    fn show_more(&self) {
+        let Some(panel) = self.panel.as_ref().filter(|_| self.presence.is_open()) else {
+            return;
+        };
+        let (generation, has_more) = {
+            let state = self.state.borrow();
+            (state.history_query_generation, state.history_has_more)
+        };
+        if has_more {
+            self.bridge.emit(HostEvent::HistoryQuery { text: panel.input.clone(), generation, more: true });
+        }
     }
 
     /// Open the armed row (the first when none is armed) and close.
@@ -253,12 +270,11 @@ impl HistoryPanelView {
     }
 
     /// Everything the Secant History panel shows while mounted.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn projection(&self) -> Option<HistoryProjection> {
         let panel = self.panel.as_ref().filter(|_| self.presence.is_mounted())?;
-        let (history, midnight) = {
+        let (history, midnight, has_more) = {
             let s = self.state.borrow();
-            (s.history.clone(), s.history_midnight_unix_sec)
+            (s.history.clone(), s.history_midnight_unix_sec, s.history_has_more)
         };
         let selection = panel.selection;
         let mut items = Vec::new();
@@ -299,12 +315,12 @@ impl HistoryPanelView {
             visibility: self.presence.visibility(),
             input: panel.input.clone(),
             items,
+            has_more,
         })
     }
 
     /// One press, edit or key on the Secant History panel, routed through
     /// the GPUI panel's own paths.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn history_from_chrome(&mut self, press: HistoryPress, cx: &mut Context<Self>) {
         match press {
             HistoryPress::Search(text) => self.search_changed(text, cx),
@@ -324,6 +340,7 @@ impl HistoryPanelView {
             HistoryPress::Delete(url) => {
                 self.bridge.emit(HostEvent::HistoryDelete { url });
             }
+            HistoryPress::ShowMore => self.show_more(),
             HistoryPress::Key(key) => self.history_key(&key, cx),
             HistoryPress::Close => self.close(cx),
         }

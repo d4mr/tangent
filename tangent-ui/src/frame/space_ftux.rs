@@ -166,7 +166,6 @@ impl ProfileCreationController {
 
     /// The open sheet's generation: a failed create keeps it, so the name
     /// stays; each opening has its own.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn generation(&self) -> Option<u64> {
         match self.state.as_ref()? {
             ProfileCreationState::Editing { generation, .. } | ProfileCreationState::Creating { generation, .. } => Some(*generation),
@@ -260,7 +259,6 @@ impl SpaceDraftController {
         self.state.is_some() || self.exiting.is_some()
     }
 
-    #[cfg(any(test, feature = "secant-overlay"))]
     pub(crate) fn is_submitting(&self) -> bool {
         matches!(self.state, Some(SpaceDraftState::Submitting { .. }))
     }
@@ -1529,7 +1527,6 @@ impl BrowserFrame {
 /// The draft as the Secant sheet shows it, while one is presented: the
 /// controller's draft, the profile catalog's names and the sidebar's
 /// profile-menu presence. The controller stays the authority.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DraftProjection {
     /// Which opening this is: the name field takes focus once for each.
@@ -1553,7 +1550,6 @@ pub(crate) struct DraftProjection {
 }
 
 /// A press or edit on the draft's sheet.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DraftPress {
     /// The name field holds this now.
@@ -1572,7 +1568,6 @@ pub(crate) enum DraftPress {
 }
 
 /// The profile sheet's facts for the Secant chrome.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProfileSheetProjection {
     pub generation: u64,
@@ -1582,7 +1577,6 @@ pub(crate) struct ProfileSheetProjection {
 }
 
 /// A press or edit on the Secant profile sheet.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ProfilePress {
     /// The name field holds this now.
@@ -1593,7 +1587,6 @@ pub(crate) enum ProfilePress {
     Cancel,
 }
 
-#[cfg(feature = "secant-overlay")]
 impl BrowserFrame {
     pub(crate) fn profile_sheet_projection(&self, cx: &App) -> Option<ProfileSheetProjection> {
         let controller = self.profile_creation.borrow();

@@ -24,7 +24,7 @@ use gpui::{
 use gpui_macos::MacPlatform;
 use gpui_wgpu::GpuContext;
 
-use crate::embedded_window::{EmbeddedWindowInner, Surface, TangentEmbeddedWindow};
+use crate::embedded_window::{EmbeddedWindowInner, TangentEmbeddedWindow};
 
 pub struct TangentPlatform {
     mac: Rc<MacPlatform>,
@@ -32,7 +32,7 @@ pub struct TangentPlatform {
     /// Handoff slot: the FFI layer stores the host NSView (+ scale factor)
     /// here immediately before calling `open_window`, since gpui's
     /// `WindowParams` has no channel for host-provided views.
-    next_parent_view: Cell<Option<(NonNull<c_void>, f32, Surface)>>,
+    next_parent_view: Cell<Option<(NonNull<c_void>, f32)>>,
     /// The inner handle of the most recently opened window, for the FFI layer
     /// to pick up and drive.
     last_window: RefCell<Option<Rc<EmbeddedWindowInner>>>,
@@ -48,9 +48,9 @@ impl TangentPlatform {
         })
     }
 
-    pub fn set_next_parent_view(&self, view: NonNull<c_void>, scale_factor: f32, surface: Surface) {
+    pub fn set_next_parent_view(&self, view: NonNull<c_void>, scale_factor: f32) {
         self.next_parent_view
-            .set(Some((view, scale_factor, surface)));
+            .set(Some((view, scale_factor)));
     }
 
     pub fn take_last_window(&self) -> Option<Rc<EmbeddedWindowInner>> {
@@ -118,7 +118,7 @@ impl Platform for TangentPlatform {
         _handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        let (ns_view, scale_factor, surface) = self.next_parent_view.take().ok_or_else(|| {
+        let (ns_view, scale_factor) = self.next_parent_view.take().ok_or_else(|| {
             anyhow::anyhow!(
                 "TangentPlatform::open_window called without a pending parent NSView; \
                  set one via set_next_parent_view first"
@@ -130,7 +130,6 @@ impl Platform for TangentPlatform {
             &self.gpu_context,
             ns_view,
             scale_factor,
-            surface,
             self.mac.primary_display(),
         )?;
         *self.last_window.borrow_mut() = Some(inner);

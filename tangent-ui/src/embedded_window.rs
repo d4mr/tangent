@@ -25,17 +25,6 @@ use raw_window_handle::HasWindowHandle;
 
 use crate::frame_wake::FrameWake;
 
-/// Which of a browser window's two GPUI surfaces an embedded window is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Surface {
-    /// The overlay in front of the web contents: every control a person or a
-    /// screen reader can reach.
-    Chrome,
-    /// The frame fill behind the web contents. It paints nothing a screen
-    /// reader could use, so it never exposes an accessibility tree.
-    Underlay,
-}
-
 /// The host-provided NSView, wrapped as a wgpu surface target.
 ///
 /// Send/Sync are required by wgpu's surface-target bounds. The pointer is only
@@ -156,7 +145,6 @@ pub struct EmbeddedWindowInner {
     /// (`frame::prepare_window_frame`); `fire_frame` reports it so the host
     /// stops its frame clock.
     poisoned: Cell<bool>,
-    surface: Surface,
     /// VoiceOver's view of the chrome: AccessKit dynamically subclasses the
     /// host NSView so its `accessibilityChildren`, hit test and focused
     /// element answer from GPUI's tree. Only the chrome surface has one. It
@@ -239,7 +227,6 @@ impl EmbeddedWindowInner {
 
     /// A frame of work in place of a draw, behind `fire_frame`'s firewall:
     /// a panic marks this window dead. Returns false once it is.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn run_unseen_frame(&self, work: impl FnOnce()) -> bool {
         if self.poisoned.get() {
             return false;
@@ -492,15 +479,11 @@ impl EmbeddedWindowInner {
 
     /// Another root's tree serves VoiceOver from now on: give the view its
     /// own class back (AccessKit allows one adapter per view).
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn release_a11y(&self) {
         drop(self.a11y.borrow_mut().take());
     }
 
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        if self.surface != Surface::Chrome {
-            return;
-        }
         // SAFETY: `ns_view` is the live host NSView (the host guarantees it
         // outlives this window), and this runs on the main thread while the
         // window opens, before any assistive client has asked for it.
@@ -588,7 +571,6 @@ impl TangentEmbeddedWindow {
         gpu_context: &GpuContext,
         ns_view: NonNull<c_void>,
         scale_factor: f32,
-        surface: Surface,
         display: Option<Rc<dyn PlatformDisplay>>,
     ) -> anyhow::Result<(Self, Rc<EmbeddedWindowInner>)> {
         let ns_view = NsViewHandle(ns_view);
@@ -644,7 +626,6 @@ impl TangentEmbeddedWindow {
             drew_this_tick: Cell::new(false),
             wake: FrameWake::register(),
             poisoned: Cell::new(false),
-            surface,
             a11y: RefCell::new(None),
         });
 

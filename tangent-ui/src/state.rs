@@ -1215,6 +1215,8 @@ pub struct WindowState {
     /// Start of local today (unix secs), for the panel's TODAY/YESTERDAY/date
     /// grouping without timezone logic here.
     pub history_midnight_unix_sec: i64,
+    /// The host holds older visits for the current History query.
+    pub history_has_more: bool,
     /// Downloads library (host pushes newest-first for the current query, one
     /// or more pages of it).
     pub downloads_list: Vec<DownloadRow>,
@@ -1460,6 +1462,7 @@ impl WindowState {
             reading_list: Vec::new(),
             history: Vec::new(),
             history_midnight_unix_sec: 0,
+            history_has_more: false,
             downloads_list: Vec::new(),
             downloads_total: 0,
             active_downloads: Vec::new(),
@@ -1605,6 +1608,7 @@ impl WindowState {
     /// Start a History query (see [`Self::next_palette_query`]).
     pub fn next_history_query(&mut self) -> u64 {
         self.history.clear();
+        self.history_has_more = false;
         self.history_query_generation += 1;
         self.history_query_generation
     }

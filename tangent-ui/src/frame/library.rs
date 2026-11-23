@@ -1015,7 +1015,6 @@ impl SidebarView {
 /// The open Library as its panel shows it: the section, the strip's slide, the
 /// search, the filter and the section's items in screen order, each already
 /// worded (day headers, subtitles). The sidebar state stays the authority.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LibraryProjection {
     pub section: LibrarySection,
@@ -1043,7 +1042,6 @@ pub(crate) struct LibraryProjection {
     pub empty: Option<LibraryEmpty>,
 }
 
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LibraryItem {
     /// A day header, and whether it is the first.
@@ -1065,7 +1063,6 @@ pub(crate) enum LibraryItem {
 }
 
 /// One in-flight download as the Secant panel shows it.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LiveDownload {
     pub id: u32,
@@ -1078,7 +1075,6 @@ pub(crate) struct LiveDownload {
     pub commands: Vec<DownloadCommand>,
 }
 
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LibraryEmpty {
     NoMatch(String),
@@ -1086,7 +1082,6 @@ pub(crate) enum LibraryEmpty {
 }
 
 /// A press, edit or key on the Library's panel.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LibraryPress {
     /// Back to tabs.
@@ -1109,7 +1104,6 @@ pub(crate) enum LibraryPress {
     Key(String, bool),
 }
 
-#[cfg(feature = "secant-overlay")]
 impl SidebarView {
     pub(crate) fn library_projection(&self) -> Option<LibraryProjection> {
         let state = self.state.borrow();
@@ -1248,7 +1242,6 @@ impl SidebarView {
 }
 
 /// (plate, ink) for a kind, for the Secant panel.
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn kind_look(kind: DownloadKind, theme: &Theme) -> (Hsla, Hsla) {
     kind_colors(kind, theme)
 }

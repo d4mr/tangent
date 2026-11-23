@@ -15,7 +15,7 @@ use secant::vector::{Icon, Path};
 use secant_kit::Kit;
 use secant_kit::chrome::{Glyph, glyph};
 
-use super::history::{HISTORY_LABEL, HISTORY_SEARCH_PLACEHOLDER, HistoryItem, HistoryPress, HistoryProjection};
+use super::history::{HISTORY_LABEL, HISTORY_SEARCH_PLACEHOLDER, HISTORY_SHOW_MORE, HistoryItem, HistoryPress, HistoryProjection};
 use super::secant_host::paint;
 use super::secant_sidebar::{Host, RootRequest};
 use crate::theme::Theme;
@@ -29,6 +29,12 @@ pub(crate) const PANEL_RADIUS: f32 = 10.0;
 
 const TOP: f32 = 96.0;
 const MAX_H: f32 = 480.0;
+const SEARCH_H: f32 = 46.0;
+const FOOTER_H: f32 = 28.0;
+/// The list's cap: the panel's, less the search row, the footer and the two
+/// hairlines between them. The panel is as tall as its content up to
+/// [`MAX_H`], so the list is sized by its rows and scrolls past this.
+const MAX_LIST_H: f32 = MAX_H - SEARCH_H - FOOTER_H - 2.0;
 const ROW_H: f32 = 34.0;
 const TEXT: f32 = crate::components::MENU_ROW_TEXT;
 
@@ -140,7 +146,7 @@ pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window
 
     let search_row = row()
         .fill_width()
-        .height(46.0)
+        .height(SEARCH_H)
         .padding_xy(model.md + model.lg, 0.0)
         .gap(model.md)
         .align(Align::Center)
@@ -159,7 +165,7 @@ pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window
                     .ink(Ink::Faint),
             )
     } else {
-        let mut list = column().key("history-list").fill_width().grow().scroll().padding_xy(0.0, model.md);
+        let mut list = column().key("history-list").fill_width().max_height(MAX_LIST_H).scroll().padding_xy(0.0, model.md);
         for item in &h.items {
             list = match item {
                 HistoryItem::Header(label) => list.child(
@@ -173,12 +179,15 @@ pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window
                 }
             };
         }
+        if h.has_more {
+            list = list.child(show_more(model, host));
+        }
         list
     };
 
     let footer = row()
         .fill_width()
-        .height(28.0)
+        .height(FOOTER_H)
         .padding_xy(model.md + model.lg, 0.0)
         .align(Align::Center)
         .justify(Justify::Between)
@@ -262,6 +271,33 @@ pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window
                 .align(Align::Center)
                 .child(panel),
         )
+}
+
+/// "Show more" at the list's end, while the host holds older visits. It acts
+/// as the button goes down and keeps that press, as the visit rows do: the
+/// dismiss scrim under the panel must not hear it. Enter and Space press it
+/// through `on_press`.
+fn show_more(model: &HistoryModel, host: &Rc<Host>) -> El {
+    let hover = paint(model.hover);
+    let (down, keys) = (host.clone(), host.clone());
+    row().fill_width().padding_xy(model.md, 0.0).child(
+        row()
+            .fill_width()
+            .height(ROW_H)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .radius(model.radius_md)
+            .squircle()
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(hover.clone()))
+            .role(Role::Button)
+            .label(HISTORY_SHOW_MORE)
+            .focusable()
+            .press_keeps_focus()
+            .on_press_down(move |_| down.request(RootRequest::History(HistoryPress::ShowMore)))
+            .on_press(move |_| keys.request(RootRequest::History(HistoryPress::ShowMore)))
+            .child(text(HISTORY_SHOW_MORE).font_size(model.url_text).ink(Ink::Quiet).truncate()),
+    )
 }
 
 /// One visit row: globe glyph, highlighted title, domain, and hover-revealed

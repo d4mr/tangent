@@ -541,7 +541,6 @@ impl BrowserFrame {
 /// What a chrome drawing the open menu shows: this opening's facts (none
 /// until Chromium's push for it lands), the rows they make (zoom's last),
 /// and the extensions with the one whose popup is pending.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SiteMenuProjection {
     pub site: Option<String>,
@@ -556,7 +555,6 @@ pub(crate) struct SiteMenuProjection {
 }
 
 /// A press on a chrome's menu: each does what this menu's control does.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SitePress {
     Command(crate::commands::Command),
@@ -571,7 +569,6 @@ pub(crate) enum SitePress {
     Dismiss,
 }
 
-#[cfg(feature = "secant-overlay")]
 impl BrowserFrame {
     pub(crate) fn site_menu_projection(&self) -> Option<SiteMenuProjection> {
         if !self.site_menu.is_open() {

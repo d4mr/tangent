@@ -11,6 +11,7 @@
 
 use uuid::Uuid;
 
+use super::capture::Capture;
 use crate::state::{DragIdentity, DragSource, FavoriteTile, Png, SavedKey, TabDrag, TabKey, VisibleTab, WindowState};
 
 /// What a row or tile refers to: a live tab or a durable row.
@@ -43,6 +44,8 @@ pub(crate) struct Entry {
     pub loading: bool,
     pub audible: bool,
     pub muted: bool,
+    /// What the tab is capturing (camera, microphone, screen).
+    pub capture: Capture,
     /// Today rows: the side-by-side split group, 0 for none.
     pub split_group: u32,
 }
@@ -152,6 +155,7 @@ impl SidebarModel {
                 loading: tab.is_some_and(|tab| tab.is_loading),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
+                capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: tab.map_or(0, |tab| tab.split_group),
             }
         };
@@ -168,6 +172,7 @@ impl SidebarModel {
                 loading: tab.is_some_and(|tab| tab.is_loading),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
+                capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: 0,
             }
         };
@@ -209,7 +214,7 @@ impl SidebarModel {
         };
         let entry = |e: &Entry| {
             format!(
-                "{} {:?}{}{}{}{}{}{}",
+                "{} {:?}{}{}{}{}{}{}{}",
                 id(&e.id),
                 e.title,
                 if e.active { " active" } else { "" },
@@ -217,6 +222,7 @@ impl SidebarModel {
                 if e.loading { " loading" } else { "" },
                 if e.audible { " audible" } else { "" },
                 if e.muted { " muted" } else { "" },
+                e.capture.label().map_or(String::new(), |said| format!(" capture({said})")),
                 if e.split_group != 0 { format!(" split{}", e.split_group) } else { String::new() },
             )
         };
@@ -363,6 +369,24 @@ mod tests {
         let model = SidebarModel::capture(&state, Some(&drag));
         assert!(model.saved.is_empty(), "{:?}", model.saved);
         assert_eq!(model.drag.as_ref().map(|d| (d.id.clone(), d.active)), Some((EntryId::Live(key(2)), true)));
+    }
+
+    /// A capture shows on the row of the tab doing it, live or saved, and a
+    /// tab capturing nothing logs exactly as it always did.
+    #[test]
+    fn a_rows_capture_is_its_tabs() {
+        let mut state = window();
+        let quiet = SidebarModel::capture(&state, None).lines();
+        assert!(quiet.iter().all(|line| !line.contains("capture")), "{quiet:?}");
+        state.tabs[0].capture_flags = 1;
+        state.tabs[2].capture_flags = 2 | 4;
+        let model = SidebarModel::capture(&state, None);
+        assert_eq!(model.today[0].capture.label().as_deref(), Some("Using your camera"));
+        assert!(!model.today[1].capture.is_active());
+        assert_eq!(model.saved[0].entry.capture.label().as_deref(), Some("Using your microphone, sharing your screen"));
+        assert!(!model.favorites[0].capture.is_active(), "an unbound favourite captures nothing");
+        let lines = model.lines();
+        assert!(lines.iter().any(|line| line.starts_with("today") && line.contains("capture(Using your camera)")), "{lines:?}");
     }
 
     /// A change in window state is a change in the lines: what the gate

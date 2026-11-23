@@ -112,7 +112,6 @@ struct Entry {
 }
 
 /// The overview as a chrome draws it: while it is wanted or still leaving.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OverviewProjection {
     /// It grows in (or draws back).
@@ -126,7 +125,6 @@ pub(crate) struct OverviewProjection {
     pub columns: Vec<OverviewColumnProjection>,
 }
 
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OverviewColumnProjection {
     pub id: Uuid,
@@ -141,7 +139,6 @@ pub(crate) struct OverviewColumnProjection {
     pub saved_count: usize,
 }
 
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OverviewRowProjection {
     pub title: String,
@@ -162,7 +159,6 @@ fn column_icon(space: &Space) -> String {
 
 impl SpacesOverview {
     /// The overview for the root. `keys`: the Library has the keyboard.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn projection(&self, keys: bool) -> Option<OverviewProjection> {
         let (wanted, stage, panel_width) = {
             let state = self.state.borrow();

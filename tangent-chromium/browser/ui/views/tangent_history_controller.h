@@ -21,6 +21,16 @@ namespace tangent {
 
 class TangentBrowserView;
 
+// History browse panel for one Tangent window, split off TangentBrowserView
+// (the ReadingListBridge shape: owned unique_ptr, raw_ptr back-reference).
+// `history_query` runs a HistoryService::QueryHistory (empty text = most
+// recent) whose async result callback pushes set_history; `history_open` opens
+// the URL in a new tab of the active space; `history_delete` DeleteURLs then
+// re-runs the current query. Queries are cancelable (prior in-flight query
+// cancelled on each new one, and on panel close) via history_task_tracker_.
+// `history_query` with `more` loads the next older page through
+// TangentHistoryPager, and each push is the whole loaded window under the same
+// generation, with the pager's has_more fact.
 class TangentHistoryController {
  public:
   explicit TangentHistoryController(TangentBrowserView* view);

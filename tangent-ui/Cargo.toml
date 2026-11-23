@@ -40,26 +40,17 @@ uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 gpui_apple = { path = "../gpui-fork/crates/gpui_apple", optional = true }
 
-# Dev-only: a Secant-rendered surface inside the chrome view (src/secant_probe.rs).
-# Secant lives beside this repository for now. Never enabled by a product build.
-secant = { path = "../../secant", optional = true }
+# The renderer of the window's overlay and underlay. Secant lives beside this
+# repository for now.
+secant = { path = "../../secant", features = ["macos-embed"] }
 # The browser-chrome parts the Secant overlay is built from.
-secant-kit = { path = "../../secant/kit", optional = true }
+secant-kit = { path = "../../secant/kit" }
 
 [features]
-secant-probe = ["dep:secant"]
-# P1: the window's underlay drawn by Secant instead of GPUI
-# (src/frame/secant_underlay.rs). Compiled in only with this feature, and
-# used only when `TANGENT_SECANT_UNDERLAY=1` is set at launch.
-secant-underlay = ["dep:secant"]
 # The underlay parity gate (src/frame/underlay_parity_tests.rs): GPUI's underlay
 # drawn with gpui_wgpu's shaders (the product renderer) beside Secant's,
 # compared pixel for pixel.
-underlay-parity = ["render-harness", "secant-underlay", "gpui_wgpu/test-support"]
-# P2: the window's overlay drawn by ONE Secant root instead of GPUI
-# (src/frame/secant_overlay.rs). Compiled in only with this feature, and used
-# only for windows created while `TANGENT_SECANT_OVERLAY=1` is set.
-secant-overlay = ["dep:secant", "dep:secant-kit", "secant/macos-embed"]
+underlay-parity = ["render-harness", "gpui_wgpu/test-support"]
 render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
 
 [[example]]

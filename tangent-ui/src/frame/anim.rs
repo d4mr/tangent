@@ -137,7 +137,6 @@ impl Presence {
     /// How far the current entry or exit has run, `0..=1`, linear (what an
     /// embedder that eases on its own reads): 1 once open, 0 once closed.
     /// Under Reduce Motion it is already there.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn progress(&self) -> f32 {
         let target = if self.open { 1.0 } else { 0.0 };
         let full = if self.open { PANEL_ENTER_MS } else { PANEL_EXIT_MS };
@@ -468,7 +467,6 @@ impl AnimClock {
                 };
                 // Under the Secant overlay no GPUI draw clears the dirty
                 // flag `notify` wakes on: what this tick moved asks itself.
-                #[cfg(feature = "secant-overlay")]
                 crate::frame::wake_unseen_windows();
                 if !matches!(keep_going, Ok(true)) {
                     running.set(false);

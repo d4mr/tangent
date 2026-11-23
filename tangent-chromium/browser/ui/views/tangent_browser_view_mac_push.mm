@@ -869,7 +869,8 @@ void SetPaletteSuggestionsGpuiMac(
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint64_t generation) {
+                       uint64_t generation,
+                       bool has_more) {
   if (!handle) {
     return;
   }
@@ -887,7 +888,7 @@ void SetHistoryGpuiMac(uintptr_t handle,
   g_api.window_set_history(reinterpret_cast<void*>(handle),
                            ffi_entries.empty() ? nullptr : ffi_entries.data(),
                            ffi_entries.size(), local_midnight_unix_sec,
-                           generation);
+                           generation, has_more);
 }
 
 namespace {

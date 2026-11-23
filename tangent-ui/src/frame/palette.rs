@@ -654,7 +654,6 @@ impl PaletteView {
 }
 
 /// What a palette row is, for a chrome drawing it.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteRowKind {
     Tab,
@@ -665,7 +664,6 @@ pub(crate) enum PaletteRowKind {
 }
 
 /// One palette row as a chrome draws it.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaletteRowFact {
     pub kind: PaletteRowKind,
@@ -676,7 +674,6 @@ pub(crate) struct PaletteRowFact {
 
 /// The open palette, as a chrome draws it: the rows in arming order and
 /// the armed one (1-based, 0 for none), as this view renders them.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaletteProjection {
     pub opened: u64,
@@ -690,7 +687,6 @@ pub(crate) struct PaletteProjection {
 
 /// A chrome drawing this palette (the Secant overlay) reads it here and
 /// acts through the same paths this view's own input and rows take.
-#[cfg(feature = "secant-overlay")]
 impl PaletteView {
     pub(super) fn projection(&self) -> Option<PaletteProjection> {
         if !self.is_open() {

@@ -240,11 +240,6 @@ pub(crate) struct SurfacesUi {
     /// The control the keyboard is on, while the cards hold it through the
     /// "focus inactive dialog" command.
     key_cursor: Option<KeyCursor>,
-    /// The Secant overlay draws the cards (its switch): the claims are the
-    /// shown cards', published by [`publish_claims`], and GPUI's unseen
-    /// probes claim nothing.
-    #[cfg(feature = "secant-overlay")]
-    pub(crate) secant: bool,
 }
 
 /// What the cards' presentation holds that a chrome drawing them shows:
@@ -252,7 +247,6 @@ pub(crate) struct SurfacesUi {
 /// window's feedback cards (Tangent's own, above the leading column's). The
 /// arming clock stays here: a drawn card's answers come back through
 /// [`BrowserFrame::answer_surface`], which holds them until armed.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PromptFacts {
     pub expanded: Vec<SurfaceId>,
@@ -260,7 +254,6 @@ pub(crate) struct PromptFacts {
     pub feedback: Vec<FeedbackCard>,
 }
 
-#[cfg(feature = "secant-overlay")]
 impl PromptFacts {
     pub(crate) fn expanded(&self, id: SurfaceId) -> bool {
         self.expanded.contains(&id)
@@ -272,7 +265,6 @@ impl PromptFacts {
 }
 
 /// Publish the cards the chrome shows as the window's input claims, on change.
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn publish_claims(cell: &Rc<RefCell<SurfacesUi>>, bridge: &HostBridge, rects: Vec<[f32; 4]>) {
     let zones: Vec<DragZone> = rects.into_iter().map(|[x, y, w, h]| DragZone { x, y, w, h }).collect();
     let changed = {
@@ -290,7 +282,6 @@ pub(crate) fn publish_claims(cell: &Rc<RefCell<SurfacesUi>>, bridge: &HostBridge
 }
 
 impl SurfacesUi {
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn prompt_facts(&self) -> PromptFacts {
         let mut expanded: Vec<SurfaceId> = self.expanded.iter().copied().collect();
         expanded.sort_by_key(|id| id.0);
@@ -300,13 +291,11 @@ impl SurfacesUi {
     }
 
     /// Opens a quiet card.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn expand_from_chrome(&mut self, id: SurfaceId) {
         self.expand(id);
     }
 
     /// A press on a chooser's option.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn toggle_from_chrome(&mut self, id: SurfaceId, key: u64, multiple: bool) {
         self.toggle_option(id, key, multiple);
     }
@@ -759,7 +748,6 @@ fn claims_assembler(cell: Rc<RefCell<SurfacesUi>>, bridge: HostBridge) -> impl I
         move |_bounds, _prepaint, _window, _cx| {
             let changed = {
                 let mut ui = cell.borrow_mut();
-                #[cfg(feature = "secant-overlay")]
                 if ui.secant {
                     ui.painted.clear();
                     return;
@@ -1751,21 +1739,18 @@ impl BrowserFrame {
 
     /// Credentials typed into a chrome's auth card: answered as this card's
     /// Sign in is (held until armed).
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn sign_in_from_chrome(&mut self, id: SurfaceId, credentials: Credentials, window: &Window) {
         self.send_surface_answer(id, SurfaceAction::SignIn, Vec::new(), Some(credentials), window);
     }
 
     /// A chrome's find card: a query, the next or previous match, or its
     /// dismissal, sent as this card's field and buttons send them.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn find_from_chrome(&mut self, id: SurfaceId, action: SurfaceAction, query: Option<String>, window: &Window) {
         self.answer_find(id, action, query, window);
     }
 
     /// Whether a chrome's card field holds the keyboard: the cards' claim,
     /// as a focused field of these cards makes it.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn card_field_focused_in_chrome(&mut self, focused: bool, cx: &mut Context<Self>) {
         if self.surfaces_ui.borrow().keys_claimed != focused {
             self.surfaces_ui.borrow_mut().keys_claimed = focused;

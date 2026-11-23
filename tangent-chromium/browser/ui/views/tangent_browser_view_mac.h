@@ -811,11 +811,13 @@ void SetPaletteSuggestionsGpuiMac(
 // bucketing: `local_midnight_unix_sec` (start of today, local). Mirrors
 // SetReadingListGpuiMac but carries a trailing scalar.
 // `generation` echoes the history_query answered (see
-// SetPaletteSuggestionsGpuiMac).
+// SetPaletteSuggestionsGpuiMac). `has_more` is whether the pager holds an
+// older page for this query.
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       uint64_t generation);
+                       uint64_t generation,
+                       bool has_more);
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text, as many pages as the panel asked for). `total` is
 // how many downloads match the query. The panel buckets relative to now from

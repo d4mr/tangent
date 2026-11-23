@@ -106,7 +106,6 @@ pub(crate) fn puck_label(index: usize) -> String {
 }
 
 /// A seed's puck, as it is drawn.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemePuck {
     pub index: usize,
@@ -117,7 +116,6 @@ pub(crate) struct ThemePuck {
 }
 
 /// A preset's pot.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemePot {
     pub name: &'static str,
@@ -126,7 +124,6 @@ pub(crate) struct ThemePot {
 }
 
 /// The picker's facts for the drawn picker.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemePickerProjection {
     /// Open, not leaving.
@@ -159,7 +156,6 @@ pub(crate) struct ThemePickerProjection {
 }
 
 /// A control a picker drag runs on.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ThemeControl {
     /// The disc, or one of its pucks.
@@ -170,7 +166,6 @@ pub(crate) enum ThemeControl {
 }
 
 /// A press or drag on the theme picker.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ThemePress {
     Appearance(Appearance),
@@ -199,10 +194,6 @@ struct PickerBounds {
     knob: Option<Bounds<gpui::Pixels>>,
     /// The single Glass slider.
     translucency: Option<Bounds<gpui::Pixels>>,
-    /// The Secant chrome supplies the rects, and GPUI's unseen paint must
-    /// not overwrite them.
-    #[cfg(feature = "secant-overlay")]
-    from_chrome: bool,
 }
 
 /// One seed's manifold position (the controls for that seed). The type lives in
@@ -506,7 +497,6 @@ pub(super) struct ThemePickerView {
     /// the alignment haptic fires on ENTERING a band only.
     knob_capture: Option<usize>,
     /// The disc's rim, for one display lightness.
-    #[cfg(feature = "secant-overlay")]
     chrome_disc: RefCell<Option<(f32, Rc<[gpui::Hsla]>)>>,
 }
 
@@ -538,14 +528,12 @@ impl ThemePickerView {
             wave_settle: None,
             knob_prev_y: None,
             knob_capture: None,
-            #[cfg(feature = "secant-overlay")]
             chrome_disc: RefCell::new(None),
         }
     }
 
     /// The picker as it is drawn, while it is mounted: it leaves showing what
     /// it had.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn chrome_projection(&self) -> Option<ThemePickerProjection> {
         let open = self.is_open();
         let (space_theme, working) = if open {
@@ -637,7 +625,6 @@ impl ThemePickerView {
     }
 
     /// A press or drag on the picker.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn from_chrome(&mut self, press: ThemePress, cx: &mut Context<Self>) {
         match press {
             ThemePress::Appearance(appearance) => self.set_picker_appearance(appearance, cx),
@@ -1326,7 +1313,6 @@ impl ThemePickerView {
         gpui::canvas(
             move |bounds, _window, _cx| {
                 if let Ok(mut probes) = cell.try_borrow_mut() {
-                    #[cfg(feature = "secant-overlay")]
                     if probes.from_chrome {
                         return;
                     }

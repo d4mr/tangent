@@ -30,8 +30,6 @@ pub mod generated;
 pub mod host_event;
 pub mod icons;
 pub mod oklch;
-#[cfg(feature = "secant-probe")]
-mod secant_probe;
 pub mod space_icon;
 pub mod squircle;
 pub mod state;
@@ -2002,7 +2000,8 @@ ffi_window_list_setter! {
 
 ffi_window_setter! {
     /// Replace ONE window's History result set (host-pushed newest-first for the
-    /// current query). `midnight_unix_sec` anchors the panel's date grouping.
+    /// current query). `midnight_unix_sec` anchors the panel's date grouping;
+    /// `has_more` says the host holds older visits for this query.
     ///
     /// Uses the scalar macro (the extra anchor args don't fit the list macro's
     /// fixed signature) with the canonical null/count guard hand-inlined.
@@ -2011,6 +2010,7 @@ ffi_window_setter! {
         count: usize,
         midnight_unix_sec: i64,
         generation: u64,
+        has_more: bool,
     ) => |state| {
         if entries.is_null() && count > 0 {
             return false;
@@ -2034,6 +2034,7 @@ ffi_window_setter! {
             })
             .collect();
         state.history_midnight_unix_sec = midnight_unix_sec;
+        state.history_has_more = has_more;
         true
     }
 }
@@ -2580,10 +2581,6 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
         "tangent_gpui_destroy_window",
         || (),
         || {
-            #[cfg(feature = "secant-probe")]
-            if let Some(entry) = window_from(handle) {
-                secant_probe::remove(entry.window.ns_view());
-            }
             frame::destroy_window(handle as usize as u64);
         },
     )
@@ -2625,14 +2622,6 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame_ex(handle: *mut c_void) ->
             // frame instead of re-entering (which would panic and poison this
             // window), and reports the demand as still unmet.
             let tick = frame::tick_window(&handle);
-            #[cfg(feature = "secant-probe")]
-            if tick.alive && tick.mutated_ca {
-                let (width, height) = {
-                    let state = handle.state.borrow();
-                    (state.width, state.height)
-                };
-                secant_probe::tick(handle.window.ns_view(), width, height, handle.window.scale_factor());
-            }
             FrameTickResult {
                 alive: tick.alive,
                 mutated_ca: tick.mutated_ca,
@@ -2730,7 +2719,6 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
                     frame::reread_reduce_motion();
                 }
                 handle.window.set_active(active);
-                #[cfg(feature = "secant-overlay")]
                 frame::overlay_view_focused(&handle, active);
             }
         },
@@ -2798,7 +2786,6 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
             }
             // Under the Secant overlay switch the window's one hit-test tree
             // is Secant's: GPUI's root is not seen and takes no input.
-            #[cfg(feature = "secant-overlay")]
             if let Some(overlay) = handle.secant_overlay() {
                 let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
                     overlay.root().handle_mouse(kind, x, y, button, modifiers, click_count, delta_x, delta_y)
@@ -2846,7 +2833,6 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
                 if key.is_null() {
                     return false;
                 }
-                #[cfg(feature = "secant-overlay")]
                 if let Some(overlay) = handle.secant_overlay() {
                     let name = c_str_to_string(key);
                     let text = (!key_char.is_null()).then(|| c_str_to_string(key_char));
@@ -3011,45 +2997,10 @@ ffi_window_setter! {
 
 // -----------------------------------------------------------------------------
 // NSTextInputClient for the window's chrome. The focused field is the
-// authority: the host asks, and holds no copy. Inert in
-// a build without the overlay.
+// authority: the host asks, and holds no copy.
 // -----------------------------------------------------------------------------
 
-#[cfg(feature = "secant-overlay")]
 use frame::secant_text_input as text_input;
-
-#[cfg(not(feature = "secant-overlay"))]
-mod text_input {
-    use super::WindowEntry;
-
-    pub(crate) fn supported(_: &WindowEntry) -> bool {
-        false
-    }
-    pub(crate) fn rect(_: &WindowEntry) -> Option<[f32; 4]> {
-        None
-    }
-    pub(crate) fn secure(_: &WindowEntry) -> bool {
-        false
-    }
-    pub(crate) fn range(_: &WindowEntry, _: u32) -> Option<(u32, u32)> {
-        None
-    }
-    pub(crate) fn substring(_: &WindowEntry, _: u32, _: u32) -> Option<Vec<u16>> {
-        None
-    }
-    pub(crate) fn select(_: &WindowEntry, _: u32, _: u32) -> bool {
-        false
-    }
-    pub(crate) fn commit(_: &WindowEntry, _: &str) -> bool {
-        false
-    }
-    pub(crate) fn compose(_: &WindowEntry, _: &str, _: Option<(u32, u32)>) -> bool {
-        false
-    }
-    pub(crate) fn confirm(_: &WindowEntry) -> u32 {
-        0
-    }
-}
 
 /// A host string for the input method's text. Text is never logged here.
 fn text_input_string(text: *const c_char) -> Option<String> {
@@ -3777,8 +3728,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x0b92_c390_4b3f_824d,
     0x4818_0361_1aec_4c69,
-    0x27c8_6dcb_d2f2_f249,
-    0xef9a_5788_b4cf_8ade,
+    0xcfdc_825f_28ae_ec13,
+    0x053c_7a34_3754_51b4,
 ];
 
 #[cfg(test)]

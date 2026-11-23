@@ -80,7 +80,6 @@ pub(crate) const MEDIA_CHIP_HEIGHT: f32 = 42.0;
 pub(crate) const RENAME_LABEL: &str = "Rename";
 
 /// What the Secant rename field asks of the rename.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RenamePress {
     /// The field's text is now this.
@@ -700,14 +699,12 @@ impl SidebarView {
     }
 
     /// How many times the scroll region has been reset.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn scroll_visit(&self) -> u64 {
         self.scroll_visit
     }
 
     /// How the sheet of space columns stands this frame, for a chrome
     /// drawing it from the same facts this view's render reads.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn sheet_motion(&self, cx: &App) -> Option<super::secant_sidebar::SheetMotion> {
         use super::secant_sidebar::SheetMotion;
         let swipe = self.swipe_ui.borrow().as_ref().map(|swipe| (swipe.anchor, swipe.display_progress()));
@@ -731,7 +728,6 @@ impl SidebarView {
 
     /// What this view's render settles for a chrome drawing it with no GPUI
     /// frame: the active space it follows, a rename opening into the editor.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn advance_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (active_space_id, space_slide) = {
             let state = self.state.borrow();
@@ -810,7 +806,6 @@ impl SidebarView {
 
     /// The rename, as the Secant field asks: its text goes in the one rename
     /// input, and it ends through [`Self::end_rename`].
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn rename_from_chrome(&mut self, press: RenamePress, window: &mut Window, cx: &mut Context<Self>) {
         match press {
             RenamePress::Edit(text) => self.rename_input.update(cx, |input, cx| input.set_value(text, window, cx)),

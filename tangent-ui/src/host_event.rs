@@ -243,9 +243,13 @@ pub enum HostEvent {
     /// Run the History search. `generation` is echoed on the results push
     /// (`tangent_gpui_window_set_history`); a push for any other generation
     /// is stale and dropped. Opening the panel sends the first one.
+    /// With `more`, it asks for the next older page of that same query
+    /// instead; on the wire the key is present only then.
     HistoryQuery {
         text: String,
         generation: u64,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
 
     // --- Navigation ---
@@ -659,6 +663,15 @@ mod tests {
         assert_eq!(
             HostEvent::DownloadsShowMore.to_json().unwrap(),
             r#"{"type":"downloads_show_more"}"#
+        );
+        assert_eq!(
+            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: false }.to_json().unwrap(),
+            r#"{"type":"history_query","text":"a","generation":2}"#,
+            "a first page is the event it always was"
+        );
+        assert_eq!(
+            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: true }.to_json().unwrap(),
+            r#"{"type":"history_query","text":"a","generation":2,"more":true}"#
         );
     }
 

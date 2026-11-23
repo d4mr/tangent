@@ -1,17 +1,6 @@
-//! The window's overlay drawn by Secant: ONE Secant root per window, built surface by
-//! surface in inventory order. Compiled only with the `secant-overlay`
-//! feature and used only for a window created while
-//! `TANGENT_SECANT_OVERLAY=1` is set; every other window keeps the GPUI
-//! overlay exactly as before. Not shippable until every surface is ported
-//! (the switch then flips and P3 deletes GPUI).
-//!
-//! Under the switch the GPUI root still runs as the owner of the window's
-//! state machinery (its render writes the shared theme and runs the clocks,
-//! as for the P1 underlay), but it is not seen and takes no input: its layer
-//! is hidden, and the host's mouse and key events go to this root alone, so
-//! there is one hit-test tree and one keyboard answer per window. The root
-//! shows only the surfaces ported so far; the rest of the chrome is absent
-//! under the switch until it is ported.
+//! The window's overlay: ONE Secant root per window, which draws every surface
+//! in front of the pages and takes all of the window's input, so there is one
+//! hit-test tree and one keyboard answer per window.
 //!
 //! [`super::BrowserFrame`] owns the window's state machinery (it writes the
 //! shared theme and runs the clocks); this root draws what that state says. The
@@ -44,11 +33,6 @@ use super::sidebar_model::SidebarModel;
 use super::{DispatchGuard, HostBridge, StripScrim};
 use crate::state::WindowState;
 use crate::theme::Theme;
-
-/// Whether this launch asked for the Secant overlay.
-pub(crate) fn requested() -> bool {
-    std::env::var("TANGENT_SECANT_OVERLAY").is_ok_and(|value| value == "1")
-}
 
 /// Everything the overlay paints, derived from the window's state and the
 /// shared theme.
@@ -1439,6 +1423,7 @@ impl SecantOverlay {
                 let sublayers: Option<Retained<NSArray<AnyObject>>> = msg_send![host_layer, sublayers];
                 for sublayer in sublayers.iter().flat_map(|layers| layers.to_vec()) {
                     if !std::ptr::eq(&*sublayer, layer.layer()) {
+                        layer.present_like(&sublayer);
                         let _: () = msg_send![&*sublayer, setHidden: true];
                         hidden.push(sublayer);
                     }

@@ -23,6 +23,7 @@ use secant_kit::chrome::{
     top_bar, url_pill,
 };
 
+use super::capture::{self, Capture};
 use super::drag_regions::probe_keys;
 use super::page_identity::SiteMarker;
 use super::secant_sidebar::{Host, RootRequest};
@@ -110,6 +111,8 @@ pub(crate) struct TopBarModel {
     pub site_menu_open: bool,
     pub copied_ago: Option<f64>,
     pub notice: Option<(String, f64)>,
+    /// What the active tab is capturing.
+    pub capture: Capture,
 }
 
 /// One pinned extension action as the bar shows it.
@@ -172,6 +175,11 @@ impl TopBarModel {
             site_menu_open: facts.site_menu_open,
             copied_ago: facts.copied_ago.filter(|ago| *ago < COPIED_FOR),
             notice: facts.notice.clone(),
+            capture: state
+                .active_tab_id
+                .as_ref()
+                .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key))
+                .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
         }
     }
 }
@@ -291,6 +299,12 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         if model.page_shown {
             bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
         }
+    }
+    // Whatever else the bar hides, a page that is capturing says so.
+    if model.page_shown
+        && let Some(pill) = capture::top_bar_pill(cx, model.capture)
+    {
+        bar = bar.trailing(pill);
     }
     let bar = bar.motion(cx);
     let width = model.right - model.left;

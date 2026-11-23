@@ -41,10 +41,14 @@
 //! whether this surface is dirty: the underlay is drawn only when a fact it
 //! paints changed, never unconditionally per host tick.
 
+#[cfg(feature = "render-harness")]
 use std::cell::RefCell;
+#[cfg(feature = "render-harness")]
 use std::rc::Rc;
 
-use gpui::{Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, div, px};
+use gpui::Hsla;
+#[cfg(feature = "render-harness")]
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
 use crate::state::{WindowState, island_edges};
 use crate::theme::Theme;
@@ -115,7 +119,6 @@ impl UnderlayFacts {
 /// capture and the theme by the same calls [`UnderlayFrame::render`] makes.
 /// The Secant underlay (`secant_underlay.rs`) draws from this; it carries no
 /// framework type but the colors' `Hsla`.
-#[cfg(feature = "secant-underlay")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UnderlayPaint {
     pub(crate) width: f32,
@@ -127,7 +130,6 @@ pub(crate) struct UnderlayPaint {
 }
 
 /// The island plate: an opaque rounded rect with the island's elevation.
-#[cfg(feature = "secant-underlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnderlayPlate {
     /// `(x, y, width, height)`, logical px.
@@ -138,7 +140,6 @@ pub(crate) struct UnderlayPlate {
 }
 
 /// One drop shadow; `blur` is the Gaussian's deviation.
-#[cfg(feature = "secant-underlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnderlayShadow {
     pub(crate) color: Hsla,
@@ -147,7 +148,6 @@ pub(crate) struct UnderlayShadow {
     pub(crate) spread: f32,
 }
 
-#[cfg(feature = "secant-underlay")]
 impl UnderlayPaint {
     pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme) -> Self {
         let frame = if facts.paints_frame() {
@@ -181,20 +181,23 @@ impl UnderlayPaint {
     }
 }
 
-/// The underlay's root entity. Holds only the window's shared state and the
-/// shared resolved theme (written by the overlay root at the top of every
-/// one of its renders); no listeners, no focus, no ids.
+/// The GPUI underlay: the reference the render harness and the parity gate
+/// draw beside Secant's. Holds only the window's shared state and the shared
+/// resolved theme; no listeners, no focus, no ids.
+#[cfg(feature = "render-harness")]
 pub(crate) struct UnderlayFrame {
     state: Rc<RefCell<WindowState>>,
     theme: Rc<RefCell<Theme>>,
 }
 
+#[cfg(feature = "render-harness")]
 impl UnderlayFrame {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, theme: Rc<RefCell<Theme>>) -> Self {
         Self { state, theme }
     }
 }
 
+#[cfg(feature = "render-harness")]
 impl Render for UnderlayFrame {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Scoped borrows, cloned out; nothing below may dispatch anywhere,

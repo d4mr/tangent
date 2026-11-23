@@ -38,7 +38,6 @@ fn reading_row_text(entry: &crate::state::ReadingListEntry) -> (String, String, 
 }
 
 /// A press on the section the sidebar view keeps the state of.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ReadingListPress {
     ToggleCollapsed,
@@ -46,7 +45,6 @@ pub(crate) enum ReadingListPress {
 }
 
 /// The section as it is drawn.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReadingListProjection {
     pub collapsed: bool,
@@ -55,7 +53,6 @@ pub(crate) struct ReadingListProjection {
     pub more: Option<usize>,
 }
 
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReadingListRow {
     pub url: String,
@@ -82,7 +79,6 @@ impl SidebarView {
 
     /// The section for the sidebar: none while it has nothing to show, or in a
     /// sealed window (no durable surfaces).
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn reading_list_projection(&self) -> Option<ReadingListProjection> {
         let state = self.state.borrow();
         if state.reading_list.is_empty() || state.seal.refuses_durable() {
@@ -106,7 +102,6 @@ impl SidebarView {
         })
     }
 
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn reading_list_from_chrome(&mut self, press: ReadingListPress, cx: &mut Context<Self>) {
         match press {
             ReadingListPress::ToggleCollapsed => self.toggle_reading_list(cx),

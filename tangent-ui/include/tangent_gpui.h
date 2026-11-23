@@ -799,12 +799,15 @@ void tangent_gpui_window_set_reading_list(
 /* Replace ONE window's History result set (host-pushed newest-first for the
  * current query). midnight_unix_sec = start of today in local time (unix
  * seconds); it lets the chrome bucket by day without any timezone logic (host owns
- * local time). */
+ * local time). has_more = the host holds older visits for this query; a
+ * history_query event with `more` loads the next page, answered by a push of
+ * the whole loaded window under the same generation. */
 void tangent_gpui_window_set_history(void* window,
                                      const TangentHistoryEntryInfo* entries,
                                      size_t count,
                                      int64_t midnight_unix_sec,
-                                     uint64_t generation);
+                                     uint64_t generation,
+                                     bool has_more);
 
 /* Replace ONE window's Downloads-library rows (host-pushed, newest-first,
  * already filtered by the current query). `total` is how many downloads

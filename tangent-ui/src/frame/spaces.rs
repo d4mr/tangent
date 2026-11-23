@@ -299,7 +299,6 @@ pub(crate) const EMOJI_CATEGORIES: [(&str, u8, &str); 9] = [
 ];
 
 /// One result of the picker's grid.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IconCell {
     /// What choosing it stores.
@@ -308,7 +307,6 @@ pub(crate) struct IconCell {
 }
 
 /// The icon picker's facts for the drawn picker.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct IconPickerProjection {
     /// Open, not leaving.
@@ -326,7 +324,6 @@ pub(crate) struct IconPickerProjection {
 }
 
 /// A press, edit or key on the icon picker.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum IconPress {
     Query(String),
@@ -451,7 +448,6 @@ impl BrowserFrame {
     }
 
     fn reset_icon_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "secant-overlay")]
         {
             self.icon_picker_reset += 1;
         }
@@ -493,7 +489,6 @@ impl BrowserFrame {
 
     /// The picker as it is drawn, while it is mounted. The results are the
     /// grid's own filters, kept until the tab, query or group moves.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn icon_picker_projection(&self) -> Option<IconPickerProjection> {
         if !self.icon_picker_presence.is_mounted() {
             return None;
@@ -537,7 +532,6 @@ impl BrowserFrame {
     }
 
     /// A press, edit or key on the picker.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn icon_picker_from_chrome(&mut self, press: IconPress, window: &mut Window, cx: &mut Context<Self>) {
         match press {
             IconPress::Query(query) => {

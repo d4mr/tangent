@@ -109,20 +109,8 @@ pub(crate) struct DragRegionUi {
     pub last_sent: Option<Vec<DragZone>>,
 }
 
-/// The overlay whose layout is on screen, and so the one whose geometry
-/// the drag zones are made from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum GeometrySource {
-    #[default]
-    Gpui,
-    /// The Secant overlay root (P2): GPUI still renders, unseen, and still
-    /// writes the gating flags, but its bounds describe nothing on screen.
-    #[cfg(feature = "secant-overlay")]
-    Secant,
-}
 
 /// The keys the root gives the elements the zones are cut around.
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod probe_keys {
     pub(crate) const NAV_CLUSTER: &str = "drag-nav-cluster";
     pub(crate) const URL_PILL: &str = "drag-url-pill";
@@ -166,7 +154,6 @@ pub(crate) mod probe_keys {
 
 /// The chrome geometry a Secant root reports: the rects of the elements
 /// keyed with [`probe_keys`], window-space logical px.
-#[cfg(feature = "secant-overlay")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ChromeGeometry {
     pub nav_cluster: Option<[f32; 4]>,
@@ -182,7 +169,6 @@ pub(crate) struct ChromeGeometry {
     pub sidebar_footer: Option<[f32; 4]>,
 }
 
-#[cfg(feature = "secant-overlay")]
 impl ChromeGeometry {
     /// Read each keyed element's rect through `rect_of_key`.
     pub(crate) fn read(rect_of_key: impl Fn(&str) -> Option<[f32; 4]>) -> Self {
@@ -205,7 +191,6 @@ impl ChromeGeometry {
 
 /// The zone layout from `geometry` (the shown overlay's) and the gating
 /// flags the frame writes. `fullscreen` paints no chrome: no zones.
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn layout_from(cell: &DragRegionUi, geometry: &ChromeGeometry, fullscreen: bool) -> DragZoneLayout {
     DragZoneLayout {
         enabled: cell.enabled && !fullscreen,

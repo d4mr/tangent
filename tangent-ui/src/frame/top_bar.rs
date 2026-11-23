@@ -781,7 +781,6 @@ impl TopBar {
 
     /// The copy confirmation and the host notice, advanced as this bar's
     /// render does, for a chrome drawing them with no GPUI frame.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn advance_transients(&mut self, cx: &mut Context<Self>) {
         if self.space_draft.borrow().is_presented() {
             self.copied_at = None;
@@ -794,14 +793,12 @@ impl TopBar {
 
     /// Seconds since the address was last copied, for a chrome drawing the
     /// pill's "Copied" from this bar's one copy path.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn copied_ago(&self) -> Option<f64> {
         self.copied_at.map(|at| at.elapsed().as_secs_f64())
     }
 
     /// The host notice this bar shows, and seconds since it was posted, for
     /// a chrome drawing it from this bar's one notice state machine.
-    #[cfg(feature = "secant-overlay")]
     pub(super) fn notice_ago(&self) -> Option<(String, f64)> {
         self.notice.as_ref().map(|(text, at)| (text.clone(), at.elapsed().as_secs_f64()))
     }

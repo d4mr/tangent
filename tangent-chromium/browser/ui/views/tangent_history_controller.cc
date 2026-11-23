@@ -43,7 +43,7 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
   if (view_->gpui_handle()) {
     SetHistoryGpuiMac(view_->gpui_handle(), {},
                       base::Time::Now().LocalMidnight().ToTimeT(),
-                      query_generation_);
+                      query_generation_, /*has_more=*/false);
   }
 }
 
@@ -123,7 +123,7 @@ void TangentHistoryController::OnHistoryQueryComplete(
   int64_t local_midnight_unix_sec =
       base::Time::Now().LocalMidnight().ToTimeT();
   SetHistoryGpuiMac(view_->gpui_handle(), entries, local_midnight_unix_sec,
-                    generation);
+                    generation, pager_.has_more());
 }
 
 void TangentHistoryController::HandleHistoryOpen(

@@ -3512,3 +3512,117 @@ fn known_differences_are_still_differences() {
         assert!(gpui != intended, "{}: GPUI now does the intended thing ({}); remove its known difference", known.script, known.intended);
     }
 }
+
+// ---- facts only the Secant chrome shows: no GPUI log to hold them to ------------------
+
+/// Alpha captures in the background; Beta, the active tab, in the foreground;
+/// Gamma plays sound as well.
+fn capture_seed(state: &mut WindowState) {
+    page_seed(state);
+    state.tabs[0].capture_flags = 1;
+    state.tabs[1].capture_flags = 2 | 4;
+    state.tabs[2].capture_flags = 1;
+}
+
+/// A capturing tab says so on its row and, while active, in the bar; the
+/// dot names it under the pointer, and a press on the dot is the row's.
+#[gpui::test]
+fn a_capturing_tab_says_so_on_its_row_and_in_the_bar(cx: &mut TestAppContext) {
+    use Role::{Status, Tab as T};
+    use Step::*;
+    let mut driver = SecantDriver::mount_product(cx, capture_seed);
+    let a11y = driver.a11y();
+    let says = |name: &str| a11y.named(T, name).and_then(|node| node.description().map(str::to_string));
+    assert_eq!(says("Alpha").as_deref(), Some("Using your camera"));
+    assert_eq!(says("Beta").as_deref(), Some("Using your microphone, sharing your screen"));
+    assert_eq!(says("Gamma").as_deref(), Some("Playing audio, Using your camera"), "what the row said stays");
+    assert!(a11y.centre(Status, "Using your microphone, sharing your screen").is_some(), "the bar's pill");
+    assert!(a11y.centre(Status, "Using your camera").is_none(), "the pill is the active tab's alone");
+    let row = a11y.named(T, "Alpha").and_then(|node| node.bounds()).expect("Alpha's row");
+    let (dx, dy) = super::capture::dot_centre(0);
+    let (x, y) = ((row.x0 / a11y.scale) as f32 + dx, (row.y0 / a11y.scale) as f32 + dy);
+    let script = Script {
+        name: "capture_dot",
+        seed: capture_seed,
+        scope: "Sidebar",
+        steps: vec![Hover(At::Point("Alpha's dot", x, y)), Dwell(1000), Tooltip, Click(At::Point("Alpha's dot", x, y))],
+    };
+    let log = run(&mut driver, &script);
+    assert!(log.iter().any(|line| line.contains("tooltip") && line.contains("Using your camera")), "{log:#?}");
+    assert!(
+        log.iter().any(|line| line.contains(r#""type":"tab_selected""#) && line.contains("00000000-0000-0000-0000-000000000001")),
+        "{log:#?}"
+    );
+}
+
+/// A tab capturing nothing shows no dot and the bar no pill, and its row
+/// says what it always said (the words `today_says` repeats are the kit's).
+#[gpui::test]
+fn no_capture_shows_nothing(cx: &mut TestAppContext) {
+    let mut driver = SecantDriver::mount_product(cx, page_seed);
+    let a11y = driver.a11y();
+    for scope in ["Sidebar", "Navigation"] {
+        let names = a11y.names(scope);
+        assert!(names.iter().all(|name| !name.contains("Using your") && !name.contains("Sharing your")), "{names:#?}");
+    }
+    let gamma = a11y.named(Role::Tab, "Gamma").expect("Gamma's row");
+    assert_eq!(gamma.description(), Some("Playing audio"));
+    assert_eq!(a11y.named(Role::Tab, "Alpha").expect("Alpha's row").description(), None);
+}
+
+fn one_visit(state: &mut WindowState) {
+    state.history = vec![crate::state::HistoryEntry {
+        url: "https://rust-lang.example/book".into(),
+        title: "The Rust Book".into(),
+        host: "rust-lang.example".into(),
+        visit_time_unix_sec: 1_780_000_000,
+    }];
+}
+
+/// "Show more" asks for the next page of the same query, and is there only
+/// while the host says it holds one.
+#[gpui::test]
+fn history_shows_more_only_while_the_host_holds_more(cx: &mut TestAppContext) {
+    use Role::Button;
+    use Step::*;
+    const MORE: &str = super::history::HISTORY_SHOW_MORE;
+    let script = Script {
+        name: "history_show_more",
+        seed: history_seed,
+        scope: super::history::HISTORY_LABEL,
+        steps: vec![
+            Command(crate::commands::Command::History),
+            Host("a page lands, with more behind it", |state| {
+                one_visit(state);
+                state.history_has_more = true;
+            }),
+            Click(At::Named(Button, MORE)),
+            Host("the last page lands", |state| state.history_has_more = false),
+            Click(At::Named(Button, MORE)),
+        ],
+    };
+    let log = run(&mut SecantDriver::mount_product(cx, history_seed), &script);
+    let asked: Vec<_> = log.iter().filter(|line| line.contains(r#""more":true"#)).collect();
+    assert_eq!(asked, [r#"  event {"type":"history_query","text":"","generation":1,"more":true}"#], "{log:#?}");
+    let last = log.iter().rposition(|line| line.starts_with("step 4")).expect("the last step ran");
+    assert_eq!(log[last + 1], "  missing target", "no button once the host holds no more");
+}
+
+/// With nothing more to load, the panel has no such button.
+#[gpui::test]
+fn history_without_more_has_no_button(cx: &mut TestAppContext) {
+    use Step::*;
+    let script = Script {
+        name: "history_no_more",
+        seed: history_seed,
+        scope: super::history::HISTORY_LABEL,
+        steps: vec![Command(crate::commands::Command::History), Host("a page lands", one_visit)],
+    };
+    let mut driver = SecantDriver::mount_product(cx, history_seed);
+    let log = run(&mut driver, &script);
+    let a11y = driver.a11y();
+    let row = a11y.controls_in(super::history::HISTORY_LABEL).into_iter().find(|(name, _)| name.contains("The Rust Book")).expect("the visit is shown");
+    let (_, [_, panel_top, _, panel_height]) = a11y.dialogs()[0].clone();
+    assert!(row.1[1] + row.1[3] <= panel_top + panel_height, "the row is inside the panel: {row:?}, {log:#?}");
+    assert!(a11y.centre(Role::Button, super::history::HISTORY_SHOW_MORE).is_none());
+}

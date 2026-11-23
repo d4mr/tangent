@@ -51,6 +51,7 @@ mod a11y_tests;
 mod agent_pairing;
 pub(crate) mod agent_overlay;
 pub(crate) mod anim;
+pub(crate) mod capture;
 mod devtools_divider;
 mod drag;
 mod drag_regions;
@@ -84,57 +85,32 @@ mod test_window;
 mod theme_picker;
 mod top_bar;
 mod underlay;
-#[cfg(any(feature = "secant-underlay", feature = "secant-overlay"))]
 mod secant_host;
-#[cfg(feature = "secant-underlay")]
 mod secant_underlay;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_overlay;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_text_input;
-#[cfg(any(test, feature = "secant-overlay"))]
 pub(crate) mod sidebar_model;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_sidebar;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_top_bar;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_command_bar;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_surfaces;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_site_menu;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_landing;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_space_draft;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_library;
-#[cfg(feature = "secant-overlay")]
 mod secant_library_overview;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_history;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_extension_popup;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_devtools_divider;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_sidebar_edge;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_rebind_notice;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_media_chip;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_rename;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_profile_sheet;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_icon_picker;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_theme_picker;
-#[cfg(feature = "secant-overlay")]
 pub(crate) mod secant_peek;
-#[cfg(all(test, feature = "secant-overlay"))]
+#[cfg(test)]
 mod behaviour_gate;
 #[cfg(all(test, feature = "underlay-parity"))]
 mod parity_harness;
@@ -419,17 +395,15 @@ pub struct WindowEntry {
     /// The paint-only UNDERLAY, attached by the host after
     /// creation; `None` until then and `None` again after destroy. Shared
     /// across the entry's clones (the registry hands out clones).
-    underlay: Rc<RefCell<Option<Underlay>>>,
+    underlay: Rc<RefCell<Option<UnderlaySurface>>>,
     pending_repaint: PendingRepaint,
-    /// The Secant overlay root (P2), for a window created under the
-    /// `secant-overlay` switch; `None` for every other window.
-    #[cfg(feature = "secant-overlay")]
+    /// The Secant overlay root (P2): waiting to attach, live or failed;
+    /// `None` once the window is destroyed.
     secant_overlay: Rc<RefCell<Option<SecantOverlaySlot>>>,
 }
 
 /// A window's Secant overlay: waiting out the host's one-time layer pruning
 /// after creation, live, or failed to attach (logged once, not retried).
-#[cfg(feature = "secant-overlay")]
 enum SecantOverlaySlot {
     Waiting { view: NonNull<c_void>, ticks: u32, size: (f64, f64, f32) },
     /// The root, and VoiceOver's view of it. The access lives outside the
@@ -440,14 +414,12 @@ enum SecantOverlaySlot {
 
 /// Host ticks before the Secant overlay attaches: the host prunes all but
 /// the last sublayer of the chrome view once, right after creation, and a
-/// layer added before that would displace GPUI's (`secant_probe.rs`).
-#[cfg(feature = "secant-overlay")]
+/// layer added before that would displace GPUI's.
 const SECANT_OVERLAY_ATTACH_AFTER_TICKS: u32 = 30;
 
 impl WindowEntry {
     /// The live Secant overlay root, when this window has one: the host's
     /// input goes to it alone.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn secant_overlay(&self) -> Option<Rc<RefCell<secant_overlay::SecantOverlay>>> {
         match self.secant_overlay.borrow().as_ref() {
             Some(SecantOverlaySlot::Live(overlay, _)) => Some(overlay.clone()),
@@ -456,7 +428,6 @@ impl WindowEntry {
     }
 
     /// VoiceOver's view of the live Secant overlay.
-    #[cfg(feature = "secant-overlay")]
     fn secant_access(&self) -> Option<Rc<secant_overlay::OverlayAccess>> {
         match self.secant_overlay.borrow().as_ref() {
             Some(SecantOverlaySlot::Live(_, access)) => Some(access.clone()),
@@ -466,39 +437,14 @@ impl WindowEntry {
 
     /// Whether this window's chrome is, or is about to be, the Secant root:
     /// the host's text-input client is for those windows only.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn secant_overlay_wanted(&self) -> bool {
         matches!(self.secant_overlay.borrow().as_ref(), Some(SecantOverlaySlot::Waiting { .. } | SecantOverlaySlot::Live(..)))
     }
 }
 
-/// One window's underlay surface: GPUI's (the product default) or, with the
-/// `secant-underlay` feature and `TANGENT_SECANT_UNDERLAY=1`, Secant's.
-/// Exactly one per window; both paint from the same [`UnderlayFacts`].
-enum Underlay {
-    Gpui(GpuiUnderlay),
-    #[cfg(feature = "secant-underlay")]
-    Secant(Rc<RefCell<secant_underlay::SecantUnderlay>>),
-}
-
-/// The GPUI underlay: its embedded window, its gpui window, and the facts it
-/// last painted (the dirty edge for [`fire_window_frame`]).
-struct GpuiUnderlay {
-    window: Rc<EmbeddedWindowInner>,
-    gpui_window: WindowHandle<underlay::UnderlayFrame>,
-    last_facts: Rc<RefCell<Option<UnderlayFacts>>>,
-}
-
-impl Underlay {
-    /// The GPUI underlay's embedded window, for the size/appearance fan-out.
-    fn gpui_window(&self) -> Option<Rc<EmbeddedWindowInner>> {
-        match self {
-            Underlay::Gpui(underlay) => Some(underlay.window.clone()),
-            #[cfg(feature = "secant-underlay")]
-            Underlay::Secant(_) => None,
-        }
-    }
-}
+/// One window's underlay surface, drawn by Secant from one
+/// [`UnderlayFacts`] capture per tick.
+type UnderlaySurface = Rc<RefCell<secant_underlay::SecantUnderlay>>;
 
 /// A coalescing, lossless repaint request shared by every clone of a window
 /// entry. Host state setters can run while GPUI foreground work already owns
@@ -824,12 +770,12 @@ fn embedded_window_options(width: f64, height: f64) -> WindowOptions {
     }
 }
 
-/// Attach the window's paint-only UNDERLAY: a second gpui
-/// window on `parent_view` — the host's NSView sorted BELOW the views
-/// compositor — sharing this window's `WindowState` and resolved theme, whose
-/// root ([`underlay::UnderlayFrame`]) paints only what sits behind web
-/// content and claims no input. Opened through the same embedded-platform
-/// handoff `create_window` uses (`set_next_parent_view` / `take_last_window`).
+/// Attach the window's paint-only UNDERLAY: a Secant surface
+/// on `parent_view` — the host's NSView sorted BELOW the views compositor —
+/// painting from this window's `WindowState` and resolved theme only what
+/// sits behind web content, and claiming no input. Its `CAMetalLayer` is the
+/// last one added to the view, which is the one the host keeps after this
+/// returns and marks `presentsWithTransaction`.
 /// At most one per window: a second attach is a logged no-op. The FFI entry
 /// (`tangent_gpui_window_attach_underlay`) is the only caller.
 pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
@@ -840,77 +786,21 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
         log::warn!("attach_underlay: this window already has an underlay; ignoring");
         return;
     }
-    #[cfg(feature = "secant-underlay")]
-    if secant_underlay::requested() {
-        let (width, height) = {
-            let state = entry.state.borrow();
-            (state.width, state.height)
-        };
-        // Safety: the host passes its live underlay NSView, which outlives
-        // the window entry (destroy takes the underlay out first).
-        match unsafe {
-            secant_underlay::SecantUnderlay::attach(parent_view, width, height, entry.window.scale_factor())
-        } {
-            Ok(underlay) => {
-                *entry.underlay.borrow_mut() = Some(Underlay::Secant(Rc::new(RefCell::new(underlay))));
-                log::info!("attach_underlay: Secant underlay attached ({width}x{height})");
-            }
-            // Not a silent fallback to a second renderer: the window simply
-            // has no underlay, which the log and the missing frame show.
-            Err(problem) => log::error!("attach_underlay: the Secant underlay could not attach: {problem}"),
-        }
-        return;
-    }
-    let platform =
-        GPUI_APP.with(|slot| slot.borrow().as_ref().map(|(_, platform)| platform.clone()));
-    let Some(platform) = platform else {
-        log::error!("attach_underlay: no GPUI application (create_window never ran)");
-        return;
-    };
     let (width, height) = {
         let state = entry.state.borrow();
         (state.width, state.height)
     };
-    platform.set_next_parent_view(
-        parent_view,
-        entry.window.scale_factor(),
-        crate::embedded_window::Surface::Underlay,
-    );
-    let state = entry.state.clone();
-    let theme = entry.theme_shared.clone();
-    // Same one-time raw open as `create_window`: the host attaches at window
-    // setup, outside any GPUI dispatch. `with_app` holds the dispatch guard
-    // so a host push re-entered from inside the open defers.
-    let opened = with_app(|cx| {
-        cx.open_window(embedded_window_options(width, height), move |_, cx| {
-            cx.new(|_| underlay::UnderlayFrame::new(state, theme))
-        })
-    });
-    let gpui_window = match opened {
-        Some(Ok(window)) => window,
-        Some(Err(error)) => {
-            log::error!("attach_underlay: failed to open the underlay window: {error:?}");
-            return;
+    // Safety: the host passes its live underlay NSView, which outlives the
+    // window entry (destroy takes the underlay out first).
+    match unsafe { secant_underlay::SecantUnderlay::attach(parent_view, width, height, entry.window.scale_factor()) } {
+        Ok(underlay) => {
+            *entry.underlay.borrow_mut() = Some(Rc::new(RefCell::new(underlay)));
+            log::info!("attach_underlay: Secant underlay attached ({width}x{height})");
         }
-        None => {
-            log::error!("attach_underlay: GPUI application unavailable");
-            return;
-        }
-    };
-    let Some(window) = platform.take_last_window() else {
-        log::error!("attach_underlay: platform did not record the opened underlay window");
-        return;
-    };
-    // A host that installed its wake before this attach must hear this
-    // surface too, and the surface must match an already-hidden window.
-    window.frame_wake().share_target_of(entry.window.frame_wake());
-    window.set_visible(entry.window.is_visible());
-    *entry.underlay.borrow_mut() = Some(Underlay::Gpui(GpuiUnderlay {
-        window,
-        gpui_window,
-        last_facts: Rc::new(RefCell::new(None)),
-    }));
-    log::info!("attach_underlay: underlay root attached ({width}x{height})");
+        // Not a silent fallback to a second renderer: the window simply has
+        // no underlay, which the log and the missing frame show.
+        Err(problem) => log::error!("attach_underlay: the Secant underlay could not attach: {problem}"),
+    }
 }
 
 /// The host clock, in seconds: the time a host frame is stamped with, read
@@ -956,7 +846,6 @@ pub(crate) struct SurfaceReport {
 
 impl SurfaceReport {
     /// Both of a window's surfaces, as one demand.
-    #[cfg(feature = "secant-overlay")]
     fn join(self, other: Self) -> Self {
         let wake_in_ms = match (self.wake_in_ms, other.wake_in_ms) {
             (0, ms) | (ms, 0) => ms,
@@ -991,19 +880,10 @@ pub fn tick_window(entry: &WindowEntry) -> WindowTick {
             if !alive {
                 return WindowTick::DEAD;
             }
-            let underlay = entry.underlay.borrow().as_ref().and_then(|u| match u {
-                Underlay::Gpui(g) => Some(g.window.clone()),
-                #[cfg(feature = "secant-underlay")]
-                Underlay::Secant(_) => None,
-            });
-            let mut mutated_ca = entry.window.take_drew_this_tick() || surfaces.drew;
-            let mut demand = entry.window.frame_wake().is_pending()
+            let mutated_ca = entry.window.take_drew_this_tick() || surfaces.drew;
+            let demand = entry.window.frame_wake().is_pending()
                 || entry.window.present_pending()
                 || surfaces.next_vsync;
-            if let Some(underlay) = underlay {
-                mutated_ca |= underlay.take_drew_this_tick();
-                demand |= underlay.frame_wake().is_pending() || underlay.present_pending();
-            }
             let wants_next_vsync = demand
                 || entry.pending_repaint.is_pending()
                 || DEFERRED_HOST_WORK.with(|queue| !queue.borrow().is_empty())
@@ -1018,35 +898,21 @@ pub fn tick_window(entry: &WindowEntry) -> WindowTick {
     }
 }
 
-/// The host's wake target. The overlay's wake is the window's: the underlay
-/// forwards its demand there, so the host holds one callback per window.
+/// The host's wake target: one callback per window. The Secant surfaces
+/// report their demand through the tick instead.
 pub fn set_window_wake(
     entry: &WindowEntry,
     target: Option<(crate::frame_wake::FrameWakeCallback, *mut std::ffi::c_void)>,
 ) {
-    if let Some(Underlay::Gpui(underlay)) = entry.underlay.borrow().as_ref() {
-        underlay.window.frame_wake().set_target(target);
-    }
     entry.window.frame_wake().set_target(target);
 }
 
-/// The host's occlusion fact, for both of the window's surfaces. GPUI hears
-/// it now when its app is free, else on the next frame.
+/// The host's occlusion fact. GPUI hears it now when its app is free, else on
+/// the next frame; the Secant surfaces read it on each tick.
 pub fn set_window_visible(entry: &WindowEntry, visible: bool) {
-    let underlay = entry.underlay.borrow().as_ref().and_then(|u| match u {
-        Underlay::Gpui(g) => Some(g.window.clone()),
-        #[cfg(feature = "secant-underlay")]
-        Underlay::Secant(_) => None,
-    });
     entry.window.set_visible(visible);
-    if let Some(underlay) = &underlay {
-        underlay.set_visible(visible);
-    }
     if app_is_free() {
         entry.window.deliver_visibility();
-        if let Some(underlay) = &underlay {
-            underlay.deliver_visibility();
-        }
     }
 }
 
@@ -1056,20 +922,16 @@ pub(crate) fn fire_window_frame(entry: &WindowEntry) -> (bool, SurfaceReport) {
     // Secant surfaces run their own clocks on it (embed-first: the host
     // owns the clock).
     let now = host_now();
-    #[cfg(feature = "secant-overlay")]
     let (alive, root_motion) = if entry.secant_overlay().is_some() { advance_unseen_frame(entry) } else { (entry.window.fire_frame(), false) };
-    #[cfg(not(feature = "secant-overlay"))]
-    let alive = entry.window.fire_frame();
-    let report = tick_underlay(entry, now);
-    #[cfg(feature = "secant-overlay")]
-    let report = report.join(tick_secant_overlay(entry, now)).join(SurfaceReport { next_vsync: root_motion, ..SurfaceReport::default() });
+    let report = tick_underlay(entry, now)
+        .join(tick_secant_overlay(entry, now))
+        .join(SurfaceReport { next_vsync: root_motion, ..SurfaceReport::default() });
     (alive, report)
 }
 
 /// A GPUI clock moved a fact the Secant chrome shows. Its frames no longer
 /// reach GPUI's invalidator (no GPUI draw clears the dirty flag it wakes
 /// on), so the clock says so itself.
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn wake_unseen_windows() {
     WINDOWS.with(|windows| {
         let Ok(windows) = windows.try_borrow() else {
@@ -1088,7 +950,6 @@ pub(crate) fn wake_unseen_windows() {
 /// as `fire_frame` does; a panic poisons the window, as a draw's does.
 /// Returns whether it is alive, and whether the root still has motion only
 /// a next frame can move.
-#[cfg(feature = "secant-overlay")]
 fn advance_unseen_frame(entry: &WindowEntry) -> (bool, bool) {
     let gpui_window = entry.gpui_window;
     let mut motion = false;
@@ -1101,7 +962,6 @@ fn advance_unseen_frame(entry: &WindowEntry) -> (bool, bool) {
 /// The Secant overlay's tick, after the root advanced this frame's facts
 /// (the shared theme, the clocks, the zones' gate): attach once the wait is over, then
 /// draw what the window's state and theme say the ported surfaces paint.
-#[cfg(feature = "secant-overlay")]
 fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
     let visible = entry.window.is_visible();
     let attach = {
@@ -1210,7 +1070,6 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
 }
 
 /// The host's window took or lost key status: VoiceOver's view follows.
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn overlay_view_focused(entry: &WindowEntry, focused: bool) {
     if let Some(access) = entry.secant_access() {
         access.set_view_focused(focused);
@@ -1221,7 +1080,6 @@ pub(crate) fn overlay_view_focused(entry: &WindowEntry, focused: bool) {
 /// After one input to the Secant overlay: run what it asked of the GPUI
 /// root, and wake the clock if it changed what is shown or started
 /// something timed (a tooltip's delay, a caret).
-#[cfg(feature = "secant-overlay")]
 pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant_overlay::SecantOverlay>) {
     let (requests, owes_frame) = match overlay.try_borrow_mut() {
         Ok(mut overlay) => (overlay.root().take_requests(), overlay.root().owes_frame()),
@@ -1235,7 +1093,6 @@ pub(crate) fn run_overlay_requests(entry: &WindowEntry, overlay: &RefCell<secant
 
 /// Run requests on the GPUI root, as the run-command FFI does. What they
 /// change is shown on a frame the clock is asked for after they ran.
-#[cfg(feature = "secant-overlay")]
 fn run_root_requests(entry: &WindowEntry, requests: Vec<secant_sidebar::RootRequest>) {
     if requests.is_empty() {
         return;
@@ -1256,100 +1113,40 @@ fn run_root_requests(entry: &WindowEntry, requests: Vec<secant_sidebar::RootRequ
     });
 }
 
-#[cfg_attr(not(feature = "secant-underlay"), allow(unused_variables))]
+/// The Secant underlay's tick, on facts captured after the overlay's frame
+/// wrote this tick's theme.
 fn tick_underlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
-    #[cfg(feature = "secant-underlay")]
-    {
-        let secant = match entry.underlay.borrow().as_ref() {
-            Some(Underlay::Secant(underlay)) => Some(underlay.clone()),
-            _ => None,
-        };
-        if let Some(underlay) = secant {
-            // A re-entrant tick (nested run loop) skips rather than
-            // double-borrows; the facts are still dirty on the next one.
-            let Ok(mut underlay) = underlay.try_borrow_mut() else {
-                return SurfaceReport { next_vsync: true, ..SurfaceReport::default() };
-            };
-            let (facts, paint) = {
-                let state = entry.state.borrow();
-                let theme = entry.theme_shared.borrow();
-                let facts = UnderlayFacts::capture(&state, &theme);
-                let paint = underlay::UnderlayPaint::new(&facts, &theme);
-                (facts, paint)
-            };
-            return underlay.tick(facts, paint, now, entry.window.is_visible());
-        }
-    }
-    // Clone the pieces out and release the cell: the underlay's draw must
-    // not run under a borrow of the slot an attach/destroy would write.
-    let parts = entry.underlay.borrow().as_ref().and_then(|u| match u {
-        Underlay::Gpui(u) => Some((u.window.clone(), u.gpui_window, u.last_facts.clone())),
-        #[cfg(feature = "secant-underlay")]
-        Underlay::Secant(_) => None,
-    });
-    let Some((window, gpui_window, last_facts)) = parts else {
+    let Some(underlay) = entry.underlay.borrow().clone() else {
         return SurfaceReport::default();
     };
-    let facts = {
+    // A re-entrant tick (nested run loop) skips rather than double-borrows;
+    // the facts are still dirty on the next one.
+    let Ok(mut underlay) = underlay.try_borrow_mut() else {
+        return SurfaceReport { next_vsync: true, ..SurfaceReport::default() };
+    };
+    let (facts, paint) = {
         let state = entry.state.borrow();
         let theme = entry.theme_shared.borrow();
-        UnderlayFacts::capture(&state, &theme)
+        let facts = UnderlayFacts::capture(&state, &theme);
+        let paint = underlay::UnderlayPaint::new(&facts, &theme);
+        (facts, paint)
     };
-    let dirty = last_facts.borrow().as_ref() != Some(&facts);
-    // A pending wake is the underlay's own GPUI demand: serve it, or it would
-    // read as demand on every tick and keep the clock from ever sleeping.
-    if !dirty && !window.present_pending() && !window.frame_wake().is_pending() {
-        return SurfaceReport::default();
-    }
-    if window.is_poisoned() {
-        return SurfaceReport::default();
-    }
-    if dirty {
-        // Same shape as `prepare_window_frame`: a dispatch guard around the
-        // app update, the facts committed only once the notify was accepted
-        // (a contended tick retries on the next one).
-        let gate = {
-            let _guard = DispatchGuard::enter();
-            FrameGate::from_probe(probe_window(gpui_window, true))
-        };
-        match gate {
-            FrameGate::Skip => return SurfaceReport::default(),
-            FrameGate::Dead => {
-                window.poison("tick_underlay: underlay gpui window gone");
-                return SurfaceReport::default();
-            }
-            FrameGate::Draw => *last_facts.borrow_mut() = Some(facts),
-        }
-    }
-    window.fire_frame();
-    SurfaceReport::default()
+    underlay.tick(facts, paint, now, entry.window.is_visible())
 }
 
 /// Host size/scale push, fanned out to both surfaces: the underlay's Metal
 /// layer must track the window exactly or its frame fill tears at the edge.
 pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, scale_factor: f32) {
     entry.window.set_size_and_scale(width, height, scale_factor);
-    #[cfg(feature = "secant-underlay")]
-    {
-        let secant = match entry.underlay.borrow().as_ref() {
-            Some(Underlay::Secant(underlay)) => Some(underlay.clone()),
-            _ => None,
-        };
-        if let Some(underlay) = secant {
-            // Nothing the underlay runs calls back into the host, so the
-            // borrow is free; if that ever broke, say so rather than show a
-            // stale size.
-            match underlay.try_borrow_mut() {
-                Ok(mut underlay) => underlay.set_size_and_scale(width, height, scale_factor),
-                Err(_) => log::error!("set_window_size_and_scale: the Secant underlay is busy; resize dropped"),
-            }
+    let underlay = entry.underlay.borrow().clone();
+    if let Some(underlay) = underlay {
+        // Nothing the underlay runs calls back into the host, so the borrow
+        // is free; if that ever broke, say so rather than show a stale size.
+        match underlay.try_borrow_mut() {
+            Ok(mut underlay) => underlay.set_size_and_scale(width, height, scale_factor),
+            Err(_) => log::error!("set_window_size_and_scale: the Secant underlay is busy; resize dropped"),
         }
     }
-    let underlay = entry.underlay.borrow().as_ref().and_then(Underlay::gpui_window);
-    if let Some(underlay) = underlay {
-        underlay.set_size_and_scale(width, height, scale_factor);
-    }
-    #[cfg(feature = "secant-overlay")]
     {
         if let Some(SecantOverlaySlot::Waiting { size, .. }) = entry.secant_overlay.borrow_mut().as_mut() {
             *size = (width, height, scale_factor);
@@ -1363,15 +1160,10 @@ pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, s
     }
 }
 
-/// Host light/dark appearance push, fanned out to both surfaces.
+/// Host light/dark appearance push. The Secant underlay paints no
+/// appearance-dependent colour of its own: its colours are the resolved theme's.
 pub fn set_window_appearance(entry: &WindowEntry, dark: bool) {
     entry.window.set_appearance(dark);
-    // The Secant underlay paints no appearance-dependent colour of its own:
-    // its colours are the resolved theme's.
-    let underlay = entry.underlay.borrow().as_ref().and_then(Underlay::gpui_window);
-    if let Some(underlay) = underlay {
-        underlay.set_appearance(dark);
-    }
 }
 
 /// Redraw one window on its next frame tick.
@@ -1395,7 +1187,6 @@ pub(crate) fn pointer_left_chrome(state: &RefCell<WindowState>) -> bool {
 /// ([`BrowserFrame::set_chrome_keyboard`]).
 pub fn set_chrome_keyboard(entry: &WindowEntry, held: bool) {
     // The Secant overlay's controls are the ones shown: they take it too.
-    #[cfg(feature = "secant-overlay")]
     if let Some(overlay) = entry.secant_overlay() {
         secant_overlay::dispatch(&overlay, |overlay| overlay.root().set_chrome_keyboard(held));
         run_overlay_requests(entry, &overlay);
@@ -2114,9 +1905,8 @@ impl BrowserFrame {
             peek_origin_image: None,
             peek_first_frame_logged: 0,
             last_presentation: None,
-            #[cfg(feature = "secant-overlay")]
             peek_frame: None,
-            #[cfg(all(test, feature = "secant-overlay"))]
+            #[cfg(test)]
             render_nothing: false,
             prev_empty_state: false,
             ghost_morph: None,
@@ -2125,9 +1915,7 @@ impl BrowserFrame {
             site_menu: menus::SiteMenu::new(),
             icon_picker_presence: anim::Presence::default(),
             icon_picker_shown: None,
-            #[cfg(feature = "secant-overlay")]
             icon_picker_reset: 0,
-            #[cfg(feature = "secant-overlay")]
             icon_picker_cells: RefCell::new(None),
             extension_pending_id: None,
             extension_popup: None,
@@ -2468,11 +2256,7 @@ pub fn create_window(
         }
         let (app, platform) = app_slot.as_ref().expect("initialized above");
 
-        platform.set_next_parent_view(
-            parent_view,
-            scale_factor,
-            crate::embedded_window::Surface::Chrome,
-        );
+        platform.set_next_parent_view(parent_view, scale_factor);
 
         let state_for_view = state.clone();
         let opened = app.try_update(|cx: &mut App| {
@@ -2497,8 +2281,7 @@ pub fn create_window(
             theme_shared: theme_shared_for_entry,
             underlay: Rc::new(RefCell::new(None)),
             pending_repaint: PendingRepaint::for_new_window(),
-            #[cfg(feature = "secant-overlay")]
-            secant_overlay: Rc::new(RefCell::new(secant_overlay::requested().then_some(SecantOverlaySlot::Waiting {
+            secant_overlay: Rc::new(RefCell::new(Some(SecantOverlaySlot::Waiting {
                 view: parent_view,
                 ticks: 0,
                 size: (width, height, scale_factor),
@@ -2534,7 +2317,6 @@ pub fn destroy_window(handle: u64) {
     agent_pairing::window_destroyed(handle);
     // The Secant overlay goes first, while the chrome view is alive: its
     // layer comes off and GPUI's layers show again.
-    #[cfg(feature = "secant-overlay")]
     if let Some(SecantOverlaySlot::Live(overlay, access)) = entry.secant_overlay.borrow_mut().take() {
         // Gives the view its own class back while it is alive.
         drop(access);
@@ -2544,24 +2326,13 @@ pub fn destroy_window(handle: u64) {
         }
     }
     // The underlay dies with its window: take it out of the shared slot
-    // (clones of the entry see `None` from here on), silence its callbacks,
-    // and remove both gpui windows under one app update.
-    let underlay = match entry.underlay.borrow_mut().take() {
-        Some(Underlay::Gpui(underlay)) => Some(underlay),
-        #[cfg(feature = "secant-underlay")]
-        Some(Underlay::Secant(underlay)) => {
-            // No GPUI window to remove: drop the surface and take its layer
-            // off the host view while the view is still alive.
-            match Rc::try_unwrap(underlay) {
-                Ok(underlay) => underlay.into_inner().detach(),
-                Err(_) => log::error!("destroy_window: the Secant underlay is still borrowed; its layer stays"),
-            }
-            None
+    // (clones of the entry see `None` from here on), and take its layer off
+    // the host view while the view is still alive.
+    if let Some(underlay) = entry.underlay.borrow_mut().take() {
+        match Rc::try_unwrap(underlay) {
+            Ok(underlay) => underlay.into_inner().detach(),
+            Err(_) => log::error!("destroy_window: the Secant underlay is still borrowed; its layer stays"),
         }
-        None => None,
-    };
-    if let Some(underlay) = &underlay {
-        underlay.window.clear_callbacks();
     }
 
     // Removal needs the app; when the host destroys a window from inside a
@@ -2572,12 +2343,6 @@ pub fn destroy_window(handle: u64) {
         target
             .update(cx, |_, window, _| window.remove_window())
             .ok();
-        if let Some(underlay) = underlay {
-            underlay
-                .gpui_window
-                .update(cx, |_, window, _| window.remove_window())
-                .ok();
-        }
     });
 }
 
@@ -2877,10 +2642,9 @@ pub struct BrowserFrame {
     /// next render.
     last_presentation: Option<crate::state::PeekPresentationReport>,
     /// This frame's Peek motion, for the chrome that paints the card.
-    #[cfg(feature = "secant-overlay")]
     peek_frame: Option<PeekMotion>,
     /// The gate's Secant driver: this root renders nothing at all.
-    #[cfg(all(test, feature = "secant-overlay"))]
+    #[cfg(test)]
     render_nothing: bool,
     /// Tracks the previous frame's empty_state to detect the arrival edge.
     prev_empty_state: bool,
@@ -2900,10 +2664,8 @@ pub struct BrowserFrame {
     icon_picker_presence: anim::Presence,
     icon_picker_shown: Option<crate::state::IconPickerTarget>,
     /// Counts each time the picker's search starts over.
-    #[cfg(feature = "secant-overlay")]
     icon_picker_reset: u64,
     /// The Secant grid's results, for this tab, query and group.
-    #[cfg(feature = "secant-overlay")]
     icon_picker_cells: RefCell<Option<(crate::state::IconPickerTab, String, u8, Rc<[spaces::IconCell]>)>>,
     /// Extension whose popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
@@ -2925,7 +2687,6 @@ impl BrowserFrame {
 
     /// One thing the Secant chrome asked of this root: the same paths the
     /// GPUI chrome's events take ([`Self::on_top_bar_event`]).
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn run_root_request(&mut self, request: secant_sidebar::RootRequest, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command, window, cx),
@@ -3021,14 +2782,13 @@ impl BrowserFrame {
 
     /// The Spaces overview for the Secant root; it has the arrows and Enter
     /// exactly while the key router gives them to the Library.
-    #[cfg(feature = "secant-overlay")]
     fn overview_projection(&self, cx: &App) -> Option<library_overview::OverviewProjection> {
         let keys = KeySurfaces::read(self, cx).owner("down", false) == KeyOwner::Downloads;
         self.spaces_overview.read(cx).projection(keys)
     }
 
     /// The frame facts the root publishes, for the behavioural gate.
-    #[cfg(all(test, feature = "secant-overlay"))]
+    #[cfg(test)]
     pub(super) fn frame_fact_lines(&self) -> Vec<String> {
         let base = self.theme_shared.borrow().frame_base;
         let zones = self.drag_regions.borrow().enabled;
@@ -3061,7 +2821,6 @@ impl BrowserFrame {
     /// Returns whether a fact moves with time and has no clock of its own to
     /// ask for the next frame: the Library's slide, whose width is read from
     /// its elapsed time and which only a frame can drain.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn advance_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.sync_site_menu(cx);
         let frame = self.advance_frame(window, cx);
@@ -3086,7 +2845,6 @@ impl BrowserFrame {
     }
 
     /// The facts the Secant chrome shows that only this root holds.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn root_facts(&self, cx: &App) -> secant_top_bar::RootFacts {
         secant_top_bar::RootFacts {
             site_menu_open: self.site_menu.is_open(),
@@ -4460,7 +4218,6 @@ impl BrowserFrame {
                 cx,
             );
         }
-        #[cfg(feature = "secant-overlay")]
         {
             self.peek_frame = Some(peek_motion.clone());
         }
@@ -5522,7 +5279,7 @@ impl Render for BrowserFrame {
         // GPUI's test mode draws every dirty window on each effect flush,
         // which a host with the overlay live never does. The gate's Secant
         // driver takes the whole tree away so no fact can come from a render.
-        #[cfg(all(test, feature = "secant-overlay"))]
+        #[cfg(test)]
         if self.render_nothing {
             return div().id("browser-frame");
         }

@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSRect, NSSize};
-use secant::gpu::{GpuContext, Surface};
+use secant::gpu::{GpuContext, Pacing, Surface};
 use secant::prelude::Paint;
 
 /// A theme colour as a Secant paint, converted with [`crate::ui_types`]' own
@@ -174,6 +174,13 @@ impl<F: PartialEq> Schedule<F> {
     }
 }
 
+/// The pacing that presents the way the host's layer asks, when the current
+/// one does not. A layer marked `presentsWithTransaction` must be presented
+/// from the CPU after its command buffer is scheduled.
+fn pacing_for_host(pacing: Pacing, with_transaction: bool) -> Option<Pacing> {
+    (pacing.transaction != with_transaction).then_some(Pacing { transaction: with_transaction, ..pacing })
+}
+
 fn pixels(points: f64, scale: f32) -> u32 {
     (points * scale as f64).round().max(1.0) as u32
 }
@@ -249,9 +256,35 @@ impl HostLayer {
     /// Present one frame of `ui` at the layer's size, at `now` on the host
     /// clock ([`super::host_now`]). Returns whether the surface presented it.
     pub(crate) fn present(&mut self, ui: &mut secant::Ui, now: f64) -> bool {
+        self.follow_host_present_mode();
         let (width, height, scale) = self.size;
         let scene = host_frame(ui, width, height, now);
         self.surface.present(scene, scale)
+    }
+
+    /// The host decides whether a window's Metal layers present with the
+    /// Core Animation transaction, by setting the layer's property after
+    /// the attach. The surface's present path has to match it.
+    fn follow_host_present_mode(&mut self) {
+        // Safety: a retained CAMetalLayer; a plain property read.
+        let with_transaction: bool = unsafe { msg_send![&*self.layer, presentsWithTransaction] };
+        if let Some(pacing) = pacing_for_host(self.surface.pacing(), with_transaction) {
+            self.surface.set_pacing(pacing);
+        }
+    }
+
+    /// Present as `sibling`, another layer on the host's view, does. The
+    /// overlay attaches after the host set the mode on the layers it found.
+    pub(crate) fn present_like(&self, sibling: &AnyObject) {
+        // Safety: both are live CALayers; the property is read only from a
+        // CAMetalLayer, and written on this layer, which is one.
+        unsafe {
+            let metal: bool = msg_send![sibling, isKindOfClass: class!(CAMetalLayer)];
+            if metal {
+                let with_transaction: bool = msg_send![sibling, presentsWithTransaction];
+                let _: () = msg_send![&*self.layer, setPresentsWithTransaction: with_transaction];
+            }
+        }
     }
 
     /// A host `IOSurface` as `texture`, zero-copy; see
@@ -260,7 +293,6 @@ impl HostLayer {
     /// # Safety
     /// `surface` must be null (an error) or a live `IOSurfaceRef` for the
     /// length of this call.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) unsafe fn set_io_surface(
         &mut self,
         texture: &secant::prelude::ExternalTexture,
@@ -271,7 +303,6 @@ impl HostLayer {
     }
 
     /// Forget a host texture and its hold on the `IOSurface`.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn remove_texture(&mut self, texture: &secant::prelude::ExternalTexture) {
         self.surface.remove_texture(texture);
     }
@@ -288,13 +319,11 @@ impl HostLayer {
     }
 
     /// Device pixels per point.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn scale(&self) -> f32 {
         self.size.2
     }
 
     /// The `CALayer` itself, to tell it from its siblings.
-    #[cfg(feature = "secant-overlay")]
     pub(crate) fn layer(&self) -> &AnyObject {
         &self.layer
     }
@@ -354,6 +383,19 @@ mod tests {
         schedule.set_visible(true);
         assert!(schedule.wants(&0, 2.0), "shown: a frame is owed even for the same facts");
         assert_eq!(schedule.demand(2.0), Demand::NextVsync);
+    }
+
+    /// The surface follows the host's mode, and a matching one is left alone
+    /// (changing pacing reconfigures the surface).
+    #[test]
+    fn the_present_path_follows_the_hosts_layer() {
+        let direct = Pacing::default();
+        let bound = pacing_for_host(direct, true).expect("the host asked for the transaction");
+        assert!(bound.transaction);
+        assert_eq!(bound.drawables, direct.drawables, "only the mode changes");
+        assert!(pacing_for_host(bound, true).is_none());
+        assert!(!pacing_for_host(bound, false).expect("the host opted out").transaction);
+        assert!(pacing_for_host(direct, false).is_none());
     }
 
     /// An idle tick tells the host nothing happened and nothing is coming;

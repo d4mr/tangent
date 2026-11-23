@@ -317,6 +317,17 @@ fn audio(entry: &Entry) -> Audio {
     }
 }
 
+/// What a Today row already tells assistive technology, in the kit's words:
+/// a description replaces it, so the capture words are added to these.
+fn today_says(entry: &Entry) -> Vec<&'static str> {
+    let sound = match audio(entry) {
+        Audio::Playing => Some("Playing audio"),
+        Audio::Muted => Some("Muted"),
+        Audio::Silent => None,
+    };
+    [entry.loading.then_some("Loading"), sound].into_iter().flatten().collect()
+}
+
 fn row_key(id: &EntryId) -> String {
     match id {
         EntryId::Live(key) => format!("tab-{}", key.uuid()),
@@ -349,6 +360,7 @@ fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc
         .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
         .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
         .into();
+    let row = super::capture::on_row(cx, row, entry.capture, 0, &today_says(entry));
     match renaming {
         Some(model) => super::secant_rename::over_row(cx, row, 0, model, Some(selected), host),
         None => row,
@@ -435,6 +447,7 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
             }
         })
         .into();
+    let row = super::capture::on_row(cx, row, entry.capture, depth, &[]);
     match renaming {
         Some(model) => super::secant_rename::over_row(cx, row, depth, model, None, host),
         None => row,
