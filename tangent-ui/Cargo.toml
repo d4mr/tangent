@@ -42,10 +42,9 @@ gpui_apple = { path = "../gpui-fork/crates/gpui_apple", optional = true }
 
 # Dev-only: a Secant-rendered surface inside the chrome view (src/secant_probe.rs).
 # Secant lives beside this repository for now. Never enabled by a product build.
-secant = { path = "../../secant-wt-port-kit", optional = true }
-# The browser-chrome parts the Secant overlay is built from (kit-polish,
-# pinned in its own worktree until it lands on Secant's main).
-secant-kit = { path = "../../secant-wt-port-kit/kit", optional = true }
+secant = { path = "../../secant", optional = true }
+# The browser-chrome parts the Secant overlay is built from.
+secant-kit = { path = "../../secant/kit", optional = true }
 
 [features]
 secant-probe = ["dep:secant"]
