@@ -163,17 +163,3 @@ fn days_group_by_local_calendar_not_by_elapsed_hours() {
     assert_eq!(DayGroup::of(&at(-200, 2, 2025), &now).label(&now), "March 2025");
 }
 
-#[test]
-fn list_child_index_counts_the_headers_above_a_row() {
-    let now = local_now();
-    let mut today = row(1, "a.pdf", "");
-    today.time_unix_sec = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let rows = [today.clone(), today.clone(), row(3, "old.pdf", "")];
-    assert_eq!(list_child_index(&rows, None, now, 0), 1);
-    assert_eq!(list_child_index(&rows, None, now, 1), 2);
-    // A new group header precedes the old row.
-    assert_eq!(list_child_index(&rows, None, now, 2), 4);
-}

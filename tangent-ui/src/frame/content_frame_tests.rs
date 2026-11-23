@@ -3,9 +3,7 @@
 //! only part of the island; painting the capture across the whole island would
 //! stretch the page behind the command bar.
 
-use super::test_window::{mount, tick};
-use crate::state::{ContentFrame, content_hole_rect};
-use gpui::TestAppContext;
+use crate::state::ContentFrame;
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
@@ -28,37 +26,9 @@ fn pixel_buffer(width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
 }
 
 /// A steady frame: the page fills its 2x buffer.
-fn frame((x, y, w, h): (f64, f64, f64, f64)) -> ContentFrame {
+pub(super) fn frame((x, y, w, h): (f64, f64, f64, f64)) -> ContentFrame {
     let buffer = pixel_buffer(w as usize * 2, h as usize * 2);
     ContentFrame::new(buffer, (x, y, w, h), (0, 0, w as i32 * 2, h as i32 * 2)).expect("a paintable frame")
-}
-
-#[gpui::test]
-fn captured_page_paints_at_the_rect_it_was_captured_from(cx: &mut TestAppContext) {
-    let (cx, state) = mount(cx, |_| {});
-    let (x, y, w, h) = {
-        let state = state.borrow();
-        content_hole_rect(state.width as f32, state.height as f32, state.effective_sidebar_width().into())
-    };
-    let (x, y, w, h) = (x as f64, y as f64, w as f64, h as f64);
-    // The page view's share of the island, as the host reports it: alone,
-    // then with DevTools docked to the right, left and bottom.
-    let layouts = [
-        ("undocked", (x, y, w, h)),
-        ("right", (x, y, w - 420.0, h)),
-        ("left", (x + 420.0, y, w - 420.0, h)),
-        ("bottom", (x, y, w, h - 300.0)),
-    ];
-    for (dock, rect) in layouts {
-        let frame = frame(rect);
-        let bounds = frame.bounds;
-        state.borrow_mut().content_frame = Some(frame);
-        tick(cx);
-        assert_eq!(cx.debug_bounds("captured-page"), Some(bounds.into()), "DevTools docked {dock}");
-    }
-    state.borrow_mut().content_frame = None;
-    tick(cx);
-    assert_eq!(cx.debug_bounds("captured-page"), None);
 }
 
 /// Mid-resize the buffer keeps its pinned size and viz letterboxes the page

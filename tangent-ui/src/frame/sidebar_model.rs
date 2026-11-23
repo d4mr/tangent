@@ -5,14 +5,11 @@
 //!
 //! It is also what the behavioural gate (`behaviour_gate.rs`) logs after
 //! every scripted step: a change in it is a state transition.
-//!
-//! The drag is the one input that is not window state: the GPUI root keeps
-//! it in its `DragUi`. It comes in as an argument.
 
 use uuid::Uuid;
 
 use super::capture::Capture;
-use crate::state::{DragIdentity, DragSource, FavoriteTile, Png, SavedKey, TabDrag, TabKey, VisibleTab, WindowState};
+use crate::state::{FavoriteTile, Png, SavedKey, TabKey, VisibleTab, WindowState};
 
 /// What a row or tile refers to: a live tab or a durable row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,16 +65,6 @@ pub(crate) struct SpaceItem {
     pub active: bool,
 }
 
-/// The tab drag in progress, as the sidebar shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DragFacts {
-    pub id: EntryId,
-    pub title: String,
-    pub source: DragSource,
-    /// Past the threshold: the ghost shows and the drop zones are armed.
-    pub active: bool,
-}
-
 /// Whether and how the sidebar is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Presence {
@@ -102,19 +89,18 @@ pub(crate) struct SidebarModel {
     /// Empty in a sealed (Incognito) window, which has no durable rows.
     pub saved: Vec<SavedEntry>,
     pub today: Vec<Entry>,
-    pub drag: Option<DragFacts>,
     /// The displayed tab order Cmd+1..9 address (`visible_tabs`).
     pub order: Vec<EntryId>,
 }
 
 impl SidebarModel {
-    pub(crate) fn capture(state: &WindowState, drag: Option<&TabDrag>) -> Self {
-        Self::capture_space(state, drag, state.active_space_id)
+    pub(crate) fn capture(state: &WindowState) -> Self {
+        Self::capture_space(state, state.active_space_id)
     }
 
     /// The same facts with `space`'s rows: a column of the sheet that slides
     /// between spaces, which is not always the active space's.
-    pub(crate) fn capture_space(state: &WindowState, drag: Option<&TabDrag>, space: Option<Uuid>) -> Self {
+    pub(crate) fn capture_space(state: &WindowState, space: Option<Uuid>) -> Self {
         let presence = Presence {
             width: f32::from(state.sidebar_width),
             collapsed: state.sidebar_collapsed,
@@ -131,17 +117,8 @@ impl SidebarModel {
                 icon: space.icon,
             })
             .collect();
-        let drag = drag.map(|drag| DragFacts {
-            id: match &drag.identity {
-                DragIdentity::Live(key) => EntryId::Live(key.clone()),
-                DragIdentity::Saved(target) => EntryId::Saved(target.key()),
-            },
-            title: drag.title.clone(),
-            source: drag.source,
-            active: drag.active,
-        });
         let Some(space) = space else {
-            return Self { presence, spaces, drag, ..Self::default() };
+            return Self { presence, spaces, ..Self::default() };
         };
         let live = |key: &TabKey| {
             let tab = state.tabs.iter().find(|tab| &tab.key == key);
@@ -201,7 +178,7 @@ impl SidebarModel {
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
         let order = state.visible_tabs(space).into_iter().map(EntryId::from).collect();
-        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, drag, order }
+        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, order }
     }
 
     /// One line per fact, for logs and diffs: what changed between two
@@ -249,9 +226,6 @@ impl SidebarModel {
         }
         for e in &self.today {
             out.push(format!("today {}", entry(e)));
-        }
-        if let Some(drag) = &self.drag {
-            out.push(format!("drag {} {:?} {:?}{}", id(&drag.id), drag.title, drag.source, if drag.active { " active" } else { "" }));
         }
         out.push(format!("order {}", self.order.iter().map(id).collect::<Vec<_>>().join(" ")));
         out
@@ -335,7 +309,7 @@ mod tests {
     #[test]
     fn the_model_is_the_sidebars_sections_from_window_state() {
         let state = window();
-        let model = SidebarModel::capture(&state, None);
+        let model = SidebarModel::capture(&state);
         assert_eq!(model.space, Some(SPACE));
         assert_eq!(model.spaces.iter().map(|s| (s.name.as_str(), s.active)).collect::<Vec<_>>(), [("Work", true), ("Home", false)]);
         assert_eq!(model.favorites.len(), 1);
@@ -354,21 +328,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_window_has_no_durable_rows_and_a_drag_is_shown() {
+    fn a_sealed_window_has_no_durable_rows() {
         let mut state = window();
         state.prepare_incognito_boundary();
-        let drag = TabDrag {
-            identity: DragIdentity::Live(key(2)),
-            title: "Tab 2".into(),
-            favicon_png: None,
-            source: DragSource::List,
-            started_at: crate::ui_types::point(crate::ui_types::px(10.0), crate::ui_types::px(10.0)),
-            position: crate::ui_types::point(crate::ui_types::px(40.0), crate::ui_types::px(10.0)),
-            active: true,
-        };
-        let model = SidebarModel::capture(&state, Some(&drag));
+        let model = SidebarModel::capture(&state);
         assert!(model.saved.is_empty(), "{:?}", model.saved);
-        assert_eq!(model.drag.as_ref().map(|d| (d.id.clone(), d.active)), Some((EntryId::Live(key(2)), true)));
     }
 
     /// A capture shows on the row of the tab doing it, live or saved, and a
@@ -376,11 +340,11 @@ mod tests {
     #[test]
     fn a_rows_capture_is_its_tabs() {
         let mut state = window();
-        let quiet = SidebarModel::capture(&state, None).lines();
+        let quiet = SidebarModel::capture(&state).lines();
         assert!(quiet.iter().all(|line| !line.contains("capture")), "{quiet:?}");
         state.tabs[0].capture_flags = 1;
         state.tabs[2].capture_flags = 2 | 4;
-        let model = SidebarModel::capture(&state, None);
+        let model = SidebarModel::capture(&state);
         assert_eq!(model.today[0].capture.label().as_deref(), Some("Using your camera"));
         assert!(!model.today[1].capture.is_active());
         assert_eq!(model.saved[0].entry.capture.label().as_deref(), Some("Using your microphone, sharing your screen"));
@@ -394,10 +358,10 @@ mod tests {
     #[test]
     fn lines_change_exactly_with_the_facts() {
         let mut state = window();
-        let before = SidebarModel::capture(&state, None).lines();
-        assert_eq!(before, SidebarModel::capture(&state, None).lines(), "a capture is deterministic");
+        let before = SidebarModel::capture(&state).lines();
+        assert_eq!(before, SidebarModel::capture(&state).lines(), "a capture is deterministic");
         state.active_tab_id = Some(key(2));
-        let after = SidebarModel::capture(&state, None).lines();
+        let after = SidebarModel::capture(&state).lines();
         let changed: Vec<_> = after.iter().filter(|line| !before.contains(line)).collect();
         assert_eq!(changed.len(), 2, "the saved row and Tab 2 change: {changed:?}");
         assert!(changed.iter().any(|line| line.starts_with("today") && line.contains("\"Tab 2\" active")), "{changed:?}");

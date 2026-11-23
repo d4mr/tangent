@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ui_types::{Bounds, Hsla, Pixels, PngImage, Point, point, px, size};
+use crate::ui_types::{Bounds, Hsla, Pixels, PngImage, point, px, size};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
@@ -199,10 +199,6 @@ impl SavedTarget {
             profile: self.profile.clone(),
             id: self.saved_id,
         }
-    }
-
-    pub(crate) fn uuid(&self) -> Uuid {
-        self.saved_id
     }
 
     pub(crate) fn space_uuid(&self) -> Uuid {
@@ -1099,43 +1095,6 @@ pub enum PickerDrag {
     Knob { angular: bool },
     /// The single Glass slider (x -> translucency; ABI mirror fields follow).
     Translucency,
-}
-
-/// Where a drag gesture started; decides what dropping means.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DragSource {
-    /// Ephemeral (Today) tab list: drop on Favorites pins, on the space
-    /// header/saved area saves, within the list reorders.
-    List,
-    /// Favorites grid: dropping anywhere outside the grid unpins.
-    Favorites,
-    /// Saved-tabs list: a plain click opens; dragging out of the saved area
-    /// removes the saved tab.
-    Saved,
-    /// A persistent Favorite tile: a plain click opens; dragging out of the
-    /// Favorites grid demotes it to the Saved section without deleting it.
-    SavedFavorite,
-}
-
-#[derive(Clone, Debug)]
-pub struct TabDrag {
-    /// Exactly one identity representation. Keeping `TabKey` plus a second bare
-    /// UUID let a drag compare under the scoped key but emit a different tab.
-    pub identity: DragIdentity,
-    pub title: String,
-    pub favicon_png: Option<Png>,
-    pub source: DragSource,
-    pub started_at: Point<Pixels>,
-    pub position: Point<Pixels>,
-    /// Set once the pointer passes the threshold: the ghost renders and the
-    /// drop zones arm.
-    pub active: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DragIdentity {
-    Live(TabKey),
-    Saved(SavedTarget),
 }
 
 /// A window's privacy boundary. `Refusing` is an Incognito window before

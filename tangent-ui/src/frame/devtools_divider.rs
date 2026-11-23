@@ -11,7 +11,6 @@
 //! drag, and a layout change that invalidates it ends it at the delivery
 //! (`WindowState::deliver_viewport_geometry`).
 
-mod view;
 
 /// What assistive technology calls the dividers' layer, and each divider.
 pub(super) const DIVIDERS_LABEL: &str = "DevTools dividers";

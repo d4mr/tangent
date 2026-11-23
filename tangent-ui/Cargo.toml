@@ -15,7 +15,7 @@ name = "tangent_ui"
 
 [dependencies]
 gpui = { path = "../gpui-fork/crates/gpui" }
-gpui-component = { path = "../gpui-component/crates/component" }
+
 # Reads the system Reduce Motion setting into `App::reduce_motion`.
 gpui-base = { path = "../gpui-component/crates/base" }
 gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
@@ -35,27 +35,11 @@ url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
 
-# Dev-only: the headless surface renderer (docs/render-surface.md). Never
-# enabled by a product build.
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-gpui_apple = { path = "../gpui-fork/crates/gpui_apple", optional = true }
-
 # The renderer of the window's overlay and underlay. Secant lives beside this
 # repository for now.
 secant = { path = "../../secant", features = ["macos-embed"] }
 # The browser-chrome parts the Secant overlay is built from.
 secant-kit = { path = "../../secant/kit" }
-
-[features]
-# The underlay parity gate (src/frame/underlay_parity_tests.rs): GPUI's underlay
-# drawn with gpui_wgpu's shaders (the product renderer) beside Secant's,
-# compared pixel for pixel.
-underlay-parity = ["render-harness", "gpui_wgpu/test-support"]
-render-harness = ["gpui/test-support", "gpui_macos/test-support", "dep:image", "dep:gpui_apple", "gpui_apple/test-support"]
-
-[[example]]
-name = "render_surface"
-required-features = ["render-harness"]
 
 [dev-dependencies]
 gpui = { path = "../gpui-fork/crates/gpui", features = ["test-support"] }

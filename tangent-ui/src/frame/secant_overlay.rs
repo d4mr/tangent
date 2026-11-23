@@ -117,8 +117,6 @@ impl OverlayPaint {
         } else {
             super::peek_strip_scrim(theme, state.effective_sidebar_width().into(), state.width as f32, state.peek_recede)
         };
-        // The drag in progress is the GPUI root's (its DragUi); the Secant
-        // sidebar's own drags are Secant's, so none comes from there.
         // Put away, the sidebar is not drawn; a space draft or the Library
         // overrides that.
         let draft = facts.draft.clone().map(|draft| super::secant_space_draft::DraftModel::capture(draft, theme));
@@ -131,7 +129,7 @@ impl OverlayPaint {
             state.sidebar_autohide,
             state.sidebar_peek,
         );
-        let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state, None));
+        let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state));
         let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
         let history = if state.fullscreen {
@@ -1875,6 +1873,29 @@ mod tests {
         assert_eq!(tick(&mut root, 1.3), Tick::Skipped, "the closing frame already shows the live page");
     }
 
+    /// With DevTools docked the page view holds only part of the island: the
+    /// capture lands on the rect it was captured from, at its size, never
+    /// stretched across the island.
+    #[test]
+    fn the_captured_page_paints_at_the_rect_it_was_captured_from() {
+        let (x, y, w, h) = (312.0, 44.0, 969.0, 848.0);
+        for (dock, rect) in [
+            ("undocked", (x, y, w, h)),
+            ("right", (x, y, w - 420.0, h)),
+            ("left", (x + 420.0, y, w - 420.0, h)),
+            ("bottom", (x, y, w, h - 300.0)),
+        ] {
+            let facts = PageFacts::of(&super::super::content_frame_tests::frame(rect));
+            let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: facts.page, buffer: facts.buffer };
+            let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| {
+                stack().fill_width().fill_height().child(page_element(Some(page)))
+            });
+            host_frame(&mut ui, 1400.0, 900.0, 1.0);
+            let expected = [rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32];
+            assert_eq!(ui.rect_of_key("captured-page"), Some(expected), "DevTools docked {dock}");
+        }
+    }
+
     #[test]
     fn the_overlay_paint_follows_the_window() {
         let theme = Theme::default_dark();
@@ -1882,7 +1903,7 @@ mod tests {
         let mut s = state();
         let rest = OverlayPaint::capture(&s, &theme, &facts);
         assert_eq!((rest.scrim, rest.agent), (None, AgentOverlayPaint::default()), "nothing receded, no tab driven");
-        assert_eq!(rest.sidebar, Some(SidebarModel::capture(&s, None)), "the sidebar shows the window's facts");
+        assert_eq!(rest.sidebar, Some(SidebarModel::capture(&s)), "the sidebar shows the window's facts");
         assert_eq!(rest.top_bar, Some(TopBarModel::capture(&s, &facts)), "the top bar shows the window's facts");
         s.peek_recede = 0.25;
         let receded = OverlayPaint::capture(&s, &theme, &facts);

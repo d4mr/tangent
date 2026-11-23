@@ -21,9 +21,8 @@
 //!   Multi-seed gradients are
 //!   therefore exposed as [`Theme::sidebar_segments`]: N-1 stacked 2-stop
 //!   segments that compose an exact multi-stop vertical gradient.
-//! - Grain is a pre-generated noise PNG (`assets/noise.png`, committed)
-//!   tiled by `components::grain_overlay` with its layer opacity driven by
-//!   [`Theme::grain`].
+//! - Grain is a pre-generated noise PNG, tiled with its layer opacity
+//!   driven by [`Theme::grain`].
 
 use crate::oklch::{self, Oklch};
 
@@ -501,8 +500,8 @@ pub struct Theme {
     /// page-top color, not a frame color: white in light, a typical dark-page
     /// tone in dark.
     pub viewport_top_bg: Hsla,
-    /// RESOLVED noise-overlay strength for `components::grain_overlay` (which
-    /// multiplies it by its 0.30 legacy max): already through the perceptual
+    /// RESOLVED noise-overlay strength (its layer multiplies it by the 0.30
+    /// legacy max): already through the perceptual
     /// ramp — `(0.13/0.30)·g^1.4` — NOT the stored detent `g` (that lives in
     /// [`SpaceTheme::grain`]). See [`GRAIN_LAYER_MAX`].
     pub grain: f32,
@@ -1573,15 +1572,12 @@ impl IdentityRamp {
 /// alpha peak ≈ 0.11 — soft film grain, "paper, never static".
 pub const GRAIN_LAYER_MAX: f32 = 0.13;
 
-/// Mirrors `grain_overlay`'s layer opacity (the multiplier `grain_overlay`
-/// applies to [`Theme::grain`]). components.rs is owned by another workstream
-/// right now, so [`resolved_grain`] pre-divides by this instead of changing
-/// that constant; when that module reopens, fold [`GRAIN_LAYER_MAX`] into it
-/// and make [`Theme::grain`] the layer opacity directly.
+/// The grain layer's multiplier on [`Theme::grain`], which
+/// [`resolved_grain`] pre-divides by.
 const COMPONENTS_GRAIN_SCALE: f32 = 0.30;
 
 /// The perceptual grain ramp: layer opacity = `0.13 · g^1.4`,
-/// expressed in `grain_overlay`'s `grain × 0.30` units. The exponent spreads
+/// expressed in the layer's `grain × 0.30` units. The exponent spreads
 /// the visible change across all detents instead of cramming it into the
 /// first quarter; the ceiling drop (0.30 → 0.13) turns the old "way too
 /// strong" grain into paper.

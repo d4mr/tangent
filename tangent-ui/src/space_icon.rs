@@ -3,9 +3,7 @@
 //! The current shape accepts `phosphor:*`, unnamespaced Unicode emoji, or
 //! empty. Unknown namespaces are invalid and render nothing.
 
-mod view;
 
-pub use view::render;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIconValue<'a> {

@@ -1,13 +1,11 @@
 //! Window drag handles: the dead chrome regions where a mouse-down moves the
 //! WINDOW.
 //!
-//! GPUI is the only layer that knows where interactive chrome actually laid
-//! out, so it derives the drag-region rects from real bounds — paint probes
-//! (paint canvases, the [`super::drag::DragUi`]-style cells) on the top
-//! bar's clusters, the sidebar's first content element, and the root's
-//! sidebar-toggle button — assembles them in a root-level paint probe that
-//! runs after every other paint of the frame, and pushes them to the host
-//! only on change ([`HostEvent::WindowDragZones`], deferred-FIFO like every
+//! The chrome is the only layer that knows where interactive elements
+//! actually laid out, so it derives the drag-region rects from real bounds
+//! (the Secant root's keyed elements: the top bar's clusters, the sidebar's
+//! first content element, its toggle button), assembles them after each
+//! layout, and pushes them to the host only on change ([`HostEvent::WindowDragZones`], deferred-FIFO like every
 //! chrome→host message). The host side mirrors the sidebar resize zone's
 //! shape (`SetSidebarResizeZoneGpuiMac`): `TangentBrowserView` stores the
 //! rects on the chrome's NSView, whose `hitTest` claims them while
@@ -19,7 +17,7 @@
 //! the COMPLEMENT of probed interactive bounds (with a small margin), and
 //! whenever the frame is in any state where stale probes could lie — an
 //! overlay open, a drag or resize live, layout mid-animation — the zones
-//! are pushed empty instead (the root render writes `enabled` each frame).
+//! are pushed empty instead (the root writes `enabled` each tick).
 //! The sidebar resize strip and the palette-time mouse intercept
 //! additionally outrank the zones inside the host view's own mouse-down
 //! ordering.
@@ -29,12 +27,9 @@ use std::cell::RefCell;
 use crate::ui_types::{Bounds, Pixels};
 
 use super::HostBridge;
-use super::drag::DragUi;
 use crate::host_event::{DragZone, HostEvent};
 
-mod view;
 
-pub(super) use view::{drag_region_flow_probe, drag_region_probe, drag_zone_assembler};
 
 /// Margin (logical px) kept between a drag zone and any adjacent interactive
 /// bounds, so a click on a control's very edge can never start a window drag.
@@ -49,33 +44,12 @@ const RESIZE_STRIP_HALF: f32 = 6.0;
 /// grab target and only risks swallowing edge clicks.
 const MIN_ZONE: f32 = 4.0;
 
-/// Paint-probe cell for the window-drag dead zones, shared between the root
-/// (assembler + toggle-button probe + render-written flags), the top bar
-/// (cluster probes), and the sidebar (first-content-top probe) — the same
-/// `Rc<RefCell<…>>` shape as [`DragUi`]. Probes write bounds during paint
-/// (`try_borrow_mut`, never held across anything); the root writes the flags
-/// and window geometry during render; the assembler reads the whole cell in
-/// the frame's LAST paint probe and pushes on change.
+/// The window-drag dead zones' cell, shared between the root frame, which
+/// writes the flags and window geometry each tick, and the Secant root,
+/// which writes the laid-out bounds and pushes the assembled zones on
+/// change. No borrow of it is held across anything.
 #[derive(Default)]
 pub(crate) struct DragRegionUi {
-    // --- Top-bar probes (window space, written each top-bar paint) ---
-    /// The nav cluster (expand-when-collapsed / back / forward / reload).
-    pub nav_cluster: Option<Bounds<Pixels>>,
-    /// The stealth URL pill ("url-bar").
-    pub url_pill: Option<Bounds<Pixels>>,
-    /// The copy-link button beside the pill. The top bar CLEARS this every
-    /// render it does not build the button (empty URL), so it can never go
-    /// stale the way a paint-only probe would.
-    pub copy_button: Option<Bounds<Pixels>>,
-    /// The right control cluster (zoom chip / site menu).
-    pub right_cluster: Option<Bounds<Pixels>>,
-    /// The sliders button in it: no zone, where the site menu's beak points.
-    pub site_menu_button: Option<Bounds<Pixels>>,
-    /// The URL strip itself (the island's top row).
-    pub strip: Option<Bounds<Pixels>>,
-    /// The top frame gutter above the strip (loading pill only — never
-    /// interactive).
-    pub gutter: Option<Bounds<Pixels>>,
 
     // --- Root probe ---
     /// The chrome sidebar-toggle button beside the traffic lights. The root
@@ -84,13 +58,6 @@ pub(crate) struct DragRegionUi {
     /// hit-tests the titlebar buttons before the content view's subviews,
     /// so they win over any zone by construction.
     pub toggle_button: Option<Bounds<Pixels>>,
-
-    // --- Sidebar probe ---
-    /// Window-space y where the sidebar's first content element (favorites
-    /// grid or space header) begins — the bottom of drag zone 1. Written by
-    /// a zero-height canvas at the top of the ACTIVE space column; ignored
-    /// (via `sidebar_expanded`) whenever the sidebar is hidden.
-    pub sidebar_content_top: Option<Pixels>,
 
     // --- Render-written assembly state (root render, every frame) ---
     /// False forces an empty push: any overlay/animation/drag state where
@@ -218,22 +185,6 @@ pub(crate) fn layout_from(cell: &DragRegionUi, geometry: &ChromeGeometry, fullsc
     }
 }
 
-/// Which probe a canvas writes. One builder serves every site so the
-/// `try_borrow_mut` + write discipline lives in exactly one place.
-#[derive(Clone, Copy)]
-pub(super) enum DragProbe {
-    NavCluster,
-    UrlPill,
-    CopyButton,
-    RightCluster,
-    SiteMenuButton,
-    Strip,
-    Gutter,
-    ToggleButton,
-    /// Writes only `bounds.top()` (the in-flow first-content marker).
-    SidebarContentTop,
-}
-
 /// Everything zone assembly needs, snapshotted as plain numbers so the
 /// computation is pure and unit-testable. Rects are `[x, y, w, h]` in
 /// window-space logical px, top-left origin.
@@ -245,9 +196,9 @@ pub(crate) struct DragZoneLayout {
     pub edge_strip: bool,
     pub toggle_button: Option<[f32; 4]>,
     pub sidebar_content_top: Option<f32>,
-    /// The sidebar's scroll viewport ([`DragUi`] zone 5).
+    /// The sidebar's scroll viewport.
     pub scroll_viewport: Option<[f32; 4]>,
-    /// Bottom edge of the Today list ([`DragUi`] zone 3) — the last element
+    /// Bottom edge of the Today list — the last element
     /// of the scroll content, in (scrolled) window space.
     pub today_bottom: Option<f32>,
     pub gutter: Option<[f32; 4]>,
@@ -256,15 +207,6 @@ pub(crate) struct DragZoneLayout {
     pub url_pill: Option<[f32; 4]>,
     pub copy_button: Option<[f32; 4]>,
     pub right_cluster: Option<[f32; 4]>,
-}
-
-fn rect(bounds: &Bounds<Pixels>) -> [f32; 4] {
-    [
-        bounds.origin.x.into(),
-        bounds.origin.y.into(),
-        bounds.size.width.into(),
-        bounds.size.height.into(),
-    ]
 }
 
 fn push_zone(zones: &mut Vec<DragZone>, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -368,38 +310,6 @@ fn push_band(zones: &mut Vec<DragZone>, x0: f32, x1: f32, y0: f32, y1: f32, mut 
         x = x.max(end);
     }
     push_zone(zones, x, y0, x1, y1);
-}
-
-/// Snapshot the probe cells into a pure [`DragZoneLayout`]. Every borrow is
-/// scoped to this call.
-fn snapshot(cell: &RefCell<DragRegionUi>, drag_ui: &RefCell<DragUi>) -> DragZoneLayout {
-    let ui = cell.borrow();
-    let (scroll_viewport, today_bottom) = match drag_ui.try_borrow() {
-        Ok(drag) => (
-            drag.zones.scroll_viewport_bounds().map(Bounds::from).as_ref().map(rect),
-            drag.zones
-                .today_bounds()
-                .map(|bounds| bounds.bottom().into()),
-        ),
-        Err(_) => (None, None),
-    };
-    DragZoneLayout {
-        enabled: ui.enabled,
-        window: ui.window,
-        sidebar_width: ui.sidebar_width,
-        sidebar_expanded: ui.sidebar_expanded,
-        edge_strip: ui.edge_strip,
-        toggle_button: ui.toggle_button.as_ref().map(rect),
-        sidebar_content_top: ui.sidebar_content_top.map(f32::from),
-        scroll_viewport,
-        today_bottom,
-        gutter: ui.gutter.as_ref().map(rect),
-        strip: ui.strip.as_ref().map(rect),
-        nav_cluster: ui.nav_cluster.as_ref().map(rect),
-        url_pill: ui.url_pill.as_ref().map(rect),
-        copy_button: ui.copy_button.as_ref().map(rect),
-        right_cluster: ui.right_cluster.as_ref().map(rect),
-    }
 }
 
 /// Push `zones` to the host if they differ from the last push. Safe at any

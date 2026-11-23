@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::SpaceSelectionRequestOutcome;
-use gpui_component::input::Input;
 
 const PRESET_ICONS: &[&str] = &[
     "phosphor:house",
@@ -23,7 +22,8 @@ const PRESET_ICONS: &[&str] = &[
 const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.35;
 
 /// FTUX fields and primary actions share the menu-row's compact anatomy.
-const FTUX_ROW_HEIGHT: f32 = components::MENU_ROW_HEIGHT;
+#[cfg(test)]
+const FTUX_ROW_HEIGHT: f32 = crate::components::MENU_ROW_HEIGHT;
 
 /// The draft's words: what each part shows
 /// and what assistive technology calls it.
@@ -137,12 +137,14 @@ pub(crate) enum ProfileCreationState {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ProfileCreationController {
+pub(crate) struct ProfileSheetState {
     state: Option<ProfileCreationState>,
     next_generation: u64,
+    /// The name field's text, as the Secant sheet last reported it.
+    name: String,
 }
 
-impl ProfileCreationController {
+impl ProfileSheetState {
     pub(crate) fn is_open(&self) -> bool {
         self.state.is_some()
     }
@@ -182,12 +184,21 @@ impl ProfileCreationController {
     pub(crate) fn open(&mut self, target: ProfileCreationTarget) -> u64 {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         let generation = self.next_generation;
+        self.name.clear();
         self.state = Some(ProfileCreationState::Editing {
             generation,
             target,
             error: None,
         });
         generation
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn set_name(&mut self, name: String) {
+        self.name = name;
     }
 
     pub(crate) fn submit(&mut self, name: &str) -> Option<(u64, ProfileCreationTarget, String)> {
@@ -464,23 +475,6 @@ impl SpaceDraftController {
     }
 }
 
-/// A row of the profile menu: the house menu row, its hover a plate that
-/// presses.
-fn menu_row(theme: &Theme, id: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
-    const GROUP: &str = "space-ftux-menu-row";
-    div()
-        .id(ElementId::Name(id.into()))
-        .group(GROUP)
-        .relative()
-        .h(px(components::MENU_ROW_HEIGHT))
-        .px(theme.space.md)
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .text_size(px(components::MENU_ROW_TEXT))
-        .child(crate::squircle::hover_plate(GROUP, theme.radius.md.into(), Some(theme.surface_hover), None))
-}
-
 fn canonical_preset_identity(value: &str) -> Option<&'static str> {
     let crate::space_icon::SpaceIconValue::Phosphor(name) = crate::space_icon::parse(value) else {
         return None;
@@ -539,7 +533,7 @@ fn should_start_draft_exit_slide(
 
 fn submit_parent_draft(
     draft: &mut SpaceDraftController,
-    profile_creation: &ProfileCreationController,
+    profile_creation: &ProfileSheetState,
 ) -> Option<(u64, SpaceDraft)> {
     if profile_creation.targets_draft() {
         return None;
@@ -565,493 +559,37 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
     }
 }
 
-impl SidebarView {
+impl SidebarState {
     /// Open or close the draft's profile menu on the house panel motion.
-    pub(super) fn set_draft_profile_menu(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.draft_profile_menu.set(open, cx, |sidebar: &Self| &sidebar.draft_profile_menu);
-        cx.notify();
+    pub(super) fn set_draft_profile_menu(&mut self, open: bool) {
+        self.draft_profile_menu.set(open);
     }
 
-    pub(super) fn render_space_draft(
-        &mut self,
-        presentation: SpaceDraftPresentation,
-        interactive: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let SpaceDraftPresentation {
-            draft,
-            submitting,
-            can_submit,
-            error,
-        } = presentation;
-        let resolved = Theme::resolve(&draft.theme);
-        let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
-        let profile_menu_open = interactive && self.draft_profile_menu.is_open();
-        let profile_menu_shown = interactive && self.draft_profile_menu.is_mounted();
-        let editable = interactive && !submitting;
-        let info_open = editable && !profile_menu_open && self.draft_profile_info_hovered;
-        let name_focused =
-            gpui::Focusable::focus_handle(self.space_name_input.read(cx), cx).is_focused(window);
-
-        // Every part keeps its own size (`flex_none`): when the column is
-        // shorter than its content the column scrolls, it never squishes a
-        // row. Widths come only from the column, so a resize reflows them.
-        let row = |id: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .relative()
-                .flex_none()
-                .w_full()
-                .h(px(FTUX_ROW_HEIGHT))
-                .px(resolved.space.md)
-                .gap(resolved.space.md)
-                .rounded(resolved.radius.md)
-                .border_1()
-                .border_color(resolved.border)
-                .flex()
-                .items_center()
-        };
-        // The sidebar's row language: a field is only a hairline at rest
-        // and fills under the pointer; while it holds focus (the name being
-        // typed, the profile menu open) its edge firms and it lifts a step.
-        let lift = |row: gpui::Stateful<gpui::Div>| {
-            row.bg(resolved.surface_hover)
-                .border_color(resolved.border_strong)
-                .shadow(crate::ui_types::gpui_shadows(resolved.island_shadow()))
-        };
-        let lead_icon = |glyph: &'static str| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(FTUX_ROW_HEIGHT) - resolved.space.md.into())
-                .child(crate::icons::icon(
-                    glyph,
-                    resolved.text.space_title.into(),
-                    resolved.text_secondary,
-                ))
-        };
-        let content = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .min_h_full()
-            .px(resolved.space.lg)
-            .pt(resolved.space.xl * 3.0)
-            .pb(resolved.space.lg)
-            .child(
-                div()
-                    .debug_selector(|| "space-ftux-title".into())
-                    .flex_none()
-                    .text_size(resolved.text.greeting)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(resolved.text_primary)
-                    .child(DRAFT_TITLE),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "space-ftux-subtitle".into())
-                    .flex_none()
-                    .mt(resolved.space.sm)
-                    .max_w(resolved.space.xl * 14.0)
-                    .text_center()
-                    .text_size(resolved.text.sidebar_row)
-                    .line_height(gpui::relative(1.35))
-                    .text_color(resolved.text_secondary)
-                    .child(DRAFT_SUBTITLE),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .mt(resolved.space.xl + resolved.space.lg)
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(resolved.space.md)
-                    .child(
-                        row("space-ftux-name")
-                            .gap_0()
-                            .pl(resolved.space.xs)
-                            .when(editable, |row| {
-                                row.cursor_text()
-                                    .hover(|style| style.bg(resolved.surface_hover))
-                            })
-                            .when(name_focused, lift)
-                            .child(
-                                div()
-                                    .id("space-ftux-icon")
-                                    .role(gpui::Role::Button)
-                                    .aria_label(DRAFT_ICON_LABEL)
-                                    .aria_disabled(!editable)
-                                    .flex_none()
-                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.sm.into())
-                                    .rounded(resolved.radius.sm)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(editable, |icon| {
-                                        icon.cursor_pointer()
-                                            .hover(|style| style.bg(resolved.surface_active))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|_, _, _, cx| {
-                                                    cx.emit(
-                                                        SidebarEvent::OpenDraftIconPicker,
-                                                    )
-                                                }),
-                                            )
-                                    })
-                                    .child(crate::space_icon::render(
-                                        &draft.icon,
-                                        resolved.text.space_title.into(),
-                                        resolved.text_primary,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .ml(resolved.space.sm)
-                                    .text_color(resolved.text_primary)
-                                    .child(crate::components::caret_follows_text())
-                                    .child(
-                                        Input::new(&self.space_name_input)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .focus_bordered(false)
-                                            .disabled(submitting)
-                                            .text_size(resolved.text.sidebar_row)
-                                            .text_color(resolved.text_primary)
-                                            .w_full(),
-                                    ),
-                            ),
-                    )
-                    // The profile row IS the picker: the chosen profile's
-                    // name is the row's text, so it truncates with the row
-                    // instead of a fixed-width pill overflowing it.
-                    .child(
-                        row("space-ftux-profile")
-                            .when(profile_menu_open, lift)
-                            .when(editable, |row| {
-                                row.cursor_pointer()
-                                    .hover(|style| style.bg(resolved.surface_hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            let open = this.draft_profile_menu.is_open();
-                                            this.set_draft_profile_menu(!open, cx);
-                                        }),
-                                    )
-                            })
-                            .child(lead_icon(crate::icons::USER_ROUND))
-                            .child(
-                                div()
-                                    .id("space-ftux-profile-picker")
-                                    .debug_selector(|| "space-ftux-profile-picker".into())
-                                    // The picker is named by what it picks
-                                    // and shows the profile as its value.
-                                    .role(gpui::Role::Button)
-                                    .aria_label(DRAFT_PROFILE_LABEL)
-                                    .aria_value(draft_profile_name(&profiles, &draft.profile_key))
-                                    .aria_expanded(profile_menu_open)
-                                    .aria_disabled(!editable)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(resolved.space.sm)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(resolved.text.sidebar_row)
-                                            .text_color(resolved.text_primary)
-                                            .child(draft_profile_name(
-                                                &profiles,
-                                                &draft.profile_key,
-                                            )),
-                                    )
-                                    .child(div().flex_none().child(crate::icons::icon(
-                                        crate::icons::CHEVRON_DOWN,
-                                        resolved.text.caption.into(),
-                                        resolved.text_muted,
-                                    ))),
-                            )
-                            .child(
-                                div()
-                                    .id("space-ftux-profile-info")
-                                    .debug_selector(|| "space-ftux-profile-info".into())
-                                    .role(gpui::Role::Button)
-                                    .aria_label(DRAFT_PROFILE_INFO_LABEL)
-                                    .flex_none()
-                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg.into())
-                                    .rounded(resolved.radius.full)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                        if this.draft_profile_info_hovered != *hovered {
-                                            this.draft_profile_info_hovered = *hovered;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .when(editable, |info| {
-                                        info.cursor_pointer()
-                                            .hover(|style| {
-                                                style.bg(resolved.surface_hover)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                |_, _, cx| cx.stop_propagation(),
-                                            )
-                                    })
-                                    .child(crate::icons::icon(
-                                        crate::icons::INFO,
-                                        resolved.text.sidebar_row.into(),
-                                        resolved.text_muted,
-                                    )),
-                            )
-                            // Both popovers hang off the ROW, edge to edge:
-                            // they are as wide as the column allows at every
-                            // sidebar width, never a fixed width spilling
-                            // past it.
-                            .when(info_open, |row| row.child(
-                                components::menu_surface(
-                                    &resolved,
-                                    &self.overlay_glass,
-                                    resolved.radius.panel.into(),
-                                )
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom(px(FTUX_ROW_HEIGHT) + resolved.space.sm.into())
-                                    .p(resolved.space.md)
-                                    .text_size(resolved.text.caption)
-                                    .text_color(resolved.text_secondary)
-                                    .child(
-                                        DRAFT_PROFILE_INFO,
-                                    ),
-                            ))
-                            .children((profile_menu_shown && !submitting).then(|| {
-                                gpui::deferred(components::presented(
-                                    components::menu_surface(
-                                        &resolved,
-                                        &self.overlay_glass,
-                                        resolved.radius.panel.into(),
-                                    )
-                                        .absolute()
-                                        .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm.into())
-                                        .left_0()
-                                        .right_0()
-                                        .p(resolved.space.sm)
-                                        .id("space-ftux-profile-menu")
-                                        .role(gpui::Role::Menu)
-                                        .aria_label(DRAFT_PROFILE_MENU_LABEL)
-                                        .children(profiles.into_iter().map(|profile| {
-                                            let chosen = profile.clone();
-                                            let selected = profile.key == draft.profile_key;
-                                            menu_row(
-                                                &resolved,
-                                                format!("space-ftux-profile-{}", profile.key),
-                                            )
-                                                .role(gpui::Role::MenuItem)
-                                                .aria_label(profile.name.clone())
-                                                .aria_selected(selected)
-                                                .gap(resolved.space.md)
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .child(profile.name),
-                                                )
-                                                .when(selected, |el| {
-                                                    el.child(div().flex_none().child(
-                                                        crate::icons::icon(
-                                                            crate::icons::CHECK,
-                                                            resolved.text.caption.into(),
-                                                            resolved.text_secondary,
-                                                        ),
-                                                    ))
-                                                })
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.space_draft.borrow_mut().edit(
-                                                            |draft| {
-                                                                draft.profile_key =
-                                                                    chosen.key.clone();
-                                                            },
-                                                        );
-                                                        this.set_draft_profile_menu(false, cx);
-                                                    }),
-                                                )
-                                        }))
-                                        .child(components::divider(&resolved).my(resolved.space.xs))
-                                        .child(
-                                            menu_row(&resolved, "space-ftux-new-profile")
-                                                .role(gpui::Role::MenuItem)
-                                                .aria_label(DRAFT_NEW_PROFILE_LABEL)
-                                                .text_color(resolved.text_secondary)
-                                                .child(DRAFT_NEW_PROFILE_LABEL)
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.set_draft_profile_menu(false, cx);
-                                                        cx.emit(SidebarEvent::OpenNewProfile);
-                                                    }),
-                                                ),
-                                        )
-                                        // Leaving: a picture of itself, not a
-                                        // control. Last, above every row.
-                                        .when(!profile_menu_open, |menu| {
-                                            menu.child(div().absolute().inset_0().occlude())
-                                        }),
-                                    &self.draft_profile_menu,
-                                    components::PanelAnchor::Above,
-                                ))
-                                .with_priority(1)
-                            })),
-                    )
-                    .child(
-                        row("space-ftux-theme")
-                            .role(gpui::Role::Button)
-                            .aria_label(DRAFT_THEME_LABEL)
-                            .aria_disabled(!editable)
-                            .when(editable, |row| {
-                                row.cursor_pointer()
-                                    .hover(|style| style.bg(resolved.surface_hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(SidebarEvent::OpenDraftThemePicker)
-                                        }),
-                                    )
-                            })
-                            .child(lead_icon(crate::icons::PALETTE))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(resolved.text.sidebar_row)
-                                    .text_color(resolved.text_primary)
-                                    .child(DRAFT_THEME_LABEL),
-                            )
-                            // The theme this space will wear, as a swatch of
-                            // its own sidebar fill.
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(resolved.text.space_title)
-                                    .rounded(resolved.radius.full)
-                                    .overflow_hidden()
-                                    .border_1()
-                                    .border_color(resolved.border_strong)
-                                    .relative()
-                                    .child(components::rounded_space_fill(&resolved, resolved.radius.full.into())),
-                            ),
-                    ),
-            )
-            .children(error.map(|error| {
-                div()
-                    .flex_none()
-                    .mt(resolved.space.md)
-                    .w_full()
-                    .text_size(resolved.text.caption)
-                    .text_color(resolved.badge_bg)
-                    .child(error)
-            }))
-            .child(
-                div()
-                    .debug_selector(|| "space-ftux-spacer".into())
-                    .flex_1()
-                    .min_h(resolved.space.xl),
-            )
-            .child(
-                components::primary_button(
-                    "space-ftux-create",
-                    &resolved,
-                    interactive && can_submit && !submitting,
-                )
-                .debug_selector(|| "space-ftux-create".into())
-                .role(gpui::Role::Button)
-                .aria_label(if submitting { DRAFT_CREATING_LABEL } else { DRAFT_CREATE_LABEL })
-                .aria_disabled(!(interactive && can_submit && !submitting))
-                .w_full()
-                .when(interactive && can_submit && !submitting, |button| {
-                    button.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SubmitSpaceDraft)),
-                    )
-                })
-                .child(if submitting { DRAFT_CREATING_LABEL } else { DRAFT_CREATE_LABEL }),
-            )
-            .child(
-                components::secondary_button("space-ftux-cancel", &resolved, editable)
-                    .debug_selector(|| "space-ftux-cancel".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(DRAFT_CANCEL_LABEL)
-                    .aria_disabled(!editable)
-                    .w_full()
-                    .mt(resolved.space.md)
-                    .when(editable, |button| {
-                        button.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CancelSpaceDraft)),
-                        )
-                    })
-                    .child(DRAFT_CANCEL_LABEL),
-            );
-
-        div()
-            .id("space-ftux")
-            .debug_selector(|| "space-ftux".into())
-            .role(gpui::Role::Dialog)
-            .aria_label(DRAFT_TITLE)
-            .size_full()
-            .overflow_y_scroll()
-            .child(content)
-            .into_any_element()
-    }
 }
 
 impl BrowserFrame {
     pub(crate) fn open_profile_creation(
         &mut self,
         target: ProfileCreationTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
         if self.profile_creation.borrow().is_open() {
             return;
         }
-        self.close_transient_ui(cx);
+        self.close_transient_ui();
         self.profile_creation.borrow_mut().open(target);
-        self.profile_name_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
         self.emit(crate::host_event::HostEvent::ProfileCreationSheetOpened);
-        cx.notify();
     }
 
-    pub(crate) fn close_profile_creation(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn close_profile_creation(&mut self) -> bool {
         if !self.profile_creation.borrow_mut().close() {
             return false;
         }
         self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
-        cx.notify();
         true
     }
 
-    pub(crate) fn submit_profile_creation(&mut self, cx: &mut Context<Self>) {
-        let name = self.profile_name_input.read(cx).value().to_string();
+    pub(crate) fn submit_profile_creation(&mut self) {
+        let name = self.profile_creation.borrow().name().to_string();
         let Some((generation, target, name)) = self.profile_creation.borrow_mut().submit(&name)
         else {
             return;
@@ -1066,7 +604,6 @@ impl BrowserFrame {
             draft_generation,
             rebind_space_id,
         });
-        cx.notify();
     }
 
     pub(crate) fn finish_profile_creation(
@@ -1075,7 +612,6 @@ impl BrowserFrame {
         profile_key: Option<String>,
         profile_name: Option<String>,
         error: Option<String>,
-        cx: &mut Context<Self>,
     ) {
         let target = self
             .profile_creation
@@ -1100,157 +636,9 @@ impl BrowserFrame {
             }
             self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
         }
-        cx.notify();
     }
 
-    pub(crate) fn render_rebind_notice(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(notice) = self.rebind_notice.clone() else {
-            return gpui::Empty.into_any_element();
-        };
-        let theme = self.theme.clone();
-        let notice_label = notice.clone();
-        // Where the top bar's notices stand: the same pill, just below the
-        // strip at the window's right. It stays until clicked, so opaque.
-        components::pinned_notice_pill(&theme, "profile-rebind-notice", notice)
-            .id("profile-rebind-notice")
-            .absolute()
-            .top(theme.metrics.edge_padding + theme.metrics.top_bar_height + theme.space.md + theme.space.xs)
-            .right(theme.space.lg)
-            .max_w(theme.space.xl * 22.0)
-            .role(gpui::Role::Button)
-            .aria_label(notice_label)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_rebind_notice(cx)))
-            .into_any_element()
-    }
-
-    pub(crate) fn render_profile_creation_sheet(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let controller = self.profile_creation.borrow();
-        if !controller.is_open() {
-            return gpui::Empty.into_any_element();
-        }
-        let creating = controller.is_creating();
-        let error = controller.error().map(str::to_string);
-        drop(controller);
-        let name_empty = self.profile_name_input.read(cx).value().trim().is_empty();
-        let theme = self.theme.clone();
-        div()
-            .id("profile-creation-sheet-layer")
-            .absolute()
-            // The nested profile command modalizes the ENTIRE owning draft.
-            // No draft edit/submit hit target remains reachable underneath.
-            .inset_0()
-            .bg(theme.overlay)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                // A floating panel's corner and edge, opaque like a card.
-                components::card_surface(&theme, theme.radius.panel.into())
-                    .id("profile-creation-sheet")
-                    .role(gpui::Role::Dialog)
-                    .aria_label(PROFILE_SHEET_TITLE)
-                    .w(theme.space.xl * 24.0)
-                    .p(theme.space.xl + theme.space.md)
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(theme.text.greeting)
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text_primary)
-                            .child(PROFILE_SHEET_TITLE),
-                    )
-                    .child(
-                        div()
-                            .mt(theme.space.md)
-                            .text_size(theme.text.sidebar_row)
-                            .text_color(theme.text_muted)
-                            .child(PROFILE_SHEET_NOTE),
-                    )
-                    .child(
-                        div()
-                            .id("profile-creation-name")
-                            .mt(theme.space.lg * 2.0)
-                            .h(px(FTUX_ROW_HEIGHT))
-                            .px(theme.space.lg)
-                            .rounded(theme.radius.md)
-                            .bg(theme.surface_active)
-                            .text_color(theme.text_primary)
-                            .flex()
-                            .items_center()
-                            .when(!creating, |field| {
-                                field
-                                    .cursor_text()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                            })
-                            .child(crate::components::caret_follows_text())
-                            .child(
-                                Input::new(&self.profile_name_input)
-                                    .aria_label(PROFILE_NAME_LABEL)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .disabled(creating)
-                                    .text_size(theme.text.sidebar_row)
-                                    .text_color(theme.text_primary)
-                                    .w_full(),
-                            ),
-                    )
-                    .children(error.map(|error| {
-                        div()
-                            .mt(theme.space.md)
-                            .text_size(theme.text.caption)
-                            .text_color(theme.badge_bg)
-                            .child(error)
-                    }))
-                    .child(
-                        div()
-                            .mt(theme.space.lg * 2.0)
-                            .flex()
-                            .justify_end()
-                            .gap(theme.space.md)
-                            .child(
-                                components::secondary_button("profile-creation-cancel", &theme, !creating)
-                                    .role(gpui::Role::Button)
-                                    .aria_label(PROFILE_CANCEL_LABEL)
-                                    .aria_disabled(creating)
-                                    .when(!creating, |button| {
-                                        button.on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.close_profile_creation(cx);
-                                            }),
-                                        )
-                                    })
-                                    .child(PROFILE_CANCEL_LABEL),
-                            )
-                            .child(
-                                components::primary_button(
-                                    "profile-creation-submit",
-                                    &theme,
-                                    !creating && !name_empty,
-                                )
-                                    .role(gpui::Role::Button)
-                                    .aria_label(if creating { PROFILE_CREATING_LABEL } else { PROFILE_CREATE_LABEL })
-                                    .aria_disabled(creating || name_empty)
-                                    .px(theme.space.xl)
-                                    .when(!creating && !name_empty, |button| {
-                                        button.on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.submit_profile_creation(cx);
-                                            }),
-                                        )
-                                    })
-                                    .child(if creating { PROFILE_CREATING_LABEL } else { PROFILE_CREATE_LABEL }),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    pub(crate) fn open_space_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_space_draft(&mut self) {
         if self.space_draft.borrow().is_presented() {
             return;
         }
@@ -1262,16 +650,12 @@ impl BrowserFrame {
         // continuous swipe through its one gateway so its suppression mirror
         // cannot survive into the draft slide.
         self.clear_space_swipe();
-        self.close_transient_ui(cx);
-        self.close_palette(cx);
-        self.history_panel
-            .update(cx, |panel, cx| panel.force_close(cx));
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.force_close_library_for_space_draft(cx)
-        });
-        self.close_icon_picker(cx);
-        self.theme_picker
-            .update(cx, |picker, cx| picker.force_close(cx));
+        self.close_transient_ui();
+        self.close_palette();
+        self.history_panel.force_close();
+        self.sidebar.force_close_library_for_space_draft();
+        self.close_icon_picker();
+        self.theme_picker.force_close();
         // Acquire the command's layout effect before opening its controller:
         // the draft is never logically open while its owning surface can still
         // be collapsed, auto-hidden, or hidden by HTML5 fullscreen.
@@ -1291,36 +675,26 @@ impl BrowserFrame {
             .borrow()
             .generation()
             .expect("a just-opened draft has a generation");
-        self.space_name_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
         self.emit(crate::host_event::HostEvent::SpaceDraftOpened { generation });
-        cx.notify();
     }
 
-    pub(crate) fn discard_space_draft(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn discard_space_draft(&mut self) -> bool {
         if !self.space_draft.borrow().is_open() {
             return false;
         }
-        self.close_space_draft_children(cx);
-        let discarded = self.begin_space_draft_exit(false);
-        cx.notify();
-        discarded
+        self.close_space_draft_children();
+        self.begin_space_draft_exit(false)
     }
 
-    fn close_space_draft_children(&mut self, cx: &mut Context<Self>) {
+    fn close_space_draft_children(&mut self) {
         // Child overlays are part of the draft lifecycle and cannot survive
         // the command they edit.
         self.state.borrow_mut().take_icon_picker();
-        self.theme_picker
-            .update(cx, |picker, cx| picker.close_for_draft(cx));
+        self.theme_picker.close_for_draft();
         if self.profile_creation.borrow().targets_draft() {
-            self.close_profile_creation(cx);
+            self.close_profile_creation();
         }
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_draft_profile_menu(false, cx);
-        });
+        self.sidebar.set_draft_profile_menu(false);
     }
 
     /// Close the editable command and retain its immutable visual snapshot.
@@ -1346,35 +720,17 @@ impl BrowserFrame {
         true
     }
 
-    pub(crate) fn request_space_switch(
-        &mut self,
-        target: uuid::Uuid,
-        cx: Option<&mut Context<Self>>,
-    ) {
+    pub(crate) fn request_space_switch(&mut self, target: uuid::Uuid) {
         let selects_current = self.state.borrow().active_space_id == Some(target);
-        if let Some(cx) = cx {
-            if self.space_draft.borrow().is_open() {
-                self.close_space_draft_children(cx);
-                self.begin_space_draft_exit(!selects_current);
-                cx.notify();
-            } else if selects_current && self.space_draft.borrow().is_presented() {
-                self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
-                    -1.0,
-                    crate::state::SpaceSlideSurface::Draft,
-                    crate::state::SpaceSlideSurface::Space,
-                ));
-                cx.notify();
-            }
-        } else {
-            // Wheel-silence swipe completion runs from AnimClock without a
-            // Context. Draft profile sheets cannot survive the gateway even
-            // on that path; their next late callback is generation-stale.
-            let closes_profile_sheet = self.profile_creation.borrow().targets_draft();
-            if closes_profile_sheet && self.profile_creation.borrow_mut().close() {
-                self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
-            }
-            self.state.borrow_mut().take_icon_picker();
+        if self.space_draft.borrow().is_open() {
+            self.close_space_draft_children();
             self.begin_space_draft_exit(!selects_current);
+        } else if selects_current && self.space_draft.borrow().is_presented() {
+            self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+                -1.0,
+                crate::state::SpaceSlideSurface::Draft,
+                crate::state::SpaceSlideSurface::Space,
+            ));
         }
         if selects_current {
             self.space_draft.borrow_mut().clear_space_switch_wait();
@@ -1388,7 +744,7 @@ impl BrowserFrame {
         });
     }
 
-    pub(crate) fn submit_space_draft(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn submit_space_draft(&mut self) {
         // The full-window nested sheet makes this unreachable from pointer
         // input. Keep the command gateway closed as well so keyboard/synthetic
         // dispatch cannot commit the parent while its child command is live.
@@ -1399,14 +755,12 @@ impl BrowserFrame {
             return;
         };
         self.emit(submitted_space_event(generation, draft));
-        cx.notify();
     }
 
     pub(crate) fn finish_space_draft(
         &mut self,
         generation: u64,
         error: Option<String>,
-        cx: &mut Context<Self>,
     ) {
         let success = error.is_none();
         if self.space_draft.borrow_mut().finish(generation, error) {
@@ -1416,7 +770,6 @@ impl BrowserFrame {
                 // submitted snapshot presented if that push is still queued.
                 self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
             }
-            cx.notify();
         }
     }
 
@@ -1424,7 +777,6 @@ impl BrowserFrame {
         &mut self,
         old_id: Option<uuid::Uuid>,
         new_id: uuid::Uuid,
-        cx: &mut Context<Self>,
     ) {
         let waiting_for_receipt = self.space_draft.borrow().is_waiting_for_space_switch();
         let draft_presented = self.space_draft.borrow().is_presented();
@@ -1451,7 +803,7 @@ impl BrowserFrame {
                 // A committed create can publish the new active space before
                 // its completion callback. Close the local command without
                 // sending a cancellation for that committed work.
-                self.close_space_draft_children(cx);
+                self.close_space_draft_children();
                 self.space_draft.borrow_mut().begin_exit();
                 self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
             }
@@ -1470,7 +822,6 @@ impl BrowserFrame {
                 crate::state::SpaceSlideSurface::Draft,
                 crate::state::SpaceSlideSurface::Space,
             ));
-            cx.notify();
         }
     }
 
@@ -1478,7 +829,6 @@ impl BrowserFrame {
         &mut self,
         target: uuid::Uuid,
         outcome: SpaceSelectionRequestOutcome,
-        cx: &mut Context<Self>,
     ) {
         self.swipe_selection_receipt(target, outcome);
         let resolution = self
@@ -1502,7 +852,6 @@ impl BrowserFrame {
                         crate::state::SpaceSlideSurface::Draft,
                         crate::state::SpaceSlideSurface::Space,
                     ));
-                    cx.notify();
                 }
             }
             SpaceDraftSelectionResolution::Restored { generation } => {
@@ -1518,7 +867,6 @@ impl BrowserFrame {
                     self.state.borrow_mut().space_slide = None;
                 }
                 self.emit(crate::host_event::HostEvent::SpaceDraftOpened { generation });
-                cx.notify();
             }
         }
     }
@@ -1588,34 +936,34 @@ pub(crate) enum ProfilePress {
 }
 
 impl BrowserFrame {
-    pub(crate) fn profile_sheet_projection(&self, cx: &App) -> Option<ProfileSheetProjection> {
+    pub(crate) fn profile_sheet_projection(&self) -> Option<ProfileSheetProjection> {
         let controller = self.profile_creation.borrow();
         Some(ProfileSheetProjection {
             generation: controller.generation()?,
             creating: controller.is_creating(),
             error: controller.error().map(str::to_string),
-            name_empty: self.profile_name_input.read(cx).value().trim().is_empty(),
+            name_empty: controller.name().trim().is_empty(),
         })
     }
 
     /// One press or edit on the profile sheet.
-    pub(crate) fn profile_sheet_from_chrome(&mut self, press: ProfilePress, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn profile_sheet_from_chrome(&mut self, press: ProfilePress) {
         match press {
-            ProfilePress::Name(name) => self.profile_name_input.update(cx, |input, cx| input.set_value(name, window, cx)),
-            ProfilePress::Submit => self.submit_profile_creation(cx),
+            ProfilePress::Name(name) => self.profile_creation.borrow_mut().set_name(name),
+            ProfilePress::Submit => self.submit_profile_creation(),
             ProfilePress::Cancel => {
-                self.close_profile_creation(cx);
+                self.close_profile_creation();
             }
         }
     }
 
-    pub(crate) fn space_draft_projection(&self, cx: &App) -> Option<DraftProjection> {
+    pub(crate) fn space_draft_projection(&self) -> Option<DraftProjection> {
         let (presentation, interactive, generation) = {
             let controller = self.space_draft.borrow();
             (controller.presentation()?, controller.is_open(), controller.generation().unwrap_or(0))
         };
         let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
-        let menu = &self.sidebar.read(cx).draft_profile_menu;
+        let menu = &self.sidebar.draft_profile_menu;
         let draft = &presentation.draft;
         Some(DraftProjection {
             generation,
@@ -1637,35 +985,35 @@ impl BrowserFrame {
 
     /// One press or edit on the draft's sheet: the name's change and Enter, the
     /// row presses and the sidebar events they emit, and the root's Escape.
-    pub(crate) fn space_draft_from_chrome(&mut self, press: DraftPress, window: &mut Window, cx: &mut Context<Self>) {
-        let sidebar = self.sidebar.clone();
+    pub(crate) fn space_draft_from_chrome(&mut self, press: DraftPress) {
         let editable = {
             let controller = self.space_draft.borrow();
             controller.is_open() && !controller.is_submitting()
         };
         match press {
             DraftPress::Name(name) => {
-                if self.space_draft.borrow_mut().edit(|draft| draft.name = name) {
-                    cx.notify();
-                }
+                self.space_draft.borrow_mut().edit(|draft| draft.name = name);
             }
-            DraftPress::Submit => self.submit_space_draft(cx),
+            DraftPress::Submit => self.submit_space_draft(),
             DraftPress::Cancel => {
-                self.discard_space_draft(cx);
+                self.discard_space_draft();
             }
             DraftPress::ProfileMenu(open) if editable => {
-                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(open, cx));
+                self.sidebar.set_draft_profile_menu(open);
             }
             DraftPress::PickProfile(key) if editable => {
                 self.space_draft.borrow_mut().edit(|draft| draft.profile_key = key);
-                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(false, cx));
+                self.sidebar.set_draft_profile_menu(false);
             }
             DraftPress::NewProfile if editable => {
-                sidebar.update(cx, |sidebar, cx| sidebar.set_draft_profile_menu(false, cx));
-                self.on_sidebar_event(&sidebar, &SidebarEvent::OpenNewProfile, window, cx);
+                self.sidebar.set_draft_profile_menu(false);
+                let draft_generation = self.space_draft.borrow().generation();
+                if let Some(draft_generation) = draft_generation {
+                    self.open_profile_creation(ProfileCreationTarget::Draft { draft_generation });
+                }
             }
-            DraftPress::IconPicker if editable => self.on_sidebar_event(&sidebar, &SidebarEvent::OpenDraftIconPicker, window, cx),
-            DraftPress::ThemePicker if editable => self.on_sidebar_event(&sidebar, &SidebarEvent::OpenDraftThemePicker, window, cx),
+            DraftPress::IconPicker if editable => self.open_icon_picker(crate::state::IconPickerTarget::Draft),
+            DraftPress::ThemePicker if editable => self.open_theme_picker_for_draft(),
             DraftPress::ProfileMenu(_) | DraftPress::PickProfile(_) | DraftPress::NewProfile | DraftPress::IconPicker | DraftPress::ThemePicker => {}
         }
     }
@@ -1849,106 +1197,6 @@ mod tests {
     }
 
     #[test]
-    fn production_ftux_has_no_literal_pixels_or_raw_colors() {
-        let source = include_str!("space_ftux.rs");
-        let production = source
-            .split_once("\n#[cfg(test)]")
-            .map(|(production, _)| production)
-            .expect("the FTUX test module remains the source boundary");
-
-        for (offset, _) in production.match_indices("px(") {
-            let argument = production[offset + "px(".len()..].trim_start();
-            let starts_numeric_literal = argument
-                .chars()
-                .next()
-                .is_some_and(|first| first.is_ascii_digit() || first == '-' || first == '.');
-            assert!(
-                !starts_numeric_literal,
-                "literal px() argument at source byte {offset}: {argument}"
-            );
-        }
-        assert!(
-            !production.contains(".rounded(px("),
-            "FTUX radii must come from theme.radius"
-        );
-        assert!(
-            !production.contains("crate::ui_types::hsla("),
-            "FTUX colors must come from resolved theme tokens"
-        );
-    }
-
-    #[test]
-    fn both_ftux_primaries_share_the_app_button_treatment() {
-        let source = include_str!("space_ftux.rs");
-        let production = source
-            .split_once("\n#[cfg(test)]")
-            .map(|(production, _)| production)
-            .expect("the FTUX test module remains the source boundary");
-        assert_eq!(
-            production.matches("components::primary_button(").count(),
-            2,
-            "Create Space and Create Profile must share one component"
-        );
-        assert!(!production.contains("resolved.on_accent.opacity("));
-    }
-
-    #[test]
-    fn every_ftux_interaction_region_keeps_a_hover_treatment() {
-        let source = include_str!("space_ftux.rs");
-        let production = source
-            .split_once("\n#[cfg(test)]")
-            .map(|(production, _)| production)
-            .expect("the FTUX test module remains the source boundary");
-        let section = |start: &str, end: &str| {
-            let tail = production
-                .split_once(start)
-                .unwrap_or_else(|| panic!("missing FTUX interaction marker {start}"))
-                .1;
-            tail.split_once(end)
-                .unwrap_or_else(|| panic!("missing FTUX section end {end}"))
-                .0
-        };
-        for (name, region, minimum_hovers) in [
-            (
-                "name row and icon",
-                section("row(\"space-ftux-name\")", "row(\"space-ftux-profile\")"),
-                2,
-            ),
-            (
-                "profile row, menu, and info",
-                section("row(\"space-ftux-profile\")", "row(\"space-ftux-theme\")"),
-                4,
-            ),
-            (
-                "theme row",
-                section("row(\"space-ftux-theme\")", ".children(error.map"),
-                1,
-            ),
-            (
-                "rebind notice",
-                section("Where the top bar's notices stand", ".into_any_element()"),
-                1,
-            ),
-            (
-                "profile text field",
-                section(".id(\"profile-creation-name\")", ".children(error.map"),
-                1,
-            ),
-        ] {
-            // A hover is a `.hover(` style or one of the house's plates.
-            let hovers = [".hover(", "hover_plate(", "menu_row(", "secondary_button(", "pinned_notice_pill("]
-                .iter()
-                .map(|treatment| region.matches(treatment).count())
-                .sum::<usize>();
-            assert!(hovers >= minimum_hovers, "{name} lost its hover treatment");
-        }
-        // Both Cancels are the house secondary button, which carries its plate.
-        for cancel in ["space-ftux-cancel", "profile-creation-cancel"] {
-            assert!(production.contains(&format!("components::secondary_button(\"{cancel}\"")), "{cancel}");
-        }
-    }
-
-    #[test]
     fn failure_returns_exact_snapshot_to_editing() {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:books".into());
@@ -2061,7 +1309,7 @@ mod tests {
 
     #[test]
     fn profile_creation_trims_name_and_null_failure_stays_editable() {
-        let mut controller = ProfileCreationController::default();
+        let mut controller = ProfileSheetState::default();
         controller.open(ProfileCreationTarget::Draft {
             draft_generation: 11,
         });
@@ -2087,7 +1335,7 @@ mod tests {
 
     #[test]
     fn closed_profile_sheet_ignores_late_success_generation() {
-        let mut controller = ProfileCreationController::default();
+        let mut controller = ProfileSheetState::default();
         controller.open(ProfileCreationTarget::Rebind {
             space_id: "space-1".into(),
         });
@@ -2099,7 +1347,7 @@ mod tests {
 
     #[test]
     fn committed_rebind_closes_sheet_and_cannot_submit_second_profile() {
-        let mut controller = ProfileCreationController::default();
+        let mut controller = ProfileSheetState::default();
         let target = ProfileCreationTarget::Rebind {
             space_id: "space-1".into(),
         };
@@ -2114,7 +1362,7 @@ mod tests {
     #[test]
     fn ftux_modal_states_suppress_drag_zones_for_their_whole_lifetime() {
         let mut draft = SpaceDraftController::default();
-        let mut profile_creation = ProfileCreationController::default();
+        let mut profile_creation = ProfileSheetState::default();
         assert!(ftux_allows_drag_zones(
             draft.is_open(),
             profile_creation.is_open()
@@ -2170,7 +1418,7 @@ mod tests {
         let mut draft = SpaceDraftController::default();
         draft.open(profile(), "phosphor:house".into());
         draft.edit(|value| value.name = "Parent".into());
-        let mut profile_creation = ProfileCreationController::default();
+        let mut profile_creation = ProfileSheetState::default();
         profile_creation.open(ProfileCreationTarget::Draft {
             draft_generation: draft.generation().unwrap(),
         });
@@ -2185,10 +1433,9 @@ mod tests {
     }
 }
 
-/// The draft column at the production boundary: the real frame in a test
-/// window, the draft opened through its one gateway, the sidebar resized
-/// through the resize drag. Every part must reflow to the new width and keep
-/// its own size: a squished row or a part spilling past the column edge is
-/// the bug this guards.
+/// The draft column at the production boundary: the real frame under its Secant
+/// root, the draft opened through its one gateway, the sidebar resized through
+/// the resize drag. Every part must reflow to the new width and keep its own
+/// size: no squished row, and no part spilling past the column edge.
 #[cfg(test)]
 mod draft_layout_tests;

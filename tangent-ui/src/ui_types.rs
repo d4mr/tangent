@@ -16,7 +16,6 @@ use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssi
 
 mod gpui_compat;
 
-pub(crate) use gpui_compat::GRADIENT_SPACE;
 pub use gpui_compat::{gpui_image, gpui_shadows};
 
 // --- Colors -------------------------------------------------------------------

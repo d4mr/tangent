@@ -41,19 +41,12 @@
 //! whether this surface is dirty: the underlay is drawn only when a fact it
 //! paints changed, never unconditionally per host tick.
 
-#[cfg(feature = "render-harness")]
-use std::cell::RefCell;
-#[cfg(feature = "render-harness")]
-use std::rc::Rc;
-
 use crate::ui_types::Hsla;
-#[cfg(feature = "render-harness")]
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
 use crate::state::{WindowState, island_edges};
 use crate::theme::Theme;
 
-/// Every input of [`UnderlayFrame::render`], by value, comparable. The tick
+/// Every input of [`UnderlayPaint`], by value, comparable. The tick
 /// path compares consecutive captures to find the dirty edge; the render
 /// reads its geometry from the same capture. A paint input that is not in
 /// here cannot be painted — that is the structure that keeps the layer from
@@ -116,7 +109,7 @@ impl UnderlayFacts {
 
 /// What the underlay paints, as plain numbers: the frame fill's slices and
 /// the island plate with its elevation, derived from one [`UnderlayFacts`]
-/// capture and the theme by the same calls [`UnderlayFrame::render`] makes.
+/// capture and the theme by the same calls [`UnderlayPaint`] makes.
 /// The Secant underlay (`secant_underlay.rs`) draws from this; it carries no
 /// framework type but the colors' `Hsla`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -178,70 +171,6 @@ impl UnderlayPaint {
             }
         });
         Self { width: facts.width, height: facts.height, frame, plate }
-    }
-}
-
-/// The GPUI underlay: the reference the render harness and the parity gate
-/// draw beside Secant's. Holds only the window's shared state and the shared
-/// resolved theme; no listeners, no focus, no ids.
-#[cfg(feature = "render-harness")]
-pub(crate) struct UnderlayFrame {
-    state: Rc<RefCell<WindowState>>,
-    theme: Rc<RefCell<Theme>>,
-}
-
-#[cfg(feature = "render-harness")]
-impl UnderlayFrame {
-    pub(crate) fn new(state: Rc<RefCell<WindowState>>, theme: Rc<RefCell<Theme>>) -> Self {
-        Self { state, theme }
-    }
-}
-
-#[cfg(feature = "render-harness")]
-impl Render for UnderlayFrame {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // Scoped borrows, cloned out; nothing below may dispatch anywhere,
-        // but the house rule (no RefCell borrow across element construction)
-        // holds here as everywhere.
-        let theme = self.theme.borrow().clone();
-        let facts = UnderlayFacts::capture(&self.state.borrow(), &theme);
-
-        // No id, no listeners, no focus: this root must never claim input.
-        let root = div().size_full().relative();
-        if !facts.paints_frame() {
-            return root;
-        }
-        let height = px(facts.height);
-        let root = root.child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .children(super::frame_fill_children(&theme, px(0.0), height, height)),
-        );
-        let Some((x, y, width, plate_height)) = facts.plate_rect() else {
-            return root;
-        };
-        // Opaque frame colour sampled at the plate's vertical midpoint: the
-        // body is covered by the page, so gradient fidelity inside it does
-        // not matter, and an opaque fill is what keeps the plate's own shadow
-        // body (gpui paints the blurred rect under the element) from
-        // showing through.
-        let mid = (y + plate_height * 0.5) / facts.height.max(1.0);
-        let mut plate = theme.frame_color_at(mid);
-        plate.a = 1.0;
-        root.child(
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(width))
-                .h(px(plate_height))
-                .rounded(px(facts.island_radius))
-                .bg(plate)
-                .shadow(crate::ui_types::gpui_shadows(theme.island_shadow())),
-        )
     }
 }
 
@@ -331,9 +260,9 @@ mod tests {
         state.peek_recede = 0.5;
         assert_ne!(before, facts_for(&state));
         state.peek_recede = 0.0;
-        state.sidebar_width = gpui::px(260.0).into();
+        state.sidebar_width = crate::ui_types::px(260.0);
         assert_ne!(before, facts_for(&state));
-        state.sidebar_width = gpui::px(200.0).into();
+        state.sidebar_width = crate::ui_types::px(200.0);
         assert_eq!(before, facts_for(&state));
         let mut light = Theme::default_dark();
         light.frame_base = crate::ui_types::white();

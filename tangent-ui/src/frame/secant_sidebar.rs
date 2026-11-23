@@ -697,7 +697,7 @@ impl SheetModel {
         let spaces = state.presented_spaces();
         let column = |space: &crate::state::Space| {
             SheetColumn::Space(
-                Box::new(SidebarModel::capture_space(state, None, Some(space.id))),
+                Box::new(SidebarModel::capture_space(state, Some(space.id))),
                 super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space.theme)),
             )
         };

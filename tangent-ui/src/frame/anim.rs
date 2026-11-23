@@ -1,9 +1,10 @@
 //! The chrome's motion: its vocabulary
-//! and the one notify-loop primitive behind every time-based animation.
+//! and the one clock behind every time-based animation.
 //!
-//! Before this module, each animation hand-rolled the same 16ms
-//! `cx.spawn(... loop { timer; update { notify; live-check } })` block paired
-//! with an `Option<Instant>` clock. [`AnimClock`] owns both halves.
+//! Nothing here runs by itself. The host's frame tick advances every motion
+//! ([`super::BrowserFrame::advance_unseen`]) and reports whether one is still
+//! live, which is what asks the host for the next vsync: a settled window
+//! wakes for nothing.
 //!
 //! The vocabulary is small on purpose. Chrome motion is critically damped:
 //! it arrives and stops, it never bounces. Exits are faster than entries,
@@ -12,26 +13,46 @@
 //! and the swipe spring) is protected and keeps its own timing.
 
 use std::cell::Cell;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use gpui::{App, Context, Task};
+thread_local! {
+    /// The system's Reduce Motion setting, as last read on this (the UI)
+    /// thread: the one fact every motion consults.
+    static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether motion is reduced: every motion shows its end state at once.
+pub(crate) fn reduce_motion() -> bool {
+    REDUCE_MOTION.with(Cell::get)
+}
+
+/// The one write of [`reduce_motion`].
+pub(crate) fn set_reduce_motion(reduced: bool) {
+    REDUCE_MOTION.with(|cell| cell.set(reduced));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The gate's clock: scripted time passes only in its "clocks run"
+    /// steps, so a tick between them moves no motion.
+    static FRAMES_HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether no frame interval has passed for this tick's motion to step.
+#[cfg(test)]
+pub(super) fn frames_held() -> bool {
+    FRAMES_HELD.with(Cell::get)
+}
+
+/// Hold or release motion stepping across host ticks.
+#[cfg(test)]
+pub(super) fn hold_frames(held: bool) {
+    FRAMES_HELD.with(|cell| cell.set(held));
+}
 
 /// Press feedback lands inside this: the pointer goes down and the plate is
 /// already pressed, well under the 80ms at which a press reads as lag.
 pub(crate) const PRESS_IN_MS: f32 = 60.0;
-/// The press springs back over this, whether or not mouse-up ever arrives
-/// (host forwarding does not guarantee it, so a press is an impulse, never
-/// a held state).
-pub(crate) const PRESS_OUT_MS: f32 = 240.0;
-/// How far a pressed plate gives: its squircle shrinks to this scale about
-/// its centre while the content stays put.
-pub(crate) const PRESS_SCALE: f32 = 0.97;
-/// How much deeper a pressed plate's fill goes (alpha multiplier at peak).
-pub(crate) const PRESS_DEEPEN: f32 = 0.8;
-/// Hover arrives at once and trails off over this when the pointer leaves,
-/// so a sweep down a list leaves a short wake instead of a strobe.
-pub(crate) const HOVER_OUT_MS: f32 = 140.0;
 /// A small state fade: a hairline, a ghost's row-to-tile morph, a bloom.
 pub(crate) const FADE_MS: f32 = 120.0;
 /// A menu or panel arriving: opacity with a [`PANEL_RISE`] travel from its
@@ -44,41 +65,17 @@ pub(crate) const PANEL_RISE: f32 = 6.0;
 /// Layout that changes the page's frame: the sidebar collapsing, the page
 /// receding under a Peek.
 pub(crate) const LAYOUT_MS: f32 = 190.0;
-/// One revolution of a loading spinner.
-pub(crate) const SPIN_MS: u64 = 820;
 
 // The vocabulary's laws, checked by the compiler: exits are faster than
 // entries, and a press reads as instant.
 const _: () = assert!(PANEL_EXIT_MS < PANEL_ENTER_MS);
 const _: () = assert!(PRESS_IN_MS < 80.0);
 
-/// Critically damped arrival from rest: no overshoot, no ring. The curve for
-/// something that moves on screen and settles (a press springing back).
-/// Normalised to start at exactly 0 and end at exactly 1; input is clamped.
-pub(crate) fn settle(t: f32) -> f32 {
-    const OMEGA: f32 = 7.0;
-    let step = |t: f32| 1.0 - (1.0 + OMEGA * t) * (-OMEGA * t).exp();
-    step(t.clamp(0.0, 1.0)) / step(1.0)
-}
-
-/// Press depth `0..=1` at `elapsed_ms` after the press: up over
-/// [`PRESS_IN_MS`] on [`eased_out_cubic`], back over [`PRESS_OUT_MS`] on
-/// [`settle`]. Zero before the press and after it is over.
-pub(crate) fn press_depth(elapsed_ms: f32) -> f32 {
-    if !(0.0..PRESS_IN_MS + PRESS_OUT_MS).contains(&elapsed_ms) {
-        0.0
-    } else if elapsed_ms < PRESS_IN_MS {
-        eased_out_cubic(elapsed_ms / PRESS_IN_MS)
-    } else {
-        1.0 - settle((elapsed_ms - PRESS_IN_MS) / PRESS_OUT_MS)
-    }
-}
-
 /// A menu or panel's presence: whether it is open (the logical fact that
 /// gates input and the native glass) and how far through its entry or exit
 /// it is (the visual one). Replaces an `open: bool` so a closed surface can
-/// stay mounted for its [`PANEL_EXIT_MS`] exit without holding input, and
-/// drives its own frames through an [`AnimClock`].
+/// stay mounted for its [`PANEL_EXIT_MS`] exit without holding input. Its
+/// owner reports [`Presence::is_moving`] to the frame tick.
 ///
 /// Interruptible: reopening mid-exit (or closing mid-entry) starts from the
 /// visibility on screen, never from either end, and takes the share of the
@@ -101,20 +98,14 @@ impl Default for Presence {
 }
 
 impl Presence {
-    /// Open or close; a no-op when already there. `this` finds the presence
-    /// on its owner, so the frame loop can stop when the motion lands.
-    pub(crate) fn set<T: 'static>(
-        &mut self,
-        open: bool,
-        cx: &mut Context<T>,
-        this: fn(&T) -> &Presence,
-    ) {
+    /// Open or close; a no-op when already there.
+    pub(crate) fn set(&mut self, open: bool) {
         if open == self.open {
             return;
         }
         self.from = self.visibility();
         self.open = open;
-        self.clock.start(cx, move |owner| this(owner).is_moving());
+        self.clock.start();
     }
 
     /// The logical state: an exiting surface is already closed. Input
@@ -317,78 +308,53 @@ impl Spring {
     }
 }
 
-/// Tick interval for animation frame pumps.
-const FRAME_MS: u64 = 16;
-
-/// A notify-loop driving a time-based animation: [`AnimClock::start`] stamps
-/// the clock and spawns a 16ms notify task; the task stops itself when `live`
-/// returns false. Dropping the clock (or calling [`AnimClock::stop`]) cancels
-/// the task.
+/// When a time-based animation started, and whether it is still live.
 ///
-/// `live` runs once per tick with `&mut T` (the owning entity — historically
-/// always `BrowserFrame`, now any view), so per-tick work
-/// (easing a width, evicting hover state) lives in the closure; `cx.notify()`
-/// is issued by the loop after every tick. `live` may touch this clock's
-/// *stamp* through the frame (e.g. `frame.x_clock.clear_stamp()`) but must
-/// never call `stop`/`start` on its own clock — that would drop the running
-/// task from inside itself.
+/// The clock does nothing on its own: its owner's advance runs on the host's
+/// frame tick, reads [`AnimClock::progress`], and calls [`AnimClock::finish`]
+/// when the motion is over. A live clock is what keeps the host's frames
+/// coming ([`AnimClock::is_running`]).
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct AnimClock {
     started: Option<Instant>,
-    /// This run honours Reduce Motion (read from the app when it started):
+    /// This run honours Reduce Motion (read when it started):
     /// [`AnimClock::progress`] reads finished, so the first frame shows the
-    /// end state and the loop's next tick ends it.
+    /// end state and the next advance ends it.
     reduced: bool,
-    /// Cleared by the loop itself on exit so [`AnimClock::is_running`] stays
-    /// accurate after a self-stop (the task can't reach its owning field).
-    running: Rc<Cell<bool>>,
-    task: Option<Task<()>>,
+    running: bool,
 }
 
 impl AnimClock {
     pub(crate) fn new() -> Self {
-        AnimClock {
-            started: None,
-            reduced: false,
-            running: Rc::new(Cell::new(false)),
-            task: None,
-        }
+        Self::default()
     }
 
-    /// Stamp the clock at "now" and (re)spawn the 16ms notify loop.
-    pub(crate) fn start<T: 'static>(
-        &mut self,
-        cx: &mut Context<T>,
-        live: impl FnMut(&mut T) -> bool + 'static,
-    ) {
-        self.started = Some(Instant::now());
-        self.reduced = cx.reduce_motion();
-        self.spawn(FRAME_MS, cx, live);
+    /// Stamp the clock at "now" and mark it live.
+    pub(crate) fn start(&mut self) {
+        self.stamp();
+        self.running = true;
     }
 
-    /// Spawn the notify loop if it isn't already running, WITHOUT touching
-    /// the stamp — the render-side gating pattern, where the clock may have
-    /// been stamped earlier (or belongs to external state entirely).
-    pub(crate) fn ensure_running<T: 'static>(
-        &mut self,
-        cx: &mut Context<T>,
-        live: impl FnMut(&mut T) -> bool + 'static,
-    ) {
-        if !self.is_running() {
-            self.spawn(FRAME_MS, cx, live);
-        }
+    /// Mark the clock live WITHOUT touching the stamp: the clock may have
+    /// been stamped earlier, or belong to external state entirely.
+    pub(crate) fn ensure_running(&mut self) {
+        self.running = true;
     }
 
-    /// Cancel the loop (dropping the task) and clear the stamp.
+    /// The motion is over: no more frames for it. The stamp stays, so a
+    /// finished motion goes on reading its end state.
+    pub(crate) fn finish(&mut self) {
+        self.running = false;
+    }
+
+    /// End the motion and clear the stamp.
     pub(crate) fn stop(&mut self) {
-        self.task = None;
-        self.running.set(false);
-        self.started = None;
-        self.reduced = false;
+        *self = Self::default();
     }
 
-    /// True while the spawned loop is still ticking (self-stops count).
+    /// True while the motion needs frames.
     pub(crate) fn is_running(&self) -> bool {
-        self.task.is_some() && self.running.get()
+        self.running
     }
 
     /// True when this run honours the system's Reduce Motion setting: it
@@ -401,11 +367,11 @@ impl AnimClock {
         self.started
     }
 
-    /// Stamp "now" without touching the task, reading Reduce Motion for
-    /// this run as [`AnimClock::start`] does.
-    pub(crate) fn stamp(&mut self, cx: &App) {
+    /// Stamp "now" without marking it live, reading Reduce Motion for this
+    /// run as [`AnimClock::start`] does.
+    pub(crate) fn stamp(&mut self) {
         self.started = Some(Instant::now());
-        self.reduced = cx.reduce_motion();
+        self.reduced = reduce_motion();
     }
 
     /// Milliseconds since the stamp, for arrivals that stagger several
@@ -421,91 +387,54 @@ impl AnimClock {
         })
     }
 
-    /// Clear the stamp without touching the task.
-    pub(crate) fn clear_stamp(&mut self) {
-        self.started = None;
-    }
-
     /// Raw linear progress `0..=1` against `duration_ms`. An unstamped clock
-    /// reads 1.0 ("animation finished") so rest-state renders need no branch.
+    /// reads 1.0 ("animation finished") so rest-state reads need no branch.
     pub(crate) fn progress(&self, duration_ms: f32) -> f32 {
         self.started
             .map(|started| motion_progress(started, duration_ms, self.reduced))
             .unwrap_or(1.0)
     }
-
-    fn spawn<T: 'static>(
-        &mut self,
-        interval_ms: u64,
-        cx: &mut Context<T>,
-        mut live: impl FnMut(&mut T) -> bool + 'static,
-    ) {
-        let running = Rc::new(Cell::new(true));
-        self.running = running.clone();
-        self.task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(interval_ms))
-                    .await;
-                // A tick is a GPUI dispatch like any host entry: hold a
-                // DispatchGuard around the entity update so any host event
-                // the tick emits (`call_host`) is DEFERRED until the
-                // AppCell borrow is released, then drained by the guard's
-                // drop. Without it a tick-emitted event reached the host
-                // synchronously from inside the update; the host's own
-                // reducers ran at once (WorkspaceCoordinator::Enqueue drains
-                // synchronously) and their push setters re-entered GPUI
-                // under the live borrow — panics swallowed by the FFI
-                // firewall, the transaction half-applied.
-                let keep_going = {
-                    let _guard = crate::frame::DispatchGuard::enter();
-                    this.update(cx, |frame, cx| {
-                        let keep_going = live(frame);
-                        cx.notify();
-                        keep_going
-                    })
-                };
-                // Under the Secant overlay no GPUI draw clears the dirty
-                // flag `notify` wakes on: what this tick moved asks itself.
-                crate::frame::wake_unseen_windows();
-                if !matches!(keep_going, Ok(true)) {
-                    running.set(false);
-                    break;
-                }
-            }
-        }));
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AnimClock;
-    use gpui::{AppContext as _, TestAppContext};
+    use super::{AnimClock, set_reduce_motion};
 
-    struct Holder {
-        clock: AnimClock,
+    fn started_clock(reduce_motion: bool) -> (bool, f32, bool) {
+        set_reduce_motion(reduce_motion);
+        let mut clock = AnimClock::new();
+        clock.start();
+        let read = (clock.reduced(), clock.progress(300.0), clock.is_running());
+        set_reduce_motion(false);
+        read
     }
 
-    fn started_clock(cx: &mut TestAppContext, reduce_motion: bool) -> (bool, f32) {
-        cx.update(|cx| cx.set_reduce_motion(reduce_motion));
-        let holder = cx.new(|_| Holder {
-            clock: AnimClock::new(),
-        });
-        holder.update(cx, |holder, cx| {
-            holder.clock.start(cx, |_| true);
-            (holder.clock.reduced(), holder.clock.progress(300.0))
-        })
+    #[test]
+    fn reduce_motion_shows_the_end_state_at_once() {
+        assert_eq!(started_clock(true), (true, 1.0, true));
     }
 
-    #[gpui::test]
-    fn reduce_motion_shows_the_end_state_at_once(cx: &mut TestAppContext) {
-        assert_eq!(started_clock(cx, true), (true, 1.0));
-    }
-
-    #[gpui::test]
-    fn without_reduce_motion_the_clock_animates(cx: &mut TestAppContext) {
-        let (reduced, progress) = started_clock(cx, false);
-        assert!(!reduced);
+    #[test]
+    fn without_reduce_motion_the_clock_animates() {
+        let (reduced, progress, running) = started_clock(false);
+        assert!(!reduced && running);
         assert!(progress < 1.0, "{progress}");
+    }
+
+    #[test]
+    fn a_finished_clock_asks_for_no_frames_and_keeps_its_end_state() {
+        set_reduce_motion(true);
+        let mut clock = AnimClock::new();
+        clock.start();
+        clock.finish();
+        set_reduce_motion(false);
+        assert!(!clock.is_running());
+        assert_eq!(clock.progress(300.0), 1.0);
+        assert!(clock.started().is_some());
+    }
+
+    #[test]
+    fn an_unstamped_clock_reads_finished() {
+        assert_eq!(AnimClock::new().progress(300.0), 1.0);
     }
 }

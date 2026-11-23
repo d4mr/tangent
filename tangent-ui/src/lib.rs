@@ -31,7 +31,6 @@ pub mod host_event;
 pub mod icons;
 pub mod oklch;
 pub mod space_icon;
-pub mod squircle;
 pub mod state;
 pub mod surfaces;
 pub mod theme;
@@ -2266,8 +2265,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.on_active_space_pushed(old_id, new_id, cx)
+                        .update(cx, |frame, _, _| {
+                            frame.on_active_space_pushed(old_id, new_id)
                         })
                         .ok();
                 });
@@ -2339,8 +2338,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_selection_request_result(
                 // AppCell/RefCell borrow below has been released.
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.on_space_selection_request_result(target, outcome, cx)
+                        .update(cx, |frame, _, _| {
+                            frame.on_space_selection_request_result(target, outcome)
                         })
                         .ok();
                 });
@@ -2368,8 +2367,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_space_draft_result(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.finish_space_draft(generation, error, cx)
+                        .update(cx, |frame, _, _| {
+                            frame.finish_space_draft(generation, error)
                         })
                         .ok();
                 });
@@ -2399,11 +2398,9 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, window, cx| {
+                        .update(cx, |frame, _, _| {
                             frame.open_profile_creation(
                                 frame::ProfileCreationTarget::Rebind { space_id },
-                                window,
-                                cx,
                             )
                         })
                         .ok();
@@ -2439,13 +2436,12 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, _, cx| {
+                        .update(cx, |frame, _, _| {
                             frame.finish_profile_creation(
                                 generation,
                                 profile_key,
                                 profile_name,
                                 error,
-                                cx,
                             )
                         })
                         .ok();
@@ -3162,7 +3158,7 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window
-                    .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
+                    .update(cx, |frame, _, _| frame.open_palette(mode))
                     .ok();
             });
         },
@@ -3228,7 +3224,7 @@ pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, co
         let gpui_window = handle.gpui_window;
         frame::update_app_later(move |cx| {
             gpui_window
-                .update(cx, |frame, window, cx| frame.run_command(command, window, cx))
+                .update(cx, |frame, _, _| frame.run_command(command))
                 .ok();
         });
         true
@@ -3248,7 +3244,7 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window
-                    .update(cx, |frame, _, cx| frame.close_palette(cx))
+                    .update(cx, |frame, _, _| frame.close_palette())
                     .ok();
             });
         },
@@ -3275,7 +3271,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
             let gpui_window = handle.gpui_window;
             frame::update_app_later(move |cx| {
                 gpui_window
-                    .update(cx, |frame, _, cx| frame.set_extension_popup(page, cx))
+                    .update(cx, |frame, _, _| frame.set_extension_popup(page))
                     .ok();
             });
         },
@@ -3328,11 +3324,9 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, window, cx| {
+                        .update(cx, |frame, _, _| {
                             frame.open_icon_picker(
                                 crate::state::IconPickerTarget::Space(space_id),
-                                window,
-                                cx,
                             )
                         })
                         .ok();
@@ -3371,11 +3365,9 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, window, cx| {
+                        .update(cx, |frame, _, _| {
                             frame.open_icon_picker(
                                 crate::state::IconPickerTarget::SavedFolder(folder_target),
-                                window,
-                                cx,
                             )
                         })
                         .ok();
@@ -3533,8 +3525,8 @@ pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.open_theme_picker_for_space(space_id, cx)
+                        .update(cx, |frame, _, _| {
+                            frame.open_theme_picker_for_space(space_id)
                         })
                         .ok();
                 });
@@ -3704,8 +3696,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
                 let gpui_window = handle.gpui_window;
                 frame::update_app_later(move |cx| {
                     gpui_window
-                        .update(cx, |frame, window, cx| {
-                            frame.release_landing_input(window, cx)
+                        .update(cx, |frame, _, _| {
+                            frame.release_landing_input()
                         })
                         .ok();
                 });

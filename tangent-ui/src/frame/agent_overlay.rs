@@ -13,13 +13,11 @@
 use std::cell::Cell;
 
 use crate::agent::indicators::{Point, Rect, TabIndicators};
-use crate::state::{TabKey, WindowState};
+use crate::state::WindowState;
 use crate::theme::Theme;
 use crate::ui_types::Hsla;
 
-mod view;
 
-pub(crate) use view::layer;
 
 thread_local! {
     static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -35,11 +33,6 @@ pub(crate) fn follow_endpoint() {
         super::notify_all_windows();
     }
     super::agent_pairing::follow(moved);
-}
-
-/// Whether an agent drives this tab: the tab row's mark.
-pub(crate) fn is_driven(key: &TabKey) -> bool {
-    crate::agent::bridge::indicators().contains_key(&key.uuid().to_string())
 }
 
 const CURSOR_DIAMETER: f32 = 12.0;

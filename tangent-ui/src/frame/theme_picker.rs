@@ -1,13 +1,10 @@
 //! Space theme picker: the seed swatch row, the OKLCH manifold field, the
 //! wavy saturation dial, the rotating texture knob, presets, appearance.
 //!
-//! The picker is its own child entity ([`ThemePickerView`], E1 of the entity
-//! split): it owns the open/drag/selection state that used to live in
-//! [`WindowState`], renders itself (including the full-window drag capture
-//! layer), and talks to the host only through its [`HostBridge`] clone. The
-//! parent frame holds `Entity<ThemePickerView>`, delegates toggles, and
-//! re-renders on [`ThemePickerEvent::Edited`] so live edits retint the chrome
-//! on the same frame.
+//! [`ThemePickerState`] owns the open/drag/selection state and talks to the
+//! host only through its [`HostBridge`] clone. The root frame holds it,
+//! delegates toggles, and advances it each tick, so live edits retint the
+//! chrome on the same frame; the Secant picker draws its projection.
 
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
@@ -16,31 +13,12 @@ use crate::state::SpaceThemePreview;
 use crate::theme::{PRESETS, ThemePreset, preset_snap_hues};
 use std::time::Instant;
 
-/// Events the picker emits to its parent frame (`cx.subscribe` in
-/// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
-pub(super) enum ThemePickerEvent {
-    /// Open/closed changed. The root owns native overlay-glass z selection,
-    /// so it must re-render even though this entity paints itself.
-    VisibilityChanged,
-    /// The active space's theme just changed (live drag or discrete edit).
-    /// The frame re-resolves its chrome tokens from the space theme on
-    /// render, so it must repaint now — a child notify alone would not
-    /// dirty the parent.
-    Edited,
-}
-
-impl gpui::EventEmitter<ThemePickerEvent> for ThemePickerView {}
-
 // --- Geometry / motion constants --------------------------------------------
 
 /// Diameter of the circular manifold field.
 pub(super) const FIELD_SIZE: f32 = 256.0;
 /// Diameter of the ACTIVE seed's puck; the others sit at three quarters.
 pub(super) const FIELD_PUCK: f32 = 30.0;
-/// The disc's paint grain: dots 3.5 pt apart on concentric rings, wide
-/// enough to overlap into one continuous surface.
-const FIELD_STEP: f32 = 3.5;
-const FIELD_DOT: f32 = 6.0;
 /// Inset of the puck's travel radius from the field edge (keeps the large
 /// puck from clipping against the circular boundary).
 const FIELD_INSET: f32 = 24.0;
@@ -180,20 +158,18 @@ pub(crate) enum ThemePress {
     Dismiss,
 }
 
-/// Window-space bounds of the picker's drag surfaces, captured each paint by
-/// [`ThemePickerView::picker_bounds_probe`]. Behind an `Rc<RefCell<..>>`
-/// because paint closures cannot write entity fields — same pattern the old
-/// `WindowState::picker_*_bounds` fields used, now scoped to this view.
+/// Window-space bounds of the picker's drag surfaces, which the drawn picker
+/// supplies as a drag begins.
 #[derive(Default)]
 struct PickerBounds {
     /// The circular manifold field.
-    field: Option<Bounds<gpui::Pixels>>,
+    field: Option<Bounds<crate::ui_types::Pixels>>,
     /// The saturation dial track.
-    dial: Option<Bounds<gpui::Pixels>>,
+    dial: Option<Bounds<crate::ui_types::Pixels>>,
     /// The texture knob.
-    knob: Option<Bounds<gpui::Pixels>>,
+    knob: Option<Bounds<crate::ui_types::Pixels>>,
     /// The single Glass slider.
-    translucency: Option<Bounds<gpui::Pixels>>,
+    translucency: Option<Bounds<crate::ui_types::Pixels>>,
 }
 
 /// One seed's manifold position (the controls for that seed). The type lives in
@@ -323,15 +299,12 @@ impl BrowserFrame {
     pub(crate) fn open_theme_picker_for_space(
         &mut self,
         space_id: uuid::Uuid,
-        cx: &mut Context<Self>,
     ) {
-        self.theme_picker
-            .update(cx, |picker, cx| picker.open_for_space(space_id, cx));
+        self.theme_picker.open_for_space(space_id);
     }
 
-    pub(crate) fn open_theme_picker_for_draft(&mut self, cx: &mut Context<Self>) {
-        self.theme_picker
-            .update(cx, |picker, cx| picker.open_for_draft(cx));
+    pub(crate) fn open_theme_picker_for_draft(&mut self) {
+        self.theme_picker.open_for_draft();
     }
 
     /// The active space's identity accent (split grouping etc.) — the same
@@ -391,74 +364,20 @@ fn disc_tint(rho: f32, theta: f32, l: f32) -> crate::ui_types::Hsla {
     paint.to_hsla()
 }
 
-/// The picker field's dots for one (side, display lightness): offsets from
-/// the field centre and each dot's tint, computed once per change.
-struct FieldDots {
-    side: f32,
-    l: f32,
-    dots: Vec<(f32, f32, crate::ui_types::Hsla)>,
-}
-
-impl FieldDots {
-    /// The cached grid when it matches, else a recomputed one stored in its
-    /// place.
-    fn for_field(cached: &mut Option<FieldDots>, side: f32, l: f32) -> &FieldDots {
-        let stale = cached.as_ref().is_none_or(|dots| dots.side != side || dots.l != l);
-        if stale {
-            *cached = Some(FieldDots::compute(side, l));
-        }
-        cached.as_ref().expect("filled above")
-    }
-
-    /// Concentric rings rather than a square lattice: every ring's dots
-    /// are evenly spaced around it, so the outermost ring draws a true
-    /// circle (a lattice leaves a stair-stepped rim), and the dots overlap
-    /// into one continuous surface of colour.
-    fn compute(side: f32, l: f32) -> FieldDots {
-        let radius = side * 0.5;
-        let travel_radius = (radius - FIELD_INSET).max(1.0);
-        let outer = (radius - FIELD_DOT * 0.5).max(0.0);
-        let rings = (outer / FIELD_STEP).ceil().max(1.0) as usize;
-        // Hue around, chroma outward: the centre is the neutral, the rim the
-        // most vivid paint the gamut allows at that hue.
-        // The frame's chroma curve is deliberately quiet; drawn at that
-        // strength the wheel reads grey, so it is shown richer (inside the
-        // gamut) and the puck carries the true paint.
-        let tint = |distance: f32, theta: f32| disc_tint((distance / travel_radius).clamp(0.0, 1.0), theta, l);
-        let mut dots = vec![(0.0, 0.0, tint(0.0, 0.0))];
-        for ring in 1..=rings {
-            let distance = outer * ring as f32 / rings as f32;
-            // The rim ring is set tighter so its scallop vanishes.
-            let spacing = if ring == rings { FIELD_STEP * 0.5 } else { FIELD_STEP };
-            let count = ((std::f32::consts::TAU * distance) / spacing).ceil() as usize;
-            for n in 0..count {
-                let theta = std::f32::consts::TAU * n as f32 / count as f32;
-                dots.push((distance * theta.cos(), distance * theta.sin(), tint(distance, theta)));
-            }
-        }
-        FieldDots { side, l, dots }
-    }
-}
-
 /// The space theme editor, one per window. Edits land in this window's
 /// [`WindowState::space_theme_preview`] and reach the catalog only through the
 /// host (`space_theme_changed`), which re-pushes the committed theme to every
 /// window.
-pub(super) struct ThemePickerView {
+pub(super) struct ThemePickerState {
     /// Shared per-window state — read for `active_space_id`. Never the root
     /// entity handle: the root may update this view, never the reverse.
     state: Rc<RefCell<WindowState>>,
-    /// The frame's resolved chrome tokens, written at the top of the root
-    /// render. Cloned out under a scoped borrow at the top of this view's
-    /// render helpers.
-    theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
-    overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     /// Root-owned ephemeral draft controller. Draft edits stay entirely local.
     space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     /// Whether the popover is open, and its entry and exit. Closed and
-    /// landed renders as `gpui::Empty`.
+    /// landed, nothing shows.
     presence: super::anim::Presence,
     /// What the popover showed when it closed: it leaves as it looked, while
     /// `target` is already gone.
@@ -472,10 +391,6 @@ pub(super) struct ThemePickerView {
     drag: Option<PickerDrag>,
     /// Paint-probe-written control bounds (see [`PickerBounds`]).
     bounds: Rc<RefCell<PickerBounds>>,
-    /// The field's dots for the last (side, saturation) painted. The field is
-    /// a pure function of those two; recomputing ~1,000 gamut-mapped colours
-    /// on every paint was per-frame work while the picker animated.
-    field_dots: Rc<RefCell<Option<FieldDots>>>,
     /// The picker's local manifold position (see [`Working`]). Re-synced from
     /// the stored seed on open and when the active space changes.
     working: Option<Working>,
@@ -500,26 +415,21 @@ pub(super) struct ThemePickerView {
     chrome_disc: RefCell<Option<(f32, Rc<[crate::ui_types::Hsla]>)>>,
 }
 
-impl ThemePickerView {
+impl ThemePickerState {
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
-        theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
-        overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
         space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     ) -> Self {
-        ThemePickerView {
+        ThemePickerState {
             state,
-            theme,
             bridge,
-            overlay_glass,
             space_draft,
             presence: super::anim::Presence::default(),
             leaving: None,
             target: None,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
-            field_dots: Rc::new(RefCell::new(None)),
             working: None,
             snapped_hue: None,
             at_neutral: false,
@@ -625,20 +535,20 @@ impl ThemePickerView {
     }
 
     /// A press or drag on the picker.
-    pub(super) fn from_chrome(&mut self, press: ThemePress, cx: &mut Context<Self>) {
+    pub(super) fn from_chrome(&mut self, press: ThemePress) {
         match press {
-            ThemePress::Appearance(appearance) => self.set_picker_appearance(appearance, cx),
+            ThemePress::Appearance(appearance) => self.set_picker_appearance(appearance),
             ThemePress::Preset(index) => {
                 if let Some(preset) = PRESETS.get(index) {
-                    self.apply_preset(*preset, cx);
+                    self.apply_preset(*preset);
                 }
             }
-            ThemePress::ToggleLink => self.toggle_seed_link(cx),
-            ThemePress::AddSeed => self.add_seed(cx),
-            ThemePress::RemoveSeed => self.remove_last_seed(cx),
+            ThemePress::ToggleLink => self.toggle_seed_link(),
+            ThemePress::AddSeed => self.add_seed(),
+            ThemePress::RemoveSeed => self.remove_last_seed(),
             ThemePress::Begin { control, rect: (x0, y0, w, h), x, y } => {
-                let bounds = gpui::Bounds::new(gpui::point(px(x0), px(y0)), gpui::size(px(w), px(h)));
-                let at = gpui::point(px(x), px(y));
+                let bounds = crate::ui_types::Bounds::new(crate::ui_types::point(px(x0), px(y0)), crate::ui_types::size(px(w), px(h)));
+                let at = crate::ui_types::point(px(x), px(y));
                 {
                     let mut probes = self.bounds.borrow_mut();
                     match control {
@@ -649,25 +559,25 @@ impl ThemePickerView {
                     }
                 }
                 match control {
-                    ThemeControl::Field(seed) => self.begin_color_field_drag(seed, at, cx),
-                    ThemeControl::Depth => self.begin_depth_drag(at, cx),
-                    ThemeControl::Knob => self.begin_knob_drag(at, cx),
-                    ThemeControl::Glass => self.begin_glass_drag(PickerDrag::Translucency, at, cx),
+                    ThemeControl::Field(seed) => self.begin_color_field_drag(seed, at),
+                    ThemeControl::Depth => self.begin_depth_drag(at),
+                    ThemeControl::Knob => self.begin_knob_drag(at),
+                    ThemeControl::Glass => self.begin_glass_drag(PickerDrag::Translucency, at),
                 }
             }
-            ThemePress::Move { x, y } => self.move_picker_drag(gpui::point(px(x), px(y)), cx),
-            ThemePress::End => self.end_picker_drag(cx),
-            ThemePress::Dismiss => self.close(cx),
+            ThemePress::Move { x, y } => self.move_picker_drag(crate::ui_types::point(px(x), px(y))),
+            ThemePress::End => self.end_picker_drag(),
+            ThemePress::Dismiss => self.close(),
         }
     }
 
     /// The live drag follows the pointer.
-    fn move_picker_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn move_picker_drag(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         match self.drag {
-            Some(PickerDrag::ColorField) => self.update_color_field(position, cx),
-            Some(PickerDrag::Depth) => self.update_depth(position, cx),
-            Some(PickerDrag::Knob { .. }) => self.update_knob(position, cx),
-            Some(target @ PickerDrag::Translucency) => self.update_glass_slider(target, position, cx),
+            Some(PickerDrag::ColorField) => self.update_color_field(position),
+            Some(PickerDrag::Depth) => self.update_depth(position),
+            Some(PickerDrag::Knob { .. }) => self.update_knob(position),
+            Some(target @ PickerDrag::Translucency) => self.update_glass_slider(target, position),
             None => {}
         }
     }
@@ -679,50 +589,46 @@ impl ThemePickerView {
         self.presence.is_open()
     }
 
-    pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid, cx: &mut Context<Self>) {
+    pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid) {
         if self.state.borrow().presented_space(space_id).is_some() {
-            self.open_on(ThemePickerTarget::Space(space_id), cx);
+            self.open_on(ThemePickerTarget::Space(space_id));
         }
     }
 
-    pub(super) fn open_for_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_for_draft(&mut self) {
         if self.space_draft.borrow().is_open() {
-            self.open_on(ThemePickerTarget::Draft, cx);
+            self.open_on(ThemePickerTarget::Draft);
         }
     }
 
-    fn open_on(&mut self, target: ThemePickerTarget, cx: &mut Context<Self>) {
+    fn open_on(&mut self, target: ThemePickerTarget) {
         self.drop_preview();
-        self.presence.set(true, cx, |picker: &Self| &picker.presence);
+        self.presence.set(true);
         self.leaving = None;
         self.target = Some(target);
         self.reset_transients();
         self.sync_working();
-        cx.emit(ThemePickerEvent::VisibilityChanged);
-        cx.notify();
     }
 
-    pub(super) fn close_for_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_for_draft(&mut self) {
         if self.target == Some(ThemePickerTarget::Draft) {
-            self.close(cx);
+            self.close();
         }
     }
 
-    pub(super) fn force_close(&mut self, cx: &mut Context<Self>) {
-        self.close(cx);
+    pub(super) fn force_close(&mut self) {
+        self.close();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    fn close(&mut self) {
         if !self.is_open() {
             return;
         }
         self.leaving = self.target_space_theme().zip(self.working.clone());
-        self.presence.set(false, cx, |picker: &Self| &picker.presence);
+        self.presence.set(false);
         self.target = None;
         self.drop_preview();
         self.reset_transients();
-        cx.emit(ThemePickerEvent::VisibilityChanged);
-        cx.notify();
     }
 
     /// Forget this window's uncommitted theme edit: the window presents the
@@ -875,7 +781,7 @@ impl ThemePickerView {
     /// auto-suggestion) and re-projects EVERY working seed across the
     /// appearance bands so the stored list stays
     /// band-matched.
-    fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+    fn set_picker_appearance(&mut self, appearance: Appearance) {
         self.bridge.emit(HostEvent::Haptic {
             pattern: HapticPattern::LevelChange,
         });
@@ -889,14 +795,12 @@ impl ThemePickerView {
         if let Some((id, theme)) = self.edit_target_space_theme(|t| t.appearance = appearance) {
             self.emit_active_space_theme(id, &theme);
         }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     /// Apply a whole preset (seed + saturation + grain detent + appearance).
     /// Presets are single-seed one-tap themes: the tap replaces the WHOLE
     /// seed list, so the result is a flat frame in the preset's color.
-    fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
+    fn apply_preset(&mut self, preset: ThemePreset) {
         self.bridge.emit(HostEvent::Haptic {
             pattern: HapticPattern::Alignment,
         });
@@ -922,16 +826,13 @@ impl ThemePickerView {
             });
             self.emit_active_space_theme(id, &theme);
         }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     // --- Seed controls -------------------------------------------------------
 
-    fn toggle_seed_link(&mut self, cx: &mut Context<Self>) {
+    fn toggle_seed_link(&mut self) {
         if let Some(working) = self.working.as_mut() {
             working.linked = !working.linked;
-            cx.notify();
         }
     }
 
@@ -940,7 +841,7 @@ impl ThemePickerView {
     /// hue step (18°..=120°), falling back to a 60° step for near-duplicates or
     /// a harsh interval. L and `s` are averaged so the new hue has equal
     /// perceived brightness and equal vividness relative to its own gamut.
-    fn add_seed(&mut self, cx: &mut Context<Self>) {
+    fn add_seed(&mut self) {
         {
             let Some(working) = self.working.as_mut() else {
                 return;
@@ -957,12 +858,10 @@ impl ThemePickerView {
         if let Some((id, theme)) = self.write_working_seeds() {
             self.emit_active_space_theme(id, &theme);
         }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     /// Remove the last seed (minimum one), matching the compact +/- control.
-    fn remove_last_seed(&mut self, cx: &mut Context<Self>) {
+    fn remove_last_seed(&mut self) {
         {
             let Some(working) = self.working.as_mut() else {
                 return;
@@ -976,8 +875,6 @@ impl ThemePickerView {
         if let Some((id, theme)) = self.write_working_seeds() {
             self.emit_active_space_theme(id, &theme);
         }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     // --- The manifold field --------------------------------------------------
@@ -985,8 +882,7 @@ impl ThemePickerView {
     fn begin_color_field_drag(
         &mut self,
         seed_index: Option<usize>,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
+        position: crate::ui_types::Point<crate::ui_types::Pixels>,
     ) {
         if let (Some(ix), Some(working)) = (seed_index, self.working.as_mut())
             && ix < working.seeds.len()
@@ -994,14 +890,14 @@ impl ThemePickerView {
             working.active = ix;
         }
         self.drag = Some(PickerDrag::ColorField);
-        self.update_color_field(position, cx);
+        self.update_color_field(position);
     }
 
     /// Map a window-space pointer position onto the manifold field for the
     /// ACTIVE seed: angle -> hue, radius -> depth across the current
     /// appearance's [`FieldBand`]. Snaps hue to preset hues (±7°) with the alignment haptic
     /// on entering a snap.
-    fn update_color_field(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn update_color_field(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         let Some(bounds) = self.bounds.borrow().field else {
             return;
         };
@@ -1058,25 +954,23 @@ impl ThemePickerView {
             }
         }
         self.write_working_seeds();
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     // --- The depth wave -----------------------------------------------------
 
-    fn begin_depth_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn begin_depth_drag(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         self.drag = Some(PickerDrag::Depth);
         self.wave_settle = None;
         self.wave_drag_started = Some(Instant::now());
         self.depth_step = None;
-        self.update_depth(position, cx);
+        self.update_depth(position);
     }
 
     /// Map the pointer x onto the wave and set the ACTIVE seed's depth
     /// within the appearance's band (a linked arrangement moves together).
     /// Crossing each of the wave's [`DEPTH_STEPS`] ticks is an alignment
     /// haptic, so depth has a felt grain.
-    fn update_depth(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn update_depth(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         let Some(bounds) = self.bounds.borrow().dial else {
             return;
         };
@@ -1107,8 +1001,6 @@ impl ThemePickerView {
             working.active_pos_mut().l = l;
         }
         self.write_working_seeds();
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     /// The wave's current phase and whether it is animating (swimming during
@@ -1131,7 +1023,7 @@ impl ThemePickerView {
 
     // --- The texture knob ----------------------------------------------------
 
-    fn begin_knob_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn begin_knob_drag(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         let angular = match self.bounds.borrow().knob {
             Some(bounds) => {
                 let cx_ = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
@@ -1144,14 +1036,14 @@ impl ThemePickerView {
         };
         self.drag = Some(PickerDrag::Knob { angular });
         self.knob_prev_y = Some(position.y.into());
-        self.update_knob(position, cx);
+        self.update_knob(position);
     }
 
     /// Drive the knob: pointer angle when the grab started on the ring,
     /// vertical drag-to-rotate (drag up = clockwise, 1° per 1.2 px)
     /// otherwise. Free-moving during the drag; the alignment haptic fires on
     /// entering a detent's ±9° capture band; release hard-snaps.
-    fn update_knob(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn update_knob(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         let Some(PickerDrag::Knob { angular }) = self.drag else {
             return;
         };
@@ -1194,8 +1086,6 @@ impl ThemePickerView {
             working.g = g;
         }
         self.edit_target_space_theme(|theme| theme.grain = g);
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     // --- The material (glass) sliders ---------------------------------------
@@ -1206,18 +1096,16 @@ impl ThemePickerView {
     fn begin_glass_drag(
         &mut self,
         target: PickerDrag,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
+        position: crate::ui_types::Point<crate::ui_types::Pixels>,
     ) {
         self.drag = Some(target);
-        self.update_glass_slider(target, position, cx);
+        self.update_glass_slider(target, position);
     }
 
     fn update_glass_slider(
         &mut self,
         target: PickerDrag,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
+        position: crate::ui_types::Point<crate::ui_types::Pixels>,
     ) {
         let bounds = {
             let probes = self.bounds.borrow();
@@ -1252,15 +1140,13 @@ impl ThemePickerView {
             // window pixels until mouse-up.
             self.emit_active_space_theme(id, &theme);
         }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
     }
 
     // --- Drag lifecycle ------------------------------------------------------
 
     /// Release a picker drag: settle per-control state (wave settle, knob
     /// detent snap, appearance auto-suggestion) and persist the final theme.
-    fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
+    fn end_picker_drag(&mut self) {
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1299,782 +1185,33 @@ impl ThemePickerView {
         ) {
             self.emit_active_space_theme(id, &theme);
         }
-        cx.notify();
     }
 
-    /// A zero-cost probe that records the on-screen bounds of a picker control
-    /// every paint into this view's [`PickerBounds`] cell, so the drag capture
-    /// layer can map an absolute pointer position onto that control. Paint
-    /// closures cannot write entity fields — hence the `Rc<RefCell<..>>` +
-    /// `try_borrow_mut` (paint can run while a render helper still holds a
-    /// borrow). Overlays its (relative) parent.
-    fn picker_bounds_probe(&self, target: PickerDrag) -> impl IntoElement + use<> {
-        let cell = self.bounds.clone();
-        gpui::canvas(
-            move |bounds, _window, _cx| {
-                if let Ok(mut probes) = cell.try_borrow_mut() {
-                    if probes.from_chrome {
-                        return;
-                    }
-                    match target {
-                        PickerDrag::ColorField => probes.field = Some(bounds),
-                        PickerDrag::Depth => probes.dial = Some(bounds),
-                        PickerDrag::Knob { .. } => probes.knob = Some(bounds),
-                        PickerDrag::Translucency => probes.translucency = Some(bounds),
-                    }
-                }
-            },
-            |_bounds, _prepaint, _window, _cx| {},
-        )
-        .absolute()
-        .inset_0()
-    }
-
-    /// While a picker drag is live, a full-window transparent layer owned by
-    /// THIS view tracks the pointer (the drag can travel over the web-content
-    /// island; the host forwards the full stream while a GPUI press is
-    /// captured) and maps absolute positions through the probed control
-    /// bounds. Replaces the root frame's old `.when(picker_dragging, …)`
-    /// window-level listener block.
-    fn render_drag_capture(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .id("theme-picker-drag-capture")
-            .absolute()
-            .inset_0()
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                this.move_picker_drag(event.position, cx)
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.end_picker_drag(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.end_picker_drag(cx)),
-            )
-    }
-
-    /// The popover is a palette, not a form: the mix you are making sits on
-    /// top as a paint chip, the colour disc below it is the paint itself,
-    /// and everything else is a gesture on those two. No header, no section
-    /// titles, no percentages: the chip, the disc and the wave show the
-    /// values. Only the two finishes whose effect is not visible on the
-    /// chip (Texture, Glass) carry a word.
-    fn render_picker(
-        &self,
-        space_theme: &SpaceTheme,
-        working: &Working,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let open = self.is_open();
-        let panel = components::menu_surface(theme, &self.overlay_glass, theme.radius.panel.into())
-                    .id("theme-picker")
-                    .role(gpui::Role::Dialog)
-                    .aria_label(THEME_PICKER_TITLE)
-                    .absolute()
-                    .left(theme.space.md)
-                    .bottom(px(48.0))
-                    .w(px(FIELD_SIZE) + (theme.space.xl * 2.0).into())
-                    .p(theme.space.xl)
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space.xl)
-                    // Clicks inside the popover must not reach the catcher.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // Nor a right press reach a row hidden under the panel:
-                    // the catcher does not occlude.
-                    .when(open, |panel| panel.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()))
-                    .child(self.render_picker_chip(space_theme, working, theme, cx))
-                    .child(self.render_picker_field(space_theme, working, theme, cx))
-                    .child(self.render_picker_dial(working.active_pos(), space_theme.appearance, theme, cx))
-                    .child(self.render_picker_presets(space_theme, theme, cx))
-                    .child(self.render_picker_finish(working, theme, cx))
-                    // Leaving: the panel is a picture of itself, not a control.
-                    .when(!open, |panel| panel.child(div().absolute().inset_0().occlude()));
-        let layer = components::dismiss_backdrop("theme-picker-layer").when(open, |layer| {
-            layer.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
-        });
-        layer.child(components::presented(panel, &self.presence, components::PanelAnchor::Below))
-    }
-
-    /// The paint chip: the resolved frame exactly as the space will wear it
-    /// (the seed gradient at its even offsets, grain at its detent), with
-    /// the theme's name set in the chip's own ink, so contrast is judged on
-    /// real type rather than skeleton bars. Its corner holds the two
-    /// appearances as swatches of this same colour mixed dark and mixed
-    /// light: choosing one is choosing a paint, not flipping a mode.
-    fn render_picker_chip(
-        &self,
-        space_theme: &SpaceTheme,
-        working: &Working,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let preview = Theme::resolve(space_theme);
-        let name = PRESETS
-            .iter()
-            .find(|preset| space_theme.approx_eq(&preset.space_theme()))
-            .map(|preset| preset.name)
-            .unwrap_or("Custom");
-        let is_dark = space_theme.appearance.is_dark();
-        let _ = working;
-        // One pill, two glyphs, a plate that slides to the chosen one.
-        const SEG: f32 = 30.0;
-        const PILL_PAD: f32 = 3.0;
-        let segment = |appearance: Appearance, glyph: &'static str| {
-            let chosen = appearance.is_dark() == is_dark;
-            div()
-                .id(if appearance.is_dark() { "picker-appearance-dark" } else { "picker-appearance-light" })
-                .role(gpui::Role::Button)
-                .aria_label(if appearance.is_dark() { "Dark" } else { "Light" })
-                .aria_selected(chosen)
-                .relative()
-                .size(px(SEG))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .child(crate::icons::icon(
-                    glyph,
-                    px(15.0),
-                    if chosen { preview.text_primary } else { preview.text_secondary },
-                ))
-                .when(!chosen, |segment| {
-                    segment.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_picker_appearance(appearance, cx)
-                        }),
-                    )
-                })
-        };
-        let plate_left = |dark: bool| if dark { PILL_PAD + SEG } else { PILL_PAD };
-        let toggle = div()
-            .relative()
-            .flex()
-            .p(px(PILL_PAD))
-            .rounded_full()
-            .bg(preview.text_primary.alpha(0.1))
-            .border_1()
-            .border_color(preview.text_primary.alpha(0.08))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(PILL_PAD))
-                    .size(px(SEG))
-                    .rounded_full()
-                    .bg(preview.text_primary.alpha(0.16))
-                    .border_1()
-                    .border_color(preview.text_primary.alpha(0.18))
-                    .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
-                    .left(px(plate_left(is_dark)))
-                    .with_animation(
-                        ElementId::Name(format!("picker-appearance-plate-{is_dark}").into()),
-                        Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
-                        move |plate, delta| {
-                            let (from, to) = (plate_left(!is_dark), plate_left(is_dark));
-                            plate.left(px(from + (to - from) * delta))
-                        },
-                    ),
-            )
-            .child(segment(Appearance::Light, crate::icons::SUN))
-            .child(segment(Appearance::Dark, crate::icons::MOON));
-        let mut chip = div()
-            .w_full()
-            .h(theme.space.xl * 4.0)
-            .relative()
-            .rounded(theme.radius.lg)
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border)
-            // Inside the 1pt border, so one point tighter to stay concentric.
-            .child(components::rounded_space_fill(&preview, (theme.radius.lg - px(1.0).into()).into()));
-        if preview.grain > 0.0 {
-            chip = chip.child(components::grain_overlay(&preview));
-        }
-        chip.child(
-            div()
-                .absolute()
-                .inset_0()
-                .p(theme.space.lg)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .id("picker-name")
-                        .role(gpui::Role::Status)
-                        .aria_label(name)
-                        .text_size(theme.text.space_title * 1.25)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(preview.text_primary)
-                        .child(name),
-                )
-                .child(toggle),
-        )
-    }
-
-    /// The colour disc and, in the square's empty corners, the three
-    /// relationship controls (link, fewer, more) that used to be a labelled
-    /// row of their own.
-    fn render_picker_field(
-        &self,
-        space_theme: &SpaceTheme,
-        working: &Working,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let disc_l = disc_lightness(space_theme.appearance);
-        let field_dots = self.field_dots.clone();
-        let paint = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let side = bounds.size.width.min(bounds.size.height);
-                let centre =
-                    gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
-                let mut cached = field_dots.borrow_mut();
-                let dots = FieldDots::for_field(&mut cached, side.into(), disc_l);
-                let r = FIELD_DOT * 0.5;
-                for &(dx, dy, tint) in &dots.dots {
-                    let origin = gpui::point(centre.x + px(dx - r), centre.y + px(dy - r));
-                    window.paint_quad(gpui::quad(
-                        gpui::Bounds::new(origin, gpui::size(px(FIELD_DOT), px(FIELD_DOT))),
-                        px(r),
-                        tint,
-                        0.0,
-                        crate::ui_types::transparent_black(),
-                        gpui::BorderStyle::default(),
-                    ));
-                }
-            },
-        )
-        .size_full();
-
-        let travel_radius = FIELD_SIZE * 0.5 - FIELD_INSET;
-        // Paint inactive pucks first and the active puck last so the selected
-        // color always remains grab-able when nearby seeds overlap.
-        let puck_order = (0..working.seeds.len())
-            .filter(|ix| *ix != working.active)
-            .chain(std::iter::once(working.active));
-        let pucks = puck_order.map(|ix| {
-            let seed = working.seeds[ix];
-            let selected = ix == working.active;
-            let radial = seed.s;
-            let angle = seed.h_deg.to_radians();
-            let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
-            let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
-            // A drop of the paint itself, lifted off the disc: a white rim
-            // (heavier on the active drop) and a soft contact shadow.
-            let size = if selected { FIELD_PUCK } else { FIELD_PUCK * 0.75 };
-            div()
-                .id(ElementId::Name(format!("picker-puck-{ix}").into()))
-                .role(gpui::Role::Button)
-                .aria_label(puck_label(ix))
-                .aria_selected(selected)
-                .absolute()
-                .left(px(x - size * 0.5))
-                .top(px(y - size * 0.5))
-                .size(px(size))
-                .rounded_full()
-                .bg(seed.color().to_hsla())
-                .border(if selected { px(3.0) } else { px(2.0) })
-                .border_color(crate::ui_types::white().alpha(if selected { 0.96 } else { 0.7 }))
-                .shadow(crate::ui_types::gpui_shadows(theme.panel_shadow()))
-                .cursor_grab()
-                .hover(|style| style.border_color(crate::ui_types::white()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.begin_color_field_drag(Some(ix), event.position, cx);
-                    }),
-                )
-        });
-
-        let count = working.seeds.len();
-        let corner = |id: &'static str, label: &'static str, glyph: &'static str, on: bool| {
-            div()
-                .id(id)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .when(id == "picker-colors-link", |button| button.aria_selected(on))
-                .size(theme.space.xl * 1.75)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .when(on, |button| button.bg(theme.surface_active))
-                .hover(|style| style.bg(theme.surface_hover))
-                .child(crate::icons::icon(
-                    glyph,
-                    theme.text.sidebar_row.into(),
-                    if on {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                ))
-        };
-
-        div()
-            .relative()
-            .size(px(FIELD_SIZE))
-            .child(
-                div()
-                    .id("picker-color-field")
-                    .role(gpui::Role::Group)
-                    .aria_label(THEME_COLOUR_LABEL)
-                    .absolute()
-                    .inset_0()
-                    .rounded_full()
-                    .cursor_crosshair()
-                    .child(paint)
-                    // Light falls on the disc from above and its rim catches
-                    // it, so the paint reads as a lens, not a cut-out.
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded_full()
-                            .bg(gpui::linear_gradient(
-                                180.0,
-                                gpui::linear_color_stop(crate::ui_types::white().alpha(0.16), 0.0),
-                                gpui::linear_color_stop(crate::ui_types::white().alpha(0.0), 0.55),
-                            ))
-                            .border_1()
-                            .border_color(crate::ui_types::white().alpha(0.22)),
-                    )
-                    .child(self.picker_bounds_probe(PickerDrag::ColorField))
-                    .children(pucks)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.begin_color_field_drag(None, event.position, cx);
-                        }),
-                    ),
-            )
-            // Link and fewer mean nothing for one colour, so they are not
-            // drawn until there is a second.
-            .when(count > 1, |square| {
-                square.child(
-                    div().absolute().left_0().bottom_0().child(
-                        corner("picker-colors-link", THEME_LINK_LABEL, crate::icons::LINK, working.linked)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_seed_link(cx)
-                                }),
-                            ),
-                    ),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .bottom_0()
-                    .flex()
-                    .when(count > 1, |corners| {
-                        corners.child(
-                            corner("picker-seed-remove", THEME_REMOVE_LABEL, crate::icons::MINUS, false).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.remove_last_seed(cx)
-                                }),
-                            ),
-                        )
-                    })
-                    .when(count < UI_MAX_SEEDS, |corners| {
-                        corners.child(
-                            corner("picker-seed-add", THEME_ADD_LABEL, crate::icons::PLUS, false).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.add_seed(cx)
-                                }),
-                            ),
-                        )
-                    }),
-            )
-    }
-
-    /// The depth wave: the active seed's own paint swept from the band's
-    /// deep end to its bright end, drawn as a living line (it swims while
-    /// dragged and settles on release). The thumb is a drop of the chosen
-    /// paint, the same drop the disc's puck is.
-    fn render_picker_dial(
-        &self,
-        active: SeedPos,
-        appearance: Appearance,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let band = FieldBand::for_appearance(appearance);
-        let t = band.radius(active.l);
-        let (phase, animating) = self.wave_phase();
-        let paint = active.color().to_hsla();
-        let shadow = crate::ui_types::gpui_shadows(theme.panel_shadow());
-        let wave = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                if animating {
-                    window.request_animation_frame();
-                }
-                let origin_x: f32 = bounds.origin.x.into();
-                let width: f32 = bounds.size.width.into();
-                let mid_y: f32 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                let lambda = (WAVE_LAMBDA_MAX + WAVE_LAMBDA_MIN) * 0.5;
-                let wave_y = |x: f32| {
-                    mid_y + WAVE_AMP * 0.7 * (std::f32::consts::TAU * x / lambda + phase).sin()
-                };
-                let thumb_x = DIAL_THUMB_H * 0.5 + t * (width - DIAL_THUMB_H);
-                // Short stroked runs, each in the paint at its own depth; the
-                // run past the thumb is the same ramp, quieter.
-                const RUN: f32 = 6.0;
-                let mut x = 0.0_f32;
-                while x < width {
-                    let end = (x + RUN).min(width);
-                    let mut run = gpui::PathBuilder::stroke(px(3.0));
-                    run.move_to(gpui::point(px(origin_x + x), px(wave_y(x))));
-                    let mut sx = x + 2.0;
-                    while sx < end {
-                        run.line_to(gpui::point(px(origin_x + sx), px(wave_y(sx))));
-                        sx += 2.0;
-                    }
-                    run.line_to(gpui::point(px(origin_x + end), px(wave_y(end))));
-                    // Drawn in a lightness range the panel can show (the deep
-                    // end of a dark band would vanish into a dark panel); the
-                    // thumb carries the true paint.
-                    let depth = ((x + end) * 0.5 / width).clamp(0.0, 1.0);
-                    let tint = oklch::constrain(0.42 + 0.42 * depth, active.s.max(0.45), active.h_deg)
-                        .to_hsla();
-                    let tint = if (x + end) * 0.5 > thumb_x { tint.alpha(0.45) } else { tint };
-                    if let Ok(path) = run.build() {
-                        window.paint_path(path, tint);
-                    }
-                    x = end;
-                }
-                let r = DIAL_THUMB_H * 0.5;
-                let thumb = gpui::Bounds::new(
-                    gpui::point(px(origin_x + thumb_x - r), px(mid_y - r)),
-                    gpui::size(px(DIAL_THUMB_H), px(DIAL_THUMB_H)),
-                );
-                window.paint_drop_shadows(thumb, gpui::Corners::all(px(r)), &shadow);
-                window.paint_quad(gpui::quad(
-                    thumb,
-                    px(r),
-                    paint,
-                    px(2.5),
-                    crate::ui_types::white().alpha(0.96),
-                    gpui::BorderStyle::default(),
-                ));
-            },
-        )
-        .size_full();
-
-        div()
-            .id("picker-depth-wave")
-            .role(gpui::Role::Group)
-            .aria_label(THEME_DEPTH_LABEL)
-            .relative()
-            .w_full()
-            .h(px(DIAL_H))
-            .cursor_pointer()
-            .child(self.picker_bounds_probe(PickerDrag::Depth))
-            .child(wave)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.begin_depth_drag(event.position, cx);
-                }),
-            )
-    }
-
-    /// The twelve presets as two rows of paint pots. A preset is a single
-    /// flat seed, so each pot is exactly the frame it applies; the chosen
-    /// one stands in a ring of the panel's ink, held off it by a hair of
-    /// the panel itself.
-    fn render_picker_presets(
-        &self,
-        space_theme: &SpaceTheme,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let pot = theme.space.xl * 2.0;
-        let pot_of = |preset: ThemePreset| {
-            let active = space_theme.approx_eq(&preset.space_theme());
-            div()
-                .id(ElementId::Name(format!("picker-preset-{}", preset.name).into()))
-                .role(gpui::Role::Button)
-                .aria_label(preset.name)
-                .aria_selected(active)
-                .size(pot)
-                .p(px(2.0))
-                .rounded_full()
-                .border_2()
-                .border_color(if active {
-                    theme.text_primary
-                } else {
-                    crate::ui_types::transparent_black()
-                })
-                .cursor_pointer()
-                .when(!active, |ring| {
-                    ring.hover(|style| style.border_color(theme.border_strong))
-                })
-                .child(
-                    div()
-                        .size_full()
-                        .rounded_full()
-                        .bg(preset.seed().to_hsla())
-                        .border_1()
-                        .border_color(theme.border),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| this.apply_preset(preset, cx)),
-                )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.md)
-            .children(PRESETS.chunks(PRESETS.len().div_ceil(2)).map(|row| {
-                div()
-                    .flex()
-                    .justify_between()
-                    .children(row.iter().map(|preset| pot_of(*preset)))
-            }))
-    }
-
-    /// The two finishes, side by side under one rule: Texture (the grain
-    /// knob) and Glass (the material slider).
-    fn render_picker_finish(
-        &self,
-        working: &Working,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let column = |label: &'static str, control: gpui::AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(theme.space.sm)
-                .child(components::section_header(theme, label))
-                .child(div().h(px(KNOB_SIZE)).flex().items_center().child(control))
-        };
-        div()
-            .relative()
-            .flex()
-            .justify_between()
-            .pt(theme.space.lg)
-            .child(components::divider(theme).absolute().top_0().left_0().right_0())
-            .child(column(
-                "Texture",
-                self.render_picker_texture(working.g, theme, cx).into_any_element(),
-            ))
-            .child(column(
-                "Glass",
-                self.render_glass_slider(working.translucency, theme, cx)
-                    .into_any_element(),
-            ))
-    }
-
-    /// The texture knob: 270° sweep, five magnetic detents, tick
-    /// dots lit up to the current value.
-    fn render_picker_texture(
-        &self,
-        g: f32,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let display_angle = knob_display_angle(g);
-        let accent = theme.accent;
-        let rest = theme.border_strong;
-        let tick_dim = theme.border;
-        let pointer_color = theme.text_primary;
-        let knob_canvas = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let center = gpui::point(
-                    f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
-                    f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5,
-                );
-                let ring_r = KNOB_SIZE * 0.5 - 5.0;
-                let arc = |from_deg: f32, to_deg: f32, width: f32| {
-                    let mut path = gpui::PathBuilder::stroke(px(width));
-                    let steps = (((to_deg - from_deg).abs() / 3.0).ceil() as usize).max(1);
-                    for i in 0..=steps {
-                        let a = from_deg + (to_deg - from_deg) * (i as f32 / steps as f32);
-                        let (dx, dy) = knob_dir(a);
-                        let pt =
-                            gpui::point(px(center.x + dx * ring_r), px(center.y + dy * ring_r));
-                        if i == 0 {
-                            path.move_to(pt);
-                        } else {
-                            path.line_to(pt);
-                        }
-                    }
-                    path.build().ok()
-                };
-                // Outer ring (the full sweep), then the filled arc up to the
-                // current (magnetically displayed) angle.
-                if let Some(path) = arc(KNOB_START, -KNOB_START, 2.0) {
-                    window.paint_path(path, rest);
-                }
-                if display_angle > KNOB_START + 0.5
-                    && let Some(path) = arc(KNOB_START, display_angle, 2.0)
-                {
-                    window.paint_path(path, accent);
-                }
-                // Pointer: a 2×10 px line from the hub toward the rim.
-                let (dx, dy) = knob_dir(display_angle);
-                let mut pointer = gpui::PathBuilder::stroke(px(2.0));
-                pointer.move_to(gpui::point(
-                    px(center.x + dx * (ring_r - 13.0)),
-                    px(center.y + dy * (ring_r - 13.0)),
-                ));
-                pointer.line_to(gpui::point(
-                    px(center.x + dx * (ring_r - 3.0)),
-                    px(center.y + dy * (ring_r - 3.0)),
-                ));
-                if let Ok(path) = pointer.build() {
-                    window.paint_path(path, pointer_color);
-                }
-                // Detent tick dots just outside the ring, lit when g has
-                // reached them.
-                for detent in KNOB_DETENTS {
-                    let (dx, dy) = knob_dir(KNOB_START + KNOB_SWEEP * detent);
-                    let tick_r = ring_r + 4.0;
-                    let lit = g >= detent - 1e-3;
-                    window.paint_quad(gpui::quad(
-                        gpui::Bounds::new(
-                            gpui::point(
-                                px(center.x + dx * tick_r - 1.25),
-                                px(center.y + dy * tick_r - 1.25),
-                            ),
-                            gpui::size(px(2.5), px(2.5)),
-                        ),
-                        px(1.25),
-                        if lit { accent } else { tick_dim },
-                        0.0,
-                        crate::ui_types::transparent_black(),
-                        gpui::BorderStyle::default(),
-                    ));
-                }
-            },
-        )
-        .size_full();
-
-        div()
-            .id("picker-texture-knob")
-            .role(gpui::Role::Group)
-            .aria_label(THEME_TEXTURE_LABEL)
-            .relative()
-            .size(px(KNOB_SIZE))
-            .cursor_pointer()
-            .child(self.picker_bounds_probe(PickerDrag::Knob { angular: false }))
-            .child(knob_canvas)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.begin_knob_drag(event.position, cx);
-                }),
-            )
-    }
-
-    /// The continuous 0..1 Glass slider. The track previews the same theme
-    /// accent that remains as the tint over the colorless native blur; frame,
-    /// sidebar, and palette derive their fixed curves from this value.
-    fn render_glass_slider(
-        &self,
-        value: f32,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let value = value.clamp(0.0, 1.0);
-        let thumb_left = value * (GLASS_W - GLASS_THUMB);
-        let track_top = px((GLASS_H - 4.0) * 0.5);
-        div()
-            .child(
-                div()
-                    .id("picker-translucency-slider")
-                    .role(gpui::Role::Group)
-                    .aria_label(THEME_GLASS_LABEL)
-                    .relative()
-                    .w(px(GLASS_W))
-                    .h(px(GLASS_H))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(track_top)
-                            .h(px(4.0))
-                            .rounded_full()
-                            .bg(theme.border_strong),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(track_top)
-                            .w(px(GLASS_THUMB * 0.5 + thumb_left))
-                            .h(px(4.0))
-                            .rounded_full()
-                            .bg(theme.accent),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(thumb_left))
-                            .top(px((GLASS_H - GLASS_THUMB) * 0.5))
-                            .size(px(GLASS_THUMB))
-                            .rounded_full()
-                            .bg(crate::ui_types::white())
-                            .shadow(crate::ui_types::gpui_shadows(theme.island_shadow())),
-                    )
-                    .child(self.picker_bounds_probe(PickerDrag::Translucency))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.begin_glass_drag(PickerDrag::Translucency, event.position, cx);
-                        }),
-                    ),
-            )
-    }
 }
 
-impl ThemePickerView {
+impl ThemePickerState {
+    /// The entry or exit is still moving.
+    pub(super) fn is_moving(&self) -> bool {
+        self.presence.is_moving()
+    }
+
     /// What a frame settles before it paints. True when this frame closed a
     /// picker whose draft ended, which then paints nothing.
-    pub(super) fn advance(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn advance(&mut self) -> bool {
         if !self.is_open() {
             if !self.presence.is_mounted() {
                 self.leaving = None;
             }
             return false;
         }
-        // The wheel-silence swipe gateway has no Context with which to update
-        // this child entity synchronously. Its shared draft reducer still
-        // closes first; the next animation paint consumes that tombstone and
-        // drops every picker-local transient before it can target a later
-        // draft generation.
+        // The wheel-silence swipe gateway does not reach this picker. Its
+        // shared draft reducer still closes first; the next advance consumes
+        // that tombstone and drops every picker-local transient before it
+        // can target a later draft generation.
         if self.target == Some(ThemePickerTarget::Draft) && !self.space_draft.borrow().is_open() {
-            self.presence.set(false, cx, |picker: &Self| &picker.presence);
+            self.presence.set(false);
             self.target = None;
             self.reset_transients();
-            cx.emit(ThemePickerEvent::VisibilityChanged);
             return true;
         }
         // Keep the menu-target stable even when it is an inactive rail item.
@@ -2084,36 +1221,6 @@ impl ThemePickerView {
             self.sync_working();
         }
         false
-    }
-}
-
-impl Render for ThemePickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.advance(cx) {
-            return gpui::Empty.into_any_element();
-        }
-        if !self.is_open() {
-            if !self.presence.is_mounted() {
-                return gpui::Empty.into_any_element();
-            }
-            let Some((space_theme, working)) = self.leaving.clone() else {
-                return gpui::Empty.into_any_element();
-            };
-            let theme = self.theme.borrow().clone();
-            return self.render_picker(&space_theme, &working, &theme, cx).into_any_element();
-        }
-        let (Some(space_theme), Some(working)) = (self.target_space_theme(), self.working.clone())
-        else {
-            return gpui::Empty.into_any_element();
-        };
-        // Scoped borrow, cloned out: no RefCell borrow may live across the
-        // listeners/animations built below.
-        let theme = self.theme.borrow().clone();
-        let mut layer = self.render_picker(&space_theme, &working, &theme, cx);
-        if self.drag.is_some() {
-            layer = layer.child(self.render_drag_capture(cx));
-        }
-        layer.into_any_element()
     }
 }
 
@@ -2367,26 +1474,8 @@ mod tests {
 
 #[cfg(test)]
 mod field_dots_tests {
-    use super::{FieldBand, FieldDots, disc_lightness};
+    use super::FieldBand;
     use crate::theme::Appearance;
-
-    /// the field's ~1,000 gamut-mapped dots were recomputed on every
-    /// paint. They are a pure function of (side, display lightness).
-    #[test]
-    fn the_field_recomputes_only_when_its_inputs_change() {
-        let dark = disc_lightness(Appearance::Dark);
-        let light = disc_lightness(Appearance::Light);
-        let mut cached = None;
-        let first = FieldDots::for_field(&mut cached, 240.0, dark).dots.as_ptr();
-        let again = FieldDots::for_field(&mut cached, 240.0, dark).dots.as_ptr();
-        assert_eq!(first, again, "an unchanged field was recomputed");
-
-        let resized = FieldDots::for_field(&mut cached, 200.0, dark).dots.clone();
-        assert_eq!(resized, FieldDots::compute(200.0, dark).dots);
-        let relit = FieldDots::for_field(&mut cached, 200.0, light).dots.clone();
-        assert_eq!(relit, FieldDots::compute(200.0, light).dots);
-        assert_ne!(relit, resized, "an appearance change kept the old disc");
-    }
 
     /// The wave spans only its appearance's usable depths: no near-black end
     /// in a light space, no glare in a dark one. Every preset seed of an

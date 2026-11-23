@@ -1,32 +1,19 @@
 //! Command palette: open/close lifecycle, suggestions, commands, rendering.
 //!
-//! The palette is its own child entity ([`PaletteView`], E3 of the entity
-//! split): it owns the mode/query/selection state that used to live in
-//! [`WindowState`], the gpui-component [`InputState`] editing surface (and its
-//! subscription), and its own entry ([`anim::Presence`]). Host omnibox suggestions stay
-//! in the shared [`WindowState`] — the host pushes them via
-//! `tangent_gpui_window_set_palette_suggestions`. The parent frame holds
-//! `Entity<PaletteView>`, delegates open/close/key handling, and reacts to
-//! [`PaletteEvent`]s: `Closed`/`Changed` repaint the root (landing frost,
-//! New Tab button), `RunCommand` executes the cross-region commands that only
-//! the root can run.
+//! [`PaletteState`] owns the mode/query/selection state and its own entry
+//! ([`anim::Presence`]); the Secant command bar owns the editing. Host omnibox
+//! suggestions stay in the shared [`WindowState`] — the host pushes them via
+//! `tangent_gpui_window_set_palette_suggestions`. The frame holds the state,
+//! delegates open/close, and carries out the [`PaletteEvent`]s only the root
+//! can run.
 
 use super::*;
 use crate::commands::Command;
 use crate::host_event::HostEvent;
-use gpui_component::input::{InputEvent, InputState, SelectAll};
 
-/// Events the palette emits to its parent frame (`cx.subscribe` in
-/// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
+/// What the palette asks of the root, drained by
+/// [`BrowserFrame::run_palette_events`].
 pub(super) enum PaletteEvent {
-    /// The palette just closed (⎋, scrim click, submit, or a command ran).
-    /// The root repaints so the landing launcher and the New Tab button drop
-    /// their active state.
-    Closed,
-    /// The query text changed. The landing page (root-rendered) deepens its
-    /// focus frost with input length, so a child notify alone is not enough —
-    /// the root must repaint too.
-    Changed,
     /// A command was chosen. The view has ALREADY closed itself —
     /// palette_closed must reach the host before any command that re-grabs
     /// key focus — and the root runs it through [`BrowserFrame::run_command`],
@@ -41,175 +28,103 @@ pub(super) enum PaletteEvent {
     },
 }
 
-impl gpui::EventEmitter<PaletteEvent> for PaletteView {}
-
-pub(super) struct PaletteView {
+/// The command palette: a centered half-window modal with switch-to-tab
+/// suggestions, host omnibox autocomplete, and command actions.
+pub(super) struct PaletteState {
     /// Shared per-window state — read for tabs/account/url_text and the
-    /// host-pushed `palette_suggestions`, which a new query clears. Never
-    /// the root entity handle: the root may update this view, never the
-    /// reverse.
+    /// host-pushed `palette_suggestions`, which a new query clears.
     state: Rc<RefCell<WindowState>>,
-    /// The frame's resolved chrome tokens, written at the top of the root
-    /// render. Cloned out under a scoped borrow at the top of render.
-    theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
-    overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
-    /// Which palette (if any) is open. `Closed` renders as `gpui::Empty`.
+    /// Which palette (if any) is open.
     mode: PaletteMode,
-    /// Mirror of the input component's text, kept in sync by the
-    /// [`InputEvent::Change`] subscription so render/submit never need to
-    /// read the input entity.
+    /// The query, as the chrome's field last reported it.
     input: String,
     /// The row ↑↓ or the pointer armed; 0 = none picked ([`Self::armed`]).
     selection: usize,
-    /// The results list's scroll: rows past [`RESULTS_MAX_ROWS`] scroll, and
-    /// ↑↓ keep the armed row in view.
-    results_scroll: gpui::ScrollHandle,
     /// The panel's entry: it fades in rising [`anim::PANEL_RISE`]. A close is
     /// a cut, so this resets with it.
     presence: anim::Presence,
-    /// Production GPUI text input used by the command palette. Clipboard,
-    /// selection, IME composition, cursor movement, mouse selection, and the
-    /// blinking caret all stay inside the reusable component instead of being
-    /// reimplemented by Tangent's chrome.
-    palette_input: Entity<InputState>,
-    _input_subscription: gpui::Subscription,
+    /// What the root still has to carry out, in order.
+    events: Vec<PaletteEvent>,
     /// How many times the palette has opened: a chrome drawing it starts
     /// its editing afresh on each opening.
     opened: u64,
-}
-
-/// How many result rows show before the list scrolls; the half row past
-/// a whole number says there is more.
-const RESULTS_MAX_ROWS: f32 = 8.5;
-
-/// One palette row: an open-tab match, a suggestion or a command, in the
-/// shared [`components::list_row`] language.
-///
-/// There is one highlight, never two: the pointer arms the row it MOVES over
-/// (a list re-laying out under a resting pointer arms nothing), so the
-/// keyboard and the mouse share a single selection and Enter always acts on
-/// the row that looks selected, and a click does what Enter on it does
-/// ([`PaletteView::activate`]). `arm` is the row's selection index.
-fn palette_row(
-    theme: &Theme,
-    id: String,
-    title: &str,
-    arm: usize,
-    armed: bool,
-    cx: &mut Context<PaletteView>,
-) -> gpui::Stateful<gpui::Div> {
-    components::list_row(theme, id, armed)
-        .role(gpui::Role::ListItem)
-        .aria_label(title.to_string())
-        .aria_selected(armed)
-        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-            if this.selection != arm {
-                this.selection = arm;
-                cx.notify();
-            }
-        }))
-        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| _ = this.activate(arm, cx)))
-}
-
-/// A space's dot beside its name: the plate its own armed rows wear
-/// ([`components::list_armed_fill`] there), so the colour you are about to
-/// switch into is the colour you saw.
-fn space_dot(space: &crate::state::Space) -> gpui::Div {
-    let tone = components::list_armed_fill(&Theme::resolve(&space.theme));
-    div().flex_none().size(px(8.0)).rounded_full().bg(tone)
 }
 
 impl BrowserFrame {
     /// Open the command palette. Delegate with the historical signature —
     /// `tangent_gpui_window_open_palette` (lib.rs) and the chrome's URL-bar /
     /// New Tab click paths all call through the frame.
-    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_palette(&mut self, mode: PaletteMode) {
         if self.space_draft.borrow().is_presented() {
             return;
         }
         // Cmd+T on Landing focuses the page's inline affordance. The modal
         // palette remains closed, preserving the window-drag zones.
         if mode == PaletteMode::NewTab && self.state.borrow().empty_state {
-            if self.palette.read(cx).is_open() {
-                self.palette.update(cx, |palette, cx| palette.close(cx));
+            if self.palette.is_open() {
+                self.palette.close();
             }
-            self.landing_input
-                .update(cx, |input, cx| input.focus_fresh(window, cx));
-            cx.notify();
+            self.landing_input.focus_fresh();
             return;
         }
-        self.palette
-            .update(cx, |palette, cx| palette.open(mode, window, cx));
-        // The root paints the New Tab button's active state.
-        cx.notify();
+        self.palette.open(mode);
     }
 
     /// Close the command palette. Delegate with the historical signature used
     /// by `tangent_gpui_window_close_palette` (lib.rs).
-    pub fn close_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette.update(cx, |palette, cx| palette.close(cx));
-        cx.notify();
+    pub fn close_palette(&mut self) {
+        self.palette.close();
+    }
+
+    /// Carry out what the palette asked of the root, in the order it asked.
+    pub(super) fn run_palette_events(&mut self) {
+        for event in self.palette.take_events() {
+            match event {
+                // The palette, the menu bar and the keyboard share one executor.
+                PaletteEvent::RunCommand(command) => self.run_command(command),
+                PaletteEvent::SwitchToTab { space, target } => {
+                    self.request_space_switch(space);
+                    self.emit(HostEvent::TabSelected { target });
+                }
+            }
+        }
     }
 }
 
-impl PaletteView {
-    pub(super) fn new(
-        state: Rc<RefCell<WindowState>>,
-        theme: Rc<RefCell<Theme>>,
-        bridge: HostBridge,
-        overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(super::page_identity::ADDRESS_PLACEHOLDER));
-        let input_subscription = cx.subscribe(
-            &palette_input,
-            |this: &mut PaletteView, input, event, cx| match event {
-                // The input reports a change on Enter with the text
-                // unchanged; only an edit is a new query (a repeat would
-                // restart the host's autocomplete after the bar closed).
-                InputEvent::Change => {
-                    let value = input.read(cx).value().to_string();
-                    if value != this.input {
-                        this.input_changed(value, cx);
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.submit(cx),
-                InputEvent::Focus | InputEvent::Blur => {}
-            },
-        );
-        PaletteView {
+impl PaletteState {
+    pub(super) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Self {
+        PaletteState {
             state,
-            theme,
             bridge,
-            overlay_glass,
             mode: PaletteMode::Closed,
             input: String::new(),
             selection: 0,
-            results_scroll: gpui::ScrollHandle::new(),
             presence: anim::Presence::default(),
-            palette_input,
-            _input_subscription: input_subscription,
+            events: Vec::new(),
             opened: 0,
         }
     }
 
-    /// The query is now `value`: the one path every edit takes, from this
-    /// view's input or from a chrome that edits it.
-    fn input_changed(&mut self, value: String, cx: &mut Context<Self>) {
+    fn take_events(&mut self) -> Vec<PaletteEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The entry is still moving.
+    pub(super) fn is_moving(&self) -> bool {
+        self.presence.is_moving()
+    }
+
+    /// The query is now `value`: the one path every edit takes.
+    fn input_changed(&mut self, value: String) {
         self.input = value.clone();
         self.selection = 0;
-        self.results_scroll.set_offset(gpui::Point::default());
         // Drive host omnibox autocomplete: the host runs its
         // AutocompleteController and pushes back suggestions
         // (WindowState.palette_suggestions).
         let generation = self.state.borrow_mut().next_palette_query();
         self.bridge.emit(HostEvent::PaletteQuery { input: value, generation });
-        cx.emit(PaletteEvent::Changed);
-        cx.notify();
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -220,11 +135,10 @@ impl PaletteView {
         self.mode
     }
 
-    pub(super) fn open(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, mode: PaletteMode) {
         self.mode = mode;
         self.opened += 1;
         self.selection = 0;
-        self.results_scroll.set_offset(gpui::Point::default());
         self.input = if mode == PaletteMode::Navigate {
             // Cmd-L and a URL-strip click edit the current address, just
             // like a native location field. Select-all keeps replacement
@@ -234,19 +148,7 @@ impl PaletteView {
             String::new()
         };
         self.state.borrow_mut().palette_suggestions.clear();
-        let initial_value = self.input.clone();
-        self.palette_input.update(cx, |input, cx| {
-            input.set_value(initial_value, window, cx);
-            input.focus(window, cx);
-        });
-        if mode == PaletteMode::Navigate {
-            // `set_value` deliberately resets selection. Dispatch the input
-            // component's own SelectAll action after focus so Cmd-L preserves
-            // native left/right collapse and replacement behavior.
-            window.dispatch_action(Box::new(SelectAll), cx);
-        }
-        self.presence.set(true, cx, |view| &view.presence);
-        cx.notify();
+        self.presence.set(true);
     }
 
     /// Close the palette. Deliberately NOT idempotence-guarded: the host's
@@ -254,44 +156,11 @@ impl PaletteView {
     /// palette_closed echo even when the palette was already closed
     /// (palette_closed → C++ StopPaletteAutocomplete; the deferred FIFO
     /// covers the reentrancy).
-    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self) {
         self.mode = PaletteMode::Closed;
         // ⎋ is a scissor cut: no exit animation.
         self.presence = anim::Presence::default();
         self.bridge.emit(HostEvent::PaletteClosed);
-        cx.emit(PaletteEvent::Closed);
-        cx.notify();
-    }
-
-    /// Keystrokes while the palette is open: ⎋ closes, ↑↓ arm a suggestion
-    /// row. Text editing, clipboard commands, selection, cursor movement,
-    /// Enter, and IME are owned by gpui-component's [`InputState`] (keys reach
-    /// it via `frame::dispatch_keystroke`'s simulated-IME fallback).
-    pub(super) fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
-            "escape" => self.close(cx),
-            // The reusable input emits PressEnter; handling it there avoids
-            // submitting twice when its key binding also receives this event.
-            "enter" | "return" => {}
-            "down" | "up" => {
-                // ↑↓ arms across EVERY section in visual order: open-tab
-                // matches, host autocomplete rows, command actions.
-                // `arming_counts` mirrors each section's render filter
-                // exactly so the index math never drifts.
-                let (tabs, auto, cmds) = self.arming_counts();
-                let count = tabs + auto + cmds;
-                let armed = self.armed();
-                self.selection = if keystroke.key == "down" { (armed + 1).min(count) } else { armed.saturating_sub(1) };
-                // Rows are the results list's direct children in arming
-                // order, so arm N is child N - 1.
-                if let Some(row) = self.selection.checked_sub(1) {
-                    self.results_scroll.scroll_to_item(row);
-                }
-                cx.notify();
-            }
-            _ => {}
-        }
     }
 
     /// Open tabs matching the palette input, best-first. Prefix matches beat
@@ -342,30 +211,30 @@ impl PaletteView {
 
     /// Switch to a suggested tab, through the root when it lives in another
     /// space.
-    fn choose_tab(&mut self, tab: &crate::state::Tab, cx: &mut Context<Self>) {
+    fn choose_tab(&mut self, tab: &crate::state::Tab) {
         let target = tab.key.clone();
         if self.state.borrow().active_space_id == Some(tab.space_id) {
             self.bridge.emit(HostEvent::TabSelected { target });
         } else {
-            cx.emit(PaletteEvent::SwitchToTab { space: tab.space_id, target });
+            self.events.push(PaletteEvent::SwitchToTab { space: tab.space_id, target });
         }
-        self.close(cx);
+        self.close();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self) {
         let (mode, input, selection) = (self.mode, self.input.clone(), self.armed());
         if input.is_empty() && selection == 0 {
-            self.close(cx);
+            self.close();
             return;
         }
         // An armed row acts instead of navigating, as its click does.
-        if selection > 0 && self.activate(selection, cx) {
+        if selection > 0 && self.activate(selection) {
             return;
         }
         // A strong command match outranks search: "pip" runs Picture in
         // Picture, it doesn't Google pip.
         if let Some(command) = self.strong_command_match(&input) {
-            self.run_command(command, cx);
+            self.run_command(command);
             return;
         }
         let target = match mode {
@@ -373,62 +242,29 @@ impl PaletteView {
             _ => "active",
         };
         self.bridge.emit(HostEvent::Navigate { target, input });
-        self.close(cx);
+        self.close();
     }
 
     /// Act on row `arm` (1-based, in `arming_counts`' visual order) as a
     /// click on it and Enter on it both do: a tab switches, a host
     /// suggestion loads its exact URL, a command runs. False when no row
     /// has that index.
-    fn activate(&mut self, arm: usize, cx: &mut Context<Self>) -> bool {
+    fn activate(&mut self, arm: usize) -> bool {
         let ((tabs, auto, _), ix, input) = (self.arming_counts(), arm - 1, self.input.clone());
         if ix < tabs {
             let Some(tab) = self.palette_tab_suggestions(&input).get(ix).cloned() else { return false };
-            self.choose_tab(&tab, cx);
+            self.choose_tab(&tab);
         } else if ix < tabs + auto {
             let Some(url) = self.state.borrow().palette_suggestions.get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
             let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
             self.bridge.emit(HostEvent::PaletteSuggestionChosen { url, target });
-            self.close(cx);
+            self.close();
         } else if let Some(command) = self.filtered_commands(&input).into_iter().nth(ix - tabs - auto) {
-            self.run_command(command, cx);
+            self.run_command(command);
         } else {
             return false;
         }
         true
-    }
-
-    /// Host omnibox autocomplete rows (history / search / URL completion),
-    /// rendered below the open-tab matches. Picking one navigates to its exact
-    /// URL via `palette_suggestion_chosen`.
-    fn render_palette_autocomplete(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let suggestions = self.state.borrow().palette_suggestions.clone();
-        // ↑↓ arming continues past the open-tab matches into these rows.
-        let tab_count = self.palette_tab_suggestions(&self.input).len();
-        let selection = self.armed();
-        let query = self.input.clone();
-        suggestions.into_iter().enumerate().map(|(ix, sug)| {
-                    use crate::state::PaletteSuggestionKind::*;
-                    // The glyph says what the row does; a page also says
-                    // where it goes. A search needs no caption: its glyph
-                    // and its words are the whole story.
-                    let (glyph, detail) = match sug.kind {
-                        Search => (crate::icons::SEARCH, None),
-                        History => (crate::icons::HISTORY, Some(format_url(&sug.url))),
-                        Url => (crate::icons::GLOBE, Some(format_url(&sug.url))),
-                    };
-                    let arm = tab_count + ix + 1;
-                    let armed = selection == arm;
-                    palette_row(theme, format!("palette-sug-{ix}"), &sug.title, arm, armed, cx)
-                        .child(components::list_row_glyph(theme, glyph, armed))
-                        .child(components::list_row_title(theme, &sug.title, &query, armed))
-                        .children(detail.map(|detail| components::list_row_detail(theme, detail, armed).flex_1()))
-                        .into_any_element()
-                }).collect()
     }
 
     /// A "strong" command match: the query is one of a command's own names
@@ -486,171 +322,15 @@ impl PaletteView {
         }
     }
 
-    fn render_palette_commands(
-        &self,
-        input: &str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let matches = self.filtered_commands(input);
-        // ↑↓ arming continues into this section after tabs + autocomplete.
-        let (tabs, auto, _) = self.arming_counts();
-        let arm_base = tabs + auto;
-        let selection = self.armed();
-        matches.into_iter().enumerate().map(|(ix, command)| {
-                    let row = crate::commands::row(command);
-                    let label = row.label_str();
-                    let glyph = row
-                        .palette
-                        .map_or(crate::icons::SEARCH, |entry| entry.glyph);
-                    let key = row.key.map(crate::commands::Key::glyphs);
-                    let arm = arm_base + ix + 1;
-                    let armed = selection == arm;
-                    palette_row(theme, format!("palette-cmd-{ix}"), label, arm, armed, cx)
-                        .child(components::list_row_glyph(theme, glyph, armed))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(components::list_row_title(theme, label, input, armed)),
-                        )
-                        // The same key the menu bar shows (both read the
-                        // command table), said on the armed row only.
-                        .children(key.filter(|_| armed).map(|key| components::list_row_detail(theme, key, armed).flex_none()))
-                        .into_any_element()
-                }).collect()
-    }
-
     /// Close the palette, then hand the command to the root's one executor
     /// ([`PaletteEvent::RunCommand`]).
-    fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+    fn run_command(&mut self, command: Command) {
         // Close FIRST so palette_closed is ordered before any command emitted
         // through the shared bridge FIFO.
-        self.close(cx);
-        cx.emit(PaletteEvent::RunCommand(command));
+        self.close();
+        self.events.push(PaletteEvent::RunCommand(command));
     }
 
-    fn render_palette_tabs(
-        &self,
-        suggestions: &[crate::state::Tab],
-        input: &str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let selection = self.armed();
-        let (spaces, active_space) = {
-            let state = self.state.borrow();
-            (state.presented_spaces(), state.active_space_id)
-        };
-        suggestions.iter().enumerate().map(|(ix, tab)| {
-            let arm = ix + 1;
-            let armed = selection == arm;
-            let elsewhere = spaces
-                .iter()
-                .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id);
-            palette_row(theme, format!("palette-suggestion-{ix}"), &tab.title, arm, armed, cx)
-                // The row's gap spaces it; no slot gutter on top.
-                .child(components::FaviconSlot::for_tab(theme, tab).gutter(false).size(px(components::LIST_ROW_SLOT)))
-                .child(components::list_row_title(theme, &tab.title, input, armed))
-                .child(div().flex_1())
-                // A row in another space keeps its space's dot, faint at
-                // rest. The armed row says what Enter does: change tabs (and
-                // spaces), not load.
-                .children(elsewhere.map(|space| space_dot(space).opacity(if armed { 1.0 } else { 0.5 })))
-                .children(armed.then(|| {
-                    let action = elsewhere.map_or("Switch to Tab".into(), |space| space.name.clone());
-                    components::list_row_detail(theme, action, armed).flex_none()
-                }))
-                .into_any_element()
-        }).collect()
-    }
-
-    /// The open bar: the input, then open-tab matches, host suggestions and
-    /// commands under one hairline.
-    fn render_command_palette(
-        &self,
-        input: &str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let suggestions = self.palette_tab_suggestions(input);
-        let (tabs, auto, cmds) = self.arming_counts();
-        let has_results = tabs + auto + cmds > 0;
-        // The scrim fades in with the panel.
-        let visibility = self.presence.visibility();
-        let mut overlay = components::dismiss_backdrop("palette-overlay")
-            .bg(theme.overlay.alpha(theme.overlay.a * visibility))
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(96.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close(cx);
-                }),
-            );
-        overlay = overlay.child(components::presented(
-            components::list_panel(theme, &self.overlay_glass)
-                .id("palette")
-                .role(gpui::Role::Dialog)
-                .aria_label("Command bar")
-                // The panel is the SHARED menu glass exactly as menu_surface
-                // built it: dual-kawase backdrop blur + saturation +
-                // the luminance clamp (the contrast-tested recipe). The old
-                // flat `palette_bg` tint + 20px blur overrides predated that
-                // recipe and let content behind the panel peer through.
-                //
-                // The panel is application state, not animation state. A
-                // cold embedded timer may deliver its next tick late; keep
-                // the palette visible on its first valid frame and reserve
-                // the bloom clock for decorative rise/scrim motion.
-                .overflow_hidden()
-                // Clicks inside the palette must not reach the overlay's
-                // close-on-click handler.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(components::search_field(
-                    theme,
-                    "palette-production-input",
-                    &self.palette_input,
-                ))
-                // One hairline, under the input, and only over results. The
-                // sections below run on without rules: their glyphs already
-                // say which is which.
-                .when(has_results, |palette| {
-                    palette
-                        .child(components::divider(theme))
-                        .child(
-                            // Every row, in arming order, as this list's
-                            // direct children (`handle_key` scrolls by that
-                            // index). Past RESULTS_MAX_ROWS it scrolls: ⌘T
-                            // offers the whole command table, but the panel
-                            // stays a bar, not a wall.
-                            div()
-                                .id("palette-results")
-                                .role(gpui::Role::List)
-                                .aria_label("Results")
-                                .flex()
-                                .flex_col()
-                                .py(theme.space.md)
-                                .max_h(px(components::MENU_ROW_HEIGHT * RESULTS_MAX_ROWS) + (theme.space.md * 2.0).into())
-                                .overflow_y_scroll()
-                                .track_scroll(&self.results_scroll)
-                                .children(self.render_palette_tabs(&suggestions, input, theme, cx))
-                                // Host omnibox autocomplete rows (history /
-                                // search / url), below the open-tab matches.
-                                .children(self.render_palette_autocomplete(theme, cx))
-                                // Command actions (New Space / Toggle Sidebar / Copy URL).
-                                .children(self.render_palette_commands(input, theme, cx)),
-                        )
-                }),
-            &self.presence,
-            components::PanelAnchor::Below,
-        ));
-        overlay
-    }
 }
 
 /// What a palette row is, for a chrome drawing it.
@@ -673,7 +353,7 @@ pub(crate) struct PaletteRowFact {
 }
 
 /// The open palette, as a chrome draws it: the rows in arming order and
-/// the armed one (1-based, 0 for none), as this view renders them.
+/// the armed one (1-based, 0 for none).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaletteProjection {
     pub opened: u64,
@@ -681,13 +361,12 @@ pub(crate) struct PaletteProjection {
     pub input: String,
     pub rows: Vec<PaletteRowFact>,
     pub armed: usize,
-    /// The panel's entry, linear `0..=1`: this view's presence (its bloom).
+    /// The panel's entry, linear `0..=1`: the palette's presence (its bloom).
     pub arrival: f32,
 }
 
-/// A chrome drawing this palette (the Secant overlay) reads it here and
-/// acts through the same paths this view's own input and rows take.
-impl PaletteView {
+/// The Secant command bar reads the palette here and acts through these paths.
+impl PaletteState {
     pub(super) fn projection(&self) -> Option<PaletteProjection> {
         if !self.is_open() {
             return None;
@@ -729,45 +408,30 @@ impl PaletteView {
     }
 
     /// The chrome's query is now `value`.
-    pub(super) fn input_from_chrome(&mut self, value: String, cx: &mut Context<Self>) {
+    pub(super) fn input_from_chrome(&mut self, value: String) {
         if self.is_open() && value != self.input {
-            self.input_changed(value, cx);
+            self.input_changed(value);
         }
     }
 
     /// The chrome armed row `arm` (1-based), as the pointer or ↑↓ do here.
-    pub(super) fn arm_from_chrome(&mut self, arm: usize, cx: &mut Context<Self>) {
+    pub(super) fn arm_from_chrome(&mut self, arm: usize) {
         if self.is_open() && self.selection != arm {
             self.selection = arm;
-            cx.notify();
         }
     }
 
     /// Enter in the chrome's field.
-    pub(super) fn submit_from_chrome(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit_from_chrome(&mut self) {
         if self.is_open() {
-            self.submit(cx);
+            self.submit();
         }
     }
 
     /// The chrome's row `arm` (1-based) was pressed.
-    pub(super) fn activate_from_chrome(&mut self, arm: usize, cx: &mut Context<Self>) {
+    pub(super) fn activate_from_chrome(&mut self, arm: usize) {
         if self.is_open() && arm > 0 {
-            self.activate(arm, cx);
+            self.activate(arm);
         }
-    }
-}
-
-impl Render for PaletteView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.mode == PaletteMode::Closed {
-            return gpui::Empty.into_any_element();
-        }
-        // Scoped borrows, cloned out: no RefCell borrow may live across the
-        // listeners built below.
-        let theme = self.theme.borrow().clone();
-        let input = self.input.clone();
-        self.render_command_palette(&input, &theme, cx)
-            .into_any_element()
     }
 }

@@ -23,18 +23,6 @@ pub(super) enum SiteMarker {
     File,
 }
 
-impl SiteMarker {
-    /// The words shown beside the glyph. A lock needs none; a warning must
-    /// say what it warns about.
-    pub(super) fn label(self) -> Option<&'static str> {
-        match self {
-            Self::NotSecure => Some("Not secure"),
-            Self::Dangerous => Some("Dangerous"),
-            Self::Secure | Self::File => None,
-        }
-    }
-}
-
 /// The one phrase for "type where to go": the command bar's and Landing's
 /// placeholder, and the top bar's when it has no address.
 pub(super) const ADDRESS_PLACEHOLDER: &str = "Search or enter address";
@@ -180,7 +168,7 @@ mod tests {
         let https = page("https://example.com/", SecurityLevel::Secure);
         assert_eq!(http.label, https.label);
         assert_ne!(http.marker, https.marker);
-        assert_eq!(http.marker.and_then(SiteMarker::label), Some("Not secure"));
+        assert_eq!(http.marker, Some(SiteMarker::NotSecure));
     }
 
     #[test]
