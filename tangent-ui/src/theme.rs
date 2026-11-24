@@ -499,8 +499,9 @@ pub struct Theme {
     /// tone in dark.
     pub viewport_top_bg: Hsla,
     /// RESOLVED grain in Secant `.grain()` units: already through the
-    /// perceptual ramp, `0.13·g^1.4`, NOT the stored detent `g` (that lives
-    /// in [`SpaceTheme::grain`]). See [`GRAIN_LAYER_MAX`].
+    /// per-appearance ramp (light `0.114·g^1.4`, dark `0.33·g`), NOT the
+    /// stored detent `g` (that lives
+    /// in [`SpaceTheme::grain`]). See [`resolved_grain`].
     pub grain: f32,
 
     // --- Panels & inputs ----------------------------------------------------
@@ -930,7 +931,7 @@ impl Theme {
             frame_offsets,
             frame_base,
             frame_finish: FrameFinish::resolve(seeds.len(), dark),
-            grain: resolved_grain(input.grain),
+            grain: resolved_grain(input.grain, input.appearance),
             palette_bg,
             input_bg: ink.alpha(input_a),
             url_pill_bg: ink.alpha(input_a),
@@ -1711,15 +1712,30 @@ impl IdentityRamp {
 
 // --- Derivation helpers ------------------------------------------------------
 
-/// The strongest grain, in Secant `.grain()` units: soft film grain, "paper,
-/// never static".
-pub const GRAIN_LAYER_MAX: f32 = 0.13;
+/// The strongest grain on a light frame, in Secant `.grain()` units. Secant's
+/// grain is a darkening multiply (each texel darkens the surface in proportion
+/// to its own value, never lightens it), so a light surface shows every level
+/// of it: at `0.114` the 1.0 detent is a cotton-paper tooth, not grey sand.
+pub const GRAIN_LIGHT_MAX: f32 = 0.114;
 
-/// The perceptual grain ramp: `0.13 · g^1.4`, in Secant `.grain()`
-/// units. The exponent spreads the visible change across all detents instead
-/// of cramming it into the first quarter.
-fn resolved_grain(g: f32) -> f32 {
-    GRAIN_LAYER_MAX * g.clamp(0.0, 1.0).powf(1.4)
+/// The strongest grain on a dark frame. The same multiply on a surface a few
+/// levels above black only moves it by a few levels, so the dark ramp needs
+/// a larger `a` to register at all: `0.33` gives the 0.75 detent a ~2 level
+/// velvet film and the 0.25/0.50 detents a visible tooth, still with zero
+/// white specks (multiply cannot lighten).
+pub const GRAIN_DARK_MAX: f32 = 0.33;
+
+/// The grain ramp, per appearance, in Secant `.grain()` units.
+/// Light is perceptual (`g^1.4`, which spreads the visible change across all
+/// detents on a surface where every level shows); dark is linear, because the
+/// multiply already compresses it near black and an exponent would leave the
+/// low detents invisible.
+fn resolved_grain(g: f32, appearance: Appearance) -> f32 {
+    let g = g.clamp(0.0, 1.0);
+    match appearance {
+        Appearance::Light => GRAIN_LIGHT_MAX * g.powf(1.4),
+        Appearance::Dark => GRAIN_DARK_MAX * g,
+    }
 }
 
 /// Label ink for a fill of `accent`: black or white, whichever contrasts more.
@@ -2486,22 +2502,45 @@ mod tests {
         }
     }
 
-    /// §8: the grain ramp, in Secant `.grain()` units: 0.13·g^1.4. Midnight
-    /// stays grain-free so existing spaces keep matching their preset chip.
+    /// The grain ramp, in Secant `.grain()` units, per appearance: light
+    /// 0.114·g^1.4 (paper tooth, never grey sand), dark 0.33·g (linear, so the
+    /// low detents register under the multiply). Midnight stays grain-free so
+    /// existing spaces keep matching their preset chip.
     #[test]
     fn grain_ramp_is_perceptual() {
-        let layer = |g: f32| {
+        let layer = |g: f32, appearance: Appearance| {
             let mut theme = SpaceTheme::default_dark();
+            theme.appearance = appearance;
             theme.grain = g;
             Theme::resolve(&theme).grain
         };
-        assert_eq!(layer(0.0), 0.0);
-        assert!((layer(0.25) - 0.019).abs() < 0.001);
-        assert!((layer(0.50) - 0.049).abs() < 0.001);
-        assert!((layer(0.75) - 0.087).abs() < 0.001);
-        assert!((layer(1.00) - 0.130).abs() < 0.001);
+        for (appearance, detents) in [
+            (Appearance::Light, [0.0163, 0.0432, 0.0761, 0.1140]),
+            (Appearance::Dark, [0.0825, 0.1650, 0.2475, 0.3300]),
+        ] {
+            assert_eq!(layer(0.0, appearance), 0.0);
+            for (g, want) in [0.25, 0.50, 0.75, 1.00].into_iter().zip(detents) {
+                let got = layer(g, appearance);
+                assert!((got - want).abs() < 0.0005, "{appearance:?} {g}: {got} != {want}");
+            }
+        }
         assert_eq!(PRESETS[0].grain, 0.0);
         assert_eq!(Theme::default_dark().frame_paint().grain, 0.0);
+    }
+
+    /// A dark↔light swipe carries the resolved grain linearly: no pop at the
+    /// appearance flip.
+    #[test]
+    fn grain_lerps_across_appearances() {
+        let dark = Theme::resolve(&SpaceTheme { grain: 0.75, ..SpaceTheme::default_dark() });
+        let mut light_in = SpaceTheme { grain: 0.75, ..SpaceTheme::default_dark() };
+        light_in.appearance = Appearance::Light;
+        let light = Theme::resolve(&light_in);
+        let at = |t: f32| Theme::lerp(&dark, &light, t).grain;
+        for t in [0.0, 0.25, 0.49, 0.5, 0.51, 0.75, 1.0] {
+            let want = dark.grain + (light.grain - dark.grain) * t;
+            assert!((at(t) - want).abs() < 1e-6, "t={t}: {} != {want}", at(t));
+        }
     }
 
     fn glass(theme: SpaceTheme, translucency: f32) -> Theme {

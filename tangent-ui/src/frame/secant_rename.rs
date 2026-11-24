@@ -45,14 +45,22 @@ fn editor(cx: &mut Cx, model: &RenameModel, on_enter: Option<HostEvent>, host: &
     let seed = model.rename.seed.clone();
     let value = cx.state(&format!("rename-{}", model.serial), move || seed);
     let (edit, commit, cancel) = (host.clone(), host.clone(), host.clone());
+    // Single-line field text draws from the top of its content box; pad
+    // vertically so the 12-13pt glyphs sit centered inside the 28pt box
+    // (`ROW_HEIGHT - 8.0`) on the exact baseline of the row title.
+    let vpad = ((ROW_HEIGHT - 8.0 - model.text * 1.25) * 0.5).max(3.0);
     field(value)
         .key(FIELD)
         .label(RENAME_LABEL)
         .font_size(model.text)
+        .weight(500.0)
         .focus_ring(false)
-        .padding_xy(4.0, 0.0)
+        .padding_xy(6.0, vpad)
         .radius(model.radius)
+        .squircle()
         .fill(paint(model.plate))
+        .hairline(Ink::Focus)
+        .border_place(secant::paint::BorderPlace::Inside)
         .on_edit(move |_, text| edit.request(RootRequest::Rename(RenamePress::Edit(text.to_string()))))
         .on_submit(move |act| {
             if let Some(event) = &on_enter {

@@ -1875,6 +1875,22 @@ impl BrowserFrame {
                     state.collapsed_saved_folders.insert(key);
                 }
             }
+            secant_sidebar::RootRequest::BeginRenameSaved(key) => {
+                let mut state = self.state.borrow_mut();
+                if let Some(space) = state.active_space_id
+                    && let Some(row) = state
+                        .saved_tabs
+                        .iter()
+                        .find(|row| row.space_id() == space && !row.is_folder && row.key() == key)
+                {
+                    let target = row.target();
+                    let seed = row.title.clone();
+                    state.begin_rename(crate::state::Rename {
+                        target: crate::state::RenameTarget::Saved { target, is_folder: false },
+                        seed,
+                    });
+                }
+            }
         }
     }
 

@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::{
-    CARD_RADIUS, Glyph, PEEK_RECEDE_INSET, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
+    CARD_RADIUS, Glyph, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
     top_bar, url_pill,
 };
 
@@ -366,8 +366,10 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         StripSurface::Draft => None,
     };
     let cap = cap_fill.map(|fill| {
+        // `model.top` is already the receded island's top from `island_edges`
+        // (`EDGE_PADDING + PEEK_RECEDE_INSET * recede`), matching `peek_strip_scrim`.
         el().left(model.left)
-            .top(model.top + PEEK_RECEDE_INSET * model.recede.clamp(0.0, 1.0))
+            .top(model.top)
             .size(width, TOOLBAR_HEIGHT)
             .radii([r, r, 0.0, 0.0])
             .squircle()

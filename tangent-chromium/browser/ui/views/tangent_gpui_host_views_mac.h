@@ -84,6 +84,26 @@ API_AVAILABLE(macos(26.0))
 // (HostEvent::InputClaims), so a control GPUI paints over the page can never be
 // dead the way the Peek controls once were. Empty array: no claims.
 @property(nonatomic, copy) NSArray<NSValue*>* inputClaimsTopDown;
+// Docked DevTools dividers, TOP-DOWN view coordinates: column dividers show
+// the left-right resize cursor, row (bottom-dock) dividers the up-down one.
+// GPUI's input claims already route their presses here; these only give the
+// cursor an AppKit owner. Over the island the views tree never consults
+// TangentBrowserView::GetCursor (RootView asks the pane's NativeViewHost,
+// which answers null, i.e. an arrow) and the web views underneath set their
+// own cursors, so GPUI's resize cursor lasted until the next move. Set via
+// SetDevToolsDividersGpuiMac.
+@property(nonatomic, copy) NSArray<NSValue*>* columnDividersTopDown;
+@property(nonatomic, copy) NSArray<NSValue*>* rowDividersTopDown;
+// The resize cursor of the divider drag in progress: set by a press inside a
+// divider, cleared by its release; nil otherwise. AppKit delivers that whole
+// drag to this view, which re-asserts the cursor on every step so it holds
+// while the pointer sweeps over the page or DevTools.
+@property(nonatomic, readonly) NSCursor* dividerDragCursor;
+// The composite pool for WindowSetIslandFrameGpuiMac (IOSurface-backed
+// CVPixelBuffers) and the next one to draw into. Owned here so it dies with
+// the window.
+@property(nonatomic, copy) NSArray* islandFrameSurfaces;
+@property(nonatomic, assign) NSUInteger islandFrameNext;
 // Colorless blur backdrop for Landing and whole-frame space glass. Lives at
 // the BACK of the same content view (below this host view and web content), so
 // it only ever shows through GPUI transparency (and Landing's transparent

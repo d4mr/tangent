@@ -128,8 +128,8 @@ void TangentBrowserView::Layout(PassKey key) {
   // and a live one re-pins its buffer so a window/sidebar resize while an
   // overlay popup is open cannot letterbox the page.
   SyncContentFrameCapture();
-  if (content_frame_capturer_ && content_frame_capturer_->IsCapturing()) {
-    content_frame_capturer_->UpdateCaptureSize();
+  for (CapturedSurface& surface : captured_surfaces_) {
+    surface.capturer->UpdateCaptureSize();
   }
 }
 
@@ -717,6 +717,23 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
   if (sidebar_resizing_ || (handle_x > 0 && dx <= 6 &&
                             event.location().y() >= gpui_content_bounds_.y())) {
     return ui::Cursor(ui::mojom::CursorType::kColumnResize);
+  }
+  // The docked DevTools dividers, hovered (unless a palette or menu floats
+  // over them) or mid-drag. Over the island the views tree mostly asks a
+  // pane's NativeViewHost instead of this view, so the host NSView's cursor
+  // rects and drag hold (SetDevToolsDividersGpuiMac) carry the cursor there;
+  // this answers wherever RootView does ask here.
+  std::optional<bool> divider_column = DevToolsDividerDragGpuiMac(gpui_handle_);
+  if (!divider_column && tangent_layout_ && !gpui_wants_keys_ &&
+      !gpui_transient_ui_open_) {
+    if (const std::optional<GpuiDevToolsDivider> divider =
+            tangent_layout_->DividerAt(event.location())) {
+      divider_column = divider->column;
+    }
+  }
+  if (divider_column) {
+    return ui::Cursor(*divider_column ? ui::mojom::CursorType::kColumnResize
+                                      : ui::mojom::CursorType::kRowResize);
   }
   return BrowserView::GetCursor(event);
 }

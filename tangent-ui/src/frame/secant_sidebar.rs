@@ -137,6 +137,8 @@ pub(crate) enum RootRequest {
     ToggleSavedSection,
     /// Toggle whether one saved folder is collapsed.
     ToggleSavedFolder(crate::state::SavedKey),
+    /// Double-clicking a saved tab row opens inline rename for it.
+    BeginRenameSaved(crate::state::SavedKey),
 }
 
 impl Host {
@@ -162,30 +164,95 @@ impl Host {
         state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
     }
 
-    /// A Today row dropped at insertion `slot` of the Today list: the
-    /// reorder GPUI's drop asks for ([`today_reorder_anchor`]), nothing when
-    /// it lands where it was.
+    /// A row dropped at insertion `slot` of the Today list: a Today tab
+    /// reorders ([`today_reorder_anchor`]); a Favorite or Saved tab is demoted
+    /// into Today (materialized first if unloaded so it opens as a live Today
+    /// tab rather than disappearing).
     fn today_dropped(&self, dragged: &EntryId, today: &[crate::state::TabKey], slot: usize) {
-        let EntryId::Live(key) = dragged else { return };
-        let Some(cur) = today.iter().position(|row| row == key) else { return };
-        if let Some(before_tab_id) = today_reorder_anchor(today, cur, slot) {
-            self.emit(HostEvent::TabReordered { target: key.clone(), before_tab_id });
-            self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+        match dragged {
+            EntryId::Live(key) => {
+                let Some(cur) = today.iter().position(|row| row == key) else { return };
+                if let Some(before_tab_id) = today_reorder_anchor(today, cur, slot) {
+                    self.emit(HostEvent::TabReordered { target: key.clone(), before_tab_id });
+                    self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+                }
+            }
+            EntryId::Saved(key) => {
+                let found = {
+                    let state = self.state.borrow();
+                    state.active_space_id.and_then(|space| {
+                        let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder)?;
+                        Some((row.target(), state.saved_is_loaded(row)))
+                    })
+                };
+                let Some((target, loaded)) = found else { return };
+                if !loaded {
+                    self.emit(HostEvent::SavedTabActivated { target: target.clone() });
+                }
+                self.emit(HostEvent::SavedTabRemoved { target });
+                self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+            }
         }
     }
 
-    /// A Today row dropped on the Saved rows at visible slot `slot`: saved
-    /// in front of the root-level row there, or appended (a slot inside a
-    /// folder degrades to append, as GPUI's AddRow does).
+    /// A row dropped on the Saved rows at visible slot `slot`: a Today tab is
+    /// saved in front of the root-level row there (or appended); a Favorite or
+    /// Saved row moves to that folder/slot via `SavedTabMovedToFolder`.
     fn saved_dropped(&self, dragged: &EntryId, slot: usize) {
-        let EntryId::Live(key) = dragged else { return };
-        let anchor = {
+        match dragged {
+            EntryId::Live(key) => {
+                let anchor = {
+                    let state = self.state.borrow();
+                    let Some(space) = state.active_space_id else { return };
+                    let target = state.saved_slot_target(space, slot);
+                    target.parent_folder.is_none().then_some(target.before).flatten()
+                };
+                self.emit(HostEvent::TabSaveRequested { target: key.clone(), before_saved_id: InsertBefore::saved(anchor.as_ref()) });
+                self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+            }
+            EntryId::Saved(key) => {
+                let move_op = {
+                    let state = self.state.borrow();
+                    let Some(space) = state.active_space_id else { return };
+                    let Some(row) = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder) else { return };
+                    let drop_target = state.saved_slot_target(space, slot);
+                    if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
+                        return;
+                    }
+                    let folder_id = drop_target.parent_folder.as_ref().map(|folder| folder.uuid().to_string()).unwrap_or_default();
+                    let before_saved_id = InsertBefore::saved(drop_target.before.as_ref());
+                    Some((row.target(), folder_id, before_saved_id))
+                };
+                if let Some((target, folder_id, before_saved_id)) = move_op {
+                    self.emit(HostEvent::SavedTabMovedToFolder { target, folder_id, before_saved_id });
+                    self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
+                }
+            }
+        }
+    }
+
+    /// A row dropped onto the middle of a saved folder: a Favorite or Saved
+    /// row moves into that folder at its end.
+    fn saved_dropped_into_folder(&self, dragged: &EntryId, folder_key: &SavedKey) {
+        let EntryId::Saved(key) = dragged else { return };
+        if key == folder_key {
+            return;
+        }
+        let target = {
             let state = self.state.borrow();
             let Some(space) = state.active_space_id else { return };
-            let target = state.saved_slot_target(space, slot);
-            target.parent_folder.is_none().then_some(target.before).flatten()
+            let Some(row) = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder) else { return };
+            let drop_target = crate::state::SavedDropTarget { parent_folder: Some(folder_key.clone()), before: None };
+            if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
+                return;
+            }
+            row.target()
         };
-        self.emit(HostEvent::TabSaveRequested { target: key.clone(), before_saved_id: InsertBefore::saved(anchor.as_ref()) });
+        self.emit(HostEvent::SavedTabMovedToFolder {
+            target,
+            folder_id: folder_key.uuid().to_string(),
+            before_saved_id: InsertBefore::APPEND,
+        });
         self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
     }
 
@@ -387,6 +454,7 @@ fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
+        .renaming(renaming.is_some())
         .audio(audio(entry))
         .press_on(PressOn::Down)
         .claims(false)
@@ -464,19 +532,28 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
     let renaming = rename.filter(|model| model.rename.is_saved(&key, false));
     let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
     let loaded = entry.loaded;
-    let (activate, menu, control) = (host.clone(), host.clone(), host.clone());
-    let (menu_key, control_key) = (key.clone(), key.clone());
+    let (activate, dbl, menu, control) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let (dbl_key, menu_key, control_key) = (key.clone(), key.clone(), key.clone());
+    let is_renaming = renaming.is_some();
     let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
+        .renaming(is_renaming)
         .indent(depth)
         .claims(false)
         // No focus of its own: the press focuses the sidebar.
         .focus_on_press(false)
         .drag(entry.id.clone())
         .on_press(move |_, _| {
-            if let Some(target) = activate.saved_target(&key) {
+            if !is_renaming
+                && let Some(target) = activate.saved_target(&key)
+            {
                 activate.emit(HostEvent::SavedTabActivated { target });
+            }
+        })
+        .on_double_click(move |_, _| {
+            if !is_renaming {
+                dbl.request(RootRequest::BeginRenameSaved(dbl_key.clone()));
             }
         })
         .on_context_menu(move |_, _| {
@@ -980,12 +1057,17 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         starts.push(at);
         match row.folder {
             Some((collapsed, _)) => {
-                let (drop, toggle, menu) = (host.clone(), host.clone(), host.clone());
-                let (toggle_id, menu_id) = (row.entry.id.clone(), row.entry.id.clone());
+                let (drop, drop_into, toggle, menu) = (host.clone(), host.clone(), host.clone(), host.clone());
+                let (toggle_id, menu_id, folder_id) = (row.entry.id.clone(), row.entry.id.clone(), row.entry.id.clone());
+                let renaming = extras.rename.as_ref().filter(|model| match &row.entry.id {
+                    EntryId::Saved(key) => model.rename.is_saved(key, true),
+                    EntryId::Live(_) => false,
+                });
                 // Opening and closing is this window's (GPUI flips its
                 // state as the button goes down; the host is not told).
                 let mut folder = folder_row(cx, row.entry.title.clone(), !collapsed)
                     .key(row_key(&row.entry.id))
+                    .renaming(renaming.is_some())
                     .press_on(PressOn::Down)
                     .claims(false)
                     .on_toggle(move |_| {
@@ -1000,14 +1082,15 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                             menu.emit(HostEvent::SavedFolderContextRequested { target });
                         }
                     })
-                    .on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, at + 1 + slot));
+                    .on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, at + 1 + slot))
+                    .on_drop_into::<EntryId>(move |_, dragged| {
+                        if let EntryId::Saved(key) = &folder_id {
+                            drop_into.saved_dropped_into_folder(&dragged, key);
+                        }
+                    });
                 while let Some((_, child)) = rows.next_if(|(_, child)| child.depth > row.depth) {
                     folder = folder.child(saved_row(cx, &child.entry, 0, extras.rename.as_ref(), host));
                 }
-                let renaming = extras.rename.as_ref().filter(|model| match &row.entry.id {
-                    EntryId::Saved(key) => model.rename.is_saved(key, true),
-                    EntryId::Live(_) => false,
-                });
                 saved = match renaming {
                     // Over the folder's own row, its rows left as they are.
                     Some(model) => saved.child(super::secant_rename::over_row(cx, folder.into(), row.depth + 1, model, None, host)),
@@ -1057,7 +1140,9 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         model.today.iter().filter_map(|entry| if let EntryId::Live(key) = &entry.id { Some(key.clone()) } else { None }).collect();
     let today = {
         let drop = host.clone();
-        row_list(cx, "Tabs").children(today).on_drop::<EntryId>(move |_, dragged, slot| {
+        // Grow to catch drops anywhere below the last tab only while a drag is
+        // live; at rest, empty space below Today stays a window-drag zone.
+        row_list(cx, "Tabs").grow(cx.drag_source().is_some()).children(today).on_drop::<EntryId>(move |_, dragged, slot| {
             drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
         })
     };
@@ -1272,7 +1357,12 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. Its bare space moves the window.
-    let lights = row()
+    // When a space has 0 favourites and a tab drag is live, overlay a
+    // zero-layout-shift Favorites drop well here so tabs can be dragged up
+    // to pin without pushing Saved/Today rows down under the pointer.
+    let empty_fav_drop = model.favorites.is_empty() && !extras.sealed && !live_is_draft && cx.drag_source().is_some();
+    let toggle = if empty_fav_drop { toggle.opacity(0.0).pass_through() } else { toggle };
+    let lights_row = row()
         .key("lights")
         .width(width)
         .height(WINDOW_INSET + TOOLBAR_HEIGHT)
@@ -1280,6 +1370,43 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .align(Align::Center)
         .window_drag()
         .child(toggle);
+    let lights = if empty_fav_drop {
+        let drop_host = host.clone();
+        let g = glaze(cx);
+        let dark = cx.theme().dark;
+        let rim = if dark { Paint::white(0.20) } else { Paint::black(0.16) };
+        let well = row()
+            .key("empty-favorites-drop")
+            .left(SIDEBAR_INSET)
+            .right(SIDEBAR_INSET)
+            .top(WINDOW_INSET)
+            .height(TOOLBAR_HEIGHT)
+            .padding_sides([LIGHTS_ROOM - SIDEBAR_INSET, 0.0, 0.0, 0.0])
+            .align(Align::Center)
+            .on_drop::<EntryId>(move |_, dragged, _| drop_host.favorite_dropped(&dragged, 0))
+            .on_drag_over::<EntryId>(|_, _| {})
+            .child(
+                row()
+                    .fill_width()
+                    .height(28.0)
+                    .padding_xy(8.0, 0.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .radius(8.0)
+                    .squircle()
+                    .fill(g.row_hover)
+                    .hairline(rim)
+                    .border_place(secant::paint::BorderPlace::Inside)
+                    .decorative()
+                    .pass_through()
+                    .child(icon(&glyph(Glyph::Plus)).size(11.0, 11.0).ink(Ink::Quiet).decorative())
+                    .child(text("Favorite").font_size(11.5).weight(500.0).ink(Ink::Quiet).decorative()),
+            );
+        stack().width(width).height(WINDOW_INSET + TOOLBAR_HEIGHT).child(lights_row).child(well)
+    } else {
+        lights_row
+    };
     let nav = column()
         .width(width)
         .grow()
@@ -1407,5 +1534,104 @@ mod favicon_tests {
         for drawn in [today(bad()), saved_list(bad()), tile(bad()), today(None), saved_list(None), tile(None)] {
             assert!(drawn.is_empty(), "no bitmap without a decoded favicon: {drawn:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_drop_tests {
+    use super::*;
+    use crate::state::{ProfileKey, SavedTab, TabKey};
+
+    fn saved_item(space: uuid::Uuid, id: u128, is_favorite: bool, loaded: bool, is_folder: bool) -> (SavedTab, Option<crate::state::Tab>) {
+        let profile = ProfileKey::new("Default");
+        let tab_key = loaded.then(|| TabKey::new(profile.clone(), uuid::Uuid::from_u128(1000 + id)));
+        let live_tab = tab_key.as_ref().map(|key| crate::state::Tab {
+            key: key.clone(),
+            title: format!("Item {id}"),
+            url: format!("https://example.com/{id}"),
+            favicon_png: None,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            space_id: space,
+            split_group: 0,
+            capture_flags: 0,
+        });
+        let row = SavedTab {
+            target: SavedTarget::new(profile, space, uuid::Uuid::from_u128(id)),
+            title: format!("Item {id}"),
+            url: if is_folder { String::new() } else { format!("https://example.com/{id}") },
+            favicon_png: None,
+            tab_key,
+            is_favorite,
+            favorite_index: if is_favorite { 0 } else { u32::MAX },
+            icon: String::new(),
+            is_folder,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        };
+        (row, live_tab)
+    }
+
+    fn setup_host(items: Vec<(SavedTab, Option<crate::state::Tab>)>) -> (Rc<Host>, uuid::Uuid) {
+        let space = uuid::Uuid::from_u128(0x5ace);
+        let (saved_tabs, tabs): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        let tabs: Vec<_> = tabs.into_iter().flatten().collect();
+        let (_frame, state) = super::super::test_frame::mount(move |state| {
+            state.active_space_id = Some(space);
+            state.saved_tabs = saved_tabs;
+            state.tabs = tabs;
+        });
+        super::super::test_frame::take_events();
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        (host, space)
+    }
+
+    #[test]
+    fn favorite_and_saved_drag_down_into_today_and_saved() {
+        let space = uuid::Uuid::from_u128(0x5ace);
+        let fav_loaded = saved_item(space, 1, true, true, false);
+        let fav_unloaded = saved_item(space, 2, true, false, false);
+        let saved_loaded = saved_item(space, 3, false, true, false);
+        let saved_unloaded = saved_item(space, 4, false, false, false);
+        let folder = saved_item(space, 5, false, false, true);
+        let (k1, k2, k3, k4, k5) = (fav_loaded.0.key(), fav_unloaded.0.key(), saved_loaded.0.key(), saved_unloaded.0.key(), folder.0.key());
+        let (host, _) = setup_host(vec![fav_loaded, fav_unloaded, saved_loaded, saved_unloaded, folder]);
+
+        // Loaded Favorite -> Today: removes saved/favorite row (C++ demotes live tab to Today).
+        host.today_dropped(&EntryId::Saved(k1.clone()), &[], 0);
+        let events = super::super::test_frame::take_events();
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
+        assert!(!events.iter().any(|e| e.contains(r#""type":"saved_tab_activated""#)), "{events:?}");
+
+        // Unloaded Favorite -> Today: materializes first, then removes row so it lands in Today.
+        host.today_dropped(&EntryId::Saved(k2.clone()), &[], 0);
+        let events = super::super::test_frame::take_events();
+        let act_pos = events.iter().position(|e| e.contains(r#""type":"saved_tab_activated""#));
+        let rem_pos = events.iter().position(|e| e.contains(r#""type":"saved_tab_removed""#));
+        assert!(act_pos.is_some() && rem_pos.is_some() && act_pos < rem_pos, "{events:?}");
+
+        // Loaded Saved -> Today: removes saved row (live tab stays in Today).
+        host.today_dropped(&EntryId::Saved(k3.clone()), &[], 0);
+        let events = super::super::test_frame::take_events();
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
+
+        // Unloaded Saved -> Today: activates then removes.
+        host.today_dropped(&EntryId::Saved(k4.clone()), &[], 0);
+        let events = super::super::test_frame::take_events();
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_activated""#)), "{events:?}");
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
+
+        // Favorite -> Saved: emits saved_tab_moved_to_folder (C++ MoveFavoriteToFolder).
+        host.saved_dropped(&EntryId::Saved(k1.clone()), 0);
+        let events = super::super::test_frame::take_events();
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#)), "{events:?}");
+
+        // Favorite -> Folder middle: moves into that folder.
+        host.saved_dropped_into_folder(&EntryId::Saved(k1), &k5);
+        let events = super::super::test_frame::take_events();
+        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#) && e.contains(&k5.uuid().to_string())), "{events:?}");
     }
 }

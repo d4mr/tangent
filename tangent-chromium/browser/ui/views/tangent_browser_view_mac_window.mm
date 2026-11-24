@@ -11,6 +11,8 @@
 #include "tangent/browser/webkit/tangent_webkit_surface.h"
 
 #import <Cocoa/Cocoa.h>
+#import <CoreImage/CoreImage.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
@@ -49,6 +51,64 @@ void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
   const bool wanted =
       host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
   [host_view.backdropView setHidden:!wanted];
+}
+
+// The island composite runs on CoreImage over IOSurface-backed CoreVideo
+// buffers: both come re-exported by QuartzCore, which the browser already
+// links (Metal and IOSurface.framework are not linked into it).
+//
+// One context for every window: GPU-backed, no color management (the
+// composite moves pixels, it does not convert them) and nothing cached
+// between frames.
+CIContext* IslandFrameContext() {
+  static CIContext* context = [CIContext contextWithOptions:@{
+    kCIContextWorkingColorSpace : [NSNull null],
+    kCIContextOutputColorSpace : [NSNull null],
+    kCIContextUseSoftwareRenderer : @NO,
+    kCIContextCacheIntermediates : @NO,
+  }];
+  return context;
+}
+
+// The pool's next buffer at `width` x `height` (BGRA, IOSurface-backed),
+// rebuilt on a size change. Three: GPUI displays the newest, its predecessor
+// may still be read by GPU work already submitted (TangentContentFrameCapturer
+// keeps two of viz's for the same reason), and the third is drawn into.
+CVPixelBufferRef NextIslandFrameBuffer(TangentGpuiHostView* host_view,
+                                       size_t width,
+                                       size_t height) {
+  constexpr NSUInteger kPoolSize = 3;
+  NSArray* pool = host_view.islandFrameSurfaces;
+  CVPixelBufferRef first =
+      pool.count ? (__bridge CVPixelBufferRef)pool.firstObject : nullptr;
+  if (pool.count != kPoolSize || CVPixelBufferGetWidth(first) != width ||
+      CVPixelBufferGetHeight(first) != height) {
+    NSDictionary* attributes = @{
+      (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+      (id)kCVPixelBufferMetalCompatibilityKey : @YES,
+    };
+    NSMutableArray* fresh = [NSMutableArray arrayWithCapacity:kPoolSize];
+    for (NSUInteger i = 0; i < kPoolSize; ++i) {
+      CVPixelBufferRef buffer = nullptr;
+      if (CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                              kCVPixelFormatType_32BGRA,
+                              (__bridge CFDictionaryRef)attributes,
+                              &buffer) != kCVReturnSuccess ||
+          !CVPixelBufferGetIOSurface(buffer)) {
+        if (buffer) {
+          CVPixelBufferRelease(buffer);
+        }
+        return nullptr;
+      }
+      [fresh addObject:(__bridge_transfer id)buffer];
+    }
+    host_view.islandFrameSurfaces = fresh;
+    host_view.islandFrameNext = 0;
+    pool = fresh;
+  }
+  const NSUInteger index = host_view.islandFrameNext % kPoolSize;
+  host_view.islandFrameNext = index + 1;
+  return (__bridge CVPixelBufferRef)pool[index];
 }
 
 }  // namespace
@@ -171,6 +231,76 @@ void WindowSetContentFrameGpuiMac(uintptr_t handle,
   }
 }
 
+void WindowSetIslandFrameGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiIslandFrameSource>& sources) {
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  if (!host_view || !host_view.window || sources.empty()) {
+    return;
+  }
+  gfx::RectF island;
+  for (const GpuiIslandFrameSource& source : sources) {
+    island.Union(source.rect_in_window);
+  }
+  const CGFloat scale = host_view.window.backingScaleFactor;
+  const long width = std::lround(std::ceil(island.width() * scale));
+  const long height = std::lround(std::ceil(island.height() * scale));
+  if (island.IsEmpty() || width <= 0 || height <= 0) {
+    return;
+  }
+  CVPixelBufferRef target = NextIslandFrameBuffer(host_view, width, height);
+  if (!target) {
+    LOG(ERROR) << "tangent-diag: island frame buffer unavailable";
+    return;
+  }
+  // CoreImage space is bottom-up; the rects are top-down. Start from clear
+  // over the whole buffer, so the gaps between cards (dividers, the split
+  // gap) blur nothing, as the glass did outside a single page.
+  const CGRect target_extent = CGRectMake(0, 0, width, height);
+  CIImage* composite = [[CIImage imageWithColor:[CIColor clearColor]]
+      imageByCroppingToRect:target_extent];
+  // Back to front, each buffer's content rect at 1:1 where its view sits.
+  for (const GpuiIslandFrameSource& source : sources) {
+    if (!source.io_surface) {
+      continue;
+    }
+    CIImage* image = [CIImage imageWithIOSurface:source.io_surface];
+    const CGFloat source_height = image.extent.size.height;
+    const gfx::Rect& content = source.content_rect;
+    const CGRect crop =
+        CGRectMake(content.x(), source_height - content.bottom(),
+                   content.width(), content.height());
+    const CGFloat dst_x = std::round(
+        (source.rect_in_window.x() - island.x()) * scale);
+    const CGFloat dst_top = std::round(
+        (source.rect_in_window.y() - island.y()) * scale);
+    const CGFloat dst_y = height - dst_top - content.height();
+    CIImage* placed = [[image imageByCroppingToRect:crop]
+        imageByApplyingTransform:CGAffineTransformMakeTranslation(
+                                     dst_x - crop.origin.x,
+                                     dst_y - crop.origin.y)];
+    composite = [placed imageByCompositingOverImage:composite];
+  }
+  composite = [composite imageByCroppingToRect:target_extent];
+  CIRenderDestination* destination =
+      [[CIRenderDestination alloc] initWithPixelBuffer:target];
+  destination.colorSpace = nil;
+  NSError* error = nil;
+  CIRenderTask* task = [IslandFrameContext() startTaskToRender:composite
+                                                 toDestination:destination
+                                                         error:&error];
+  // GPUI samples the buffer on its own queue, which nothing orders after
+  // CoreImage's: the frame is handed over only once drawn. A few small
+  // copies; the sources stay retained by their capturers until then.
+  if (!task || ![task waitUntilCompletedAndReturnError:&error]) {
+    LOG(ERROR) << "tangent-diag: island frame composite failed: "
+               << (error ? error.localizedDescription.UTF8String : "no task");
+    return;
+  }
+  WindowSetContentFrameGpuiMac(handle, CVPixelBufferGetIOSurface(target),
+                               island, gfx::Rect(0, 0, width, height));
+}
+
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   NSWindow* window = host_view.window;
@@ -198,6 +328,40 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                  zone_top_down.height());
   // Re-evaluate cursor rects so the resize arrows track the new edge.
   [host_view.window invalidateCursorRectsForView:host_view];
+}
+
+void SetDevToolsDividersGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiDevToolsDivider>& dividers) {
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  if (!host_view) {
+    return;
+  }
+  NSMutableArray<NSValue*>* columns = [NSMutableArray array];
+  NSMutableArray<NSValue*>* rows = [NSMutableArray array];
+  for (const GpuiDevToolsDivider& divider : dividers) {
+    if (divider.rect.IsEmpty()) {
+      continue;
+    }
+    [divider.column ? columns : rows
+        addObject:[NSValue valueWithRect:NSMakeRect(divider.rect.x(),
+                                                    divider.rect.y(),
+                                                    divider.rect.width(),
+                                                    divider.rect.height())]];
+  }
+  host_view.columnDividersTopDown = columns;
+  host_view.rowDividersTopDown = rows;
+  // Re-evaluate cursor rects so the resize arrows follow the dividers (every
+  // step of a divider drag moves them).
+  [host_view.window invalidateCursorRectsForView:host_view];
+}
+
+std::optional<bool> DevToolsDividerDragGpuiMac(uintptr_t handle) {
+  NSCursor* cursor = HostViewFor(handle).dividerDragCursor;
+  if (!cursor) {
+    return std::nullopt;
+  }
+  return cursor == [NSCursor resizeLeftRightCursor];
 }
 
 void SetPagePanesGpuiMac(uintptr_t handle,

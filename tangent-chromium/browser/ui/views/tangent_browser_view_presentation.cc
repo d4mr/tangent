@@ -11,6 +11,7 @@
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
+#include "ui/views/controls/webview/webview.h"
 
 namespace tangent {
 
@@ -389,64 +390,173 @@ bool TangentBrowserView::CanActivate() const {
   return BrowserView::CanActivate();
 }
 
-void TangentBrowserView::SyncContentFrameCapture() {
-  // The captured page is a projection: the viewport's displayed contents
-  // while a glass overlay is up over a content island, nothing otherwise.
+TangentBrowserView::CapturedSurface::CapturedSurface() = default;
+TangentBrowserView::CapturedSurface::CapturedSurface(CapturedSurface&&) =
+    default;
+TangentBrowserView::CapturedSurface&
+TangentBrowserView::CapturedSurface::operator=(CapturedSurface&&) = default;
+TangentBrowserView::CapturedSurface::~CapturedSurface() = default;
+
+std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
+  // The captured pages are a projection: every web surface the viewport's
+  // island displays while a glass overlay is up over it, nothing otherwise.
   // It follows the workspace's presentation, never a tab strip: in the host
   // model the viewport shell's strip holds no tabs, so a capture re-targeted
   // only on its active-tab change would keep streaming the previous page over
   // the island after a switch (Manage Extensions under the site menu). Landing,
   // RemoteActive, an unverified attachment and draft mode own no page to
   // sample; the blur samples the empty-state frost.
-  content::WebContents* target =
-      overlay_glass_visible_ && !space_draft_generation_ &&
-              ProjectCommittedSurface() == CommittedSurface::kContent
-          ? EffectiveActiveWebContents()
-          : nullptr;
-  // A WebKit page is never captured (it may be protected): the glass over it
-  // samples the frost fallback.
-  if (TangentContentEngine::IsCarrier(target)) {
-    target = nullptr;
+  std::vector<content::WebContents*> targets;
+  if (!overlay_glass_visible_ || space_draft_generation_ ||
+      ProjectCommittedSurface() != CommittedSurface::kContent) {
+    return targets;
   }
-  if (!target) {
-    StopContentFrameCapture();
-    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr, gfx::RectF(),
-                                 gfx::Rect());
-    return;
+  const auto add = [&targets](content::WebContents* contents) {
+    // A WebKit page is never captured (it may be protected): the glass over
+    // it samples the frost fallback.
+    if (contents && !TangentContentEngine::IsCarrier(contents) &&
+        std::find(targets.begin(), targets.end(), contents) == targets.end()) {
+      targets.push_back(contents);
+    }
+  };
+  // Every card in the island, not only the displayed page: AppKit's glass
+  // cannot sample any of them (remote CAContexts), so a surface left out —
+  // a docked DevTools, a split's other page — showed sharp through the glass.
+  TransplantController* transplant = transplant_controller();
+  TangentDevToolsDockPresenter* devtools = devtools_dock_presenter();
+  for (int pane = 0; transplant && pane < 2; ++pane) {
+    views::View* host = transplant->pane_host_view(pane);
+    if (!host || !transplant->pane_is_attached(pane)) {
+      continue;
+    }
+    // The toolbox lies beneath the page and shows only where DevTools' device
+    // toolbar has placed the page inside it.
+    views::WebView* toolbox = devtools ? devtools->toolbox_view(pane) : nullptr;
+    if (toolbox && toolbox->GetVisible() &&
+        toolbox->bounds() != host->bounds()) {
+      add(devtools->BoundToolboxContents(pane));
+    }
+    add(transplant->pane_contents(pane));
+    if (devtools) {
+      add(devtools->BoundFrontendContents(pane));
+    }
   }
-  // Geometry pushes re-run this with the same target: a running capture of
-  // it is left alone, since Start() rebuilds the capturer and drops the frame
-
-  if (content_frame_capturer_ && content_frame_capturer_->target() == target) {
-    return;
+  if (targets.empty()) {
+    add(EffectiveActiveWebContents());
   }
-  if (!content_frame_capturer_) {
-    // Mojo delivery may be queued while teardown begins. A weak receiver makes
-    // the callback's lifetime explicit instead of relying on member destruction
-    // order to justify an Unretained view pointer.
-    content_frame_capturer_ = std::make_unique<TangentContentFrameCapturer>(
-        base::BindRepeating(&TangentBrowserView::OnContentFrameCaptured,
-                            weak_factory_.GetWeakPtr()));
-  }
-  content_frame_capturer_->Start(target);
+  return targets;
 }
 
-void TangentBrowserView::StopContentFrameCapture() {
-  if (content_frame_capturer_) {
-    content_frame_capturer_->Stop();
+void TangentBrowserView::SyncContentFrameCapture() {
+  const std::vector<content::WebContents*> targets = GlassCaptureTargets();
+  // Geometry pushes and layouts re-run this with the same targets: a running
+  // capture of a surface still wanted is left alone, since Start() rebuilds the
+  // capturer and drops the frame (a flicker). The rest stop only after the list
+  // is rebuilt: a stopping capturer reports its null frame synchronously, and
+  // that report must find a settled list.
+  std::vector<CapturedSurface> previous = std::move(captured_surfaces_);
+  captured_surfaces_.clear();
+  bool changed = false;
+  for (content::WebContents* target : targets) {
+    auto running = std::find_if(
+        previous.begin(), previous.end(), [target](const CapturedSurface& s) {
+          return s.capturer && s.capturer->target() == target;
+        });
+    if (running != previous.end()) {
+      captured_surfaces_.push_back(std::move(*running));
+      continue;
+    }
+    // Mojo delivery may be queued while teardown begins. A weak receiver
+    // makes the callback's lifetime explicit instead of relying on member
+    // destruction order to justify an Unretained view pointer.
+    CapturedSurface surface;
+    surface.source = reinterpret_cast<uintptr_t>(target);
+    surface.capturer = std::make_unique<TangentContentFrameCapturer>(
+        base::BindRepeating(&TangentBrowserView::OnContentFrameCaptured,
+                            weak_factory_.GetWeakPtr(),
+                            surface.source));
+    surface.capturer->Start(target);
+    captured_surfaces_.push_back(std::move(surface));
+    changed = true;
+  }
+  for (const CapturedSurface& stale : previous) {
+    changed = changed || stale.capturer;
+  }
+  previous.clear();
+  if (changed) {
+    PushGlassFrame();
   }
 }
 
 void TangentBrowserView::OnContentFrameCaptured(
+    uintptr_t source,
     IOSurfaceRef io_surface,
     const gfx::RectF& page_in_screen,
     const gfx::Rect& content_rect) {
-  // This view spans the window, so its screen origin maps screen DIPs to the
-  // window's top-down points, the space GPUI paints in.
-  gfx::RectF page_in_window = page_in_screen;
-  page_in_window.Offset(-gfx::Vector2dF(GetBoundsInScreen().OffsetFromOrigin()));
-  WindowSetContentFrameGpuiMac(gpui_handle_, io_surface, page_in_window,
-                               content_rect);
+  auto surface = std::find_if(
+      captured_surfaces_.begin(), captured_surfaces_.end(),
+      [source](const CapturedSurface& s) { return s.source == source; });
+  if (surface == captured_surfaces_.end()) {
+    return;
+  }
+  if (!io_surface) {
+    surface->frame.reset();
+  } else {
+    // This view spans the window, so its screen origin maps screen DIPs to
+    // the window's top-down points, the space GPUI paints in.
+    surface->frame.reset(io_surface, base::scoped_policy::RETAIN);
+    surface->rect_in_window = page_in_screen;
+    surface->rect_in_window.Offset(
+        -gfx::Vector2dF(GetBoundsInScreen().OffsetFromOrigin()));
+    surface->content_rect = content_rect;
+  }
+  PushGlassFrame();
+}
+
+void TangentBrowserView::PushGlassFrame() {
+  if (captured_surfaces_.size() > 1) {
+    // Several surfaces: one composite per task turn, however many capturers
+    // delivered in it.
+    if (!island_frame_compose_posted_) {
+      island_frame_compose_posted_ = true;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&TangentBrowserView::ComposeIslandFrame,
+                                    weak_factory_.GetWeakPtr()));
+    }
+    return;
+  }
+  // One surface (or none): its frame as viz delivered it, zero-copy; null
+  // once the stream ended or nothing is captured.
+  const CapturedSurface* surface =
+      captured_surfaces_.empty() ? nullptr : &captured_surfaces_.front();
+  if (surface && surface->frame) {
+    WindowSetContentFrameGpuiMac(gpui_handle_, surface->frame.get(),
+                                 surface->rect_in_window,
+                                 surface->content_rect);
+  } else {
+    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr, gfx::RectF(),
+                                 gfx::Rect());
+  }
+}
+
+void TangentBrowserView::ComposeIslandFrame() {
+  island_frame_compose_posted_ = false;
+  if (captured_surfaces_.size() <= 1) {
+    // The surfaces changed since this was queued; the single path pushed.
+    return;
+  }
+  std::vector<GpuiIslandFrameSource> sources;
+  for (const CapturedSurface& surface : captured_surfaces_) {
+    if (surface.frame) {
+      sources.push_back(
+          {surface.frame.get(), surface.rect_in_window, surface.content_rect});
+    }
+  }
+  // Before any first frame, GPUI keeps what it shows rather than flash the
+  // sharp pages.
+  if (!sources.empty()) {
+    WindowSetIslandFrameGpuiMac(gpui_handle_, sources);
+  }
 }
 
 void TangentBrowserView::OnChromeKeyboard(bool held) {

@@ -60,6 +60,9 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // the page layout says, and nothing else: all a split change needs, so a
   // divider drag step never runs a full layout.
   void PlacePanes();
+  // The docked DevTools divider containing `point` (top-down DIP), as
+  // PlacePanes last published them.
+  std::optional<GpuiDevToolsDivider> DividerAt(const gfx::Point& point) const;
 
   // The island recede for THIS frame, in [0, 1]. Applies the layer transform
   // to every island content view immediately (no relayout); Layout re-applies
@@ -106,6 +109,8 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   gfx::Rect island_rect_;
   float content_recede_ = 0.0f;
   std::optional<PaneFacts> pushed_pane_facts_;
+  // The DevTools dividers last handed to the host view's cursor rects.
+  std::vector<GpuiDevToolsDivider> published_dividers_;
 };
 
 }  // namespace tangent

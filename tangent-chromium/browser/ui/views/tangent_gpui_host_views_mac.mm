@@ -285,6 +285,11 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
 @synthesize inputClaimsTopDown = _inputClaimsTopDown;
+@synthesize columnDividersTopDown = _columnDividersTopDown;
+@synthesize rowDividersTopDown = _rowDividersTopDown;
+@synthesize dividerDragCursor = _dividerDragCursor;
+@synthesize islandFrameSurfaces = _islandFrameSurfaces;
+@synthesize islandFrameNext = _islandFrameNext;
 @synthesize backdropView = _backdropView;
 @synthesize overlayGlassPanel = _overlayGlassPanel;
 @synthesize overlayUsesGlassEffect = _overlayUsesGlassEffect;
@@ -333,6 +338,67 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
   return NO;
 }
 
+// While GPUI floats a palette or menu over the window (interceptEvents) the
+// dividers are under it and show no resize cursor; their cursor rects follow
+// the flag.
+- (void)setInterceptEvents:(BOOL)interceptEvents {
+  if (_interceptEvents == interceptEvents) {
+    return;
+  }
+  _interceptEvents = interceptEvents;
+  [self.window invalidateCursorRectsForView:self];
+}
+
+// The resize cursor of the DevTools divider under `local` (an UNFLIPPED
+// view-local point, as above), or nil, also while a palette or menu is up.
+- (NSCursor*)tangentDividerCursorAt:(NSPoint)local {
+  if (self.interceptEvents) {
+    return nil;
+  }
+  const NSPoint top_down =
+      NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+  for (NSValue* divider in self.columnDividersTopDown) {
+    if (NSPointInRect(top_down, divider.rectValue)) {
+      return [NSCursor resizeLeftRightCursor];
+    }
+  }
+  for (NSValue* divider in self.rowDividersTopDown) {
+    if (NSPointInRect(top_down, divider.rectValue)) {
+      return [NSCursor resizeUpDownCursor];
+    }
+  }
+  return nil;
+}
+
+// Shows `cursor` unless it already is the app's current cursor (an app-local
+// read; never +currentSystemCursor, a WindowServer round trip per event).
+- (void)tangentShowCursor:(NSCursor*)cursor {
+  if (cursor && [NSCursor currentCursor] != cursor) {
+    [cursor set];
+  }
+}
+
+- (NSRect)tangentUnflippedRect:(NSRect)top_down {
+  return NSMakeRect(NSMinX(top_down), NSHeight(self.bounds) - NSMaxY(top_down),
+                    NSWidth(top_down), NSHeight(top_down));
+}
+
+- (void)tangentEndDividerDrag {
+  if (!_dividerDragCursor) {
+    return;
+  }
+  _dividerDragCursor = nil;
+  // The drag re-asserted its cursor over whatever it crossed; hand the
+  // cursor back to the cursor rects (this view's dividers, the web views'
+  // own) as they stand at the release.
+  [self.window invalidateCursorRectsForView:self];
+}
+
+- (void)viewWillMoveToWindow:(NSWindow*)window {
+  [super viewWillMoveToWindow:window];
+  _dividerDragCursor = nil;
+}
+
 - (NSView*)hitTest:(NSPoint)point {
   if (self.interceptEvents) {
     return [super hitTest:point];
@@ -364,11 +430,21 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
   // TangentBrowserView::GetCursor cannot answer for it; an AppKit cursor
   // rect shows the resize arrows over the full zone instead.
   if (!NSIsEmptyRect(self.resizeZoneTopDown)) {
-    NSRect zone = self.resizeZoneTopDown;
-    NSRect flipped =
-        NSMakeRect(NSMinX(zone), NSHeight(self.bounds) - NSMaxY(zone),
-                   NSWidth(zone), NSHeight(zone));
-    [self addCursorRect:flipped cursor:[NSCursor resizeLeftRightCursor]];
+    [self addCursorRect:[self tangentUnflippedRect:self.resizeZoneTopDown]
+                 cursor:[NSCursor resizeLeftRightCursor]];
+  }
+  // The docked DevTools dividers lie wholly inside the island, where the
+  // views tree never answers a cursor (see columnDividersTopDown).
+  if (self.interceptEvents) {
+    return;
+  }
+  for (NSValue* divider in self.columnDividersTopDown) {
+    [self addCursorRect:[self tangentUnflippedRect:divider.rectValue]
+                 cursor:[NSCursor resizeLeftRightCursor]];
+  }
+  for (NSValue* divider in self.rowDividersTopDown) {
+    [self addCursorRect:[self tangentUnflippedRect:divider.rectValue]
+                 cursor:[NSCursor resizeUpDownCursor]];
   }
 }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event {
@@ -380,10 +456,17 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
   // for the chrome region, so an NSView-side claim is unreachable there.
   // The zones live in TangentBrowserView::NonClientHitTest (HTCAPTION),
   // which AppKit turns into a native window drag upstream.
+  // A press inside a DevTools divider starts its drag: AppKit now sends every
+  // dragged event and the release here, so this view holds the cursor.
+  _dividerDragCursor = [self
+      tangentDividerCursorAt:[self convertPoint:event.locationInWindow
+                                       fromView:nil]];
   tangent::HostViewForwardMouse(self, event, /*kind=*/0, /*button=*/0);
+  [self tangentShowCursor:_dividerDragCursor];
 }
 - (void)mouseUp:(NSEvent*)event {
   tangent::HostViewForwardMouse(self, event, /*kind=*/1, /*button=*/0);
+  [self tangentEndDividerDrag];
 }
 - (void)rightMouseDown:(NSEvent*)event {
   tangent::HostViewForwardMouse(self, event, /*kind=*/0, /*button=*/1);
@@ -393,9 +476,22 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
 }
 - (void)mouseDragged:(NSEvent*)event {
   tangent::HostViewForwardMouse(self, event, /*kind=*/2, /*button=*/0);
+  // Every step: the pages resize under a divider drag, and a web view under
+  // the pointer may set its own cursor (a renderer cursor update, a cursor
+  // rect crossing) between steps.
+  [self tangentShowCursor:_dividerDragCursor];
 }
 - (void)mouseMoved:(NSEvent*)event {
   tangent::HostViewForwardMouse(self, event, /*kind=*/2, /*button=*/UINT32_MAX);
+  // This view's tracking area sees every move in the window. Over a divider,
+  // re-assert its cursor after GPUI and the web view the pointer just left
+  // (whose exit sets an arrow) have both had their say; the cursor rect
+  // alone fires only on entry.
+  if (!_dividerDragCursor) {
+    [self tangentShowCursor:[self tangentDividerCursorAt:
+                                      [self convertPoint:event.locationInWindow
+                                                fromView:nil]]];
+  }
 }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];

@@ -795,20 +795,14 @@ impl Zones {
         let (left, right) = group.iter().fold((f32::MAX, f32::MIN), |(l, r), [x, _, w, _]| (l.min(*x), r.max(x + w)));
         let inside = !group.is_empty() && mx >= left - 0.5 && mx + mw <= right + 0.5;
         log.push(format!("  marker {} the address group", if inside { "inside" } else { "outside" }));
-        // Between the clusters: Reload's end and the first page control's
-        // start. Centred within 4 points: a group pinned to either side is
-        // hundreds out.
-        let lead = rect(Role::Button, "Reload").map(|[x, _, w, _]| x + w);
-        let trail = a11y
-            .controls()
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("Button \"Zoom") || name == "Button \"Site settings\"" || name == "Button \"Translate\"")
-            .map(|(_, [x, ..])| x)
-            .reduce(f32::min);
+        // Centred on the Navigation toolbar strip (within 4 points): the URL
+        // pill sits optically dead-center regardless of unequal left/right
+        // button counts.
+        let strip_center = rect(Role::Toolbar, "Navigation").map(|[x, _, w, _]| x + w / 2.0);
         let (left, right) = (left.min(mx), right.max(mx + mw));
-        let centred = match (lead, trail) {
-            (Some(lead), Some(trail)) => ((left + right) / 2.0 - (lead + trail) / 2.0).abs() <= 4.0,
-            _ => false,
+        let centred = match strip_center {
+            Some(mid) => ((left + right) / 2.0 - mid).abs() <= 4.0,
+            None => false,
         };
         log.push(format!("  address group {}", if centred { "centred between the clusters" } else { "off centre" }));
     }

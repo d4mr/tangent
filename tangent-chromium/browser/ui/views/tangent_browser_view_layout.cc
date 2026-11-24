@@ -64,6 +64,30 @@ void ApplyNativeCorners(views::View* view,
 
 }  // namespace
 
+GpuiDevToolsDivider DevToolsDivider(const GpuiPaneLayout& pane) {
+  // The gap between the page and its panel, exactly as devtools_dock.rs
+  // PaneLayout::divider reads it: a column when the panel shares the page's
+  // top edge, else a row beneath the page.
+  const gfx::Rect& page = pane.page;
+  const gfx::Rect& devtools = pane.devtools;
+  GpuiDevToolsDivider divider;
+  if (page.IsEmpty() || devtools.IsEmpty()) {
+    return divider;
+  }
+  divider.column = devtools.y() == page.y();
+  if (!divider.column) {
+    divider.rect = gfx::Rect(page.x(), page.bottom(), page.width(),
+                             devtools.y() - page.bottom());
+  } else if (devtools.x() > page.x()) {
+    divider.rect = gfx::Rect(page.right(), page.y(),
+                             devtools.x() - page.right(), page.height());
+  } else {
+    divider.rect = gfx::Rect(devtools.right(), page.y(),
+                             page.x() - devtools.right(), page.height());
+  }
+  return divider;
+}
+
 TangentBrowserViewLayout::TangentBrowserViewLayout(
     TangentBrowserView* browser_view)
     : browser_view_(browser_view) {}
@@ -145,6 +169,29 @@ void TangentBrowserViewLayout::PlacePanes() {
                          radii(layout.page_corners));
     }
   }
+  // The dividers move with every placement (each step of a divider drag);
+  // the host view's cursor rects follow on change only.
+  std::vector<GpuiDevToolsDivider> dividers;
+  for (const GpuiPaneLayout& pane : placed.panes) {
+    if (GpuiDevToolsDivider divider = DevToolsDivider(pane);
+        !divider.rect.IsEmpty()) {
+      dividers.push_back(divider);
+    }
+  }
+  if (dividers != published_dividers_ && browser_view_->gpui_handle()) {
+    published_dividers_ = dividers;
+    SetDevToolsDividersGpuiMac(browser_view_->gpui_handle(), dividers);
+  }
+}
+
+std::optional<GpuiDevToolsDivider> TangentBrowserViewLayout::DividerAt(
+    const gfx::Point& point) const {
+  for (const GpuiDevToolsDivider& divider : published_dividers_) {
+    if (divider.rect.Contains(point)) {
+      return divider;
+    }
+  }
+  return std::nullopt;
 }
 
 void TangentBrowserViewLayout::PushPaneFacts() {

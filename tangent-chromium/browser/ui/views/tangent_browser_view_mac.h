@@ -14,6 +14,7 @@
 
 #include "base/functional/callback.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/native_ui_types.h"
 
 // The C ABI of record. Constants below are spelled from it, never copied.
@@ -203,8 +204,9 @@ void SetInputClaimsGpuiMac(uintptr_t handle,
 // One pane's placement as GPUI computed it (TangentPaneLayout,
 // tangent-ui/src/devtools_dock.rs): the page and its docked DevTools, widget
 // top-down DIP. Empty rects for an absent pane or panel. GPUI draws and
-// claims the divider in the gap. The host places views where told and
-// derives nothing.
+// claims the divider in the gap. The host places views where told; the one
+// thing it reads off the placement is that gap (DevToolsDivider below), for
+// AppKit's cursor.
 struct GpuiPaneLayout {
   static constexpr uint32_t kCornerBottomLeft = 1;
   static constexpr uint32_t kCornerBottomRight = 2;
@@ -225,6 +227,31 @@ struct GpuiPageLayout {
 
   bool operator==(const GpuiPageLayout&) const = default;
 };
+
+// A docked DevTools divider: the gap GPUI's page layout leaves between a
+// pane's page and its panel (devtools_dock.rs PaneLayout::divider), widget
+// top-down DIP. `column` when the panel sits beside the page (left/right
+// dock), a row when it sits beneath it (bottom dock). Empty without a panel.
+struct GpuiDevToolsDivider {
+  gfx::Rect rect;
+  bool column = false;
+
+  bool operator==(const GpuiDevToolsDivider&) const = default;
+};
+GpuiDevToolsDivider DevToolsDivider(const GpuiPaneLayout& pane);
+
+// The docked DevTools dividers (top-down view coords). The GPUI host NSView
+// installs a resize cursor rect over each (the press already reaches GPUI
+// through its input claim) and holds that cursor through a divider drag;
+// without them AppKit and the web views underneath stomp GPUI's resize
+// cursor back to an arrow. An empty list clears them.
+void SetDevToolsDividersGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiDevToolsDivider>& dividers);
+// The divider drag live in this window (a press that landed inside a divider,
+// until its release): nullopt when none, else whether that divider is a
+// column.
+std::optional<bool> DevToolsDividerDragGpuiMac(uintptr_t handle);
 
 // The host's pane facts for GPUI's page layout: a split and pane 0's share,
 // and which panes have DevTools docked (verified attachments).
@@ -326,6 +353,26 @@ void WindowSetContentFrameGpuiMac(uintptr_t handle,
                                   IOSurfaceRef io_surface,
                                   const gfx::RectF& page_in_window,
                                   const gfx::Rect& content_rect);
+
+// One captured web surface for WindowSetIslandFrameGpuiMac: its newest frame
+// (borrowed), where its view sits in the window (DIPs, top-down) and the part
+// of the buffer that holds it (buffer pixels).
+struct GpuiIslandFrameSource {
+  IOSurfaceRef io_surface = nullptr;
+  gfx::RectF rect_in_window;
+  gfx::Rect content_rect;
+};
+// Composes several captured web surfaces (each pane's page and its docked
+// DevTools) into ONE frame covering their union, back to front, and hands it
+// to WindowSetContentFrameGpuiMac. GPUI takes a single content frame and
+// paints it only on its rect, and AppKit's glass cannot sample Chromium's
+// remote-CAContext web content, so without the composite every surface but
+// one showed sharp through the glass. A CoreImage render into a small
+// per-window pool of IOSurface-backed buffers, completed before GPUI is
+// handed the frame.
+void WindowSetIslandFrameGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiIslandFrameSource>& sources);
 
 // Trackpad haptics for GPUI interactions (tab drag row-crossings, slider
 // detents). `pattern` is "alignment" | "level_change" | "generic".

@@ -39,6 +39,8 @@
 
 #include <IOSurface/IOSurfaceRef.h>
 
+#include "base/apple/scoped_cftyperef.h"
+
 class Browser;
 class BrowserWindowInterface;
 class GURL;
@@ -876,20 +878,47 @@ class TangentBrowserView : public BrowserView,
   // over the web-content island too so the first outside click can dismiss it.
   bool gpui_transient_ui_open_ = false;
 
-  // Streams the displayed contents' composited frames (IOSurfaces) into GPUI
-  // while a glass overlay is visible, so its backdrop blur samples live page
-  // pixels. Created lazily on first open; Stop()ed on close.
-  std::unique_ptr<TangentContentFrameCapturer> content_frame_capturer_;
+  // One web surface the island shows under a glass overlay (a pane's page,
+  // its docked DevTools, the DevTools toolbox around a device-mode page) and
+  // the stream of its composited frames into GPUI's backdrop blur.
+  struct CapturedSurface {
+    CapturedSurface();
+    CapturedSurface(CapturedSurface&&);
+    CapturedSurface& operator=(CapturedSurface&&);
+    ~CapturedSurface();
+
+    // The captured WebContents' address as an identity only, never
+    // dereferenced: the capturer's own weak target is the live reference.
+    uintptr_t source = 0;
+    std::unique_ptr<TangentContentFrameCapturer> capturer;
+    // The newest frame (retained; its capturer keeps it out of viz's pool
+    // while it is the newest), where its view sits in this view's top-down
+    // DIPs, and the part of the buffer that holds it.
+    base::apple::ScopedCFTypeRef<IOSurfaceRef> frame;
+    gfx::RectF rect_in_window;
+    gfx::Rect content_rect;
+  };
+  // Back to front, while a glass overlay is visible; empty otherwise.
+  std::vector<CapturedSurface> captured_surfaces_;
+  // A composite of several surfaces' newest frames is queued for this task
+  // turn (frames from every capturer coalesce into one composite).
+  bool island_frame_compose_posted_ = false;
   // GPUI's last site_menu_glass visibility: the one overlay fact the capture
   // projection reads.
   bool overlay_glass_visible_ = false;
 
-  // Points the capture at what the island shows (see the .cc).
+  // Points the captures at what the island shows (see the .cc).
   void SyncContentFrameCapture();
-  void StopContentFrameCapture();
-  void OnContentFrameCaptured(IOSurfaceRef io_surface,
+  // The surfaces SyncContentFrameCapture captures, back to front.
+  std::vector<content::WebContents*> GlassCaptureTargets();
+  void OnContentFrameCaptured(uintptr_t source,
+                              IOSurfaceRef io_surface,
                               const gfx::RectF& page_in_screen,
                               const gfx::Rect& content_rect);
+  // Hands GPUI the glass backdrop: one surface's frame as is (zero-copy), or
+  // a queued composite of several (ComposeIslandFrame).
+  void PushGlassFrame();
+  void ComposeIslandFrame();
 
   bool ghost_active_ = false;
   // BrowserView registers every TangentBrowserView with its own Browser's
