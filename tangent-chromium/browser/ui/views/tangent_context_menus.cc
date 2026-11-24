@@ -3,6 +3,11 @@
 
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 
+#include <cmath>
+
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
+
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -36,6 +41,19 @@ using browser_view_internal::kSpaceMenuNewFolder;
 using browser_view_internal::kSpaceMenuNewProfile;
 using browser_view_internal::kSpaceMenuProfileBase;
 using browser_view_internal::kSpaceMenuRename;
+using browser_view_internal::kSplitMenuCloseBoth;
+using browser_view_internal::kSplitMenuPane0;
+using browser_view_internal::kSplitMenuPane1;
+using browser_view_internal::kSplitMenuPaneBase;
+using browser_view_internal::kSplitMenuPaneStride;
+using browser_view_internal::kSplitMenuResetRatio;
+using browser_view_internal::kSplitMenuSeparate;
+using browser_view_internal::kSplitMenuSwap;
+using browser_view_internal::kSplitPaneClose;
+using browser_view_internal::kSplitPaneCopyLink;
+using browser_view_internal::kSplitPaneRename;
+using browser_view_internal::kSplitPaneSeparate;
+using browser_view_internal::TabTargetForContents;
 using browser_view_internal::kTabMenuClose;
 using browser_view_internal::kTabMenuCopyLink;
 using browser_view_internal::kTabMenuOpenInSplit;
@@ -204,6 +222,11 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
   if (!target) {
     return;
   }
+  // A split tab (its sidebar tile, its indicator's right press, its pane's
+  // split button) opens the split's own menu.
+  if (ShowSplitContextMenu(command, target.host, target.contents)) {
+    return;
+  }
   const bool can_split = TangentWorkspaceService::GetInstance()->CanCreateSplit(
       view_->viewport_id(), command);
   menu_target_tab_ = std::move(command);
@@ -220,6 +243,92 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
     model->AddItem(kTabMenuRemoveFavorite, u"Remove Favorite");
   }
   RunContextMenu(std::move(model));
+}
+
+bool TangentContextMenus::ShowSplitContextMenu(
+    const workspace::TabTarget& command,
+    Browser* host,
+    content::WebContents* contents) {
+  tabs::TabInterface* tab =
+      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  const std::optional<split_tabs::SplitTabId> split =
+      tab ? tab->GetSplit() : std::nullopt;
+  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
+  split_tabs::SplitTabData* data =
+      split && model ? model->GetSplitData(*split) : nullptr;
+  if (!data) {
+    return false;
+  }
+  const std::vector<tabs::TabInterface*> panes = data->ListTabs();
+  if (panes.size() != 2) {
+    return false;
+  }
+  menu_target_tab_ = command;
+  auto menu = std::make_unique<ui::SimpleMenuModel>(this);
+  menu->AddItem(kSplitMenuSeparate, u"Separate Tabs");
+  menu->AddItem(kSplitMenuSwap, u"Swap Sides");
+  // Only while the panes are uneven.
+  if (std::abs(data->visual_data()->split_ratio() - 0.5) > 0.005) {
+    menu->AddItem(kSplitMenuResetRatio, u"Reset to Equal Widths");
+  }
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  for (size_t pane = 0; pane < panes.size(); ++pane) {
+    content::WebContents* pane_contents = panes[pane]->GetContents();
+    menu_target_split_panes_[pane] = TabTargetForContents(pane_contents);
+    const int base = kSplitMenuPaneBase +
+                     static_cast<int>(pane) * kSplitMenuPaneStride;
+    auto submenu = std::make_unique<ui::SimpleMenuModel>(this);
+    submenu->AddItem(base + kSplitPaneSeparate, u"Separate from Split");
+    submenu->AddItem(base + kSplitPaneCopyLink, u"Copy Link");
+    submenu->AddItem(base + kSplitPaneRename, u"Rename…");
+    submenu->AddSeparator(ui::NORMAL_SEPARATOR);
+    submenu->AddItem(base + kSplitPaneClose, u"Close Tab");
+    split_pane_menu_models_[pane] = std::move(submenu);
+    // Each submenu is titled with its tab.
+    const std::u16string custom = TangentTabId::CustomTitle(pane_contents);
+    std::u16string title = custom.empty() ? pane_contents->GetTitle() : custom;
+    if (title.empty()) {
+      title = base::UTF8ToUTF16(
+          TangentDisplayUrl(pane_contents->GetVisibleURL()));
+    }
+    menu->AddSubMenu(pane == 0 ? kSplitMenuPane0 : kSplitMenuPane1, title,
+                     split_pane_menu_models_[pane].get());
+  }
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kSplitMenuCloseBoth, u"Close Both Tabs");
+  RunContextMenu(std::move(menu));
+  return true;
+}
+
+void TangentContextMenus::ExecuteSplitPaneCommand(int pane, int item) {
+  if (pane < 0 || pane > 1 || !menu_target_split_panes_[pane]) {
+    return;
+  }
+  const workspace::TabTarget& target = *menu_target_split_panes_[pane];
+  // Re-resolved: the pane may have closed while the menu was up.
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
+    return;
+  }
+  switch (item) {
+    case kSplitPaneSeparate:
+      // The gateway keeps this pane's tab shown as the split dissolves.
+      view_->HandleSplitClose(target);
+      return;
+    case kSplitPaneCopyLink: {
+      ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+      writer.WriteText(base::UTF8ToUTF16(
+          TangentDisplayUrl(resolved.contents->GetVisibleURL())));
+      return;
+    }
+    case kSplitPaneRename:
+      BeginTabRenameGpuiMac(view_->gpui_handle_, target.tab_id.value(),
+                            target.profile_key.value());
+      return;
+    case kSplitPaneClose:
+      view_->HandleTabClosed(target);
+      return;
+  }
 }
 
 void TangentContextMenus::ShowDevToolsDockMenu(int pane, std::string side) {
@@ -429,6 +538,35 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
         view_->HandleSplitCreate(*menu_target_tab_);
       }
       return;
+    case kSplitMenuSeparate:
+      if (menu_target_tab_ && resolve_menu_tab()) {
+        view_->HandleSplitClose(*menu_target_tab_);
+      }
+      return;
+    case kSplitMenuSwap:
+      if (menu_target_tab_ && resolve_menu_tab()) {
+        view_->HandleSplitSwap(*menu_target_tab_);
+      }
+      return;
+    case kSplitMenuResetRatio:
+      if (menu_target_tab_ && resolve_menu_tab()) {
+        view_->HandleSplitRatioCommitted(*menu_target_tab_, 0.5);
+      }
+      return;
+    case kSplitMenuCloseBoth:
+      // Each close re-resolves its own pane; the trailing one first, so the
+      // leading tab's close never reorders what the second names.
+      for (int pane = 1; pane >= 0; --pane) {
+        if (menu_target_split_panes_[pane] &&
+            TangentWorkspaceService::GetInstance()->Resolve(
+                *menu_target_split_panes_[pane])) {
+          view_->HandleTabClosed(*menu_target_split_panes_[pane]);
+        }
+      }
+      return;
+    case kSplitMenuPane0:
+    case kSplitMenuPane1:
+      return;  // Parents of the pane submenus; no direct action.
     case kTabMenuRemoveFavorite: {
       const auto target = resolve_menu_tab();
       if (target && target.is_favorite) {
@@ -498,6 +636,13 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
     case kSpaceMenuChangeProfile:
       return;  // Parent of the submenu; no direct action.
     default: {
+      if (command_id >= kSplitMenuPaneBase &&
+          command_id < kSplitMenuPaneBase + 2 * kSplitMenuPaneStride) {
+        const int offset = command_id - kSplitMenuPaneBase;
+        ExecuteSplitPaneCommand(offset / kSplitMenuPaneStride,
+                                offset % kSplitMenuPaneStride);
+        return;
+      }
       auto it = menu_profile_targets_.find(command_id);
       if (it != menu_profile_targets_.end()) {
         // The transaction re-presents every viewport showing or targeting the

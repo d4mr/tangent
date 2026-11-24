@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTEXT_MENUS_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTEXT_MENUS_H_
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -14,7 +15,12 @@
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/menus/simple_menu_model.h"
 
+class Browser;
 class Profile;
+
+namespace content {
+class WebContents;
+}
 
 namespace views {
 class MenuRunner;
@@ -62,6 +68,13 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
  private:
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
   void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
+  // A split tab's menu: the split's own items, then a submenu per pane. Whether
+  // `contents` was in a split.
+  bool ShowSplitContextMenu(const workspace::TabTarget& command,
+                            Browser* host,
+                            content::WebContents* contents);
+  // One split pane submenu command.
+  void ExecuteSplitPaneCommand(int pane, int item);
 
   const raw_ref<TangentBrowserView> view_;
 
@@ -78,6 +91,10 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   // live pointer and reject it unless this complete runtime identity still
   // matches; storing the halves separately would permit an impossible pair.
   std::optional<workspace::TabTarget> menu_target_tab_;
+  // The split menu's panes, in order, captured as the tab target is; each
+  // command re-resolves its own.
+  std::array<std::optional<workspace::TabTarget>, 2> menu_target_split_panes_;
+  std::array<std::unique_ptr<ui::SimpleMenuModel>, 2> split_pane_menu_models_;
   // The docked DevTools divider menu's pane and the side GPUI reported as
   // current (for the check mark).
   int menu_target_devtools_pane_ = 0;

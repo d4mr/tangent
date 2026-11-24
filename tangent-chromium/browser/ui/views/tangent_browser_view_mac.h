@@ -72,6 +72,12 @@ struct GpuiTabInfo {
   std::string profile_key;
   // TANGENT_TAB_CAPTURE_* bits (surfaces::TabCaptureFlags).
   uint8_t capture_flags = 0;
+  // The tab's own history, security level and page colour: a split pane's bar
+  // shows its own tab's.
+  bool can_go_back = false;
+  bool can_go_forward = false;
+  uint8_t security_level = 0;
+  uint32_t url_bar_color = 0;
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome for
@@ -239,6 +245,8 @@ struct GpuiDevToolsDivider {
   bool operator==(const GpuiDevToolsDivider&) const = default;
 };
 GpuiDevToolsDivider DevToolsDivider(const GpuiPaneLayout& pane);
+// The gap between a split's two cards, empty for a single page.
+GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout);
 
 // The docked DevTools dividers (top-down view coords). The GPUI host NSView
 // installs a resize cursor rect over each (the press already reaches GPUI

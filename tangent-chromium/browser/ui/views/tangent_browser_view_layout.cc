@@ -88,6 +88,27 @@ GpuiDevToolsDivider DevToolsDivider(const GpuiPaneLayout& pane) {
   return divider;
 }
 
+GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout) {
+  // A pane's card is its page with any docked DevTools panel.
+  const auto card = [](const GpuiPaneLayout& pane) {
+    gfx::Rect rect = pane.page;
+    rect.Union(pane.devtools);
+    return rect;
+  };
+  const gfx::Rect leading = card(layout.panes[0]);
+  const gfx::Rect trailing = card(layout.panes[1]);
+  GpuiDevToolsDivider divider;
+  divider.column = true;
+  if (leading.IsEmpty() || trailing.IsEmpty() ||
+      trailing.x() <= leading.right()) {
+    return divider;
+  }
+  divider.rect = gfx::Rect(leading.right(), layout.island.y(),
+                           trailing.x() - leading.right(),
+                           layout.island.height());
+  return divider;
+}
+
 TangentBrowserViewLayout::TangentBrowserViewLayout(
     TangentBrowserView* browser_view)
     : browser_view_(browser_view) {}
@@ -125,7 +146,8 @@ void TangentBrowserViewLayout::PlacePanes() {
   const GpuiPageLayout placed = Placed();
   const float radius = static_cast<float>(placed.corner_radius);
   // GPUI's page layout says which outer corners each card owns: a single
-  // page both, a split one each, and a docked DevTools card takes its
+  // page both, each split pane both (each is a whole card under its own
+  // bar), and a docked DevTools card takes its
   // pane's corner on its side (both, docked to the bottom).
   const auto radii = [radius](uint32_t corner_bits) {
     return gfx::RoundedCornersF(
@@ -172,6 +194,13 @@ void TangentBrowserViewLayout::PlacePanes() {
   // The dividers move with every placement (each step of a divider drag);
   // the host view's cursor rects follow on change only.
   std::vector<GpuiDevToolsDivider> dividers;
+  // The split divider: the gap between the two panes' cards (each a page and
+  // any docked DevTools), the island's full height. GPUI draws it and runs its
+  // drag; the cursor holds over the pages' side of it as over a DevTools
+  // divider.
+  if (GpuiDevToolsDivider split = SplitDivider(placed); !split.rect.IsEmpty()) {
+    dividers.push_back(split);
+  }
   for (const GpuiPaneLayout& pane : placed.panes) {
     if (GpuiDevToolsDivider divider = DevToolsDivider(pane);
         !divider.rect.IsEmpty()) {
@@ -192,6 +221,11 @@ std::optional<GpuiDevToolsDivider> TangentBrowserViewLayout::DividerAt(
     }
   }
   return std::nullopt;
+}
+
+void TangentBrowserViewLayout::RepushPaneFacts() {
+  pushed_pane_facts_.reset();
+  PushPaneFacts();
 }
 
 void TangentBrowserViewLayout::PushPaneFacts() {

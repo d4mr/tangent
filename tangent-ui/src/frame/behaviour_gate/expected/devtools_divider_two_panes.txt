@@ -1,6 +1,6 @@
 script devtools_divider_two_panes
 mount
-  claims 2
+  claims 3
   zones present
   model sidebar width 200
   model space 00000000-0000-0000-0000-000000005ace "Work" active
@@ -16,6 +16,7 @@ mount
   model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Group "DevTools dividers"
+  names Splitter "Resize split"
   names Splitter "Resize DevTools"
   names Splitter "Resize second pane's DevTools"
   focus Window

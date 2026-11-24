@@ -46,6 +46,6 @@ step 0: drag Tab "Alpha" to Tab "Gamma"
   zones cleared
   event {"type":"haptic","pattern":"generic"}
   haptic alignment (one or more)
-  event {"type":"split_create","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
+  event {"type":"split_create","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"side":"left"}
   zones present
   focus Tab "Alpha"

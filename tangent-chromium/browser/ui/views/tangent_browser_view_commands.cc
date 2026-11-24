@@ -299,6 +299,14 @@ void TangentBrowserView::OnTabSelectionFinished(
 
 void TangentBrowserView::HandleNavigate(const std::string& target,
                                         const std::string& input) {
+  const GURL url = ResolveTypedInput(input);
+  if (!url.is_valid()) {
+    return;
+  }
+  OpenGpuiUrl(target, url);
+}
+
+GURL TangentBrowserView::ResolveTypedInput(const std::string& input) {
   // Classify like the omnibox: URLs navigate, everything else searches with
   // the default engine.
   GURL url = TangentNavigationUrl(input);
@@ -320,10 +328,7 @@ void TangentBrowserView::HandleNavigate(const std::string& target,
   if (!url.is_valid()) {
     url = url_formatter::FixupURL(input, std::string());
   }
-  if (!url.is_valid()) {
-    return;
-  }
-  OpenGpuiUrl(target, url);
+  return url;
 }
 
 void TangentBrowserView::OpenGpuiUrl(const std::string& target,
@@ -709,9 +714,50 @@ void TangentBrowserView::HandleTabReordered(
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleSplitCreate(workspace::TabTarget target) {
-  TangentWorkspaceService::GetInstance()->CreateSplit(viewport_id_,
-                                                      std::move(target));
+void TangentBrowserView::HandleSplitCreate(
+    workspace::TabTarget target,
+    std::optional<workspace::SplitSide> side) {
+  TangentWorkspaceService::GetInstance()->CreateSplit(
+      viewport_id_, std::move(target), {}, side);
+}
+
+void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
+                                                   double ratio) {
+  // GPUI holds the dragged ratio until pane facts arrive. A committed ratio
+  // arrives through the presenter's relayout; a refused one changes no fact,
+  // so the standing facts are pushed again either way and the in-flight
+  // value is dropped.
+  TangentWorkspaceService::GetInstance()->SetSplitRatio(
+      viewport_id_, std::move(target), ratio,
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> view,
+             workspace::TabSelectionOutcome outcome) {
+            if (outcome != workspace::TabSelectionOutcome::kSelected) {
+              VLOG(1) << "Tangent: split ratio refused ("
+                      << static_cast<int>(outcome) << ")";
+            }
+            if (view && view->tangent_layout_) {
+              view->tangent_layout_->RepushPaneFacts();
+            }
+          },
+          weak_factory_.GetWeakPtr()));
+}
+
+void TangentBrowserView::HandleSplitSwap(workspace::TabTarget target) {
+  TangentWorkspaceService::GetInstance()->SwapSplit(viewport_id_,
+                                                    std::move(target));
+}
+
+void TangentBrowserView::HandleSplitOpenUrl(workspace::TabTarget anchor,
+                                            const std::string& input,
+                                            workspace::SplitSide side) {
+  const GURL url = ResolveTypedInput(input);
+  if (!url.is_valid()) {
+    VLOG(1) << "Tangent: split_open_url input resolves to no URL";
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->OpenUrlInSplit(
+      viewport_id_, std::move(anchor), url, side);
 }
 
 void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {

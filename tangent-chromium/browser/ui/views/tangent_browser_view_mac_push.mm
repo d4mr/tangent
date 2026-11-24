@@ -182,6 +182,10 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     std::copy(tab.space_id.begin(), tab.space_id.end(), ffi_tab.space_id);
     ffi_tab.profile_key = tab.profile_key.c_str();
     ffi_tab.capture_flags = tab.capture_flags;
+    ffi_tab.can_go_back = tab.can_go_back;
+    ffi_tab.can_go_forward = tab.can_go_forward;
+    ffi_tab.security_level = tab.security_level;
+    ffi_tab.url_bar_color = tab.url_bar_color;
     ffi_tabs.push_back(ffi_tab);
   }
 

@@ -47,6 +47,24 @@ impl Serialize for InsertBefore {
     }
 }
 
+/// Which side of the anchor a tab joining a split takes. On the wire:
+/// `"left"` or `"right"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitSide {
+    Left,
+    Right,
+}
+
+impl SplitSide {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// What a [`HostEvent::SiteControl`] asks Chromium to do. On the wire:
 /// `{"kind":"permission","row":2}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -263,13 +281,28 @@ pub enum HostEvent {
         target: &'static str,
         input: String,
     },
-    NavBack,
-    NavForward,
+    /// The nav verbs act on `target` when set: a split pane's own bar acts on
+    /// its tab without activating the pane first. Absent, the window's shown
+    /// (active) tab. On the wire the key is present only when set.
+    NavBack {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<TabTarget>,
+    },
+    NavForward {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<TabTarget>,
+    },
     /// Reload, always. The bar sends [`HostEvent::NavStop`] when it shows
     /// the stop X, so the host never re-decides the verb from its own
     /// loading state, which the button may not have seen yet.
-    NavReload,
-    NavStop,
+    NavReload {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<TabTarget>,
+    },
+    NavStop {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<TabTarget>,
+    },
 
     // --- Chrome keyboard focus ---
     /// Escape handed keyboard focus from a chrome control back to the page:
@@ -560,12 +593,36 @@ pub enum HostEvent {
     },
 
     // --- Splits ---
-    /// `target` joins the viewport's single tab in a split.
+    /// `target` joins the viewport's single tab in a split. `side`, when
+    /// set, is the side of the shown tab `target` takes; absent keeps tab
+    /// order (the tab higher in the list is the left pane).
     SplitCreate {
         target: TabTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        side: Option<SplitSide>,
     },
     SplitClose {
         target: TabTarget,
+    },
+    /// A divider drag was released (or a key nudged it, or a double-click
+    /// reset it): the split `target` is a pane of takes `ratio`, pane 0's
+    /// share. Sent once per gesture; the host's pane facts answer it.
+    SplitRatioCommitted {
+        target: TabTarget,
+        ratio: f32,
+    },
+    /// Exchange the panes of the split `target` is a pane of; sizes follow
+    /// the tabs.
+    SplitSwap {
+        target: TabTarget,
+    },
+    /// Open `input` (a URL or a search, classified as the address bar does)
+    /// in a new tab as the `side` pane of a split with `target`, the shown
+    /// single tab, in one transaction.
+    SplitOpenUrl {
+        target: TabTarget,
+        input: String,
+        side: SplitSide,
     },
     /// Cmd-click on a LOADED favourite tile: the instance leaves the
     /// favourites host and becomes an ordinary tab in the space, keeping its
@@ -776,10 +833,51 @@ mod tests {
         assert_eq!(
             HostEvent::SplitCreate {
                 target: tab_target(),
+                side: None,
             }
             .to_json()
             .unwrap(),
             r#"{"type":"split_create","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        assert_eq!(
+            HostEvent::SplitCreate {
+                target: tab_target(),
+                side: Some(SplitSide::Left),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_create","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"side":"left"}"#
+        );
+        assert_eq!(
+            HostEvent::SplitRatioCommitted {
+                target: tab_target(),
+                ratio: 0.25,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_ratio_committed","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"ratio":0.25}"#
+        );
+        assert_eq!(
+            HostEvent::SplitSwap { target: tab_target() }.to_json().unwrap(),
+            r#"{"type":"split_swap","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
+        );
+        assert_eq!(
+            HostEvent::SplitOpenUrl {
+                target: tab_target(),
+                input: "rust lang".into(),
+                side: SplitSide::Right,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_open_url","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"input":"rust lang","side":"right"}"#
+        );
+        assert_eq!(
+            HostEvent::NavBack {
+                target: Some(tab_target()),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"nav_back","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
             HostEvent::TabSaveRequested {
@@ -1067,7 +1165,7 @@ mod tests {
             r#"{"type":"peek_nav_stop","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
         );
         assert_eq!(
-            HostEvent::NavStop.to_json().unwrap(),
+            HostEvent::NavStop { target: None }.to_json().unwrap(),
             r#"{"type":"nav_stop"}"#
         );
         assert_eq!(

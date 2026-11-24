@@ -66,6 +66,8 @@ pub(crate) struct OverlayPaint {
     pub extension_popup: Option<super::extension_popup::ExtensionPopupProjection>,
     /// The docked DevTools dividers, one per pane with a panel.
     pub dividers: Vec<super::secant_devtools_divider::DividerModel>,
+    /// The split divider, while the island shows a split.
+    pub split_divider: Option<super::secant_devtools_divider::SplitDividerModel>,
     /// The sidebar's edge: the resize handle and the auto-hide strip.
     pub edge: Option<super::secant_sidebar_edge::EdgeModel>,
     /// The sidebar's parts beyond its model.
@@ -163,6 +165,7 @@ impl OverlayPaint {
         let overview = if state.fullscreen { None } else { facts.overview.clone() };
         let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
         let dividers = if state.fullscreen { Vec::new() } else { super::secant_devtools_divider::capture(state, theme) };
+        let split_divider = if state.fullscreen { None } else { super::secant_devtools_divider::capture_split(state, theme) };
         let edge = (!state.fullscreen).then(|| super::secant_sidebar_edge::EdgeModel::capture(state));
         let sidebar_extras = secant_sidebar::SidebarExtras {
             media: state.media.as_ref().map(|media| super::secant_media_chip::MediaChipModel::capture(media, theme)),
@@ -187,7 +190,7 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
     }
 }
 
@@ -382,7 +385,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let Some(host) = &host {
         // The dividers in the page's gaps, then the cards over the page, under
         // every chrome overlay.
-        root = root.child(super::secant_devtools_divider::element(&overlay.dividers, host));
+        root = root.child(super::secant_devtools_divider::element(&overlay.dividers, overlay.split_divider.as_ref(), host));
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
         }
@@ -1036,7 +1039,13 @@ impl OverlayRoot {
         self.opening = paint_spec.command_bar.as_ref().map(|palette| palette.opened);
         self.popup_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.page_radius);
         self.popup_panel_radius = paint_spec.extension_popup.as_ref().map_or(0.0, |popup| popup.panel_radius);
-        self.divider_keys = paint_spec.dividers.iter().map(|divider| super::secant_devtools_divider::key(divider.pane)).collect();
+        self.divider_keys = paint_spec
+            .split_divider
+            .as_ref()
+            .map(|_| super::secant_devtools_divider::SPLIT_DIVIDER.to_string())
+            .into_iter()
+            .chain(paint_spec.dividers.iter().map(|divider| super::secant_devtools_divider::key(divider.pane)))
+            .collect();
         self.edge = paint_spec.edge;
         self.icon_picker_reset = paint_spec.icon_picker.as_ref().filter(|picker| picker.picker.interactive).map(|picker| picker.picker.reset);
         self.icon_picker_radius = paint_spec.icon_picker.as_ref().map_or(0.0, |picker| picker.radius);
@@ -1285,6 +1294,7 @@ impl OverlayRoot {
         // pointer has gone.
         if let Some(host) = &self.sidebar {
             host.track_divider_drag(kind, x as f32, y as f32, button, clicks);
+            host.track_split_drag(kind, x as f32, button, clicks, modifiers(bits).cmd);
             host.track_theme_drag(kind, x as f32, y as f32, button);
             host.track_sidebar_edge(self.edge, kind, x as f32, y as f32, button, self.size);
         }
@@ -1652,6 +1662,7 @@ mod tests {
             overview: None,
             extension_popup: None,
             dividers: Vec::new(),
+            split_divider: None,
             edge: None,
             sidebar_extras: Default::default(),
             rebind: None,

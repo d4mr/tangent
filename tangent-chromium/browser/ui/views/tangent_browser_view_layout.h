@@ -60,6 +60,10 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // the page layout says, and nothing else: all a split change needs, so a
   // divider drag step never runs a full layout.
   void PlacePanes();
+  // Pushes the pane facts again even when unchanged: the answer to a split
+  // ratio request the host refused, so GPUI drops the in-flight ratio it
+  // held for the gesture and lays out the standing one.
+  void RepushPaneFacts();
   // The docked DevTools divider containing `point` (top-down DIP), as
   // PlacePanes last published them.
   std::optional<GpuiDevToolsDivider> DividerAt(const gfx::Point& point) const;

@@ -362,12 +362,7 @@ impl TopBarState {
 /// displayed now.
 pub(super) fn nav_event(source: TopBarSource, peek: Option<&crate::state::PeekSnapshot>, verb: NavVerb) -> Option<HostEvent> {
     Some(match (source, peek) {
-        (TopBarSource::Window, _) => match verb {
-            NavVerb::Back => HostEvent::NavBack,
-            NavVerb::Forward => HostEvent::NavForward,
-            NavVerb::Reload => HostEvent::NavReload,
-            NavVerb::Stop => HostEvent::NavStop,
-        },
+        (TopBarSource::Window, _) => pane_nav_event(None, verb),
         // A Peek bar with no attached Peek has nothing to command. It can
         // render for a frame during teardown; it must not fall back to the
         // window's verbs.
@@ -385,6 +380,17 @@ pub(super) fn nav_event(source: TopBarSource, peek: Option<&crate::state::PeekSn
             }
         }
     })
+}
+
+/// A window nav verb for `target`, a split pane's tab, or the shown tab when
+/// `None`: a pane's bar acts on its own tab without activating the pane first.
+pub(super) fn pane_nav_event(target: Option<crate::state::TabTarget>, verb: NavVerb) -> HostEvent {
+    match verb {
+        NavVerb::Back => HostEvent::NavBack { target },
+        NavVerb::Forward => HostEvent::NavForward { target },
+        NavVerb::Reload => HostEvent::NavReload { target },
+        NavVerb::Stop => HostEvent::NavStop { target },
+    }
 }
 
 #[cfg(test)]

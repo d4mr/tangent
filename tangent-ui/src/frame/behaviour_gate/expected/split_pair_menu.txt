@@ -43,4 +43,4 @@ mount
   focus Window
 step 0: right-click Button "Unsplit Alpha"
   took down true, up false
-  event {"type":"split_close","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
+  event {"type":"tab_context_requested","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}

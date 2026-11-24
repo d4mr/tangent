@@ -192,24 +192,14 @@ pub type Rect = (i32, i32, i32, i32);
 /// hit zone, the drag clamp) reads.
 pub fn page_layout(island: Rect, facts: PaneFacts, dock: DevToolsDock) -> [PaneLayout; 2] {
     let (x, y, w, h) = island;
+    // Each split pane is a whole card: its
+    // own bar caps the top, and both bottom corners are its own.
     let both = CORNER_BOTTOM_LEFT | CORNER_BOTTOM_RIGHT;
     let panes: [Option<(Rect, u32)>; 2] = match facts.split_ratio {
         None => [Some(((x, y, w, h), both)), None],
         Some(ratio) => {
-            let ratio = if ratio.is_finite() {
-                ratio.clamp(0.1, 0.9)
-            } else {
-                0.5
-            };
-            let available = (w - PANE_GAP).max(0);
-            let first = (available as f32 * ratio).round() as i32;
-            [
-                Some(((x, y, first, h), CORNER_BOTTOM_LEFT)),
-                Some((
-                    (x + first + PANE_GAP, y, available - first, h),
-                    CORNER_BOTTOM_RIGHT,
-                )),
-            ]
+            let [first, second] = split_panes(island, ratio);
+            [Some((first, both)), Some((second, both))]
         }
     };
     let mut out = [PaneLayout::default(); 2];
@@ -223,6 +213,100 @@ pub fn page_layout(island: Rect, facts: PaneFacts, dock: DevToolsDock) -> [PaneL
         }
     }
     out
+}
+
+/// The narrowest split pane, in logical px.
+pub const MIN_SPLIT_PANE: i32 = 320;
+
+/// Where a split divider drag snaps: thirds and halves.
+pub const SPLIT_DETENTS: [f32; 3] = [1.0 / 3.0, 0.5, 2.0 / 3.0];
+
+/// How close (logical px) a dragged divider must come to a detent to snap.
+pub const SPLIT_SNAP: f32 = 10.0;
+
+/// The ratio a split island `width` wide shows for a wanted `ratio`: each
+/// pane keeps at least [`MIN_SPLIT_PANE`], and an island too narrow for two
+/// such panes (and the gap) splits evenly. The one clamp: the layout, a
+/// drag and the keyboard nudge all read it, so a drag commits what shows.
+pub fn shown_split_ratio(ratio: f32, width: i32) -> f32 {
+    let available = width - PANE_GAP;
+    if available < 2 * MIN_SPLIT_PANE || !ratio.is_finite() {
+        return 0.5;
+    }
+    let min = MIN_SPLIT_PANE as f32 / available as f32;
+    ratio.clamp(min, 1.0 - min)
+}
+
+/// The two pane rects of a split `island` at `ratio` (pane 0 leading), the
+/// [`PANE_GAP`] between them.
+pub fn split_panes(island: Rect, ratio: f32) -> [Rect; 2] {
+    let (x, y, w, h) = island;
+    let available = (w - PANE_GAP).max(0);
+    let first = (available as f32 * shown_split_ratio(ratio, w)).round() as i32;
+    [(x, y, first, h), (x + first + PANE_GAP, y, available - first, h)]
+}
+
+/// The split divider: the gap between the panes of a split `island` at
+/// `ratio`, its full height.
+pub fn split_divider(island: Rect, ratio: f32) -> Rect {
+    let [(x, y, w, h), _] = split_panes(island, ratio);
+    (x + w, y, PANE_GAP, h)
+}
+
+/// The ratio of a split `island` whose divider is dragged so pane 0 would
+/// be `first` px wide: clamped as [`shown_split_ratio`] shows it, and,
+/// when `snap`, pulled onto a detent within [`SPLIT_SNAP`] (which detent,
+/// as its index into [`SPLIT_DETENTS`]).
+pub fn split_ratio_at(width: i32, first: f32, snap: bool) -> (f32, Option<usize>) {
+    let available = (width - PANE_GAP) as f32;
+    if available <= 0.0 || !first.is_finite() {
+        return (0.5, None);
+    }
+    if snap {
+        for (index, detent) in SPLIT_DETENTS.iter().enumerate() {
+            let at = available * detent;
+            if (first - at).abs() <= SPLIT_SNAP {
+                let shown = shown_split_ratio(*detent, width);
+                // A detent the minimum width hides is no detent.
+                if (shown - detent).abs() < f32::EPSILON {
+                    return (shown, Some(index));
+                }
+            }
+        }
+    }
+    (shown_split_ratio(first / available, width), None)
+}
+
+/// A live split divider drag (no spring: the ratio follows the pointer):
+/// the island and the host's pane facts at the press (the layout it
+/// belongs to), the pointer and ratio at the press, and the ratio it
+/// shows now. Released, it holds that ratio until the host's facts answer
+/// the commit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitDrag {
+    pub island: Rect,
+    pub facts: PaneFacts,
+    pub origin: f32,
+    pub start_ratio: f32,
+    pub ratio: f32,
+    pub detent: Option<usize>,
+    pub released: bool,
+}
+
+impl SplitDrag {
+    /// Whether this drag still belongs to the layout: the same island and
+    /// the same host facts. Anything else (a resize, a swap, a new ratio,
+    /// the split gone) drops its ratio.
+    pub fn fits(&self, island: Rect, facts: PaneFacts) -> bool {
+        self.island == island && self.facts == facts && facts.split_ratio.is_some()
+    }
+
+    /// The ratio and detent for a pointer at window x `x`.
+    pub fn ratio_at(&self, x: f32, snap: bool) -> (f32, Option<usize>) {
+        let available = (self.island.2 - PANE_GAP) as f32;
+        let first = available * self.start_ratio + (x - self.origin);
+        split_ratio_at(self.island.2, first, snap)
+    }
 }
 
 /// What a pane `span` long on the dock axis shows of a wanted `extent`: at
@@ -447,11 +531,63 @@ mod tests {
         };
         let [first, second] = page_layout(ISLAND, facts, right(300.0));
         assert_eq!(page(&first), (240, 44, 592, 848));
-        assert_eq!(first.page_corners, CORNER_BOTTOM_LEFT);
+        assert_eq!(first.page_corners, CORNER_BOTTOM_LEFT | CORNER_BOTTOM_RIGHT, "a split pane is a whole card");
         assert_eq!(second.page_x, 240 + 592 + 8);
         assert_eq!(second.page_w + 8 + second.devtools_w, 592);
-        assert_eq!(second.page_corners, 0);
+        assert_eq!(second.page_corners, CORNER_BOTTOM_LEFT);
         assert_eq!(second.devtools_corners, CORNER_BOTTOM_RIGHT);
+    }
+
+    #[test]
+    fn a_split_divides_the_island_by_ratio_around_one_gap() {
+        let [a, b] = split_panes(ISLAND, 0.4);
+        assert_eq!(a.2 + PANE_GAP + b.2, ISLAND.2);
+        assert_eq!(a.2, ((1192 - 8) as f32 * 0.4).round() as i32);
+        assert_eq!(b.0, a.0 + a.2 + PANE_GAP);
+        assert_eq!(split_divider(ISLAND, 0.4), (a.0 + a.2, ISLAND.1, PANE_GAP, ISLAND.3));
+    }
+
+    #[test]
+    fn every_split_pane_keeps_its_minimum_width() {
+        let [a, b] = split_panes(ISLAND, 0.05);
+        assert_eq!(a.2, MIN_SPLIT_PANE);
+        assert_eq!(b.2, 1192 - 8 - MIN_SPLIT_PANE);
+        let [a, b] = split_panes(ISLAND, 0.99);
+        assert_eq!(b.2, MIN_SPLIT_PANE);
+        assert_eq!(a.2 + 8 + b.2, 1192);
+        // Narrower than two minimum panes and the gap: even halves.
+        assert_eq!(shown_split_ratio(0.8, 2 * MIN_SPLIT_PANE + PANE_GAP - 1), 0.5);
+        assert!(shown_split_ratio(0.8, 2 * MIN_SPLIT_PANE + PANE_GAP) > 0.49);
+        assert_eq!(shown_split_ratio(f32::NAN, 1192), 0.5);
+    }
+
+    #[test]
+    fn a_dragged_divider_snaps_to_thirds_and_halves_within_ten_points() {
+        let available = (1192 - 8) as f32;
+        let (ratio, detent) = split_ratio_at(1192, available / 3.0 + 9.5, true);
+        assert_eq!((ratio, detent), (1.0 / 3.0, Some(0)));
+        let (ratio, detent) = split_ratio_at(1192, available / 2.0 - 10.0, true);
+        assert_eq!((ratio, detent), (0.5, Some(1)));
+        let (_, detent) = split_ratio_at(1192, available * 2.0 / 3.0 + 10.5, true);
+        assert_eq!(detent, None, "past ten points it does not snap");
+        // Command held: no snapping at all.
+        let (ratio, detent) = split_ratio_at(1192, available / 2.0 + 4.0, false);
+        assert_eq!(detent, None);
+        assert!((ratio - (available / 2.0 + 4.0) / available).abs() < 1e-6);
+        // The minimum still holds while dragging.
+        assert_eq!(split_ratio_at(1192, 10.0, true).0, MIN_SPLIT_PANE as f32 / available);
+    }
+
+    #[test]
+    fn a_split_drag_follows_the_pointer_and_ends_with_its_layout() {
+        let facts = PaneFacts { split_ratio: Some(0.5), devtools: [false, false] };
+        let drag = SplitDrag { island: ISLAND, facts, origin: 832.0, start_ratio: 0.5, ratio: 0.5, detent: None, released: false };
+        let (ratio, _) = drag.ratio_at(832.0 + 100.0, false);
+        assert!((ratio - (592.0 + 100.0) / 1184.0).abs() < 1e-6);
+        assert!(drag.fits(ISLAND, facts));
+        assert!(!drag.fits((240, 44, 1000, 848), facts), "a resize ends it");
+        assert!(!drag.fits(ISLAND, PaneFacts { split_ratio: Some(0.6), ..facts }), "a new committed ratio ends it");
+        assert!(!drag.fits(ISLAND, PaneFacts::default()), "the split gone ends it");
     }
 
     #[test]

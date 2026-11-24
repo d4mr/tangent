@@ -201,7 +201,9 @@ impl Host {
     /// `onto` with; the panes follow tab order. Refused unless both are
     /// distinct Today tabs of the active space in no split, as the zone was
     /// offered.
-    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey) {
+    /// `side` is the half of the target row the slot held: where the
+    /// dragged (shown) tab lands, so the target takes the other side.
+    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey, side: secant_kit::chrome::OntoSide) {
         let EntryId::Live(key) = dragged else { return };
         let eligible = {
             let state = self.state.borrow();
@@ -211,7 +213,11 @@ impl Host {
             key != onto && single(key) && single(onto)
         };
         if eligible {
-            self.emit(HostEvent::SplitCreate { target: onto.clone() });
+            let joins = match side {
+                secant_kit::chrome::OntoSide::Leading => crate::host_event::SplitSide::Right,
+                secant_kit::chrome::OntoSide::Trailing => crate::host_event::SplitSide::Left,
+            };
+            self.emit(HostEvent::SplitCreate { target: onto.clone(), side: Some(joins) });
             self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
         }
     }
@@ -305,6 +311,42 @@ impl Host {
     /// A press on pane `pane`'s DevTools divider starts its drag.
     pub(super) fn begin_divider_drag(&self, pane: usize, x: f32, y: f32) {
         self.state.borrow_mut().begin_divider_drag(pane, x, y);
+    }
+
+    /// A press on the split divider at window x `x` starts its drag.
+    pub(super) fn begin_split_drag(&self, x: f32) {
+        self.state.borrow_mut().begin_split_drag(x);
+    }
+
+    /// The window-level tracking of a live split divider drag: a move with
+    /// the left button held steps it (snapping unless Command is held); the
+    /// release, or a move without the button, commits what it reached.
+    pub(super) fn track_split_drag(&self, kind: u32, x: f32, button: u32, clicks: u32, command: bool) {
+        if !self.state.borrow().split_drag.is_some_and(|drag| !drag.released) {
+            return;
+        }
+        let left = !matches!(button, 1 | 2);
+        match kind {
+            2 if left && button != u32::MAX && clicks > 0 => {
+                WindowState::step_split_drag(&self.state, x, !command);
+            }
+            2 => WindowState::end_split_drag(&self.state),
+            1 if left => WindowState::end_split_drag(&self.state),
+            _ => {}
+        }
+    }
+
+    /// The divider's keyboard nudge: `delta` of the island's width.
+    pub(super) fn nudge_split(&self, delta: f32) {
+        let ratio = self.state.borrow().shown_split_ratio();
+        if let Some(ratio) = ratio {
+            WindowState::propose_split_ratio(&self.state, ratio + delta);
+        }
+    }
+
+    /// Even the panes (the divider's double-click).
+    pub(super) fn reset_split(&self) {
+        WindowState::propose_split_ratio(&self.state, 0.5);
     }
 
     /// The window-level tracking of a live divider drag, as GPUI's root
@@ -976,7 +1018,9 @@ fn split_tile(cx: &mut Cx, lead: &Entry, trail: &Entry, width: f32, extras: &Sid
         .label(super::sidebar::unsplit_label(&lead.title))
         .press_keeps_focus()
         .on_press_down(move |_| press.emit(HostEvent::SplitClose { target: target.clone() }))
-        .on_context_menu(move |_, _| menu.emit(HostEvent::SplitClose { target: menu_target.clone() }))
+        // A left press separates at once; a right press opens the split's
+        // own menu, the host's native one.
+        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
         .child(rail);
     let mut tile = stack().key(group.clone()).fill_width().height(ROW_HEIGHT).group(&group);
     if let Some(look) = look {
@@ -1149,8 +1193,9 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                     && from != at
                     && single(entry)
                 {
-                    // The tab higher in the list becomes the leading pane: the
-                    // slot opens on the side the drop will put the dragged tab.
+                    // Until the pointer crosses the engaged row, the slot opens
+                    // on the side matching list order (the tab higher in the
+                    // list leading); then it follows the pointer's half.
                     let side = if from < at { secant_kit::chrome::OntoSide::Leading } else { secant_kit::chrome::OntoSide::Trailing };
                     onto.push((today.len(), side, key.clone()));
                 }
@@ -1174,9 +1219,9 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             .on_drop::<EntryId>(move |_, dragged, slot| {
                 drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
             })
-            .on_drop_onto::<EntryId>(targets, move |_, dragged, item| {
+            .on_drop_onto::<EntryId>(targets, move |_, dragged, item, side| {
                 if let Some((_, _, key)) = onto.iter().find(|(at, _, _)| *at == item) {
-                    split.split_dropped(&dragged, key);
+                    split.split_dropped(&dragged, key, side);
                 }
             })
     };
@@ -1590,6 +1635,10 @@ mod drag_drop_tests {
             space_id: space,
             split_group: 0,
             capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: Default::default(),
+            url_bar_color: None,
         });
         let row = SavedTab {
             target: SavedTarget::new(profile, space, uuid::Uuid::from_u128(id)),

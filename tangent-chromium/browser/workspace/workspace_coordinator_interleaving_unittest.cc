@@ -156,8 +156,46 @@ class ControlledPresentationBackend final : public PresentationBackend {
       const ProfileKey& profile_key,
       const TabId& displayed_tab,
       const TabId& other_tab,
+      std::optional<SplitSide> other_side,
       const std::vector<TabId>& excluded_tabs) override {
     return {};
+  }
+
+  bool SetSplitRatio(const ViewportId& viewport_id,
+                     HostHandle host,
+                     const ProfileKey& profile_key,
+                     const DisplayedSplit& displayed_split,
+                     double ratio) override {
+    return false;
+  }
+
+  PresentationReplaceResult SwapSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
+      const std::vector<TabId>& excluded_tabs) override {
+    return {};
+  }
+
+  PresentationReplaceResult OpenUrlInSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor_tab,
+      const std::string& url,
+      SplitSide side,
+      const std::vector<TabId>& excluded_tabs) override {
+    return {};
+  }
+
+  bool UndoOpenUrlInSplit(const ViewportId& viewport_id,
+                          HostHandle host,
+                          const ProfileKey& profile_key,
+                          const DisplayedSplit& created,
+                          const TabId& anchor_tab,
+                          const std::vector<TabId>& excluded_tabs) override {
+    return false;
   }
 
   PresentationReplaceResult CloseSplit(

@@ -353,6 +353,9 @@ private:
   // pane already hosts: the pane follows the tab, with no native change.
   void OnPaneContentsReplacedByCarrier(content::WebContents *old_contents,
                                        content::WebContents *carrier);
+  // A pane's page took focus: the inactive pane of a split asks its view to
+  // make it the active one.
+  void OnPaneContentsFocused(content::WebContents *contents);
 
   raw_ptr<TangentBrowserView> host_view_;
   std::array<Pane, 2> panes_;

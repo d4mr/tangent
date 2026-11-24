@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::commands::Command;
-use crate::host_event::HostEvent;
+use crate::host_event::{HostEvent, SplitSide};
 
 /// What the palette asks of the root, drained by
 /// [`BrowserFrame::run_palette_events`].
@@ -120,12 +120,8 @@ impl PaletteState {
     fn input_changed(&mut self, value: String) {
         self.input = value.clone();
         self.selection = 0;
-        // "Split with…" lists open tabs only (a URL is Phase 1B): the host's
-        // autocomplete is not asked.
-        if self.mode == PaletteMode::SplitWith {
-            return;
-        }
-        // Drive host omnibox autocomplete: the host runs its
+        // Drive host omnibox autocomplete (in "Split with…" too: a typed URL or
+        // search opens as the trailing pane): the host runs its
         // AutocompleteController and pushes back suggestions
         // (WindowState.palette_suggestions).
         let generation = self.state.borrow_mut().next_palette_query();
@@ -229,8 +225,8 @@ impl PaletteState {
     fn choose_tab(&mut self, tab: &crate::state::Tab) {
         let target = tab.key.clone();
         if self.mode == PaletteMode::SplitWith {
-            // The chosen tab joins the shown one (`split_create`'s contract).
-            self.bridge.emit(HostEvent::SplitCreate { target });
+            // The chosen tab joins the shown one as the trailing pane.
+            self.bridge.emit(HostEvent::SplitCreate { target, side: Some(SplitSide::Right) });
         } else if self.state.borrow().active_space_id == Some(tab.space_id) {
             self.bridge.emit(HostEvent::TabSelected { target });
         } else {
@@ -249,9 +245,10 @@ impl PaletteState {
         if selection > 0 && self.activate(selection) {
             return;
         }
-        // "Split with…" takes only its rows.
+        // "Split with…": typed text is a URL or a search for the trailing
+        // pane, never a command.
         if mode == PaletteMode::SplitWith {
-            self.close();
+            self.split_open(input);
             return;
         }
         // A strong command match outranks search: "pip" runs Picture in
@@ -279,6 +276,10 @@ impl PaletteState {
             self.choose_tab(&tab);
         } else if ix < tabs + auto {
             let Some(url) = self.host_suggestions().get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
+            if self.mode == PaletteMode::SplitWith {
+                self.split_open(url);
+                return true;
+            }
             let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
             self.bridge.emit(HostEvent::PaletteSuggestionChosen { url, target });
             self.close();
@@ -311,22 +312,33 @@ impl PaletteState {
         let state = self.state.borrow();
         // A split command is offered only where it would act.
         let (can_split, in_split) = (!state.split_partners().is_empty(), state.split_shown().is_some());
+        // Reset only when the panes are not already equal (the host's ratio).
+        let uneven = in_split && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
         crate::commands::palette_commands(state.seal.refuses_durable())
             .into_iter()
             .filter(|command| match command {
                 Command::AddSplitView => can_split,
-                Command::SeparateSplit => in_split,
+                Command::SeparateSplit | Command::SwapSplitSides | Command::FocusOtherPane => in_split,
+                Command::ResetSplitRatio => uneven,
                 _ => true,
             })
             .collect()
     }
 
-    /// The host's autocomplete rows this mode shows: none in "Split with…".
+    /// The host's autocomplete rows this mode shows.
     fn host_suggestions(&self) -> Vec<crate::state::PaletteSuggestion> {
-        if self.mode == PaletteMode::SplitWith {
-            return Vec::new();
-        }
         self.state.borrow().palette_suggestions.clone()
+    }
+
+    /// "Split with…" opens `input` (typed text or a suggestion's URL) in a
+    /// new tab as the trailing pane of a split with the shown tab, in one
+    /// host transaction. With no tab that can anchor a split, nothing opens.
+    fn split_open(&mut self, input: String) {
+        let anchor = self.state.borrow().split_anchor().map(|tab| tab.key.clone());
+        if let (Some(target), false) = (anchor, input.trim().is_empty()) {
+            self.bridge.emit(HostEvent::SplitOpenUrl { target, input, side: SplitSide::Right });
+        }
+        self.close();
     }
 
     /// Commands matching the query — the EXACT filter

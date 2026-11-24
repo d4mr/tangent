@@ -59,12 +59,21 @@ const COMMAND_TANGENT_DOWNLOADS: i32 = 56001;
 const COMMAND_TANGENT_SELECT_SPACE_0: i32 = 56002;
 /// Ctrl+9.
 const COMMAND_TANGENT_SELECT_LAST_SPACE: i32 = 56010;
-const COMMAND_TANGENT_LAST: i32 = 56010;
+/// Split View's keys: Ctrl+Shift+=, -, S, O.
+const COMMAND_TANGENT_ADD_SPLIT_VIEW: i32 = 56011;
+const COMMAND_TANGENT_SEPARATE_SPLIT: i32 = 56012;
+const COMMAND_TANGENT_SWAP_SPLIT_SIDES: i32 = 56013;
+const COMMAND_TANGENT_FOCUS_OTHER_PANE: i32 = 56014;
+const COMMAND_TANGENT_LAST: i32 = 56014;
 const _: () = assert!(
     COMMAND_TANGENT_FIRST == COMMAND_TANGENT_TOGGLE_SIDEBAR
         && COMMAND_TANGENT_SELECT_SPACE_0 + 8 == COMMAND_TANGENT_SELECT_LAST_SPACE
-        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_SELECT_LAST_SPACE,
-    "Tangent's command block is contiguous: sidebar, downloads, nine spaces"
+        && COMMAND_TANGENT_ADD_SPLIT_VIEW == COMMAND_TANGENT_SELECT_LAST_SPACE + 1
+        && COMMAND_TANGENT_SEPARATE_SPLIT == COMMAND_TANGENT_ADD_SPLIT_VIEW + 1
+        && COMMAND_TANGENT_SWAP_SPLIT_SIDES == COMMAND_TANGENT_SEPARATE_SPLIT + 1
+        && COMMAND_TANGENT_FOCUS_OTHER_PANE == COMMAND_TANGENT_SWAP_SPLIT_SIDES + 1
+        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_FOCUS_OTHER_PANE,
+    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys"
 );
 
 // Key modifier bits of a [`Key`] (`TangentCommandBindingInfo::modifiers`).
@@ -80,6 +89,10 @@ const COMMAND_MENU_WINDOW: u8 = 2;
 
 /// `ui::KeyboardCode` (Windows virtual-key) values the table binds.
 const VKEY_TAB: u16 = 0x09;
+/// The `=`/`+` key.
+const VKEY_OEM_PLUS: u16 = 0xBB;
+/// The `-`/`_` key.
+const VKEY_OEM_MINUS: u16 = 0xBD;
 
 /// Every Tangent command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,6 +115,12 @@ pub enum Command {
     AddSplitView,
     /// Separate the split the shown tab is a pane of.
     SeparateSplit,
+    /// Exchange the shown split's panes (and their widths).
+    SwapSplitSides,
+    /// Make the shown split's other pane the active one.
+    FocusOtherPane,
+    /// Give the shown split's panes equal widths.
+    ResetSplitRatio,
     // Sent to the host as an event.
     PictureInPicture,
     Settings,
@@ -193,6 +212,9 @@ pub enum WindowCommand {
     ToggleWebKit,
     AddSplitView,
     SeparateSplit,
+    SwapSplitSides,
+    FocusOtherPane,
+    ResetSplitRatio,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -223,6 +245,8 @@ impl Key {
         }
         match self.code {
             VKEY_TAB => out.push('⇥'),
+            VKEY_OEM_PLUS => out.push('='),
+            VKEY_OEM_MINUS => out.push('-'),
             code => out.extend(char::from_u32(u32::from(code))),
         }
         out
@@ -496,18 +520,48 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["webkit", "widevine", "play with webkit", "switch to webkit", "switch to chromium"],
             crate::icons::PIP,
         ),
-        // Palette-only until Phase 1B gives them keys (⌃⇧=, ⌃⇧−): no
-        // Chromium command id, so the host's table is unchanged.
-        CommandRow::new(C::AddSplitView).palette(
-            c"Add Split View",
-            "split view side by side two tabs panes pair",
-            &["split", "split view", "add split view", "split with"],
-            crate::icons::PANEL_LEFT,
-        ),
-        CommandRow::new(C::SeparateSplit).palette(
-            c"Separate Split",
-            "separate split view unsplit panes",
-            &["unsplit", "separate split", "separate tabs"],
+        // Split View: Tangent's own ids, on Control+Shift so no Chromium
+        // Command shortcut moves.
+        CommandRow::new(C::AddSplitView)
+            .claims(&[COMMAND_TANGENT_ADD_SPLIT_VIEW])
+            .key(CTRL | SHIFT, VKEY_OEM_PLUS, COMMAND_MENU_NONE)
+            .palette(
+                c"Add Split View",
+                "split view side by side two tabs panes pair",
+                &["split", "split view", "add split view", "split with"],
+                crate::icons::PANEL_LEFT,
+            ),
+        CommandRow::new(C::SeparateSplit)
+            .claims(&[COMMAND_TANGENT_SEPARATE_SPLIT])
+            .key(CTRL | SHIFT, VKEY_OEM_MINUS, COMMAND_MENU_NONE)
+            .palette(
+                c"Separate Split",
+                "separate split view unsplit panes",
+                &["unsplit", "separate split", "separate tabs"],
+                crate::icons::PANEL_LEFT,
+            ),
+        CommandRow::new(C::SwapSplitSides)
+            .claims(&[COMMAND_TANGENT_SWAP_SPLIT_SIDES])
+            .key(CTRL | SHIFT, b'S' as u16, COMMAND_MENU_NONE)
+            .palette(
+                c"Swap Split Sides",
+                "swap split sides panes left right exchange",
+                &["swap split sides", "swap sides"],
+                crate::icons::PANEL_LEFT,
+            ),
+        CommandRow::new(C::FocusOtherPane)
+            .claims(&[COMMAND_TANGENT_FOCUS_OTHER_PANE])
+            .key(CTRL | SHIFT, b'O' as u16, COMMAND_MENU_NONE)
+            .palette(
+                c"Focus Other Pane",
+                "focus other pane split switch side",
+                &["focus other pane", "other pane"],
+                crate::icons::PANEL_LEFT,
+            ),
+        CommandRow::new(C::ResetSplitRatio).palette(
+            c"Reset Split to Equal Widths",
+            "reset split equal widths half ratio panes",
+            &["reset split", "equal widths", "reset split to equal widths"],
             crate::icons::PANEL_LEFT,
         ),
         // Cmd+T opens the new-tab entry surface, Cmd+L the address palette.
@@ -598,6 +652,9 @@ impl Command {
             C::ToggleWebKit => Route::Window(W::ToggleWebKit),
             C::AddSplitView => Route::Window(W::AddSplitView),
             C::SeparateSplit => Route::Window(W::SeparateSplit),
+            C::SwapSplitSides => Route::Window(W::SwapSplitSides),
+            C::FocusOtherPane => Route::Window(W::FocusOtherPane),
+            C::ResetSplitRatio => Route::Window(W::ResetSplitRatio),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.
@@ -740,6 +797,30 @@ mod tests {
                 .glyphs(),
             "⌃9"
         );
+    }
+
+    /// Split View's keys are Tangent's own
+    /// ids on Control+Shift: no Command shortcut of Chromium's moves, and
+    /// none is a space's Control+digit.
+    #[test]
+    fn split_keys_are_control_shift_on_tangents_own_ids() {
+        for (command, id, glyphs) in [
+            (Command::AddSplitView, COMMAND_TANGENT_ADD_SPLIT_VIEW, "⌃⇧="),
+            (Command::SeparateSplit, COMMAND_TANGENT_SEPARATE_SPLIT, "⌃⇧-"),
+            (Command::SwapSplitSides, COMMAND_TANGENT_SWAP_SPLIT_SIDES, "⌃⇧S"),
+            (Command::FocusOtherPane, COMMAND_TANGENT_FOCUS_OTHER_PANE, "⌃⇧O"),
+        ] {
+            let row = row(command);
+            assert_eq!(row.ids, &[id], "{command:?}");
+            assert_eq!(claimed(id), Some(command));
+            let key = row.key.expect("split commands are bound");
+            assert_eq!(key.modifiers, CTRL | SHIFT, "{command:?}");
+            assert_eq!(key.glyphs(), glyphs);
+            assert!(matches!(command.route(), Route::Window(_)), "{command:?}");
+        }
+        let reset = row(Command::ResetSplitRatio);
+        assert!(reset.ids.is_empty() && reset.key.is_none() && reset.palette.is_some(), "Reset is palette-only");
+        assert!(matches!(Command::ResetSplitRatio.route(), Route::Window(WindowCommand::ResetSplitRatio)));
     }
 
     #[test]
@@ -985,6 +1066,9 @@ mod tests {
             ("Add Split View", Command::AddSplitView),
             ("unsplit", Command::SeparateSplit),
             ("separate split", Command::SeparateSplit),
+            ("swap sides", Command::SwapSplitSides),
+            ("focus other pane", Command::FocusOtherPane),
+            ("reset split", Command::ResetSplitRatio),
             ("zoom in", Command::ZoomIn),
             ("find in page", Command::FindInPage),
         ] {

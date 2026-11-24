@@ -7,6 +7,8 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -388,6 +390,13 @@ enum class ContentEngineEffectResult {
 using ContentEngineEffect =
     base::OnceCallback<ContentEngineEffectResult()>;
 
+// Which side of the anchor (the viewport's displayed single tab) a joining tab
+// takes in a split it forms. Pane 0 is the left pane.
+enum class SplitSide : uint8_t {
+  kLeft,
+  kRight,
+};
+
 class PresentationBackend {
 public:
   virtual ~PresentationBackend() = default;
@@ -430,16 +439,59 @@ public:
   // Exact host-model split transactions. Implementations validate both ids in
   // `host`, attach and verify the requested native presentation first, then
   // commit AddToNewSplit/RemoveSplit and report the exact result.
+  //
+  // `other_side`, when set, is the side of `displayed_tab` that `other_tab`
+  // takes: the backend moves `other_tab` next to the anchor on that side
+  // before the model commit, and attaches the panes in that order first.
+  // Unset keeps tab order (the tab higher in the list is pane 0).
   virtual PresentationReplaceResult
   CreateSplit(const ViewportId &viewport_id, HostHandle host,
               const ProfileKey &profile_key, const TabId &displayed_tab,
-              const TabId &other_tab,
+              const TabId &other_tab, std::optional<SplitSide> other_side,
               const std::vector<TabId> &excluded_tabs) = 0;
   virtual PresentationReplaceResult
   CloseSplit(const ViewportId &viewport_id, HostHandle host,
              const ProfileKey &profile_key,
              const DisplayedSplit &displayed_split,
              const std::vector<TabId> &excluded_tabs) = 0;
+  // The displayed split's ratio (pane 0's share). Validates that
+  // `displayed_split` is exactly the host split the viewport shows, adopts
+  // the ratio in the native presenter (no re-attach), commits
+  // UpdateSplitRatio and reads the model ratio back. False leaves the old
+  // ratio standing in both the presenter and the model.
+  virtual bool SetSplitRatio(const ViewportId &viewport_id, HostHandle host,
+                             const ProfileKey &profile_key,
+                             const DisplayedSplit &displayed_split,
+                             double ratio) = 0;
+  // Exchanges the panes of the displayed split. Sizes follow the tabs: the
+  // ratio becomes 1 - ratio. The presenter re-attaches in the new order
+  // first (checked), then the model commits ReverseTabsInSplit and
+  // UpdateSplitRatio and its order and ratio read back. Success reports the
+  // swapped DisplayedSplit (same split id, the same tab still active).
+  virtual PresentationReplaceResult
+  SwapSplit(const ViewportId &viewport_id, HostHandle host,
+            const ProfileKey &profile_key,
+            const DisplayedSplit &displayed_split,
+            const std::vector<TabId> &excluded_tabs) = 0;
+  // Opens `url` (already resolved from typed text; a valid spec) in a new tab
+  // of `host` next to `anchor_tab` on `side`, and forms a split of the two
+  // with the new tab's pane active. On any failure the new tab is closed and
+  // the single presentation of `anchor_tab` stands (read back).
+  virtual PresentationReplaceResult
+  OpenUrlInSplit(const ViewportId &viewport_id, HostHandle host,
+                 const ProfileKey &profile_key, const TabId &anchor_tab,
+                 const std::string &url, SplitSide side,
+                 const std::vector<TabId> &excluded_tabs) = 0;
+  // The receipt-driven undo of a successful OpenUrlInSplit whose result the
+  // authority refused: dissolves `created` back to the single `anchor_tab`
+  // and closes the tab it opened. True only when the single presentation of
+  // `anchor_tab` reads back and the opened tab is gone.
+  virtual bool UndoOpenUrlInSplit(const ViewportId &viewport_id,
+                                  HostHandle host,
+                                  const ProfileKey &profile_key,
+                                  const DisplayedSplit &created,
+                                  const TabId &anchor_tab,
+                                  const std::vector<TabId> &excluded_tabs) = 0;
   // Suppresses Tangent's derived extension projection while the exact split
   // native effect and model commit complete.
   virtual void BeginModelMutationSuppression();
@@ -865,8 +917,10 @@ public:
   // viewport; callers must fail closed rather than acknowledge deferred work.
   std::optional<TabSelectionOutcome>
   TrySelectTabSynchronously(ViewportId viewport_id, TabTarget target);
+  // `side`, when set, is the side of the displayed tab that `target` takes.
   void CreateSplit(ViewportId viewport_id, TabTarget target,
-                   TabSelectionCallback callback = {});
+                   TabSelectionCallback callback = {},
+                   std::optional<SplitSide> side = std::nullopt);
   // Why CreateSplit would refuse this right now; nullopt when it would run.
   // The reducer and the "Open in Split View" menu item share this one rule.
   std::optional<TabSelectionOutcome> CreateSplitRefusal(
@@ -874,6 +928,21 @@ public:
       const TabTarget& target) const;
   void CloseSplit(ViewportId viewport_id, TabTarget target,
                   TabSelectionCallback callback = {});
+  // Split View transactions. Each is serialized on the coordinator queue and
+  // refused unless `viewport_id` settled on a Split that has `target` as a pane
+  // (OpenUrlInSplit: on a Single of `anchor`), with both panes claimable by it.
+  //
+  // Set ratio: the presentation identity is unchanged, so nothing commits to
+  // WorkspaceState; the backend's read-back is the receipt.
+  void SetSplitRatio(ViewportId viewport_id, TabTarget target, double ratio,
+                     TabSelectionCallback callback = {});
+  // Swap sides: the panes exchange and the ratio becomes 1 - ratio.
+  void SwapSplit(ViewportId viewport_id, TabTarget target,
+                 TabSelectionCallback callback = {});
+  // Opens `url` in a new tab as the `side` pane of a split with `anchor`.
+  void OpenUrlInSplit(ViewportId viewport_id, TabTarget anchor,
+                      std::string url, SplitSide side,
+                      TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing its space/tab commitment — used when the committed host's
   // derived presentation (e.g. its active contents) changed underneath the
@@ -1065,9 +1134,28 @@ private:
   void ReduceSelectTab(ViewportId viewport_id, TabTarget target,
                        TabSelectionCallback callback);
   void ReduceCreateSplit(ViewportId viewport_id, TabTarget target,
+                         std::optional<SplitSide> side,
                          TabSelectionCallback callback);
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
+  // The displayed split `target` is a pane of in `viewport_id`, or the
+  // refusal: a settled Split of the viewport's committed space host whose
+  // panes no other viewport claims.
+  struct DisplayedSplitTarget {
+    HostHandle host;
+    ProfileKey profile_key;
+    DisplayedSplit split;
+  };
+  std::variant<DisplayedSplitTarget, TabSelectionOutcome>
+  ResolveDisplayedSplitTarget(const ViewportId &viewport_id,
+                              const TabTarget &target) const;
+  void ReduceSetSplitRatio(ViewportId viewport_id, TabTarget target,
+                           double ratio, TabSelectionCallback callback);
+  void ReduceSwapSplit(ViewportId viewport_id, TabTarget target,
+                       TabSelectionCallback callback);
+  void ReduceOpenUrlInSplit(ViewportId viewport_id, TabTarget anchor,
+                            std::string url, SplitSide side,
+                            TabSelectionCallback callback);
   // The one split-dissolution effect: verifies the single-pane native
   // presentation, removes the host-model split, commits and publishes. False
   // leaves the viewport failed closed (a re-formed split would be a false

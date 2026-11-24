@@ -97,6 +97,9 @@ inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
 inline constexpr std::string_view kSplitClose = "split_close";
 inline constexpr std::string_view kSplitCreate = "split_create";
+inline constexpr std::string_view kSplitOpenUrl = "split_open_url";
+inline constexpr std::string_view kSplitRatioCommitted = "split_ratio_committed";
+inline constexpr std::string_view kSplitSwap = "split_swap";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
@@ -113,7 +116,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 96> kAll = {
+inline constexpr std::array<std::string_view, 99> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -195,6 +198,9 @@ inline constexpr std::array<std::string_view, 96> kAll = {
     kSpaceThemeChanged,
     kSplitClose,
     kSplitCreate,
+    kSplitOpenUrl,
+    kSplitRatioCommitted,
+    kSplitSwap,
     kSurfaceAction,
     kTabClosed,
     kTabContextRequested,

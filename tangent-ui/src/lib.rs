@@ -267,6 +267,10 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             split_group: tab.split_group,
             space_id: bytes_to_uuid(tab.space_id),
             capture_flags: tab.capture_flags,
+            can_go_back: tab.can_go_back,
+            can_go_forward: tab.can_go_forward,
+            security_level: crate::state::SecurityLevel::from_host(tab.security_level),
+            url_bar_color: hsla_from_rgba_u32(tab.url_bar_color),
         })
     }
 }
@@ -471,6 +475,15 @@ pub struct TabInfo {
     /// `TANGENT_TAB_CAPTURE_*` bits: what the tab is capturing now, read from
     /// Chromium's capture indicator. Appended LAST (append-only ABI).
     pub capture_flags: u8,
+    /// The tab's own NavigationController can go back / forward (a split
+    /// pane's bar is its own tab's). Appended LAST, inside the padding.
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// The tab's own `security_state::SecurityLevel`.
+    pub security_level: u8,
+    /// The tab's own page colour, `0xRRGGBBAA` as
+    /// `tangent_gpui_window_set_url_bar_color` takes it; 0 = unknown.
+    pub url_bar_color: u32,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -1841,7 +1854,10 @@ ffi_window_setter! {
             split_ratio: split.then_some(split_ratio),
             devtools: [devtools0, devtools1],
         };
-        if state.page_panes == facts {
+        // The host's answer to a split-ratio request, or facts moved under
+        // a live drag: either way the in-flight ratio is no longer shown.
+        let dropped = state.answer_split_drag(facts);
+        if state.page_panes == facts && !dropped {
             return false;
         }
         state.page_panes = facts;
@@ -3627,8 +3643,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xfae3_5999_f172_e743,
-    0xe4c9_7b36_7eeb_20d7,
+    0x8550_0253_c676_83d6,
+    0x4547_1d9a_ac49_07cc,
     0xd8ea_946b_644c_83d6,
     0x8ce9_f7c9_6f1d_94ac,
 ];
@@ -4355,6 +4371,10 @@ mod scoped_identity_ingress_tests {
             space_id: *uuid::Uuid::from_u128(0x5).as_bytes(),
             profile_key: profile.as_ptr(),
             capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: 0,
+            url_bar_color: 0,
         }
     }
 
@@ -4367,6 +4387,25 @@ mod scoped_identity_ingress_tests {
         };
         let tab = unsafe { parse_tab_row(&row) }.expect("valid row");
         assert_eq!(tab.capture_flags, 0b0101);
+    }
+
+    /// A split pane's bar reads its own tab's history, security and colour.
+    #[test]
+    fn tab_row_carries_its_own_nav_security_and_colour() {
+        let profile = c"Default";
+        let row = TabInfo {
+            can_go_back: true,
+            can_go_forward: false,
+            security_level: 3,
+            url_bar_color: 0x1020_30FF,
+            ..tab_row(profile, 0x8)
+        };
+        let tab = unsafe { parse_tab_row(&row) }.expect("valid row");
+        assert!(tab.can_go_back && !tab.can_go_forward);
+        assert_eq!(tab.security_level, crate::state::SecurityLevel::from_host(3));
+        assert_eq!(tab.url_bar_color, hsla_from_rgba_u32(0x1020_30FF));
+        let unknown = unsafe { parse_tab_row(&tab_row(profile, 0x9)) }.expect("valid row");
+        assert_eq!(unknown.url_bar_color, None);
     }
 
     /// One malformed row (empty profile key, nil UUID) is rejected on its own:
@@ -4552,6 +4591,10 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 space_id,
                 profile_key,
                 capture_flags,
+                can_go_back,
+                can_go_forward,
+                security_level,
+                url_bar_color,
             });
             abi_struct!(SpaceInfo {
                 id,

@@ -98,11 +98,98 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
         .child(grip)
 }
 
-/// The layer of dividers, keyed so what is around it keeps its place.
-pub(crate) fn element(dividers: &[DividerModel], host: &Rc<Host>) -> El {
+/// The layer of dividers, keyed so what is around it keeps its place: the
+/// split's (between the panes) and each pane's DevTools one.
+pub(crate) fn element(dividers: &[DividerModel], split: Option<&SplitDividerModel>, host: &Rc<Host>) -> El {
     let layer = stack().key("devtools-dividers").fill_width().fill_height();
-    if dividers.is_empty() {
+    if dividers.is_empty() && split.is_none() {
         return layer;
     }
-    layer.role(Role::Group).label(DIVIDERS_LABEL).children(dividers.iter().map(|model| divider(model, host)))
+    layer.role(Role::Group).label(DIVIDERS_LABEL).children(split.map(|model| split_divider(model, host))).children(dividers.iter().map(|model| divider(model, host)))
+}
+
+/// The split divider's key: its rect is claimed from the pages.
+pub(crate) const SPLIT_DIVIDER: &str = "split-divider";
+
+/// Its accessible name.
+pub(crate) const SPLIT_DIVIDER_LABEL: &str = "Resize split";
+
+/// A keyboard nudge: Left/Right move the divider 1%, with Shift 4%.
+pub(crate) const SPLIT_NUDGE: f32 = 0.01;
+pub(crate) const SPLIT_NUDGE_SHIFT: f32 = 0.04;
+
+/// The split divider, as the layout places it: the 8pt gap between the
+/// panes from the bars' top to the pages' bottom, the frame showing
+/// through, a 3×36 grip centred in it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitDividerModel {
+    pub rect: (f32, f32, f32, f32),
+    /// Pane 0's shown share, for VoiceOver's value.
+    pub ratio: f32,
+    pub dragging: bool,
+    pub rest: Hsla,
+    pub lit: Hsla,
+}
+
+/// The split divider the window shows, `None` without a split.
+pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitDividerModel> {
+    let (x, y, w, h) = state.split_divider()?;
+    let ratio = state.shown_split_ratio()?;
+    // The cards' bars stand above the pages: the gap runs up between them.
+    let bar = crate::state::TOP_BAR_HEIGHT;
+    Some(SplitDividerModel {
+        rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
+        ratio,
+        dragging: state.split_drag.is_some_and(|drag| !drag.released),
+        rest: theme.border_strong,
+        lit: theme.text_muted,
+    })
+}
+
+fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
+    let (x, y, w, h) = model.rect;
+    let lit = paint(model.lit);
+    let grip = el()
+        .size(3.0, 36.0)
+        .radius(1.5)
+        .fill(paint(if model.dragging { model.lit } else { model.rest }))
+        .group_hover(SPLIT_DIVIDER, move |s| s.fill(lit.clone()))
+        .animate_look(secant::motion::SNAPPY)
+        .decorative();
+    let (begin, keys) = (host.clone(), host.clone());
+    row()
+        .key(SPLIT_DIVIDER)
+        .left(x)
+        .top(y)
+        .size(w, h)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .group(SPLIT_DIVIDER)
+        .role(Role::Separator)
+        .label(SPLIT_DIVIDER_LABEL)
+        .value(format!("{}%", (model.ratio * 100.0).round() as i32))
+        .focusable()
+        .cursor(Cursor::ResizeColumn)
+        .on_press_down(|_| {})
+        .on_pointer_down(move |_, p| {
+            if p.button != secant::Button::Primary {
+                return;
+            }
+            // A double-click evens the panes; a press starts a drag.
+            if p.clicks >= 2 {
+                begin.reset_split();
+            } else {
+                begin.begin_split_drag(p.x);
+            }
+        })
+        .on_key(move |_, press| {
+            let step = if press.modifiers.shift { SPLIT_NUDGE_SHIFT } else { SPLIT_NUDGE };
+            match press.key {
+                Key::Left => keys.nudge_split(-step),
+                Key::Right => keys.nudge_split(step),
+                _ => return Handled::No,
+            }
+            Handled::Yes
+        })
+        .child(grip)
 }

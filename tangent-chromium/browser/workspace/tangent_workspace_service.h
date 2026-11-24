@@ -285,10 +285,25 @@ public:
   std::optional<workspace::TabSelectionOutcome>
   TrySelectTabSynchronously(const std::string &viewport_id,
                             workspace::TabTarget target);
+  // `side`, when set, is the side of the shown tab that `target` takes.
   void CreateSplit(const std::string &viewport_id, workspace::TabTarget target,
-                   TabSelectionCallback callback = {});
+                   TabSelectionCallback callback = {},
+                   std::optional<workspace::SplitSide> side = std::nullopt);
   void CloseSplit(const std::string &viewport_id, workspace::TabTarget target,
                   TabSelectionCallback callback = {});
+  // Split View transactions; each is refused unless the viewport shows a split
+  // with `target` as a pane.
+  void SetSplitRatio(const std::string &viewport_id,
+                     workspace::TabTarget target, double ratio,
+                     TabSelectionCallback callback = {});
+  void SwapSplit(const std::string &viewport_id, workspace::TabTarget target,
+                 TabSelectionCallback callback = {});
+  // Opens `url` in a new tab as the `side` pane of a split with `anchor`,
+  // the viewport's shown single tab, in one transaction.
+  void OpenUrlInSplit(const std::string &viewport_id,
+                      workspace::TabTarget anchor, const GURL &url,
+                      workspace::SplitSide side,
+                      TabSelectionCallback callback = {});
   // Whether `target` can join this viewport's single tab in a split: the
   // gateway's own rule, plus a live non-favorite tab of the committed space.
   bool CanCreateSplit(const std::string &viewport_id,

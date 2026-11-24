@@ -119,6 +119,80 @@ pub(crate) struct TopBarModel {
     pub page_color: Option<crate::ui_types::Hsla>,
     /// The split button, while a page shows.
     pub split: Option<SplitButton>,
+    /// A split's cards: this bar is the shown pane's, over its own
+    /// card; the other pane wears a quieter bar of its own.
+    pub panes: Option<PaneBars>,
+}
+
+/// A split's two bars: each card's edges, the shown one, and what the
+/// other pane's bar shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PaneBars {
+    /// The shown pane (0 leading): the full bar and the ring are its.
+    pub active: usize,
+    /// The shown tab: its bar's close button closes it.
+    pub active_target: crate::state::TabKey,
+    /// Each card's left and right edges.
+    pub spans: [(f32, f32); 2],
+    /// The cards' bottom edge (the pages'): the ring runs to it.
+    pub bottom: f32,
+    pub inactive: InactiveBar,
+}
+
+/// The other pane's bar: its own tab's history, address and colour. Never
+/// dimmed; quieter only in what it offers (reload and the split button
+/// show on hover).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InactiveBar {
+    pub target: crate::state::TabKey,
+    pub title: String,
+    pub back: bool,
+    pub forward: bool,
+    pub loading: bool,
+    pub shown: String,
+    pub address: String,
+    pub marker: Option<KitMarker>,
+    pub page_color: Option<crate::ui_types::Hsla>,
+}
+
+/// The other pane's bar's key (never the drag probe's [`probe_keys::TOP_BAR`]).
+pub(crate) const INACTIVE_BAR: &str = "pane-bar-inactive";
+/// The shown pane's close button, last in its bar.
+pub(crate) const PANE_CLOSE: &str = "pane-close";
+/// The ring around the shown pane's card.
+pub(crate) const PANE_RING: &str = "pane-ring";
+/// The ring's width, outside the card.
+const RING: f32 = 1.5;
+
+impl PaneBars {
+    fn of(state: &WindowState) -> Option<Self> {
+        let [first, second] = state.split_panes()?;
+        let ratio = state.shown_split_ratio()?;
+        let active_target = state.active_tab_id.clone()?;
+        let active = if first.key == active_target { 0 } else if second.key == active_target { 1 } else { return None };
+        let other = if active == 0 { second } else { first };
+        let island = state.page_rect();
+        let rects = crate::devtools_dock::split_panes(island, ratio);
+        let span = |(x, _, w, _): crate::devtools_dock::Rect| (x as f32, (x + w) as f32);
+        let page = super::page_identity::project_page_identity(&other.url, other.security_level);
+        Some(Self {
+            active,
+            active_target,
+            spans: [span(rects[0]), span(rects[1])],
+            bottom: (island.1 + island.3) as f32,
+            inactive: InactiveBar {
+                target: other.key.clone(),
+                title: other.title.clone(),
+                back: other.can_go_back,
+                forward: other.can_go_forward,
+                loading: other.is_loading,
+                shown: if page.label.is_empty() { super::page_identity::ADDRESS_PLACEHOLDER.to_string() } else { page.label },
+                address: other.url.clone(),
+                marker: page.marker.map(kit_marker),
+                page_color: other.url_bar_color,
+            },
+        })
+    }
 }
 
 /// The split button's key: the drag zones are cut around it.
@@ -129,27 +203,31 @@ pub(crate) const SPLIT_BUTTON: &str = "split-button";
 pub(crate) enum SplitButton {
     /// A single tab: "Split with…" opens; disabled with no tab to pair with.
     Add { enabled: bool },
-    /// A pane of a split: the split separates.
-    Separate,
+    /// A pane of a split: the split's own menu opens, the host's
+    /// native one for that pane's tab.
+    Menu,
 }
 
 impl SplitButton {
     fn of(state: &WindowState) -> Self {
-        if state.split_shown().is_some() { Self::Separate } else { Self::Add { enabled: !state.split_partners().is_empty() } }
+        if state.split_shown().is_some() { Self::Menu } else { Self::Add { enabled: !state.split_partners().is_empty() } }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::Add { .. } => "Split View",
-            Self::Separate => "Separate Split",
+            Self::Menu => "Split View Options",
         }
     }
+}
 
-    fn command(self) -> Command {
-        match self {
-            Self::Add { .. } => Command::AddSplitView,
-            Self::Separate => Command::SeparateSplit,
-        }
+/// What a split button press asks: "Split with…", or the pane's split menu.
+fn split_press(host: &Rc<Host>, split: SplitButton, target: Option<crate::state::TabKey>) -> impl Fn(&mut Act) + 'static {
+    let host = host.clone();
+    move |_| match (split, &target) {
+        (SplitButton::Add { .. }, _) => host.request(RootRequest::Command(Command::AddSplitView)),
+        (SplitButton::Menu, Some(target)) => host.emit(HostEvent::TabContextRequested { target: target.clone() }),
+        (SplitButton::Menu, None) => {}
     }
 }
 
@@ -178,6 +256,12 @@ impl TopBarModel {
         let bar = project_top_bar(state, facts.draft_open, TopBarSource::Window);
         let sidebar_width: f32 = state.effective_sidebar_width().into();
         let (left, top, right, _) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_width, state.peek_recede);
+        // A split shown with no Peek receding the island: each pane wears its
+        // own bar, this one over the shown pane's card.
+        let panes = (bar.page_shown && !facts.draft_open && state.peek_recede == 0.0 && !state.fullscreen_hides_chrome())
+            .then(|| PaneBars::of(state))
+            .flatten();
+        let (left, right) = panes.as_ref().map_or((left, right), |panes| panes.spans[panes.active]);
         Self {
             left,
             top,
@@ -221,6 +305,7 @@ impl TopBarModel {
             webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
             page_color: state.url_bar_color,
             split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
+            panes,
         }
     }
 }
@@ -386,18 +471,27 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         }
     }
     // After the page's own chips.
+    let active_target = model.panes.as_ref().map(|panes| panes.active_target.clone());
     if let Some(split) = model.split {
         let button = with_strip_theme(cx, &|cx| {
             let enabled = !matches!(split, SplitButton::Add { enabled: false });
-            El::from(toolbar_button(cx, Glyph::Split, split.label()).active(split == SplitButton::Separate)
+            El::from(toolbar_button(cx, Glyph::Split, split.label()).active(split == SplitButton::Menu)
                     .enabled(enabled)
-                    // Out of the Tab walk: the palette's Add Split View and
-                    // Separate Split are the keyboard's way (Phase 1B adds keys).
+                    // Out of the Tab walk: ⌃⇧= and ⌃⇧− and the palette's
+                    // split commands are the keyboard's way.
                     .focus_stop(false)
-                    .on_press(ask(host, RootRequest::Command(split.command()))))
+                    .on_press(split_press(host, split, active_target.clone())))
                 .key(SPLIT_BUTTON)
         });
         bar = bar.trailing(button);
+    }
+    // A split pane's bar closes its own tab.
+    if let Some(target) = &active_target {
+        let close = with_strip_theme(cx, &|cx| {
+            El::from(toolbar_button(cx, Glyph::Close, "Close Tab").focus_stop(false).on_press(emit(host, HostEvent::TabClosed { target: target.clone() })))
+                .key(PANE_CLOSE)
+        });
+        bar = bar.trailing(close);
     }
     let bar = bar.motion(cx);
     let width = model.right - model.left;
@@ -426,5 +520,109 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             .decorative()
             .pass_through()
     });
-    stack().fill_width().fill_height().children(cap).child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
+    let mut layer = stack().fill_width().fill_height().children(cap);
+    if let Some(panes) = &model.panes {
+        let other = 1 - panes.active;
+        layer = layer.child(cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], model.top, host)));
+        layer = layer.child(ring(cx, panes, model.top));
+    }
+    layer.child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
+}
+
+/// The other pane's bar over its own card: back, forward, its quiet
+/// address, and close; reload and the split menu show on hover. Its
+/// navigation names its own tab, so the shown pane never moves.
+fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), top: f32, host: &Rc<Host>) -> El {
+    let page_strip = model.page_color.map(|color| {
+        let opaque = color.alpha(1.0);
+        let (theme, l) = page_strip_theme(opaque);
+        (opaque, theme, l)
+    });
+    let with_strip_theme = |cx: &mut Cx, build: &dyn Fn(&mut Cx) -> El| -> El {
+        match &page_strip {
+            Some((_, strip_theme, _)) => cx.themed(strip_theme, build),
+            None => build(cx),
+        }
+    };
+    let pane_nav = |verb: NavVerb| {
+        let (host, target) = (host.clone(), model.target.clone());
+        move |_: &mut Act| host.emit(super::top_bar::pane_nav_event(Some(target.clone()), verb))
+    };
+    let mut bar = top_bar(cx).loading(model.loading);
+    if let Some((_, ref strip_theme, strip_l)) = page_strip {
+        bar = bar.strip_theme(strip_theme, strip_l);
+    }
+    if model.back {
+        bar = bar.on_back(pane_nav(NavVerb::Back));
+    }
+    if model.forward {
+        bar = bar.on_forward(pane_nav(NavVerb::Forward));
+    }
+    let pill = with_strip_theme(cx, &|cx| {
+        // A press on the quiet address makes this pane the shown one.
+        let pill = url_pill(cx, model.shown.clone()).marker(model.marker).on_press(emit(host, HostEvent::TabSelected { target: model.target.clone() }));
+        let pill = El::from(pill);
+        if model.address.is_empty() { pill } else { pill.value(model.address.clone()) }
+    });
+    bar = bar.address(pill);
+    // Reload and the split menu, revealed while the pointer is on this bar.
+    let reveal = |el: El| el.opacity(0.0).group_hover(INACTIVE_BAR, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
+    let reload = with_strip_theme(cx, &|cx| {
+        reveal(El::from(toolbar_button(cx, Glyph::Reload, format!("Reload {}", model.title)).focus_stop(false).on_press(pane_nav(NavVerb::Reload))).key("pane-reload"))
+    });
+    let split = with_strip_theme(cx, &|cx| {
+        reveal(
+            El::from(
+                toolbar_button(cx, Glyph::Split, format!("{} for {}", SplitButton::Menu.label(), model.title))
+                    .focus_stop(false)
+                    .on_press(split_press(host, SplitButton::Menu, Some(model.target.clone()))),
+            )
+            .key("pane-split"),
+        )
+    });
+    let close = with_strip_theme(cx, &|cx| {
+        El::from(
+            toolbar_button(cx, Glyph::Close, format!("Close {}", model.title))
+                .focus_stop(false)
+                .on_press(emit(host, HostEvent::TabClosed { target: model.target.clone() })),
+        )
+        .key("pane-close")
+    });
+    bar = bar.trailing(reload).trailing(split).trailing(close);
+    let bar = bar.motion(cx);
+    let width = right - left;
+    let r = CARD_RADIUS;
+    let fill = match &page_strip {
+        Some((color, _, _)) => super::secant_host::paint(*color),
+        None => page_fill(cx),
+    };
+    // The bar's own box (the gutter and the strip over this card) is its
+    // hover group: reload and the split menu show while the pointer is on it.
+    let cap = el().left(0.0).top(top).size(width, TOOLBAR_HEIGHT).radii([r, r, 0.0, 0.0]).squircle().fill(fill).decorative().pass_through();
+    stack()
+        .key(INACTIVE_BAR)
+        .group(INACTIVE_BAR)
+        .left(left)
+        .top(0.0)
+        .size(width, top + TOOLBAR_HEIGHT)
+        .child(cap)
+        .child(El::from(bar).left(0.0).top(0.0).width(width))
+}
+
+/// The ring around the shown pane's card, outside it, in the space's
+/// accent: it moves with the shown pane. The other pane is never dimmed.
+fn ring(cx: &mut Cx, panes: &PaneBars, top: f32) -> El {
+    let (left, right) = panes.spans[panes.active];
+    let accent = cx.theme().accent;
+    el().key(PANE_RING)
+        .left(left - RING)
+        .top(top - RING)
+        .size(right - left + 2.0 * RING, panes.bottom - top + 2.0 * RING)
+        .radius(CARD_RADIUS + RING)
+        .squircle()
+        .border(RING, Paint::Raw(accent, 1.0))
+        .border_place(BorderPlace::Inside)
+        .decorative()
+        .pass_through()
+        .animate(secant::motion::SNAPPY)
 }

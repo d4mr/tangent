@@ -555,9 +555,27 @@ public:
     controller_->OnPaneContentsReplacedByCarrier(web_contents(), new_contents);
   }
 
+  // A press or a key in the page focuses its widget; a scroll never does,
+  // so scrolling the other pane never makes it active.
+  void OnWebContentsFocused(
+      content::RenderWidgetHost * /*render_widget_host*/) override {
+    controller_->OnPaneContentsFocused(web_contents());
+  }
+
 private:
   raw_ptr<TransplantController> controller_;
 };
+
+void TransplantController::OnPaneContentsFocused(
+    content::WebContents *contents) {
+  // Only the inactive pane of a split: the active pane's focus is the
+  // presentation's own (the backend focuses it after every commit).
+  if (!contents || !is_split() ||
+      pane_contents(1 - active_pane_) != contents) {
+    return;
+  }
+  host_view_->OnInactivePaneFocused(contents);
+}
 
 TransplantController::TransplantController(TangentBrowserView *host_view)
     : host_view_(host_view) {

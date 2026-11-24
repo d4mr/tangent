@@ -33,6 +33,25 @@ base::RepeatingCallback<void(std::string_view)>& GpuiEventObserver() {
   return *observer;
 }
 
+// A split event's `side`: absent is nullopt; anything but "left"/"right" is
+// malformed (`*malformed` set).
+std::optional<workspace::SplitSide> ParseSplitSide(const base::DictValue& event,
+                                                   bool* malformed) {
+  const base::Value* value = event.Find("side");
+  if (!value) {
+    return std::nullopt;
+  }
+  const std::string* side = value->GetIfString();
+  if (side && *side == "left") {
+    return workspace::SplitSide::kLeft;
+  }
+  if (side && *side == "right") {
+    return workspace::SplitSide::kRight;
+  }
+  *malformed = true;
+  return std::nullopt;
+}
+
 }  // namespace
 
 // static
@@ -912,8 +931,32 @@ void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
 // viewport shell's profile; a missing transplant is a disabled/pending state,
 // never permission to run a chrome::* helper against browser().
 
-void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
-  content::WebContents* contents = EffectivePageWebContents();
+content::WebContents* TangentBrowserView::NavTargetContents(
+    const base::DictValue& event) {
+  if (!event.Find("target")) {
+    return EffectivePageWebContents();
+  }
+  const std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  if (!target || !transplant_controller_) {
+    return nullptr;
+  }
+  // Only a page this window presents: the target is a pane's identity,
+  // resolved against what the presenter actually holds, never a lookup that
+  // could reach a tab some other window shows.
+  for (int pane = 0; pane < 2; ++pane) {
+    content::WebContents* contents = transplant_controller_->pane_contents(pane);
+    const base::Uuid* uuid = contents ? TangentTabId::Get(contents) : nullptr;
+    if (uuid && uuid->AsLowercaseString() == target->tab_id.value() &&
+        ProfileRuntimeKey(Profile::FromBrowserContext(
+            contents->GetBrowserContext())) == target->profile_key.value()) {
+      return contents;
+    }
+  }
+  return nullptr;
+}
+
+void TangentBrowserView::OnEventNavBack(const base::DictValue& event) {
+  content::WebContents* contents = NavTargetContents(event);
   if (TangentContentEngine::HandlePageCommand(contents, IDC_BACK)) {
     return;
   }
@@ -923,8 +966,8 @@ void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
   }
 }
 
-void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
-  content::WebContents* contents = EffectivePageWebContents();
+void TangentBrowserView::OnEventNavForward(const base::DictValue& event) {
+  content::WebContents* contents = NavTargetContents(event);
   if (TangentContentEngine::HandlePageCommand(contents, IDC_FORWARD)) {
     return;
   }
@@ -934,11 +977,11 @@ void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
   }
 }
 
-void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
+void TangentBrowserView::OnEventNavReload(const base::DictValue& event) {
   // The bar sends the verb it shows: reload here, nav_stop for its stop X.
   // Re-deciding from IsLoading() turned a reload click that landed just
   // after a load began into a stop the button never showed.
-  content::WebContents* active = EffectivePageWebContents();
+  content::WebContents* active = NavTargetContents(event);
   if (!active || TangentContentEngine::HandlePageCommand(active, IDC_RELOAD)) {
     return;
   }
@@ -947,8 +990,8 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   tabs_projection_->SyncTabs();
 }
 
-void TangentBrowserView::OnEventNavStop(const base::DictValue&) {
-  if (content::WebContents* active = EffectivePageWebContents()) {
+void TangentBrowserView::OnEventNavStop(const base::DictValue& event) {
+  if (content::WebContents* active = NavTargetContents(event)) {
     if (TangentContentEngine::HandlePageCommand(active, IDC_STOP)) {
       return;
     }
@@ -1114,9 +1157,45 @@ void TangentBrowserView::OnEventWebkitOriginRemembered(
 }
 
 void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
-  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
-    HandleSplitCreate(std::move(*target));
+  bool malformed = false;
+  const std::optional<workspace::SplitSide> side =
+      ParseSplitSide(event, &malformed);
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  if (!target || malformed) {
+    LOG(ERROR) << "split_create: malformed event";
+    return;
   }
+  HandleSplitCreate(std::move(*target), side);
+}
+
+void TangentBrowserView::OnEventSplitRatioCommitted(
+    const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::optional<double> ratio = event.FindDouble("ratio");
+  if (!target || !ratio) {
+    LOG(ERROR) << "split_ratio_committed: malformed event";
+    return;
+  }
+  HandleSplitRatioCommitted(std::move(*target), *ratio);
+}
+
+void TangentBrowserView::OnEventSplitSwap(const base::DictValue& event) {
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleSplitSwap(std::move(*target));
+  }
+}
+
+void TangentBrowserView::OnEventSplitOpenUrl(const base::DictValue& event) {
+  bool malformed = false;
+  const std::optional<workspace::SplitSide> side =
+      ParseSplitSide(event, &malformed);
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::string* input = event.FindString("input");
+  if (!target || !input || !side || malformed) {
+    LOG(ERROR) << "split_open_url: malformed event";
+    return;
+  }
+  HandleSplitOpenUrl(std::move(*target), *input, *side);
 }
 
 void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {

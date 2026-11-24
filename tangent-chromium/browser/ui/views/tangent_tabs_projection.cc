@@ -136,6 +136,14 @@ void TangentTabsProjection::SyncTabs() {
     // Camera, mic and screen capture. Each change fires INVALIDATE_TYPE_TAB,
     // which reaches this sync the same way audibility does.
     tab.capture_flags = surfaces::TabCaptureFlags(contents);
+    // The tab's own nav state, security level and page colour: a split
+    // pane's bar shows its own tab's, never the window's. The colour reads a
+    // copy of the window's hold, so this projection never writes it.
+    tab.can_go_back = TangentContentEngine::CanGoBack(contents);
+    tab.can_go_forward = TangentContentEngine::CanGoForward(contents);
+    tab.security_level = static_cast<uint8_t>(VisibleSecurityLevel(contents));
+    StripColorHold hold = url_strip_color_hold_;
+    tab.url_bar_color = ResolveStripColor(contents, hold);
     // Favicon bitmap (bytes over the FFI, since the interface has no
     // HTTP client to fetch favicon URLs).
     tab.favicon_png = LiveFaviconPng(view_->favicon_controller_.get(), contents,

@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xfae3_5999_f172_e743;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xe4c9_7b36_7eeb_20d7;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8550_0253_c676_83d6;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4547_1d9a_ac49_07cc;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xd8ea_946b_644c_83d6;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x8ce9_f7c9_6f1d_94ac;
 
@@ -726,6 +726,7 @@ fn repr_c_struct_layouts_are_frozen() {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             is_loading: 48, is_audible: 49, is_muted: 50,
             split_group: 52, space_id: 56, profile_key: 72, capture_flags: 80,
+            can_go_back: 81, can_go_forward: 82, security_level: 83, url_bar_color: 84,
         }
     });
 

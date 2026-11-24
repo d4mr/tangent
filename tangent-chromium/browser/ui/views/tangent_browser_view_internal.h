@@ -462,6 +462,24 @@ enum SpaceMenuCommand {
   kDevToolsMenuDockLeft,
   kDevToolsMenuUndock,
   kDevToolsMenuClose,
+  // The split's own menu, then one submenu per pane: kSplitMenuPaneBase + pane
+  // * kSplitMenuPaneStride + item.
+  kSplitMenuSeparate = 900,
+  kSplitMenuSwap,
+  kSplitMenuResetRatio,
+  kSplitMenuCloseBoth,
+  kSplitMenuPane0,
+  kSplitMenuPane1,
+  kSplitMenuPaneBase = 920,
+};
+
+// A split pane submenu's items, offsets within its stride.
+inline constexpr int kSplitMenuPaneStride = 8;
+enum SplitPaneMenuItem : int {
+  kSplitPaneSeparate = 0,
+  kSplitPaneCopyLink,
+  kSplitPaneRename,
+  kSplitPaneClose,
 };
 
 // The docked DevTools split's side on the wire (tangent-ui DockSide, snake

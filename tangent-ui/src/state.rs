@@ -407,6 +407,14 @@ pub struct Tab {
     /// `TANGENT_TAB_CAPTURE_*` bits (host: `MediaStreamCaptureIndicator`).
     /// Carried as a fact; no surface draws it yet.
     pub capture_flags: u8,
+    /// The tab's own navigation history (its NavigationController): a split
+    /// pane's bar reads its own tab's, never the window's.
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// The tab's own visible security level, for its pane's marker.
+    pub security_level: SecurityLevel,
+    /// The tab's own page colour, for its pane's bar cap (`None`: unknown).
+    pub url_bar_color: Option<crate::ui_types::Hsla>,
 }
 
 #[derive(Clone, Debug)]
@@ -1375,6 +1383,11 @@ pub struct WindowState {
     pub page_panes: crate::devtools_dock::PaneFacts,
     /// The live divider drag, if any.
     pub divider_drag: Option<crate::devtools_dock::DividerDrag>,
+    /// The split divider's in-flight ratio: a live drag, or a released ratio (a
+    /// drag, a nudge, a reset) awaiting the host's pane facts. Never a second
+    /// copy of the committed ratio: the host's facts arriving, or changing
+    /// under it, drop it.
+    pub split_drag: Option<crate::devtools_dock::SplitDrag>,
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
@@ -1511,6 +1524,7 @@ impl WindowState {
             devtools_dock: Default::default(),
             page_panes: Default::default(),
             divider_drag: None,
+            split_drag: None,
             viewport_geometry_queued: false,
             space_theme_preview: None,
         }
@@ -1936,6 +1950,21 @@ impl WindowState {
         self.tabs.iter().find(|tab| &tab.key == active && tab.split_group != 0)
     }
 
+    /// The shown split's other pane: the one that is not the shown tab.
+    pub fn split_other_pane(&self) -> Option<&Tab> {
+        let shown = self.split_shown()?;
+        self.tabs.iter().find(|tab| tab.split_group == shown.split_group && tab.key != shown.key)
+    }
+
+    /// The shown split's panes in their displayed order (leading first),
+    /// or `None` when the shown tab is in no split.
+    pub fn split_panes(&self) -> Option<[&Tab; 2]> {
+        let shown = self.split_shown()?;
+        let mut panes = self.tabs.iter().filter(|tab| tab.split_group == shown.split_group);
+        let (first, second) = (panes.next()?, panes.next()?);
+        Some([first, second])
+    }
+
     /// What the command bar offers before anything is typed: the open tabs of
     /// this window's other spaces, in rail order. Each stays in its own
     /// space; choosing one switches there.
@@ -2145,6 +2174,15 @@ impl WindowState {
     /// gateway calls this, when no borrow is live.
     pub(crate) fn deliver_viewport_geometry(state: &Rc<RefCell<Self>>) {
         Self::end_stale_divider_drag(state);
+        {
+            // A split drag the layout moved under (a resize, the split
+            // gone) drops its ratio; nothing commits.
+            let mut state = state.borrow_mut();
+            let (island, panes) = (state.page_rect(), state.page_panes);
+            if state.split_drag.is_some_and(|drag| !drag.fits(island, panes)) {
+                state.split_drag = None;
+            }
+        }
         Self::report_page_layout(state);
         Self::report_peek_bounds(state);
     }
@@ -2152,7 +2190,141 @@ impl WindowState {
     /// Each pane's page | divider | DevTools placement: a function of the
     /// page rect, the host's pane facts and the split fact.
     pub fn page_layout(&self) -> [crate::devtools_dock::PaneLayout; 2] {
-        crate::devtools_dock::page_layout(self.page_rect(), self.page_panes, self.devtools_dock)
+        crate::devtools_dock::page_layout(self.page_rect(), self.shown_pane_facts(), self.devtools_dock)
+    }
+
+    /// The pane facts the layout shows: the host's, with the split
+    /// divider's in-flight ratio while it still belongs to them.
+    pub fn shown_pane_facts(&self) -> crate::devtools_dock::PaneFacts {
+        match self.split_drag {
+            Some(drag) if drag.fits(self.page_rect(), self.page_panes) => {
+                crate::devtools_dock::PaneFacts { split_ratio: Some(drag.ratio), ..self.page_panes }
+            }
+            _ => self.page_panes,
+        }
+    }
+
+    /// The split's shown ratio (pane 0's share), as the layout clamps it;
+    /// `None` without a split.
+    pub fn shown_split_ratio(&self) -> Option<f32> {
+        let ratio = self.shown_pane_facts().split_ratio?;
+        Some(crate::devtools_dock::shown_split_ratio(ratio, self.page_rect().2))
+    }
+
+    /// The split divider's rect, `None` without a split.
+    pub fn split_divider(&self) -> Option<crate::devtools_dock::Rect> {
+        Some(crate::devtools_dock::split_divider(self.page_rect(), self.shown_split_ratio()?))
+    }
+
+    /// The host answered with pane facts (`set_page_panes`, changed or
+    /// not): a released split ratio was awaiting exactly that, and a live
+    /// drag the facts changed under no longer belongs. Whether one dropped.
+    pub fn answer_split_drag(&mut self, facts: crate::devtools_dock::PaneFacts) -> bool {
+        let drop = self.split_drag.is_some_and(|drag| drag.released || !drag.fits(self.page_rect(), facts));
+        if drop {
+            self.split_drag = None;
+        }
+        drop
+    }
+
+    /// A press on the split divider at window x `x` starts a drag from the
+    /// ratio shown. Whether it began.
+    pub fn begin_split_drag(&mut self, x: f32) -> bool {
+        let Some(ratio) = self.shown_split_ratio() else { return false };
+        if self.split_drag.is_some_and(|drag| !drag.released) {
+            return false;
+        }
+        self.split_drag = Some(crate::devtools_dock::SplitDrag {
+            island: self.page_rect(),
+            facts: self.page_panes,
+            origin: x,
+            start_ratio: ratio,
+            ratio,
+            detent: None,
+            released: false,
+        });
+        true
+    }
+
+    /// One pointer step of the live split drag, at window x `x`; `snap`
+    /// unless Command is held. Entering a detent taps. Whether it moved.
+    pub fn step_split_drag(state: &Rc<RefCell<Self>>, x: f32, snap: bool) -> bool {
+        let tap = {
+            let mut state = state.borrow_mut();
+            let island = state.page_rect();
+            let panes = state.page_panes;
+            let Some(drag) = state.split_drag.as_mut().filter(|drag| !drag.released && drag.fits(island, panes)) else {
+                return false;
+            };
+            let (ratio, detent) = drag.ratio_at(x, snap);
+            let entered = detent.is_some() && detent != drag.detent;
+            if drag.ratio == ratio && drag.detent == detent {
+                return false;
+            }
+            drag.ratio = ratio;
+            drag.detent = detent;
+            entered
+        };
+        // Layout reports at once: no spring, no borrow across the host.
+        Self::report_viewport_geometry(state);
+        if tap {
+            crate::frame::HostBridge::for_window(state.clone())
+                .emit(crate::host_event::HostEvent::Haptic { pattern: crate::host_event::HapticPattern::Alignment });
+        }
+        true
+    }
+
+    /// The split divider was released: what the drag reached is committed
+    /// once (and shown until the host answers). An unmoved drag ends.
+    pub fn end_split_drag(state: &Rc<RefCell<Self>>) {
+        let reached = {
+            let mut state = state.borrow_mut();
+            match state.split_drag {
+                Some(drag) if !drag.released && drag.ratio != drag.start_ratio => Some(drag.ratio),
+                Some(drag) if !drag.released => {
+                    state.split_drag = None;
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(ratio) = reached {
+            Self::propose_split_ratio(state, ratio);
+        }
+    }
+
+    /// THE split-ratio request (a drag's release, a keyboard nudge, a
+    /// reset): clamp as the layout shows it, hold it in flight, and ask the
+    /// host's one gateway (`split_ratio_committed`). The host's pane facts
+    /// answer either way and drop the in-flight value. Whether it asked.
+    pub fn propose_split_ratio(state: &Rc<RefCell<Self>>, ratio: f32) -> bool {
+        let request = {
+            let mut state = state.borrow_mut();
+            let island = state.page_rect();
+            let (Some(_), Some(target)) = (state.page_panes.split_ratio, state.split_shown().map(|tab| tab.key.clone())) else {
+                return false;
+            };
+            if !ratio.is_finite() {
+                return false;
+            }
+            let ratio = crate::devtools_dock::shown_split_ratio(ratio, island.2);
+            let start = state.shown_split_ratio().unwrap_or(ratio);
+            let facts = state.page_panes;
+            state.split_drag = Some(crate::devtools_dock::SplitDrag {
+                island,
+                facts,
+                origin: 0.0,
+                start_ratio: start,
+                ratio,
+                detent: None,
+                released: true,
+            });
+            (target, ratio)
+        };
+        Self::report_viewport_geometry(state);
+        let (target, ratio) = request;
+        crate::frame::HostBridge::for_window(state.clone()).emit(crate::host_event::HostEvent::SplitRatioCommitted { target, ratio });
+        true
     }
 
     /// Whether the live divider drag still belongs to the current layout
@@ -2475,6 +2647,10 @@ mod sealed_window_tests {
             split_group: 0,
             space_id: Uuid::from_u128(0xB1),
             capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: Default::default(),
+            url_bar_color: None,
         });
         // A durable saved row -- the surface a sealed window must never show.
         state.saved_tabs.push(SavedTab {
@@ -3192,6 +3368,10 @@ mod today_section_tests {
             split_group: 0,
             space_id,
             capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: Default::default(),
+            url_bar_color: None,
         }
     }
 
@@ -3871,6 +4051,10 @@ mod incognito_seal_tests {
             split_group: 0,
             space_id,
             capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: Default::default(),
+            url_bar_color: None,
         }
     }
 

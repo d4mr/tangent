@@ -427,11 +427,12 @@ WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
 }
 
 void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id, TabTarget target,
-                                       TabSelectionCallback callback) {
+                                       TabSelectionCallback callback,
+                                       std::optional<SplitSide> side) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
-                         std::move(target), std::move(callback)),
+                         std::move(target), side, std::move(callback)),
           std::nullopt, scope);
 }
 
@@ -441,6 +442,37 @@ void WorkspaceCoordinator::CloseSplit(ViewportId viewport_id, TabTarget target,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCloseSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(target), std::move(callback)),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::SetSplitRatio(ViewportId viewport_id,
+                                         TabTarget target, double ratio,
+                                         TabSelectionCallback callback) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetSplitRatio,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(target), ratio, std::move(callback)),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::SwapSplit(ViewportId viewport_id, TabTarget target,
+                                     TabSelectionCallback callback) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSwapSplit,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(target), std::move(callback)),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::OpenUrlInSplit(ViewportId viewport_id,
+                                          TabTarget anchor, std::string url,
+                                          SplitSide side,
+                                          TabSelectionCallback callback) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceOpenUrlInSplit,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(anchor), std::move(url), side,
+                         std::move(callback)),
           std::nullopt, scope);
 }
 
@@ -2406,6 +2438,7 @@ std::optional<TabSelectionOutcome> WorkspaceCoordinator::CreateSplitRefusal(
 
 void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
                                              TabTarget target,
+                                             std::optional<SplitSide> side,
                                              TabSelectionCallback callback) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
@@ -2432,7 +2465,8 @@ void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
       viewport_id,
       base::BindOnce(&PresentationBackend::CreateSplit,
                      base::Unretained(&*presentation_backend_), viewport_id,
-                     host, profile_key, single.tab_id, other_tab_id, excluded),
+                     host, profile_key, single.tab_id, other_tab_id, side,
+                     excluded),
       {},
       // The receipt for a created split is dissolving it again; only an
       // exact return to the prior single tab counts as replayed.
@@ -2517,6 +2551,174 @@ bool WorkspaceCoordinator::CloseDisplayedSplit(const ViewportId &viewport_id,
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   return closed;
+}
+
+std::variant<WorkspaceCoordinator::DisplayedSplitTarget, TabSelectionOutcome>
+WorkspaceCoordinator::ResolveDisplayedSplitTarget(
+    const ViewportId &viewport_id, const TabTarget &target) const {
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  const DisplayedSplit *split =
+      viewport && viewport->displayed
+          ? std::get_if<DisplayedSplit>(&*viewport->displayed)
+          : nullptr;
+  const bool target_is_pane =
+      split && std::ranges::any_of(split->panes, [&](const DisplayedTab &pane) {
+        return pane.tab_id == target.tab_id;
+      });
+  if (!viewport || viewport->pending || !space || !space->host || !split ||
+      space->profile_key != target.profile_key || !target_is_pane) {
+    return TabSelectionOutcome::kInvalidRequest;
+  }
+  for (const DisplayedTab &pane : split->panes) {
+    const ViewportRecord *claimant =
+        state_.DisplayingViewport(space->profile_key, pane.tab_id);
+    if (claimant && claimant->id != viewport_id) {
+      return TabSelectionOutcome::kClaimedByOtherViewport;
+    }
+  }
+  return DisplayedSplitTarget{*space->host, space->profile_key, *split};
+}
+
+void WorkspaceCoordinator::ReduceSetSplitRatio(ViewportId viewport_id,
+                                               TabTarget target, double ratio,
+                                               TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  // A ratio outside (0, 1) is a malformed request, not a layout to clamp:
+  // the UI's own clamp (320 pt panes) already ran.
+  if (!std::isfinite(ratio) || ratio <= 0.0 || ratio >= 1.0) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  auto resolved = ResolveDisplayedSplitTarget(viewport_id, target);
+  if (const auto *refusal = std::get_if<TabSelectionOutcome>(&resolved)) {
+    finish(*refusal);
+    return;
+  }
+  const DisplayedSplitTarget &split = std::get<DisplayedSplitTarget>(resolved);
+  // The ratio is the host model's fact and the presentation record carries
+  // none of it: there is nothing to stage in WorkspaceState. The backend's
+  // model read-back is the receipt; a refusal leaves the old ratio standing.
+  presentation_backend_->BeginModelMutationSuppression();
+  const bool committed = presentation_backend_->SetSplitRatio(
+      viewport_id, split.host, split.profile_key, split.split, ratio);
+  presentation_backend_->EndModelMutationSuppression();
+  if (!committed) {
+    LOG(ERROR) << "tangent-diag: split-ratio failed for viewport "
+               << viewport_id.value() << ": the ratio did not read back";
+  }
+  finish(committed ? TabSelectionOutcome::kSelected
+                   : TabSelectionOutcome::kPresentationFailed);
+}
+
+void WorkspaceCoordinator::ReduceSwapSplit(ViewportId viewport_id,
+                                           TabTarget target,
+                                           TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  auto resolved = ResolveDisplayedSplitTarget(viewport_id, target);
+  if (const auto *refusal = std::get_if<TabSelectionOutcome>(&resolved)) {
+    finish(*refusal);
+    return;
+  }
+  const DisplayedSplitTarget split = std::get<DisplayedSplitTarget>(resolved);
+  const std::vector<TabId> excluded =
+      TabsDisplayedByOtherViewports(viewport_id, split.profile_key);
+  presentation_backend_->BeginModelMutationSuppression();
+  const bool swapped = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::SwapSplit,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     split.host, split.profile_key, split.split, excluded),
+      {},
+      // A swap is its own inverse: the receipt for undoing one is swapping
+      // the swapped split back and reading back the original order.
+      base::BindOnce(
+          [](PresentationBackend *backend, const ViewportId &viewport_id,
+             HostHandle host, const ProfileKey &profile_key,
+             const DisplayedSplit &original, const std::vector<TabId> &excluded,
+             const PresentationReplaceResult &swapped) {
+            if (!swapped.displayed_split) {
+              return false;
+            }
+            const PresentationReplaceResult back = backend->SwapSplit(
+                viewport_id, host, profile_key, *swapped.displayed_split,
+                excluded);
+            return back.success && back.displayed_split == original;
+          },
+          base::Unretained(&*presentation_backend_), viewport_id, split.host,
+          split.profile_key, split.split, excluded),
+      "split-swap");
+  PublishIfChanged();
+  presentation_backend_->EndModelMutationSuppression();
+  finish(swapped ? TabSelectionOutcome::kSelected
+                 : TabSelectionOutcome::kPresentationFailed);
+}
+
+void WorkspaceCoordinator::ReduceOpenUrlInSplit(ViewportId viewport_id,
+                                                TabTarget anchor,
+                                                std::string url, SplitSide side,
+                                                TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  const DisplayedTab *displayed =
+      viewport ? viewport->active_displayed_tab() : nullptr;
+  // The same anchor rule as CreateSplitRefusal: a settled Single of an
+  // ordinary tab of the committed space, still the tab the request named.
+  if (url.empty() || !viewport || viewport->pending || !space ||
+      !space->host || !displayed || displayed->is_favorite ||
+      space->profile_key != anchor.profile_key ||
+      displayed->tab_id != anchor.tab_id ||
+      (viewport->displayed &&
+       !std::holds_alternative<DisplayedTab>(*viewport->displayed))) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const HostHandle host = *space->host;
+  const ProfileKey profile_key = space->profile_key;
+  const TabId anchor_tab = displayed->tab_id;
+  const std::vector<TabId> excluded =
+      TabsDisplayedByOtherViewports(viewport_id, profile_key);
+  presentation_backend_->BeginModelMutationSuppression();
+  const bool opened = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::OpenUrlInSplit,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     host, profile_key, anchor_tab, std::move(url), side,
+                     excluded),
+      {},
+      // The opened tab is part of the effect: undoing it closes that tab as
+      // well as dissolving the split, and only the anchor's Single reading
+      // back counts as replayed.
+      base::BindOnce(
+          [](PresentationBackend *backend, const ViewportId &viewport_id,
+             HostHandle host, const ProfileKey &profile_key,
+             const TabId &anchor_tab, const std::vector<TabId> &excluded,
+             const PresentationReplaceResult &opened) {
+            return opened.displayed_split &&
+                   backend->UndoOpenUrlInSplit(viewport_id, host, profile_key,
+                                               *opened.displayed_split,
+                                               anchor_tab, excluded);
+          },
+          base::Unretained(&*presentation_backend_), viewport_id, host,
+          profile_key, anchor_tab, excluded),
+      "split-open-url");
+  PublishIfChanged();
+  presentation_backend_->EndModelMutationSuppression();
+  finish(opened ? TabSelectionOutcome::kSelected
+                : TabSelectionOutcome::kPresentationFailed);
 }
 
 void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,

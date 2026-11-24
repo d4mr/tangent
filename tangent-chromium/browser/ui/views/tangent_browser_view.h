@@ -67,6 +67,7 @@ struct PeekCommandTarget;
 enum class RefreshOutcome;
 enum class SelectionOutcome;
 enum class TabSelectionOutcome;
+enum class SplitSide : uint8_t;
 }  // namespace workspace
 
 enum class ProfileDeletionRefusal : uint8_t;
@@ -426,6 +427,12 @@ class TangentBrowserView : public BrowserView,
   // the space's empty state. Never creates a Browser or a window.
   void OnTransplantLost();
 
+  // A split's inactive pane took focus (a click or a key in its page, never a
+  // scroll): it becomes the active pane through the coordinator's one
+  // tab-select path, so the ring, the bar, Cmd+L and Cmd+W follow. Deferred one
+  // task; re-checked then.
+  void OnInactivePaneFocused(content::WebContents* contents);
+
   // Opens `url` at `target` ("new_tab" opens a tab, anything else loads in
   // the current tab), routing through the transplanted foreign-profile
   // browser when a cross-profile space is shown. Shared by the navigate flow
@@ -642,8 +649,25 @@ class TangentBrowserView : public BrowserView,
                           std::optional<workspace::TabId> before);
   // Split View (Approach A: native MultiContentsView): `target` splits with
   // the ACTIVE tab; GPUI emits `split_close`. Same profile + same window only.
-  void HandleSplitCreate(workspace::TabTarget target);
+  // `side`, when set, is the side of the shown tab `target` takes.
+  void HandleSplitCreate(workspace::TabTarget target,
+                         std::optional<workspace::SplitSide> side = std::nullopt);
   void HandleSplitClose(workspace::TabTarget target);
+  // Split View: the divider's one commit per gesture, a swap, and a typed URL
+  // or search opened as a pane.
+  void HandleSplitRatioCommitted(workspace::TabTarget target, double ratio);
+  void HandleSplitSwap(workspace::TabTarget target);
+  void HandleSplitOpenUrl(workspace::TabTarget anchor,
+                          const std::string& input,
+                          workspace::SplitSide side);
+  // The page a nav verb acts on: the pane of this window's displayed split
+  // (or single tab) the event's optional `target` names, else the shown
+  // page. Null for a target this window does not show (a stale bar press).
+  content::WebContents* NavTargetContents(const base::DictValue& event);
+  // What typed `input` opens, classified as the address bar does: a URL
+  // navigates, anything else searches with the default engine. Invalid when
+  // it resolves to nothing.
+  GURL ResolveTypedInput(const std::string& input);
   void ScheduleTabStripProjectionSync();
   void RunTabStripProjectionSync();
   // `startup_default` routes through the workspace service's YIELDING
@@ -784,6 +808,9 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
+  void OnEventSplitRatioCommitted(const base::DictValue& event);
+  void OnEventSplitSwap(const base::DictValue& event);
+  void OnEventSplitOpenUrl(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);

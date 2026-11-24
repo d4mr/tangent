@@ -84,6 +84,13 @@ typedef struct {
                                  * capturing now, read from Chromium's
                                  * MediaStreamCaptureIndicator. Appended LAST
                                  * (append-only ABI). */
+    bool can_go_back;           /* the tab's own NavigationController (a */
+    bool can_go_forward;        /* split pane's bar is its own tab's).
+                                 * Appended LAST, inside the padding. */
+    uint8_t security_level;     /* the tab's own security_state::SecurityLevel */
+    uint32_t url_bar_color;     /* the tab's own page colour, 0xRRGGBBAA as
+                                 * tangent_gpui_window_set_url_bar_color takes
+                                 * it; 0 = unknown */
 } TangentTabInfo;
 
 #define TANGENT_TAB_CAPTURE_CAMERA 1
@@ -1145,7 +1152,11 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_TANGENT_DOWNLOADS 56001
 #define TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 56002 /* Ctrl+1; +N is Ctrl+N+1 */
 #define TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE 56010 /* Ctrl+9 */
-#define TANGENT_COMMAND_TANGENT_LAST 56010
+#define TANGENT_COMMAND_TANGENT_ADD_SPLIT_VIEW 56011     /* Ctrl+Shift+= */
+#define TANGENT_COMMAND_TANGENT_SEPARATE_SPLIT 56012     /* Ctrl+Shift+- */
+#define TANGENT_COMMAND_TANGENT_SWAP_SPLIT_SIDES 56013   /* Ctrl+Shift+S */
+#define TANGENT_COMMAND_TANGENT_FOCUS_OTHER_PANE 56014   /* Ctrl+Shift+O */
+#define TANGENT_COMMAND_TANGENT_LAST 56014
 /* TangentCommandBindingInfo.modifiers bits. */
 #define TANGENT_COMMAND_MODIFIER_COMMAND 1
 #define TANGENT_COMMAND_MODIFIER_SHIFT 2

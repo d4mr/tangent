@@ -18,6 +18,7 @@ namespace tangent {
 using browser_view_internal::CommittedDisplayContext;
 using browser_view_internal::LiveFaviconPng;
 using browser_view_internal::ResolveTabInHost;
+using browser_view_internal::TabTargetForContents;
 using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::VisibleSecurityLevel;
 
@@ -323,6 +324,34 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
             }
           },
           weak_factory_.GetWeakPtr()));
+}
+
+void TangentBrowserView::OnInactivePaneFocused(
+    content::WebContents* contents) {
+  if (!contents) {
+    return;
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> self,
+             base::WeakPtr<content::WebContents> contents) {
+            if (!self || !contents || contents->IsBeingDestroyed()) {
+              return;
+            }
+            // Still the inactive pane of the split this viewport shows:
+            // nothing selected it in between.
+            TransplantController* transplant = self->transplant_controller();
+            if (!transplant || !transplant->is_split()) {
+              return;
+            }
+            const int other = 1 - transplant->active_pane();
+            if (transplant->pane_contents(other) != contents.get()) {
+              return;
+            }
+            self->HandleTabSelected(TabTargetForContents(contents.get()));
+          },
+          weak_factory_.GetWeakPtr(), contents->GetWeakPtr()));
 }
 
 void TangentBrowserView::OnTransplantLost() {

@@ -2172,6 +2172,25 @@ impl BrowserFrame {
                     self.emit(HostEvent::SplitClose { target });
                 }
             }
+            // Each asks the host's one gateway; the panes, their order and the
+            // ratio come back as facts.
+            WindowCommand::SwapSplitSides => {
+                let target = self.state.borrow().split_shown().map(|tab| tab.key.clone());
+                if let Some(target) = target {
+                    self.emit(HostEvent::SplitSwap { target });
+                }
+            }
+            WindowCommand::FocusOtherPane => {
+                let target = self.state.borrow().split_other_pane().map(|tab| tab.key.clone());
+                if let Some(target) = target {
+                    self.emit(HostEvent::TabSelected { target });
+                }
+            }
+            // The divider's own request path;
+            // a tab in no split asks nothing.
+            WindowCommand::ResetSplitRatio => {
+                crate::state::WindowState::propose_split_ratio(&self.state, 0.5);
+            }
         }
     }
 

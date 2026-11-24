@@ -632,6 +632,20 @@ impl SecantDriver {
 
     /// A screen reader's click on the node `role` and `label` name.
     pub(super) fn a11y_click(&mut self, role: Role, label: &str) {
+        self.a11y_act(role, label, secant::a11y::accesskit::Action::Click);
+    }
+
+    /// A screen reader moving focus to the node `role` and `label` name.
+    pub(super) fn a11y_focus(&mut self, role: Role, label: &str) {
+        self.a11y_act(role, label, secant::a11y::accesskit::Action::Focus);
+    }
+
+    /// What the window's state says now.
+    pub(super) fn read<T>(&self, read: impl FnOnce(&WindowState) -> T) -> T {
+        read(&self.state.borrow())
+    }
+
+    fn a11y_act(&mut self, role: Role, label: &str, action: secant::a11y::accesskit::Action) {
         let handled = secant_overlay::dispatch(&self.root, |root| {
             let mut bridge = secant::a11y::Bridge::new();
             let tree = bridge.full(root.ui());
@@ -642,14 +656,14 @@ impl SecantDriver {
                 .unwrap_or_else(|| panic!("no {role:?} {label:?} to press"))
                 .0;
             let request = secant::a11y::accesskit::ActionRequest {
-                action: secant::a11y::accesskit::Action::Click,
+                action,
                 target_tree: secant::a11y::accesskit::TreeId::ROOT,
                 target_node,
                 data: None,
             };
             bridge.act(root.ui(), &request).yes()
         });
-        assert!(handled, "{role:?} {label:?} did not take the press");
+        assert!(handled, "{role:?} {label:?} did not take the {action:?}");
         self.settle();
     }
 
@@ -1376,6 +1390,10 @@ fn tab(n: u128, title: &str) -> Tab {
         is_audible: false,
         is_muted: false,
         capture_flags: 0,
+        can_go_back: false,
+        can_go_forward: false,
+        security_level: Default::default(),
+        url_bar_color: None,
         split_group: 0,
         space_id: SPACE,
     }
