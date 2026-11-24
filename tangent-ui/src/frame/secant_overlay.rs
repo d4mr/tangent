@@ -182,6 +182,7 @@ impl OverlayPaint {
             effective_width: Some(state.effective_sidebar_width().into()),
             saved_collapsed: state.saved_section_collapsed,
             sealed: state.seal.refuses_durable(),
+            page_takes: page_drop.as_ref().map(|model| model.takes.clone()).unwrap_or_default(),
         };
         let rebind = if state.fullscreen {
             None

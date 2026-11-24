@@ -171,3 +171,103 @@ fn saved_rows_make_room_where_a_today_tab_will_land() {
     cx.key(&Keystroke::parse("escape"));
     assert_eq!(tops(&mut cx, &saved), rest);
 }
+
+#[test]
+fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
+    fn seeded(state: &mut WindowState) {
+        seed(state);
+        state.saved_tabs = (0..3)
+            .map(|n| {
+                let mut tile = super::folder_motion_tests::saved(400 + n, false, 0);
+                tile.is_favorite = true;
+                tile
+            })
+            .collect();
+    }
+    let mut cx = SecantDriver::mount_product(seeded);
+    let sidebar_w = cx.read(|state| f32::from(state.sidebar_width));
+    let [_, fx, fy, _] = row(&mut cx, "Saved 400");
+    // Drag a favourite tile far onto the webpage: its ghost stays inside the sidebar.
+    carry(&mut cx, (fx, fy), (sidebar_w + 300.0, fy));
+    let ghost = cx.rect_of_key("tile-face").expect("favourite tile ghost");
+    assert!(ghost[0] >= 0.0 && ghost[0] + ghost[2] <= sidebar_w, "tile ghost stayed in sidebar [0..{sidebar_w}]: {ghost:?}");
+    // Continue dragging past the left window edge: still inside the sidebar.
+    cx.mouse(2, -80.0, fy, 0, 0, 1);
+    let ghost = cx.rect_of_key("tile-face").expect("favourite tile ghost");
+    assert!(ghost[0] >= 0.0 && ghost[0] + ghost[2] <= sidebar_w, "tile ghost stayed inside left edge: {ghost:?}");
+    cx.key(&Keystroke::parse("escape"));
+
+    // Drag the active Today tab (which cannot drop on the page) far onto the webpage:
+    // its ghost stays inside the sidebar and no page split target opens.
+    let [_, tx, ty, _] = row(&mut cx, "Tab 0");
+    carry(&mut cx, (tx, ty), (sidebar_w + 300.0, ty));
+    let preview = cx.rect_of_key("__drag").expect("active tab ghost");
+    assert!(preview[0] >= 0.0 && preview[0] + preview[2] <= sidebar_w, "active tab ghost stayed in sidebar [0..{sidebar_w}]: {preview:?}");
+    assert!(!cx.tree().nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Split to"))), "no page split target for active tab");
+    cx.key(&Keystroke::parse("escape"));
+}
+
+#[test]
+fn dragging_a_tab_to_the_top_of_an_empty_favorites_space_opens_the_well() {
+    let mut cx = SecantDriver::mount_product(seed);
+    let [_, x, y, _] = row(&mut cx, "Tab 1");
+    // Push the tab to its ceiling under the traffic lights (pointer near y = 59).
+    carry(&mut cx, (x, y), (x, 59.0));
+    assert!(cx.rect_of_key("favorites-well").is_some(), "favourites well opens when dragged to the ceiling");
+    take_events();
+    cx.mouse(1, x, 59.0, 0, 0, 1);
+    let events = take_events();
+    assert!(events.iter().any(|json| json.contains(r#""type":"tab_favorite_set""#) && json.contains(r#""favorite":true"#)), "promoted to favourite: {events:#?}");
+}
+
+#[test]
+fn switching_spaces_with_different_favorite_counts_never_jumps_header_or_tabs() {
+    use super::super::BROWSER;
+    use super::super::test_frame::SPACE;
+    use crate::state::{ProfileKey, SavedTarget, Space};
+    use crate::theme::SpaceTheme;
+    use uuid::Uuid;
+
+    const SPACE_B: Uuid = Uuid::from_u128(0xBB02);
+    fn seed_two(state: &mut WindowState) {
+        BROWSER.with(|browser| {
+            browser.borrow_mut().spaces.push(Space {
+                id: SPACE_B,
+                name: "ManyFavs".into(),
+                icon: String::new(),
+                profile_id: "Default".into(),
+                theme: SpaceTheme::default_dark(),
+            });
+        });
+        let mut t0 = tab(0);
+        t0.space_id = SPACE;
+        let mut t1 = tab(1);
+        t1.space_id = SPACE_B;
+        state.tabs = vec![t0.clone(), t1];
+        state.active_tab_id = Some(t0.key);
+        state.saved_tabs = (0..5)
+            .map(|n| {
+                let mut tile = super::folder_motion_tests::saved(500 + n, false, 0);
+                tile.target = SavedTarget::new(ProfileKey::new("Default"), SPACE_B, Uuid::from_u128(500 + n));
+                tile.is_favorite = true;
+                tile
+            })
+            .collect();
+    }
+    fn switch_to_b(state: &mut WindowState) {
+        state.active_space_id = Some(SPACE_B);
+    }
+    let mut cx = SecantDriver::mount_product(seed_two);
+    // Start in SPACE (0 favourites), switch to SPACE_B (5 favourites = 2 rows).
+    cx.host(switch_to_b);
+    let header_first = cx.rect_of_key("space-header-slot").expect("header")[1];
+    let tab_first = row(&mut cx, "Tab 1")[0];
+    // Compare with a settled frame in SPACE_B: zero vertical jump on switch.
+    cx.host(|_| {});
+    let header_rest = cx.rect_of_key("space-header-slot").expect("header")[1];
+    let tab_rest = row(&mut cx, "Tab 1")[0];
+    assert_eq!(header_first, header_rest, "space header did not jump vertically after space switch");
+    assert_eq!(tab_first, tab_rest, "tabs did not jump vertically after space switch");
+    // And verify the header sits cleanly below both rows of favourites (44 + 12 + 44 + 8 + 44 + 12 = 164).
+    assert!(header_first >= 160.0, "header below both rows of favourites, got {header_first}");
+}

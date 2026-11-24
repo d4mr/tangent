@@ -913,6 +913,9 @@ pub(crate) struct SidebarExtras {
     /// A sealed (Incognito) window: its header neither folds, saves nor
     /// opens the space menu.
     pub sealed: bool,
+    /// The Today tabs that the page's drop targets can accept (the only
+    /// drags allowed to leave the sidebar lane onto the page).
+    pub page_takes: Vec<crate::state::TabKey>,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -1314,7 +1317,11 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
     let takes = live && !extras.sealed;
-    let drag_on = takes && cx.drag_source().is_some();
+    // Only the column taking input, and only at rest: the kit's motion
+    // springs live per space so a space switch never inherits the previous
+    // space's favourites height or row memory.
+    let steady = live && extras.sheet.is_none();
+    let drag_on = takes && steady && cx.drag_source().is_some();
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
     // The gap under the favourites is theirs: with none, the header sits
     // at the top, and a drag that opens the first cell opens it.
@@ -1323,21 +1330,29 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         let drop = host.clone();
         grid = grid.on_drop::<EntryId>(move |_, dragged, slot| drop.favorite_dropped(&dragged, slot));
     }
-    if takes {
-        grid = grid.motion(cx);
-    }
-    if drag_on {
-        // Measured against the column at rest, so a well opening under the
-        // pointer never moves the aim.
-        let rest = grid.rest_height();
-        let top = LIGHTS_HEIGHT + SECTION_GAP;
-        catchers.push(grid.drop_zone(top, top + rest).left(SIDEBAR_INSET).top(0.0));
-        if model.spaces.iter().any(|space| Some(space.id) == model.space) {
-            let drop = host.clone();
-            let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top + rest).width(inner).height(ROW_HEIGHT);
-            catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
+    let space = model.space.map_or_else(String::new, |space| space.to_string());
+    let grid: El = cx.scope(format!("favorites/{space}"), |cx| {
+        if takes && steady {
+            grid = grid.motion(cx);
         }
-    }
+        if drag_on {
+            // Measured against the column at rest, so a well opening under the
+            // pointer never moves the aim. With no favourites yet, extend the
+            // favourites zone into the top slice of the space header so pushing
+            // a dragged row to its ceiling under the traffic lights opens the
+            // first favourite well while the header's middle still saves.
+            let rest = grid.rest_height();
+            let top = LIGHTS_HEIGHT + SECTION_GAP;
+            let empty_reach = if rest == 0.0 { ROW_HEIGHT * 0.45 } else { 0.0 };
+            catchers.push(grid.drop_zone(top, top + rest + empty_reach).left(SIDEBAR_INSET).top(0.0));
+            if model.spaces.iter().any(|space| Some(space.id) == model.space) {
+                let drop = host.clone();
+                let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top + rest + empty_reach).width(inner).height(ROW_HEIGHT - empty_reach);
+                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
+            }
+        }
+        grid.into()
+    });
 
     // Saved: rows, and folders holding the rows under them, in one list
     // that takes Today rows. Its slots are the visible rows' (GPUI's
@@ -1431,9 +1446,6 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             },
         )
     };
-    // Only the column taking input, and only at rest: the kit's list motion
-    // reads a list built afresh as still.
-    let steady = live && extras.sheet.is_none();
     // The rule between the pinned rows and the open tabs: its room is what
     // separates them, so an empty Saved leaves no hole. It and the Reading
     // List above it are Saved's end to a drag: no gap there aims at nothing.
@@ -1687,7 +1699,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed };
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new() };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
@@ -1736,15 +1748,19 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .align(Align::Center)
         .window_drag()
         .child(toggle);
-    // A drag of a row stays in the rows' lane across, until it goes well
-    // past the sidebar's edge, onto the page; its ghost stays between the
-    // traffic lights and the footer.
+    // A drag stays inside the sidebar's lane across. Only a Today tab that
+    // the page's split/replace drop targets can take may leave past the
+    // sidebar's right edge onto the page; favourites, saved rows, split
+    // tiles and the active tab stay strictly within the sidebar.
     let mut catchers = catchers.into_inner();
     if !extras.sealed && !live_is_draft && cx.drag_source().is_some() {
-        catchers.push(el().key("drag-lane").left(SIDEBAR_INSET).top(0.0).width(width - 2.0 * SIDEBAR_INSET).height(1.0).pass_through().decorative().drag_lane::<EntryId>(DRAG_LANE_REACH));
+        let page_droppable = matches!(cx.dragging::<EntryId>(), Some(EntryId::Live(tab)) if extras.page_takes.contains(&tab));
+        let reach = if page_droppable { DRAG_LANE_REACH } else { f32::INFINITY };
+        catchers.push(el().key("drag-lane").left(SIDEBAR_INSET).top(0.0).width(width - 2.0 * SIDEBAR_INSET).height(1.0).pass_through().decorative().drag_lane::<EntryId>(reach));
         let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
         let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SECTION_GAP - secant_kit::chrome::RAIL_HEIGHT - media);
-        secant_kit::chrome::ghost_within(cx, Some([f32::NEG_INFINITY, LIGHTS_HEIGHT, f32::INFINITY, (footer_top - LIGHTS_HEIGHT).max(ROW_HEIGHT)]));
+        let ghost_w = if page_droppable && cx.drag_off_lane() { f32::INFINITY } else { width - 2.0 * SIDEBAR_INSET };
+        secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, LIGHTS_HEIGHT, ghost_w, (footer_top - LIGHTS_HEIGHT).max(ROW_HEIGHT)]));
     } else {
         secant_kit::chrome::ghost_within(cx, None);
     }
