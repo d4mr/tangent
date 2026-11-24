@@ -88,6 +88,8 @@ pub(crate) struct OverlayPaint {
     pub height: f32,
     /// Live sidebar resize drag: layout boxes snap instead of springing.
     pub sidebar_resizing: bool,
+    /// Live split divider drag: the panes' boxes track it, no spring.
+    pub split_dragging: bool,
     pub scrim: Option<StripScrim>,
     /// The Peek card, while it shows.
     pub peek: Option<super::secant_peek::PeekModel>,
@@ -193,7 +195,7 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
     }
 }
 
@@ -855,12 +857,11 @@ impl OverlayRoot {
     pub(crate) fn attach_sidebar(&mut self, state: Rc<RefCell<WindowState>>, bridge: HostBridge) {
         let host = secant_sidebar::Host::new(state, bridge);
         self.ui.provide(SidebarHost(Some(host.clone())));
-        // The chrome's drags tap as GPUI's do: a lift, and each new place
-        // a drop would land (the drop's own tap is the handler's).
+        // The chrome's drags tap once for each new place a drop would land,
+        // never on the lift or the drop.
         let feel = host.clone();
         self.ui.provide(secant_kit::chrome::DragHaptics::new(move |_, what| {
             let pattern = match what {
-                secant_kit::chrome::DragFeel::Lift => crate::host_event::HapticPattern::Generic,
                 secant_kit::chrome::DragFeel::Align => crate::host_event::HapticPattern::Alignment,
             };
             feel.emit(crate::host_event::HostEvent::Haptic { pattern });
@@ -1036,7 +1037,7 @@ impl OverlayRoot {
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
         let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
-        if paint_spec.sidebar_resizing || sidebar_resized || window_resized {
+        if paint_spec.sidebar_resizing || paint_spec.split_dragging || sidebar_resized || window_resized {
             self.ui.instantly();
         }
         if let Some(width) = sidebar_width {
@@ -1679,6 +1680,7 @@ mod tests {
             width: s.width as f32,
             height: s.height as f32,
             sidebar_resizing: false,
+            split_dragging: false,
             scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width().into(), s.width as f32, s.peek_recede),
             peek: None,
             peek_attached: false,

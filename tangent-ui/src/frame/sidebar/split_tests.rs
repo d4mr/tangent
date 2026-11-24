@@ -72,13 +72,15 @@ fn a_today_tab_held_on_another_splits_with_it() {
     let mut cx = SecantDriver::mount_product(seed);
     let at = carry_onto(&mut cx, "Tab 0", "Tab 2");
     cx.dwell(200);
-    take_events();
+    // The slot opening onto the row taps; the drop itself is silent.
+    let held = take_events();
+    assert!(held.iter().any(|json| json.contains(r#""pattern":"alignment""#)), "{held:#?}");
     cx.mouse(1, at.0, at.1, 0, 0, 1);
     let events = take_events();
     let created = split_creates(&events);
     assert_eq!(created.len(), 1, "{events:#?}");
     assert!(created[0].contains(&key(2).uuid().to_string()), "the target joins the shown tab: {}", created[0]);
-    assert!(events.iter().any(|json| json.contains(r#""pattern":"alignment""#)), "{events:#?}");
+    assert!(!events.iter().any(|json| json.contains(r#""type":"haptic""#)), "{events:#?}");
     assert!(!events.iter().any(|json| json.contains("tab_reordered")), "a split is not a reorder: {events:#?}");
 }
 
@@ -193,6 +195,49 @@ fn a_tab_in_a_split_never_splits_again() {
     cx.mouse(1, at.0, at.1, 0, 0, 1);
     let events = take_events();
     assert!(split_creates(&events).is_empty(), "{events:#?}");
+}
+
+/// A tab let go high on a split's half lands before the split: a tile's
+/// halves only reorder.
+#[test]
+fn a_tab_dropped_high_on_a_split_half_lands_before_the_split() {
+    let mut cx = SecantDriver::mount_product(with_split);
+    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 3");
+    let start = centre(&mut cx, Role::Tab, "Tab 4");
+    let to = ((x0 + x1) / 2.0, top + 6.0);
+    cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
+    cx.mouse(0, start.0, start.1, 0, 0, 1);
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+    }
+    cx.dwell(200);
+    take_events();
+    cx.mouse(1, to.0, to.1, 0, 0, 1);
+    let events = take_events();
+    assert!(split_creates(&events).is_empty(), "{events:#?}");
+    let reorder = events.iter().find(|json| json.contains("tab_reordered")).unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(reorder.contains(&key(4).uuid().to_string()) && reorder.contains(&key(2).uuid().to_string()), "before the split's lead: {reorder}");
+}
+
+/// Grabbing a split's half to drag the tile does not show that half
+/// first: a half acts as the button comes up, and a drag is no press.
+#[test]
+fn grabbing_a_split_half_to_drag_it_shows_nothing() {
+    let mut cx = SecantDriver::mount_product(with_split);
+    let start = centre(&mut cx, Role::Tab, "Tab 3");
+    let [.., bottom] = bounds(&mut cx, Role::Tab, "Tab 4");
+    take_events();
+    cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
+    cx.mouse(0, start.0, start.1, 0, 0, 1);
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        cx.mouse(2, start.0, start.1 + (bottom + 4.0 - start.1) * t, 0, 0, 1);
+    }
+    cx.mouse(1, start.0, bottom + 4.0, 0, 0, 1);
+    let events = take_events();
+    assert!(!events.iter().any(|json| json.contains("tab_selected")), "{events:#?}");
+    assert!(events.iter().any(|json| json.contains("tab_reordered")), "the tile moved: {events:#?}");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use secant::prelude::*;
 use super::secant_host::paint;
 use super::secant_sidebar::Host;
 use super::sidebar_model::EntryId;
-use crate::host_event::{HapticPattern, HostEvent, SplitSide};
+use crate::host_event::{HostEvent, SplitSide};
 use crate::state::{TabKey, WindowState};
 use crate::ui_types::Hsla;
 
@@ -102,8 +102,12 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El
     if !model.takes.contains(&dragged) {
         return layer;
     }
-    let lit = cx.state::<Option<usize>>("page-drop-lit", || None);
-    let shown = lit.get(cx);
+    // Lit by the drag's one aim (the kit's): entering a zone retargets
+    // there, which taps once; the drop itself is silent.
+    let shown = match secant_kit::chrome::drop_aim(cx) {
+        Some(secant_kit::chrome::DropAim::Page { zone }) => Some(zone),
+        _ => None,
+    };
     let accent = model.accent;
     let zones = model.zones.iter().enumerate().map(|(at, zone)| {
         let (x, y, w, h) = zone.rect;
@@ -130,19 +134,15 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El
             .size(w, h)
             .role(Role::Group)
             .label(zone.label)
-            .on_drag_enter::<EntryId>(move |act| lit.set(act, Some(at)))
-            .on_drag_over::<EntryId>(move |act, _| {
-                if lit.get(act) != Some(at) {
-                    lit.set(act, Some(at));
-                }
-            })
+            .on_drag_enter::<EntryId>(move |act| secant_kit::chrome::retarget(act, Some(secant_kit::chrome::DropAim::Page { zone: at })))
+            .on_drag_over::<EntryId>(move |act, _| secant_kit::chrome::retarget(act, Some(secant_kit::chrome::DropAim::Page { zone: at })))
             .on_drag_leave::<EntryId>(move |act| {
-                if lit.get(act) == Some(at) {
-                    lit.set(act, None);
+                if secant_kit::chrome::aimed(act) == Some(secant_kit::chrome::DropAim::Page { zone: at }) {
+                    secant_kit::chrome::retarget(act, None);
                 }
             })
             .on_drop::<EntryId>(move |act, payload, _| {
-                lit.set(act, None);
+                secant_kit::chrome::retarget(act, None);
                 if payload == EntryId::Live(key.clone()) {
                     drop.page_dropped(&key, &action);
                 }
@@ -160,6 +160,5 @@ impl Host {
             PageDropAction::Replace(pane) => HostEvent::SplitReplacePane { target: pane.clone(), replacement: dragged.clone() },
         };
         self.emit(event);
-        self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
     }
 }

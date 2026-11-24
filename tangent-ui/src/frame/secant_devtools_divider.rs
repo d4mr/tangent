@@ -111,6 +111,12 @@ pub(crate) fn element(dividers: &[DividerModel], split: Option<&SplitDividerMode
 /// The split divider's key: its rect is claimed from the pages.
 pub(crate) const SPLIT_DIVIDER: &str = "split-divider";
 
+/// Stacked, how far the divider's grab reaches past its 8pt row on each
+/// side: over the upper page's bottom edge and into the top of the lower
+/// card's strip. A row that thin is easy to miss by a point, and a miss
+/// selects text in the page above instead of moving the split.
+pub(crate) const STACKED_GRAB: f32 = 4.0;
+
 /// Its accessible name.
 pub(crate) const SPLIT_DIVIDER_LABEL: &str = "Resize split";
 
@@ -141,10 +147,12 @@ pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitD
     let ratio = state.shown_split_ratio()?;
     let stacked = state.split_stacked();
     // Side by side, the cards' bars stand above the pages: the gap runs up
-    // between them. Stacked, the gap is only the row under the upper card.
-    let bar = if stacked { 0.0 } else { crate::state::TOP_BAR_HEIGHT };
+    // between them. Stacked, the gap is only the row under the upper card,
+    // its grab widened by `STACKED_GRAB` each way (the grip stays centred).
+    let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+    let rect = if stacked { (x, y - STACKED_GRAB, w, h + 2.0 * STACKED_GRAB) } else { (x, y - crate::state::TOP_BAR_HEIGHT, w, h + crate::state::TOP_BAR_HEIGHT) };
     Some(SplitDividerModel {
-        rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
+        rect,
         ratio,
         stacked,
         dragging: state.split_drag.is_some_and(|drag| !drag.released),

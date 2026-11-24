@@ -158,12 +158,23 @@ pub(crate) struct InactiveBar {
     pub page_color: Option<crate::ui_types::Hsla>,
 }
 
-/// The other pane's bar's key (never the drag probe's [`probe_keys::TOP_BAR`]).
+/// The other pane's bar's hover group (never the drag probe's
+/// [`probe_keys::TOP_BAR`]).
 pub(crate) const INACTIVE_BAR: &str = "pane-bar-inactive";
 /// The shown pane's close button, last in its bar.
 pub(crate) const PANE_CLOSE: &str = "pane-close";
 /// The ring around the shown pane's card.
 pub(crate) const PANE_RING: &str = "pane-ring";
+/// Each card's own ring, by place (leading first): fixed to its card, it
+/// fades in as the card is shown and out as it stops being so.
+const PANE_RINGS: [&str; 2] = ["pane-ring-0", "pane-ring-1"];
+
+/// A pane's bar's key: its tab's, never its role's. A pane shown in turn
+/// keeps its bar where it is (only what the bar offers changes), so no
+/// control of it springs across the gap from the other card.
+fn pane_bar_key(target: &crate::state::TabKey) -> String {
+    format!("pane-bar-{}", target.uuid())
+}
 /// The ring's width, outside the card.
 const RING: f32 = 1.5;
 
@@ -533,18 +544,26 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             .decorative()
             .pass_through()
     });
-    let mut layer = stack().fill_width().fill_height().children(cap);
-    if let Some(panes) = &model.panes {
-        let other = 1 - panes.active;
-        layer = layer.child(cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], panes.tops[other], model.top, host)));
-        layer = layer.child(ring(cx, panes));
-    }
-    layer.child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(shift).width(width))
+    let shown = El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(shift).width(width);
+    let Some(panes) = &model.panes else {
+        return stack().fill_width().fill_height().children(cap).child(shown);
+    };
+    // A split: each card's bar under its own tab's key, in card order, so a
+    // pane shown in turn keeps its bar's place; then each card's ring.
+    let other = 1 - panes.active;
+    let mut bars: [Option<El>; 2] = [None, None];
+    bars[panes.active] = Some(stack().key(pane_bar_key(&panes.active_target)).inset(0.0).children(cap).child(shown));
+    bars[other] = Some(
+        cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], panes.tops[other], model.top, host))
+            .key(pane_bar_key(&panes.inactive.target)),
+    );
+    let rings = [ring(cx, panes, 0), ring(cx, panes, 1)];
+    stack().fill_width().fill_height().children(bars.into_iter().flatten()).children(rings)
 }
 
-/// The other pane's bar over its own card: back, forward, its quiet
-/// address, and close; reload and the split menu show on hover. Its
-/// navigation names its own tab, so the shown pane never moves.
+/// The other pane's bar over its own card: back, forward, reload, its quiet
+/// address, and close; the split menu shows on hover. Its navigation names
+/// its own tab, so the shown pane never moves.
 fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), strip_top: f32, top: f32, host: &Rc<Host>) -> El {
     // Stacked, the other card may be the lower one: its bar stands at its
     // own strip top and its gutter (the divider's row) takes no input.
@@ -577,6 +596,9 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
     if model.forward {
         bar = bar.on_forward(pane_nav(NavVerb::Forward));
     }
+    // Reload (Stop while it loads) where the shown bar has it: one button,
+    // live, never a dead one beside a second on hover.
+    bar = bar.on_reload(pane_nav(NavVerb::Reload)).on_stop(pane_nav(NavVerb::Stop));
     let pill = with_strip_theme(cx, &|cx| {
         // A press on the quiet address makes this pane the shown one.
         let pill = url_pill(cx, model.shown.clone()).marker(model.marker).on_press(emit(host, HostEvent::TabSelected { target: model.target.clone() }));
@@ -584,11 +606,8 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         if model.address.is_empty() { pill } else { pill.value(model.address.clone()) }
     });
     bar = bar.address(pill);
-    // Reload and the split menu, revealed while the pointer is on this bar.
+    // The split menu, revealed while the pointer is on this bar.
     let reveal = |el: El| el.opacity(0.0).group_hover(INACTIVE_BAR, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
-    let reload = with_strip_theme(cx, &|cx| {
-        reveal(El::from(toolbar_button(cx, Glyph::Reload, format!("Reload {}", model.title)).focus_stop(false).on_press(pane_nav(NavVerb::Reload))).key("pane-reload"))
-    });
     let split = with_strip_theme(cx, &|cx| {
         reveal(
             El::from(
@@ -607,7 +626,7 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         )
         .key("pane-close")
     });
-    bar = bar.trailing(reload).trailing(split).trailing(close);
+    bar = bar.trailing(split).trailing(close);
     let bar = bar.motion(cx);
     let width = right - left;
     let r = CARD_RADIUS;
@@ -616,7 +635,7 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         None => page_fill(cx),
     };
     // The bar's own box (the gutter and the strip over this card) is its
-    // hover group: reload and the split menu show while the pointer is on it.
+    // hover group: the split menu shows while the pointer is on it.
     if lower {
         // Only the strip is this bar's box: the gutter above it hangs out
         // over the divider's row, drawn but never hit.
@@ -641,21 +660,123 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         .child(El::from(bar).left(0.0).top(0.0).width(width))
 }
 
-/// The ring around the shown pane's card, outside it, in the space's
-/// accent: it moves with the shown pane. The other pane is never dimmed.
-fn ring(cx: &mut Cx, panes: &PaneBars) -> El {
-    let (left, right) = panes.spans[panes.active];
-    let (top, bottom) = (panes.tops[panes.active], panes.bottoms[panes.active]);
+/// Card `pane`'s ring, outside it, in the space's accent: fixed to that
+/// card, shown while it is the shown pane. When the other pane is shown the
+/// two rings cross-fade in place; neither ever slides across the gap or the
+/// pages. The other pane is never dimmed. The shown one's line answers to
+/// [`PANE_RING`].
+fn ring(cx: &mut Cx, panes: &PaneBars, pane: usize) -> El {
+    let (left, right) = panes.spans[pane];
+    let (top, bottom) = (panes.tops[pane], panes.bottoms[pane]);
+    let shown = pane == panes.active;
     let accent = cx.theme().accent;
-    el().key(PANE_RING)
-        .left(left - RING)
-        .top(top - RING)
-        .size(right - left + 2.0 * RING, bottom - top + 2.0 * RING)
+    let line = el()
+        .key(if shown { PANE_RING } else { "pane-ring-line" })
+        .inset(0.0)
         .radius(CARD_RADIUS + RING)
         .squircle()
         .border(RING, Paint::Raw(accent, 1.0))
-        .border_place(BorderPlace::Inside)
+        .border_place(BorderPlace::Inside);
+    stack()
+        .key(PANE_RINGS[pane])
+        .left(left - RING)
+        .top(top - RING)
+        .size(right - left + 2.0 * RING, bottom - top + 2.0 * RING)
+        .opacity(if shown { 1.0 } else { 0.0 })
+        .animate_look(secant::motion::SNAPPY)
         .decorative()
         .pass_through()
-        .animate(secant::motion::SNAPPY)
+        .child(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::behaviour_gate::SecantDriver;
+    use super::super::test_frame::{tab, take_events};
+    use crate::state::{TabKey, WindowState};
+    use secant::a11y::accesskit::Role;
+
+    fn key(n: usize) -> TabKey {
+        tab(n).key
+    }
+
+    /// Tab 2 shown on the left, Tab 3 (with history of its own) on the right.
+    fn split(state: &mut WindowState) {
+        state.tabs = (0..5).map(tab).collect();
+        state.tabs[2].split_group = 5;
+        state.tabs[3].split_group = 5;
+        state.tabs[3].can_go_back = true;
+        state.tabs[3].url = "https://example.org/page".into();
+        state.active_tab_id = Some(key(2));
+        state.page_panes.split_ratio = Some(0.5);
+    }
+
+    /// The nodes `role` and `label` name, left to right: `[x0, y0, x1, y1]`.
+    fn all_bounds(cx: &mut SecantDriver, role: Role, label: &str) -> Vec<[f32; 4]> {
+        let tree = cx.tree();
+        let mut found: Vec<[f32; 4]> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == role && node.label() == Some(label))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|r| [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32])
+            .collect();
+        found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        found
+    }
+
+    /// Showing the other pane changes what each card's bar offers, never
+    /// where its controls are, and the shown ring is the one fixed to the
+    /// newly shown card. (This driver runs under Reduce Motion, so it sees
+    /// places, not springs: that the bar's controls never spring across the
+    /// gap is the kit's `a_moved_bar_lands_at_once`.)
+    #[test]
+    fn showing_the_other_pane_moves_no_bar_control() {
+        // Unequal cards, so the two bars' addresses differ in width.
+        let mut cx = SecantDriver::mount_product(|state| {
+            split(state);
+            state.page_panes.split_ratio = Some(0.65);
+        });
+        let place = |cx: &mut SecantDriver| {
+            (all_bounds(cx, Role::Button, "Back"), all_bounds(cx, Role::TextInput, "Address"), cx.rect_of_key(super::PANE_RING))
+        };
+        let before = place(&mut cx);
+        assert_eq!(before.0.len(), 2, "{before:?}");
+        cx.host(|state| state.active_tab_id = Some(key(3)));
+        cx.dwell(16);
+        let mid = place(&mut cx);
+        cx.dwell(600);
+        let settled = place(&mut cx);
+        assert_eq!(mid, settled, "at once, everything is where it lands");
+        assert_eq!(settled.0, before.0, "each card's Back stays where it was");
+        let divider = cx.read(|state| state.split_divider()).expect("split");
+        let ring = settled.2.expect("the shown pane's ring");
+        assert!(ring[0] >= (divider.0 + divider.2) as f32 - 2.0, "the trailing card's ring is the shown one: {ring:?}");
+    }
+
+    /// The other pane's bar has one reload, live, naming its own tab: not a
+    /// dead one beside a second that shows on hover.
+    #[test]
+    fn the_other_panes_reload_is_one_live_button() {
+        let mut cx = SecantDriver::mount_product(split);
+        let divider = cx.read(|state| state.split_divider()).expect("split");
+        let tree = cx.tree();
+        let reloads: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label().is_some_and(|l| l.starts_with("Reload")))
+            .filter_map(|(_, node)| node.bounds())
+            .filter(|r| r.x0 as f32 >= (divider.0 + divider.2) as f32)
+            .collect();
+        assert_eq!(reloads.len(), 1, "one reload on the other pane's bar: {reloads:?}");
+        let r = reloads[0];
+        let (x, y) = (((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32);
+        take_events();
+        cx.mouse(2, x, y, u32::MAX, 0, 0);
+        cx.mouse(0, x, y, 0, 0, 1);
+        cx.mouse(1, x, y, 0, 0, 1);
+        let events = take_events();
+        let reload = events.iter().find(|json| json.contains(r#""type":"nav_reload""#)).unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(reload.contains(&key(3).uuid().to_string()), "it names its own tab: {reload}");
+    }
 }

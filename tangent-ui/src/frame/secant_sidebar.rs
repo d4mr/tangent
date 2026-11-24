@@ -28,7 +28,7 @@ use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjectio
 use super::sidebar_model::{Entry, EntryId, SidebarModel};
 use crate::commands::Command;
 use super::drag::{favorite_reorder_anchor, today_reorder_anchor};
-use crate::host_event::{HapticPattern, HostEvent, InsertBefore};
+use crate::host_event::{HostEvent, InsertBefore};
 use crate::state::{SavedKey, SavedTarget, WindowState};
 
 /// A kit row's height.
@@ -180,7 +180,6 @@ impl Host {
                 let Some(cur) = today.iter().position(|row| row == key) else { return };
                 if let Some(before_tab_id) = today_reorder_anchor(today, cur, slot) {
                     self.emit(HostEvent::TabReordered { target: key.clone(), before_tab_id });
-                    self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
                 }
             }
             EntryId::Saved(key) => {
@@ -191,7 +190,6 @@ impl Host {
                 };
                 if let Some(target) = unsave {
                     self.emit(HostEvent::SavedSplitUnsaved { target });
-                    self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
                     return;
                 }
                 let found = {
@@ -206,7 +204,6 @@ impl Host {
                     self.emit(HostEvent::SavedTabActivated { target: target.clone() });
                 }
                 self.emit(HostEvent::SavedTabRemoved { target });
-                self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
             }
         }
     }
@@ -242,7 +239,6 @@ impl Host {
                     self.emit(HostEvent::SavedTabActivated { target: target.clone() });
                     self.emit(HostEvent::SavedTabRemoved { target });
                     self.emit(HostEvent::SplitCreate { target: onto.clone(), side: Some(joins) });
-                    self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
                 }
                 return;
             }
@@ -256,7 +252,6 @@ impl Host {
         };
         if eligible {
             self.emit(HostEvent::SplitCreate { target: onto.clone(), side: Some(joins) });
-            self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
         }
     }
 
@@ -280,7 +275,6 @@ impl Host {
                 } else {
                     HostEvent::TabSaveRequested { target: key.clone(), before_saved_id }
                 });
-                self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
             }
             EntryId::Saved(key) => {
                 let move_op = {
@@ -304,7 +298,6 @@ impl Host {
                 };
                 if let Some((target, folder_id, before_saved_id)) = move_op {
                     self.emit(HostEvent::SavedTabMovedToFolder { target, folder_id, before_saved_id });
-                    self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
                 }
             }
         }
@@ -326,7 +319,6 @@ impl Host {
                 secant_kit::chrome::OntoSide::Trailing => crate::host_event::SplitSide::Right,
             };
             self.emit(HostEvent::SavedSplitCreated { target, tab: key.clone(), side });
-            self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
         }
     }
 
@@ -352,7 +344,6 @@ impl Host {
             folder_id: folder_key.uuid().to_string(),
             before_saved_id: InsertBefore::APPEND,
         });
-        self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
     }
 
     /// A row dropped on the favourites grid at cell `slot`: a Today tab or a
@@ -376,7 +367,6 @@ impl Host {
         };
         if let Some(event) = event {
             self.emit(event);
-            self.emit(HostEvent::Haptic { pattern: HapticPattern::LevelChange });
         }
     }
 
@@ -578,6 +568,21 @@ fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
 }
 
 fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
+    today_row_in(cx, entry, rename, host, None)
+}
+
+/// One half of a split tile: the other half, the tile's width, and this
+/// half's left edge in it.
+struct SplitHalf<'a> {
+    partner: &'a Entry,
+    width: f32,
+    offset: f32,
+}
+
+/// [`today_row`], or a half of a split tile: a half acts as the button
+/// comes up, so grabbing one to drag the tile does not show it first, and
+/// its ghost is the whole tile.
+fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>, half: Option<SplitHalf>) -> El {
     let EntryId::Live(target) = entry.id.clone() else {
         return el();
     };
@@ -585,13 +590,18 @@ fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
     let selected = HostEvent::TabSelected { target: target.clone() };
-    let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
+    let mut row = with_favicon(tab_row(cx, entry.title.clone()), entry);
+    if let Some(half) = &half {
+        let favicon = half.partner.favicon.as_ref().and_then(super::secant_favicons::bitmap);
+        row = row.split_partner(half.partner.title.clone(), favicon.as_ref(), half.width, half.offset);
+    }
+    let row: El = row
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
         .renaming(renaming.is_some())
         .audio(audio(entry))
-        .press_on(PressOn::Down)
+        .press_on(if half.is_some() { PressOn::Release } else { PressOn::Down })
         .claims(false)
         // A Tab stop, as every Today row is (Saved and favourites are not).
         .focusable(true)
@@ -1070,8 +1080,11 @@ fn split_tile(cx: &mut Cx, lead: &Entry, trail: &Entry, width: f32, extras: &Sid
     };
     let group = format!("split-tile-{}", lead.split_group);
     let rename = extras.rename.as_ref();
-    let half = |cx: &mut Cx, entry: &Entry| column().grow().basis(0.0).min_width(0.0).child(today_row(cx, entry, rename, host));
-    let halves = row().fill_width().height(ROW_HEIGHT).gap(SPLIT_GAP).child(half(cx, lead)).child(half(cx, trail));
+    let half = |cx: &mut Cx, entry: &Entry, partner: &Entry, offset: f32| {
+        let half = SplitHalf { partner, width, offset };
+        column().grow().basis(0.0).min_width(0.0).child(today_row_in(cx, entry, rename, host, Some(half)))
+    };
+    let halves = row().fill_width().height(ROW_HEIGHT).gap(SPLIT_GAP).child(half(cx, lead, trail, 0.0)).child(half(cx, trail, lead, (width + SPLIT_GAP) / 2.0));
     let (press, menu, menu_target) = (host.clone(), host.clone(), target.clone());
     let mut rail = split_rail(lead.split_stacked);
     if let Some(look) = look {
@@ -1176,9 +1189,11 @@ fn saved_split_tile(
         let look = extras.split.as_ref();
         let group = format!("saved-split-{}", folder.uuid());
         let inner = width - f32::from(depth) * secant_kit::chrome::spacing::INDENT;
-        let half = |cx: &mut Cx, pane: &Entry, end: Option<RowEnd>| {
+        let half = |cx: &mut Cx, pane: &Entry, partner: &Entry, offset: f32, end: Option<RowEnd>| {
             let EntryId::Saved(key) = pane.id.clone() else { return el() };
+            let favicon = partner.favicon.as_ref().and_then(super::secant_favicons::bitmap);
             let mut half = with_favicon(tab_row(cx, pane.title.clone()), pane)
+                .split_partner(partner.title.clone(), favicon.as_ref(), inner, offset)
                 .key(format!("pane-{}", key.uuid()))
                 .selected(pane.active)
                 .loading(pane.loading)
@@ -1197,8 +1212,8 @@ fn saved_split_tile(
             .fill_width()
             .height(ROW_HEIGHT)
             .gap(SPLIT_GAP)
-            .child(half(cx, &split.panes[0], None))
-            .child(half(cx, &split.panes[1], Some(end)));
+            .child(half(cx, &split.panes[0], &split.panes[1], 0.0, None))
+            .child(half(cx, &split.panes[1], &split.panes[0], (inner + SPLIT_GAP) / 2.0, Some(end)));
         let mut rail = split_rail(split.stacked);
         if let Some(look) = look {
             rail = rail.fill(paint(look.rail)).opacity(0.7).group_hover(&group, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
@@ -1290,14 +1305,38 @@ fn media_slot(cx: &mut Cx, extras: &SidebarExtras, host: &Rc<Host>) -> El {
 /// One space's column: its name and favourites stay put, and everything
 /// between them and the rail scrolls as one surface. A
 /// display column (`live` false) shows the same rows and takes nothing.
-fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool) -> El {
+///
+/// While a drag is on, the live column puts in `catchers` (in the strip's
+/// coordinates) the parts that hold the drag's aim still as its rows move:
+/// everything above the header's rest place aims into the favourites, the
+/// header's rest place at the top of Saved.
+fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, catchers: &mut Vec<El>) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
+    let takes = live && !extras.sealed;
+    let drag_on = takes && cx.drag_source().is_some();
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
-    let mut grid = favorites(cx).width(inner).tiles(tiles);
+    // The gap under the favourites is theirs: with none, the header sits
+    // at the top, and a drag that opens the first cell opens it.
+    let mut grid = favorites(cx).width(inner).tiles(tiles).trailing_gap(SECTION_GAP);
     if !extras.sealed {
         let drop = host.clone();
         grid = grid.on_drop::<EntryId>(move |_, dragged, slot| drop.favorite_dropped(&dragged, slot));
+    }
+    if takes {
+        grid = grid.motion(cx);
+    }
+    if drag_on {
+        // Measured against the column at rest, so a well opening under the
+        // pointer never moves the aim.
+        let rest = grid.rest_height();
+        let top = LIGHTS_HEIGHT + SECTION_GAP;
+        catchers.push(grid.drop_zone(top, top + rest).left(SIDEBAR_INSET).top(0.0));
+        if model.spaces.iter().any(|space| Some(space.id) == model.space) {
+            let drop = host.clone();
+            let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top + rest).width(inner).height(ROW_HEIGHT);
+            catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
+        }
     }
 
     // Saved: rows, and folders holding the rows under them, in one list
@@ -1378,6 +1417,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             None => saved = saved.child(saved_row(cx, &row.entry, row.depth, extras.rename.as_ref(), host)),
         }
     }
+    let saved_end = starts.len();
     starts.push(shown_saved.len());
     let saved = {
         let (drop, onto) = (host.clone(), host.clone());
@@ -1394,6 +1434,22 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // Only the column taking input, and only at rest: the kit's list motion
     // reads a list built afresh as still.
     let steady = live && extras.sheet.is_none();
+    // The rule between the pinned rows and the open tabs: its room is what
+    // separates them, so an empty Saved leaves no hole. It and the Reading
+    // List above it are Saved's end to a drag: no gap there aims at nothing.
+    let rule = stack()
+        .key("pinned-rule")
+        .fill_width()
+        .height(2.0 * RULE_MARGIN)
+        .decorative()
+        .child(el().left(0.0).right(0.0).top(RULE_MARGIN).height(1.0).fill(glaze(cx).rule));
+    let rule = if drag_on { saved.catch(rule, saved_end) } else { rule };
+    let has_saved = !shown_saved.is_empty();
+    let reading_top = if has_saved { SECTION_GAP } else { ROW_GAP };
+    let reading = reading.map(|reading| {
+        let reading = column().key("reading-slot").fill_width().padding_sides([0.0, reading_top, 0.0, 0.0]).child(reading_list(reading, host));
+        if drag_on { saved.catch(reading, saved_end) } else { reading }
+    });
     let saved = list_in_motion(cx, "saved-rows", model, steady, saved);
 
     // Keyed: the Reading List coming and going above it never moves its
@@ -1469,34 +1525,24 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                 }
             })
     };
+    // New Tab, and the gap under it, are Today's first slot to a drag.
+    let new_tab = column().key("new-tab-slot").fill_width().padding_sides([0.0, 0.0, 0.0, ROW_GAP]).child(new_tab);
+    let new_tab = if drag_on { today.catch(new_tab, 0) } else { new_tab };
     let today = list_in_motion(cx, "today-rows", model, steady, today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
-    // Zero height: where the sidebar's content starts, for the drag zones.
-    let content = el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative();
+    // Zero height, out of the column's flow (no gap of its own): where the
+    // sidebar's content starts, for the drag zones.
+    let content = el().key(probe_keys::SIDEBAR_CONTENT).left(0.0).right(0.0).top(0.0).height(0.0).decorative();
     let header = space_header(cx, model, extras, host, live);
-
-    // The rule between the pinned rows and the open tabs: its room is what
-    // separates them, so an empty Saved leaves no hole.
-    let rule = stack()
-        .key("pinned-rule")
-        .fill_width()
-        .height(2.0 * RULE_MARGIN)
-        .decorative()
-        .child(el().left(0.0).right(0.0).top(RULE_MARGIN).height(1.0).fill(glaze(cx).rule));
-    let has_saved = !shown_saved.is_empty();
-    // An empty list's drop room, while a drag is on, stands over the rule's:
-    // the rows below do not jump as the drag starts.
-    let saved = if !has_saved && cx.drag_source().is_some() { saved.margin_sides([0.0, 0.0, 0.0, -2.0 * RULE_MARGIN]) } else { saved };
-    let reading_top = if has_saved { SECTION_GAP } else { ROW_GAP };
     let body = column()
         .fill_width()
         .grow()
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .child(saved)
-        .children(reading.map(|reading| reading_list(reading, host).margin_sides([0.0, reading_top, 0.0, 0.0])))
+        .children(reading)
         .child(rule)
         .child(new_tab)
-        .child(today.margin_sides([0.0, ROW_GAP, 0.0, 0.0]));
+        .child(today);
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
     let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
@@ -1523,7 +1569,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     column()
         .width(width)
         .fill_height()
-        .child(column().fill_width().padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0]).gap(SECTION_GAP).child(content).child(grid).children(header))
+        .child(column().fill_width().padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0]).child(content).child(grid).children(header))
         .child(region)
 }
 
@@ -1642,11 +1688,13 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     };
 
     let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed };
+    let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
             SheetColumn::Space(space, theme, (lo, hi)) => {
                 let theme = secant::theme::Theme::resolve(*theme);
-                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live)).ink_band(*lo, *hi))
+                let mut catchers = catchers.borrow_mut();
+                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live, &mut catchers)).ink_band(*lo, *hi))
             }
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
@@ -1659,7 +1707,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         }
         None => match draft {
             Some(draft) => (draft_column(cx, width, draft, host), true, None),
-            None => (space_column(cx, model, host, reading, extras, true), false, None),
+            None => (space_column(cx, model, host, reading, extras, true, &mut catchers.borrow_mut()), false, None),
         },
     };
     // Keyed by what it holds, so a focused row keeps its place in the tree
@@ -1680,56 +1728,26 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. Its bare space moves the window.
-    // When a space has 0 favourites and a tab drag is live, overlay a
-    // zero-layout-shift Favorites drop well here so tabs can be dragged up
-    // to pin without pushing Saved/Today rows down under the pointer.
-    let empty_fav_drop = model.favorites.is_empty() && !extras.sealed && !live_is_draft && cx.drag_source().is_some();
-    let toggle = if empty_fav_drop { toggle.opacity(0.0).pass_through() } else { toggle };
-    let lights_row = row()
+    let lights = row()
         .key("lights")
         .width(width)
-        .height(WINDOW_INSET + TOOLBAR_HEIGHT)
+        .height(LIGHTS_HEIGHT)
         .padding_sides([LIGHTS_ROOM, WINDOW_INSET, SIDEBAR_INSET, 0.0])
         .align(Align::Center)
         .window_drag()
         .child(toggle);
-    let lights = if empty_fav_drop {
-        let drop_host = host.clone();
-        let g = glaze(cx);
-        let dark = cx.theme().dark;
-        let rim = if dark { Paint::white(0.20) } else { Paint::black(0.16) };
-        let well = row()
-            .key("empty-favorites-drop")
-            .left(SIDEBAR_INSET)
-            .right(SIDEBAR_INSET)
-            .top(WINDOW_INSET)
-            .height(TOOLBAR_HEIGHT)
-            .padding_sides([LIGHTS_ROOM - SIDEBAR_INSET, 0.0, 0.0, 0.0])
-            .align(Align::Center)
-            .on_drop::<EntryId>(move |_, dragged, _| drop_host.favorite_dropped(&dragged, 0))
-            .on_drag_over::<EntryId>(|_, _| {})
-            .child(
-                row()
-                    .fill_width()
-                    .height(28.0)
-                    .padding_xy(8.0, 0.0)
-                    .gap(5.0)
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .radius(8.0)
-                    .squircle()
-                    .fill(g.row_hover)
-                    .hairline(rim)
-                    .border_place(secant::paint::BorderPlace::Inside)
-                    .decorative()
-                    .pass_through()
-                    .child(icon(&glyph(Glyph::Plus)).size(11.0, 11.0).ink(Ink::Quiet).decorative())
-                    .child(text("Favorite").font_size(11.5).weight(500.0).ink(Ink::Quiet).decorative()),
-            );
-        stack().width(width).height(WINDOW_INSET + TOOLBAR_HEIGHT).child(lights_row).child(well)
+    // A drag of a row stays in the rows' lane across, until it goes well
+    // past the sidebar's edge, onto the page; its ghost stays between the
+    // traffic lights and the footer.
+    let mut catchers = catchers.into_inner();
+    if !extras.sealed && !live_is_draft && cx.drag_source().is_some() {
+        catchers.push(el().key("drag-lane").left(SIDEBAR_INSET).top(0.0).width(width - 2.0 * SIDEBAR_INSET).height(1.0).pass_through().decorative().drag_lane::<EntryId>(DRAG_LANE_REACH));
+        let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
+        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SECTION_GAP - secant_kit::chrome::RAIL_HEIGHT - media);
+        secant_kit::chrome::ghost_within(cx, Some([f32::NEG_INFINITY, LIGHTS_HEIGHT, f32::INFINITY, (footer_top - LIGHTS_HEIGHT).max(ROW_HEIGHT)]));
     } else {
-        lights_row
-    };
+        secant_kit::chrome::ghost_within(cx, None);
+    }
     let nav = column()
         .width(width)
         .grow()
@@ -1746,15 +1764,21 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         // traffic lights; the rest leaves past the left edge. A transform,
         // so the tiles' springs do not trail it.
         Some(Reveal { shown, shift, fade }) => {
-            strip.width(shown).clip().child(lights.opacity(fade)).child(nav.translate(-shift, 0.0).opacity(fade))
+            strip.width(shown).clip().child(lights.opacity(fade)).child(nav.translate(-shift, 0.0).opacity(fade)).children(catchers)
         }
-        None => strip.width(width).child(lights).child(nav),
+        None => strip.width(width).child(lights).child(nav).children(catchers),
     }
 }
 
 /// Where the first control after the traffic lights starts: the host's
 /// 16pt inset, the 60pt cluster and a 10pt gap.
 const LIGHTS_ROOM: f32 = 16.0 + 60.0 + 10.0;
+
+/// The traffic-light row's height: the sidebar's content starts under it.
+const LIGHTS_HEIGHT: f32 = WINDOW_INSET + TOOLBAR_HEIGHT;
+
+/// How far past the sidebar's edge a row's drag stays in its lane.
+const DRAG_LANE_REACH: f32 = 56.0;
 
 #[cfg(test)]
 mod reveal_tests {
