@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   names + List "Results"
@@ -44,6 +44,7 @@ step 0: command NewTab
   names + ListItem "Settings"
   names + ListItem "Extensions"
   names + ListItem "Play with WebKit"
+  names + ListItem "Add Split View"
   focus TextInput "Search or enter address"
 step 1: key t
   took key true
@@ -72,6 +73,7 @@ step 2: key o
   names - ListItem "Picture in Picture"
   names - ListItem "Extensions"
   names - ListItem "Play with WebKit"
+  names - ListItem "Add Split View"
   names + ListItem "Toggle Sidebar" selected
 step 3: key g
   took key true
@@ -98,8 +100,8 @@ step 9: key enter
   took key true
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   model - sidebar width 200
   model + sidebar width 200 collapsed
   names - Dialog "Command bar"

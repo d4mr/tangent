@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: command OpenLocation
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   focus TextInput "Search or enter address"
@@ -26,15 +26,15 @@ step 1: key escape
   took key false
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
   focus Window
 step 2: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   names + List "Results"
@@ -60,13 +60,14 @@ step 2: command NewTab
   names + ListItem "Settings"
   names + ListItem "Extensions"
   names + ListItem "Play with WebKit"
+  names + ListItem "Add Split View"
   focus TextInput "Search or enter address"
 step 3: click the scrim below the panel (700, 800)
   took down false, up false
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
   names - List "Results"
@@ -92,4 +93,5 @@ step 3: click the scrim below the panel (700, 800)
   names - ListItem "Settings"
   names - ListItem "Extensions"
   names - ListItem "Play with WebKit"
+  names - ListItem "Add Split View"
   focus Window

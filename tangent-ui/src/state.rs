@@ -1106,6 +1106,9 @@ pub enum PaletteMode {
     Closed,
     Navigate,
     NewTab,
+    /// "Split with…": the shown tab's possible partners; choosing one splits
+    /// the two. Never opened by the host.
+    SplitWith,
 }
 
 /// Which theme-picker control the pointer is currently dragging. Drives the
@@ -1910,6 +1913,27 @@ impl WindowState {
                     .target(),
             },
         })
+    }
+
+    /// The shown tab, when a split can start from it: a Today tab of the active space in no split. A
+    /// favorite or a Saved row is never a pane.
+    pub fn split_anchor(&self) -> Option<&Tab> {
+        let (space, active) = (self.active_space_id?, self.active_tab_id.as_ref()?);
+        self.today_tabs(space).find(|tab| &tab.key == active && tab.split_group == 0)
+    }
+
+    /// The Today tabs of the active space the shown tab can split with: in
+    /// no split and not the shown tab, in list order. Empty when the shown
+    /// tab cannot start a split ([`Self::split_anchor`]).
+    pub fn split_partners(&self) -> Vec<&Tab> {
+        let Some(anchor) = self.split_anchor() else { return Vec::new() };
+        self.today_tabs(anchor.space_id).filter(|tab| tab.key != anchor.key && tab.split_group == 0).collect()
+    }
+
+    /// The shown tab, when it is a pane of a split.
+    pub fn split_shown(&self) -> Option<&Tab> {
+        let active = self.active_tab_id.as_ref()?;
+        self.tabs.iter().find(|tab| &tab.key == active && tab.split_group != 0)
     }
 
     /// What the command bar offers before anything is typed: the open tabs of

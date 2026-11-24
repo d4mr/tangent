@@ -195,6 +195,27 @@ impl Host {
         }
     }
 
+    /// A Today tab dropped onto the Today tab `onto` (its middle band): the
+    /// two split. The press that began the
+    /// drag selected the dragged tab, so it is the shown tab the host splits
+    /// `onto` with; the panes follow tab order. Refused unless both are
+    /// distinct Today tabs of the active space in no split, as the zone was
+    /// offered.
+    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey) {
+        let EntryId::Live(key) = dragged else { return };
+        let eligible = {
+            let state = self.state.borrow();
+            let single = |wanted: &crate::state::TabKey| {
+                state.active_space_id.is_some_and(|space| state.today_tabs(space).any(|tab| &tab.key == wanted && tab.split_group == 0))
+            };
+            key != onto && single(key) && single(onto)
+        };
+        if eligible {
+            self.emit(HostEvent::SplitCreate { target: onto.clone() });
+            self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
+        }
+    }
+
     /// A row dropped on the Saved rows at visible slot `slot`: a Today tab is
     /// saved in front of the root-level row there (or appended); a Favorite or
     /// Saved row moves to that folder/slot via `SavedTabMovedToFolder`.
@@ -868,34 +889,21 @@ impl SheetModel {
     }
 }
 
-/// How a split pair is drawn.
+/// How a split tile is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SplitLook {
     pub plate: crate::ui_types::Hsla,
+    /// The split indicator: the space's accent.
     pub rail: crate::ui_types::Hsla,
-    pub control: crate::ui_types::Hsla,
-    pub hover: crate::ui_types::Hsla,
-    pub border: crate::ui_types::Hsla,
     pub radius: f32,
-    pub radius_sm: f32,
 }
 
 impl SplitLook {
     pub(crate) fn capture(theme: &crate::theme::Theme) -> Self {
-        Self {
-            plate: theme.input_bg,
-            rail: theme.accent,
-            control: theme.palette_bg,
-            hover: theme.surface_hover,
-            border: theme.border,
-            radius: theme.radius.md.into(),
-            radius_sm: theme.radius.sm.into(),
-        }
+        Self { plate: theme.input_bg, rail: theme.accent, radius: theme.radius.md.into() }
     }
 }
 
-/// Each Today row that stands in a split pair, by its key, with its group:
-/// two neighbours of one group make a pair, as GPUI's list reads them.
 /// The space whose column takes input: the sheet's live one while it moves.
 /// None is the new-space draft.
 pub(crate) fn live_space(model: &SidebarModel, sheet: Option<&SheetModel>) -> Option<uuid::Uuid> {
@@ -920,6 +928,8 @@ pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetM
     !shown.favorites.iter().chain(shown.saved.iter().map(|row| &row.entry)).chain(&shown.today).any(|entry| row_key(&entry.id) == key)
 }
 
+/// Each Today row that stands in a split tile, by its key, with its group:
+/// two neighbours of one group make a tile, as GPUI's list reads them.
 pub(crate) fn split_rows(model: &SidebarModel) -> Vec<(String, u32)> {
     let mut rows = Vec::new();
     let mut at = 0;
@@ -936,44 +946,43 @@ pub(crate) fn split_rows(model: &SidebarModel) -> Vec<(String, u32)> {
     rows
 }
 
-/// Two Today rows of one split group, fused on one plate with one rail. The
-/// unsplit control sits on their seam, showing under the pointer; it is
-/// placed directly in the pair so its press is its own.
-fn split_pair(cx: &mut Cx, top: &Entry, bottom: &Entry, extras: &SidebarExtras, host: &Rc<Host>) -> El {
+/// How wide the split indicator's hit area is: the gap between the halves.
+const SPLIT_GAP: f32 = 8.0;
+
+fn split_tile(cx: &mut Cx, lead: &Entry, trail: &Entry, width: f32, extras: &SidebarExtras, host: &Rc<Host>) -> El {
     let look = extras.split.as_ref();
-    let EntryId::Live(target) = top.id.clone() else {
+    let EntryId::Live(target) = lead.id.clone() else {
         return el();
     };
-    let group = format!("split-pair-{}", top.split_group);
-    let (rows, unsplit) = (column().fill_width().padding_sides([0.0, 0.0, 0.0, 6.0]).gap(1.0), host.clone());
+    let group = format!("split-tile-{}", lead.split_group);
     let rename = extras.rename.as_ref();
-    let rows = rows.child(today_row(cx, top, rename, host)).child(today_row(cx, bottom, rename, host));
-    let mut pair = stack().key(group.clone()).fill_width().height(2.0 * ROW_HEIGHT + 1.0).group(&group);
-    let mut control = column()
-        .right(6.0)
-        .top(ROW_HEIGHT + 0.5 - 9.0)
-        .size(18.0, 18.0)
+    let half = |cx: &mut Cx, entry: &Entry| column().grow().basis(0.0).min_width(0.0).child(today_row(cx, entry, rename, host));
+    let halves = row().fill_width().height(ROW_HEIGHT).gap(SPLIT_GAP).child(half(cx, lead)).child(half(cx, trail));
+    let (press, menu, menu_target) = (host.clone(), host.clone(), target.clone());
+    let mut rail = el().width(2.0).height(16.0).radius(1.0).decorative();
+    if let Some(look) = look {
+        rail = rail.fill(paint(look.rail)).opacity(0.7).group_hover(&group, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
+    }
+    // Last in the tree, so its press is its own over both halves' edges.
+    let indicator = column()
+        .key("split-indicator")
+        .left((width - SPLIT_GAP) / 2.0)
+        .top(0.0)
+        .size(SPLIT_GAP, ROW_HEIGHT)
         .align(Align::Center)
         .justify(Justify::Center)
         .cursor(Cursor::Pointer)
-        .opacity(0.0)
-        .group_hover(&group, |s| s.opacity(1.0))
         .role(Role::Button)
-        .label(super::sidebar::unsplit_label(&top.title))
+        .label(super::sidebar::unsplit_label(&lead.title))
         .press_keeps_focus()
-        .on_press_down(move |_| unsplit.emit(HostEvent::SplitClose { target: target.clone() }))
-        .child(icon(&glyph(Glyph::Close)).size(10.0, 10.0).ink(Ink::Quiet).decorative());
+        .on_press_down(move |_| press.emit(HostEvent::SplitClose { target: target.clone() }))
+        .on_context_menu(move |_, _| menu.emit(HostEvent::SplitClose { target: menu_target.clone() }))
+        .child(rail);
+    let mut tile = stack().key(group.clone()).fill_width().height(ROW_HEIGHT).group(&group);
     if let Some(look) = look {
-        let hover = paint(look.hover);
-        pair = pair.radius(look.radius).fill(paint(look.plate));
-        control = control
-            .radius(look.radius_sm)
-            .fill(paint(look.control))
-            .border(1.0, paint(look.border))
-            .hover(move |s| s.fill(hover.clone()));
-        pair = pair.child(el().left(0.0).top(4.0).bottom(4.0).width(2.0).radius(1.0).fill(paint(look.rail)).decorative());
+        tile = tile.radius(look.radius).fill(paint(look.plate));
     }
-    pair.child(rows).child(control)
+    tile.child(halves).child(indicator)
 }
 
 /// The sidebar for `model`, its presses acting through `host`. While a new
@@ -1117,19 +1126,34 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         // On the down.
         on_down(El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)), move |_| host.request(RootRequest::Command(Command::NewTab))).key("new-tab")
     };
-    // A split pair is one item of the list, as GPUI's probed row is: a slot
-    // past it counts both of its rows.
+    // A split tile is one item of the list: a slot past it counts both of its
+    // tabs.
     let mut today: Vec<El> = Vec::with_capacity(model.today.len());
     let mut today_starts: Vec<usize> = Vec::with_capacity(model.today.len() + 1);
+    // A Today tab in no split, dragged: the other such rows take it onto
+    // them, to split with it. A tile, a
+    // favorite or a Saved row only reorders.
+    let single = |entry: &Entry| matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0;
+    let dragged = cx.dragging::<EntryId>().and_then(|id| model.today.iter().position(|entry| entry.id == id && single(entry)));
+    let mut onto: Vec<(usize, secant_kit::chrome::OntoSide, crate::state::TabKey)> = Vec::new();
     let mut at = 0;
     while let Some(entry) = model.today.get(at) {
         today_starts.push(at);
         match model.today.get(at + 1).filter(|next| entry.split_group != 0 && next.split_group == entry.split_group) {
             Some(next) => {
-                today.push(split_pair(cx, entry, next, extras, host));
+                today.push(split_tile(cx, entry, next, inner, extras, host));
                 at += 2;
             }
             None => {
+                if let (Some(from), EntryId::Live(key)) = (dragged, &entry.id)
+                    && from != at
+                    && single(entry)
+                {
+                    // The tab higher in the list becomes the leading pane: the
+                    // slot opens on the side the drop will put the dragged tab.
+                    let side = if from < at { secant_kit::chrome::OntoSide::Leading } else { secant_kit::chrome::OntoSide::Trailing };
+                    onto.push((today.len(), side, key.clone()));
+                }
                 today.push(today_row(cx, entry, extras.rename.as_ref(), host));
                 at += 1;
             }
@@ -1142,9 +1166,19 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         let drop = host.clone();
         // Grow to catch drops anywhere below the last tab only while a drag is
         // live; at rest, empty space below Today stays a window-drag zone.
-        row_list(cx, "Tabs").grow(cx.drag_source().is_some()).children(today).on_drop::<EntryId>(move |_, dragged, slot| {
-            drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
-        })
+        let split = host.clone();
+        let targets: Vec<_> = onto.iter().map(|(item, side, _)| (*item, *side)).collect();
+        row_list(cx, "Tabs")
+            .grow(cx.drag_source().is_some())
+            .children(today)
+            .on_drop::<EntryId>(move |_, dragged, slot| {
+                drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
+            })
+            .on_drop_onto::<EntryId>(targets, move |_, dragged, item| {
+                if let Some((_, _, key)) = onto.iter().find(|(at, _, _)| *at == item) {
+                    split.split_dropped(&dragged, key);
+                }
+            })
     };
     let today = list_in_motion(cx, "today-rows", model, steady, today).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 

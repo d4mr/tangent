@@ -18,9 +18,10 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   names Button "Site settings" collapsed
+  names Button "Split View"
   focus Window
 step 0: click Button "Hide sidebar"
   took down false, up false

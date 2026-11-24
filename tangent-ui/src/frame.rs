@@ -2158,6 +2158,20 @@ impl BrowserFrame {
                     self.emit(event);
                 }
             }
+            // The host's one split event each. "Split with…" lists the tabs the
+            // shown one can pair with; choosing one sends split_create.
+            WindowCommand::AddSplitView => {
+                let ready = !self.state.borrow().split_partners().is_empty();
+                if ready {
+                    self.open_palette(PaletteMode::SplitWith);
+                }
+            }
+            WindowCommand::SeparateSplit => {
+                let target = self.state.borrow().split_shown().map(|tab| tab.key.clone());
+                if let Some(target) = target {
+                    self.emit(HostEvent::SplitClose { target });
+                }
+            }
         }
     }
 

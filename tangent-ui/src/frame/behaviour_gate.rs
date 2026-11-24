@@ -549,7 +549,7 @@ impl SecantDriver {
         self.settle();
     }
 
-    fn command(&mut self, command: Command) {
+    pub(super) fn command(&mut self, command: Command) {
         self.frame.run_command(command);
         self.settle();
     }
@@ -569,7 +569,7 @@ impl SecantDriver {
     }
 
     /// The pointer rests for `ms` on the clock tooltips run on.
-    fn dwell(&mut self, ms: u64) {
+    pub(super) fn dwell(&mut self, ms: u64) {
         self.ahead += ms as f64 / 1000.0;
         self.settle();
     }
@@ -1451,7 +1451,10 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
             Click(tabbed(Button, "Reading")),
             RightClick(tabbed(Button, "Reading")),
         ]),
-        s("today_drag_reorder", vec![Drag(tabbed(T, "Alpha"), tabbed(T, "Gamma"))]),
+        // At Gamma's top edge: its middle band, held, is a split
+        // (`today_drag_split`).
+        s("today_drag_reorder", vec![Drag(tabbed(T, "Alpha"), At::Within(T, "Gamma", 0.5, 0.15))]),
+        s("today_drag_split", vec![Drag(tabbed(T, "Alpha"), tabbed(T, "Gamma"))]),
         s("today_drag_to_saved", vec![Drag(tabbed(T, "Gamma"), tabbed(T, "Notes"))]),
         s("spaces", vec![
             Click(tabbed(T, "Home")),
@@ -2276,6 +2279,10 @@ pub(super) fn sidebar_part_scripts() -> Vec<Script> {
             }),
         ]),
         s("split_pair_drag", split, vec![Drag(At::Named(T, "Alpha"), At::Named(T, "Gamma"))]),
+        // A tile's halves only reorder: a split is never a split target.
+        s("split_pair_drag_onto", split, vec![Drag(At::Named(T, "Gamma"), At::Named(T, "Beta"))]),
+        // The indicator's right button separates the split too.
+        s("split_pair_menu", split, vec![RightClick(At::Named(Button, "Unsplit Alpha"))]),
     ]
 }
 
@@ -2814,7 +2821,7 @@ fn every_script_matches_its_expected_log() {
         }
     }
     assert!(failures.is_empty(), "{failures}");
-    assert_eq!(compared, 161, "every blessed script ran");
+    assert_eq!(compared, 164, "every blessed script ran");
 }
 
 /// Every expected log belongs to a script, so none can quietly stop running.
@@ -2830,7 +2837,7 @@ fn every_expected_log_has_a_script() {
         assert!(scripts.contains(&script), "{name} has no script");
         logs += 1;
     }
-    assert_eq!(logs, 163, "the frozen set: 161 script logs and 2 intended logs");
+    assert_eq!(logs, 166, "the frozen set: 164 script logs and 2 intended logs");
 }
 
 /// The comparator is strict where it says it is: a reordered event, a line
@@ -2935,6 +2942,7 @@ fn the_secant_sidebar_matches_its_logs() {
         "favorites",
         "new_tab",
         "today_drag_reorder",
+        "today_drag_split",
         "today_drag_to_saved",
         "regions",
         "commands",
@@ -3132,7 +3140,7 @@ fn the_secant_sidebar_edge_matches_its_logs() {
 /// The rebind notice, media chip and split pair do what their logs say.
 #[test]
 fn the_secant_sidebar_parts_match_their_logs() {
-    let names = ["rebind_notice", "media_chip", "media_chip_paused", "split_pair", "split_pair_drag"];
+    let names = ["rebind_notice", "media_chip", "media_chip_paused", "split_pair", "split_pair_drag", "split_pair_drag_onto", "split_pair_menu"];
     let failures = secant_differences(sidebar_part_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }

@@ -117,6 +117,40 @@ pub(crate) struct TopBarModel {
     /// The page's own background / theme color (`WindowState::url_bar_color`),
     /// tinting the strip cap and choosing dark vs light strip controls.
     pub page_color: Option<crate::ui_types::Hsla>,
+    /// The split button, while a page shows.
+    pub split: Option<SplitButton>,
+}
+
+/// The split button's key: the drag zones are cut around it.
+pub(crate) const SPLIT_BUTTON: &str = "split-button";
+
+/// What the top bar's split button does for the shown tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplitButton {
+    /// A single tab: "Split with…" opens; disabled with no tab to pair with.
+    Add { enabled: bool },
+    /// A pane of a split: the split separates.
+    Separate,
+}
+
+impl SplitButton {
+    fn of(state: &WindowState) -> Self {
+        if state.split_shown().is_some() { Self::Separate } else { Self::Add { enabled: !state.split_partners().is_empty() } }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Add { .. } => "Split View",
+            Self::Separate => "Separate Split",
+        }
+    }
+
+    fn command(self) -> Command {
+        match self {
+            Self::Add { .. } => Command::AddSplitView,
+            Self::Separate => Command::SeparateSplit,
+        }
+    }
 }
 
 /// One pinned extension action as the bar shows it.
@@ -186,6 +220,7 @@ impl TopBarModel {
                 .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
             webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
             page_color: state.url_bar_color,
+            split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
         }
     }
 }
@@ -349,6 +384,20 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         if let Some(pill) = capture_pill {
             bar = bar.trailing(pill);
         }
+    }
+    // After the page's own chips.
+    if let Some(split) = model.split {
+        let button = with_strip_theme(cx, &|cx| {
+            let enabled = !matches!(split, SplitButton::Add { enabled: false });
+            El::from(toolbar_button(cx, Glyph::Split, split.label()).active(split == SplitButton::Separate)
+                    .enabled(enabled)
+                    // Out of the Tab walk: the palette's Add Split View and
+                    // Separate Split are the keyboard's way (Phase 1B adds keys).
+                    .focus_stop(false)
+                    .on_press(ask(host, RootRequest::Command(split.command()))))
+                .key(SPLIT_BUTTON)
+        });
+        bar = bar.trailing(button);
     }
     let bar = bar.motion(cx);
     let width = model.right - model.left;

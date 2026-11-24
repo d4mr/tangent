@@ -40,7 +40,7 @@ mount
   names Tab "Home"
   names Button "New Space"
   focus Window
-step 0: drag Tab "Alpha" to Tab "Gamma"
+step 0: drag Tab "Alpha" to Tab "Gamma" at (0.5, 0.15)
   took down false, drag false false false false false false false false, up false
   event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
   zones cleared

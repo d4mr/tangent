@@ -18,12 +18,13 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
+  names TextInput "Address"
   names Button "Copy link"
   names Button "Site information"
-  names TextInput "Address"
   names Button "Zoom 150%, reset"
   names Button "Translate"
   names Button "Site settings" collapsed
+  names Button "Split View"
   focus Window
 step 0: right-click Button "Translate"
   took down true, up false

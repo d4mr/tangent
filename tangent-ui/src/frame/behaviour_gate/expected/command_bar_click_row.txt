@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Command bar"
   names + TextInput "Search or enter address"
   names + List "Results"
@@ -44,6 +44,7 @@ step 0: command NewTab
   names + ListItem "Settings"
   names + ListItem "Extensions"
   names + ListItem "Play with WebKit"
+  names + ListItem "Add Split View"
   focus TextInput "Search or enter address"
 step 1: key g
   took key true
@@ -61,6 +62,7 @@ step 1: key g
   names - ListItem "Zoom Out"
   names - ListItem "Actual Size"
   names - ListItem "Developer Tools"
+  names - ListItem "Add Split View"
   names + ListItem "Gamma" selected
 step 2: key a
   took key true
@@ -82,8 +84,8 @@ step 4: click ListItem "Gamma"
   event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Command bar"
   names - TextInput "Search or enter address"
   names - List "Results"

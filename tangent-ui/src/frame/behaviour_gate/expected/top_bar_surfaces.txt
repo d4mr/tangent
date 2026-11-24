@@ -18,20 +18,22 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
+  names TextInput "Address"
   names Button "Copy link"
   names Button "Site information"
-  names TextInput "Address"
   names Button "Zoom 150%, reset"
   names Button "Translate"
   names Button "Site settings" collapsed
+  names Button "Split View"
   focus Window
 step 0: host: the space empties
   glass shown
   names - Button "Reload"
+  names - TextInput "Address"
   names - Button "Copy link"
   names - Button "Site information"
-  names - TextInput "Address"
   names - Button "Site settings" collapsed
+  names - Button "Split View"
 step 1: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
   focus TextInput "Search or enter address"
@@ -47,10 +49,11 @@ step 4: key enter
 step 5: host: a page opens
   glass hidden
   names + Button "Reload"
+  names + TextInput "Address"
   names + Button "Copy link"
   names + Button "Site information"
-  names + TextInput "Address"
   names + Button "Site settings" collapsed
+  names + Button "Split View"
 step 6: command NewSpace
 step 7: key escape
   took key false

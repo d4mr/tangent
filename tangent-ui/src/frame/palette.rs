@@ -120,6 +120,11 @@ impl PaletteState {
     fn input_changed(&mut self, value: String) {
         self.input = value.clone();
         self.selection = 0;
+        // "Split with…" lists open tabs only (a URL is Phase 1B): the host's
+        // autocomplete is not asked.
+        if self.mode == PaletteMode::SplitWith {
+            return;
+        }
         // Drive host omnibox autocomplete: the host runs its
         // AutocompleteController and pushes back suggestions
         // (WindowState.palette_suggestions).
@@ -170,6 +175,16 @@ impl PaletteState {
         const MAX_SUGGESTIONS: usize = 5;
         let query = input.trim().to_lowercase();
         let state = self.state.borrow();
+        // "Split with…": every tab the shown one can pair with, in list
+        // order, narrowed by what is typed.
+        if self.mode == PaletteMode::SplitWith {
+            return state
+                .split_partners()
+                .into_iter()
+                .filter(|tab| query.is_empty() || tab.title.to_lowercase().contains(&query) || tab.url.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+        }
         let Some(active_space_id) = state.active_space_id else {
             return Vec::new();
         };
@@ -213,7 +228,10 @@ impl PaletteState {
     /// space.
     fn choose_tab(&mut self, tab: &crate::state::Tab) {
         let target = tab.key.clone();
-        if self.state.borrow().active_space_id == Some(tab.space_id) {
+        if self.mode == PaletteMode::SplitWith {
+            // The chosen tab joins the shown one (`split_create`'s contract).
+            self.bridge.emit(HostEvent::SplitCreate { target });
+        } else if self.state.borrow().active_space_id == Some(tab.space_id) {
             self.bridge.emit(HostEvent::TabSelected { target });
         } else {
             self.events.push(PaletteEvent::SwitchToTab { space: tab.space_id, target });
@@ -229,6 +247,11 @@ impl PaletteState {
         }
         // An armed row acts instead of navigating, as its click does.
         if selection > 0 && self.activate(selection) {
+            return;
+        }
+        // "Split with…" takes only its rows.
+        if mode == PaletteMode::SplitWith {
+            self.close();
             return;
         }
         // A strong command match outranks search: "pip" runs Picture in
@@ -255,7 +278,7 @@ impl PaletteState {
             let Some(tab) = self.palette_tab_suggestions(&input).get(ix).cloned() else { return false };
             self.choose_tab(&tab);
         } else if ix < tabs + auto {
-            let Some(url) = self.state.borrow().palette_suggestions.get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
+            let Some(url) = self.host_suggestions().get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
             let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
             self.bridge.emit(HostEvent::PaletteSuggestionChosen { url, target });
             self.close();
@@ -282,7 +305,28 @@ impl PaletteState {
     }
 
     fn offered_commands(&self) -> Vec<Command> {
-        crate::commands::palette_commands(self.state.borrow().seal.refuses_durable())
+        if self.mode == PaletteMode::SplitWith {
+            return Vec::new();
+        }
+        let state = self.state.borrow();
+        // A split command is offered only where it would act.
+        let (can_split, in_split) = (!state.split_partners().is_empty(), state.split_shown().is_some());
+        crate::commands::palette_commands(state.seal.refuses_durable())
+            .into_iter()
+            .filter(|command| match command {
+                Command::AddSplitView => can_split,
+                Command::SeparateSplit => in_split,
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// The host's autocomplete rows this mode shows: none in "Split with…".
+    fn host_suggestions(&self) -> Vec<crate::state::PaletteSuggestion> {
+        if self.mode == PaletteMode::SplitWith {
+            return Vec::new();
+        }
+        self.state.borrow().palette_suggestions.clone()
     }
 
     /// Commands matching the query — the EXACT filter
@@ -302,7 +346,7 @@ impl PaletteState {
     fn arming_counts(&self) -> (usize, usize, usize) {
         (
             self.palette_tab_suggestions(&self.input).len(),
-            self.state.borrow().palette_suggestions.len(),
+            self.host_suggestions().len(),
             self.filtered_commands(&self.input).len(),
         )
     }
@@ -386,7 +430,7 @@ impl PaletteState {
                 shortcut: None,
             })
             .collect();
-        rows.extend(self.state.borrow().palette_suggestions.iter().map(|sug| {
+        rows.extend(self.host_suggestions().iter().map(|sug| {
             use crate::state::PaletteSuggestionKind::*;
             let (kind, detail) = match sug.kind {
                 Search => (PaletteRowKind::Search, None),

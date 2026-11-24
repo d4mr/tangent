@@ -21,6 +21,9 @@ use super::secant_sidebar::{Host, RootRequest};
 /// an opening appears.
 pub(crate) const FIELD: &str = "palette-production-input";
 
+/// The field's placeholder (and name) in "Split with…" mode.
+pub(crate) const SPLIT_WITH: &str = "Split with…";
+
 /// How far below the window's top the bar hangs.
 const TOP: f32 = 96.0;
 
@@ -50,7 +53,11 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
         line
     });
     let (arm, edit, pick, dismiss) = (host.clone(), host.clone(), host.clone(), host.clone());
-    let bar = command_bar(cx, query)
+    let mut bar = command_bar(cx, query);
+    if palette.mode == crate::state::PaletteMode::SplitWith {
+        bar = bar.placeholder(SPLIT_WITH);
+    }
+    let bar = bar
         .window_width(window_width)
         .rows(rows)
         // The palette arms 1-based, 0 for none (Enter takes the query).

@@ -98,6 +98,10 @@ pub enum Command {
     History,
     Downloads,
     ToggleWebKit,
+    /// Open "Split with…" for the shown tab.
+    AddSplitView,
+    /// Separate the split the shown tab is a pane of.
+    SeparateSplit,
     // Sent to the host as an event.
     PictureInPicture,
     Settings,
@@ -187,6 +191,8 @@ pub enum WindowCommand {
     History,
     Downloads,
     ToggleWebKit,
+    AddSplitView,
+    SeparateSplit,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -490,6 +496,20 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["webkit", "widevine", "play with webkit", "switch to webkit", "switch to chromium"],
             crate::icons::PIP,
         ),
+        // Palette-only until Phase 1B gives them keys (⌃⇧=, ⌃⇧−): no
+        // Chromium command id, so the host's table is unchanged.
+        CommandRow::new(C::AddSplitView).palette(
+            c"Add Split View",
+            "split view side by side two tabs panes pair",
+            &["split", "split view", "add split view", "split with"],
+            crate::icons::PANEL_LEFT,
+        ),
+        CommandRow::new(C::SeparateSplit).palette(
+            c"Separate Split",
+            "separate split view unsplit panes",
+            &["unsplit", "separate split", "separate tabs"],
+            crate::icons::PANEL_LEFT,
+        ),
         // Cmd+T opens the new-tab entry surface, Cmd+L the address palette.
         // Chromium's own menu items keep their titles and keys.
         CommandRow::new(C::NewTab).claims(&[COMMAND_IDC_NEW_TAB]),
@@ -576,6 +596,8 @@ impl Command {
             C::History => Route::Window(W::History),
             C::Downloads => Route::Window(W::Downloads),
             C::ToggleWebKit => Route::Window(W::ToggleWebKit),
+            C::AddSplitView => Route::Window(W::AddSplitView),
+            C::SeparateSplit => Route::Window(W::SeparateSplit),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.
@@ -959,6 +981,10 @@ mod tests {
             ("webkit", Command::ToggleWebKit),
             ("widevine", Command::ToggleWebKit),
             ("play with webkit", Command::ToggleWebKit),
+            ("split view", Command::AddSplitView),
+            ("Add Split View", Command::AddSplitView),
+            ("unsplit", Command::SeparateSplit),
+            ("separate split", Command::SeparateSplit),
             ("zoom in", Command::ZoomIn),
             ("find in page", Command::FindInPage),
         ] {

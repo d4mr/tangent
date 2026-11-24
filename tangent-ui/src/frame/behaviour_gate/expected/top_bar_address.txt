@@ -18,22 +18,23 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   names Button "Site settings" collapsed
+  names Button "Split View"
   focus Window
 step 0: click TextInput "Address"
   took down false, up false
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   focus TextInput "Search or enter address"
 step 1: key escape
   took key false
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   focus Window
 step 2: click Button "Copy link"
   took down true, up false
