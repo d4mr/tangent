@@ -752,13 +752,13 @@ mod tests {
             assert!(left + width <= (layout.page_x + layout.page_w) as f32, "{pane:?} ends past its page");
         };
         let left_dock = DevToolsDock { side: DockSide::Left, width: 480.0, height: 320.0 };
-        let single = PaneFacts { split_ratio: None, devtools: [true, false] };
+        let single = PaneFacts { split_ratio: None, devtools: [true, false], stacked: false };
         let panes = page_layout(island, single, left_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[0], &panes);
 
         let right_dock = DevToolsDock { side: DockSide::Right, ..left_dock };
-        let split = PaneFacts { split_ratio: Some(0.5), devtools: [false, true] };
+        let split = PaneFacts { split_ratio: Some(0.5), devtools: [false, true], stacked: false };
         let panes = page_layout(island, split, right_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[1], &panes);

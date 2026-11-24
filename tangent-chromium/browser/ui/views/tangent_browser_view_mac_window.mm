@@ -368,9 +368,10 @@ void SetPagePanesGpuiMac(uintptr_t handle,
                          bool split,
                          float split_ratio,
                          bool devtools0,
-                         bool devtools1) {
+                         bool devtools1,
+                         bool split_stacked) {
   CallWindow(handle, &TangentGpuiApi::window_set_page_panes, split,
-             split_ratio, devtools0, devtools1);
+             split_ratio, devtools0, devtools1, split_stacked);
 }
 
 void RestoreDevToolsDockGpuiMac(uintptr_t handle,

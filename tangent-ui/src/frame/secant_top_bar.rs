@@ -134,8 +134,11 @@ pub(crate) struct PaneBars {
     pub active_target: crate::state::TabKey,
     /// Each card's left and right edges.
     pub spans: [(f32, f32); 2],
-    /// The cards' bottom edge (the pages'): the ring runs to it.
-    pub bottom: f32,
+    /// Each card's strip top: both the island's top side by side; stacked,
+    /// the lower card's bar stands under the gap below the upper page.
+    pub tops: [f32; 2],
+    /// Each card's bottom edge (its page's): the ring runs to it.
+    pub bottoms: [f32; 2],
     pub inactive: InactiveBar,
 }
 
@@ -165,21 +168,27 @@ pub(crate) const PANE_RING: &str = "pane-ring";
 const RING: f32 = 1.5;
 
 impl PaneBars {
-    fn of(state: &WindowState) -> Option<Self> {
+    fn of(state: &WindowState, top: f32) -> Option<Self> {
         let [first, second] = state.split_panes()?;
         let ratio = state.shown_split_ratio()?;
         let active_target = state.active_tab_id.clone()?;
         let active = if first.key == active_target { 0 } else if second.key == active_target { 1 } else { return None };
         let other = if active == 0 { second } else { first };
         let island = state.page_rect();
-        let rects = crate::devtools_dock::split_panes(island, ratio);
+        let stacked = state.split_stacked();
+        let rects = crate::devtools_dock::split_panes_on(island, ratio, stacked);
         let span = |(x, _, w, _): crate::devtools_dock::Rect| (x as f32, (x + w) as f32);
+        let bottom = |(_, y, _, h): crate::devtools_dock::Rect| (y + h) as f32;
+        // The upper (or both) strip(s) cap the island at `top`; a stacked
+        // lower card's strip stands right above its own page.
+        let tops = if stacked { [top, crate::devtools_dock::stacked_bar_top(island, ratio) as f32] } else { [top; 2] };
         let page = super::page_identity::project_page_identity(&other.url, other.security_level);
         Some(Self {
             active,
             active_target,
             spans: [span(rects[0]), span(rects[1])],
-            bottom: (island.1 + island.3) as f32,
+            tops,
+            bottoms: [bottom(rects[0]), bottom(rects[1])],
             inactive: InactiveBar {
                 target: other.key.clone(),
                 title: other.title.clone(),
@@ -259,7 +268,7 @@ impl TopBarModel {
         // A split shown with no Peek receding the island: each pane wears its
         // own bar, this one over the shown pane's card.
         let panes = (bar.page_shown && !facts.draft_open && state.peek_recede == 0.0 && !state.fullscreen_hides_chrome())
-            .then(|| PaneBars::of(state))
+            .then(|| PaneBars::of(state, top))
             .flatten();
         let (left, right) = panes.as_ref().map_or((left, right), |panes| panes.spans[panes.active]);
         Self {
@@ -493,6 +502,10 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         });
         bar = bar.trailing(close);
     }
+    // A stacked split's lower card wears its bar under the gap: the whole
+    // bar shifts down, and its gutter (the divider's row) takes no input.
+    let shift = model.panes.as_ref().map_or(0.0, |panes| panes.tops[panes.active] - model.top);
+    let bar = if shift > 0.0 { bar.inert_gutter() } else { bar };
     let bar = bar.motion(cx);
     let width = model.right - model.left;
     let r = CARD_RADIUS;
@@ -512,7 +525,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         // `model.top` is already the receded island's top from `island_edges`
         // (`EDGE_PADDING + PEEK_RECEDE_INSET * recede`), matching `peek_strip_scrim`.
         el().left(model.left)
-            .top(model.top)
+            .top(model.top + shift)
             .size(width, TOOLBAR_HEIGHT)
             .radii([r, r, 0.0, 0.0])
             .squircle()
@@ -523,16 +536,19 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     let mut layer = stack().fill_width().fill_height().children(cap);
     if let Some(panes) = &model.panes {
         let other = 1 - panes.active;
-        layer = layer.child(cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], model.top, host)));
-        layer = layer.child(ring(cx, panes, model.top));
+        layer = layer.child(cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], panes.tops[other], model.top, host)));
+        layer = layer.child(ring(cx, panes));
     }
-    layer.child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(0.0).width(width))
+    layer.child(El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(shift).width(width))
 }
 
 /// The other pane's bar over its own card: back, forward, its quiet
 /// address, and close; reload and the split menu show on hover. Its
 /// navigation names its own tab, so the shown pane never moves.
-fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), top: f32, host: &Rc<Host>) -> El {
+fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), strip_top: f32, top: f32, host: &Rc<Host>) -> El {
+    // Stacked, the other card may be the lower one: its bar stands at its
+    // own strip top and its gutter (the divider's row) takes no input.
+    let lower = strip_top > top;
     let page_strip = model.page_color.map(|color| {
         let opaque = color.alpha(1.0);
         let (theme, l) = page_strip_theme(opaque);
@@ -549,6 +565,9 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), top
         move |_: &mut Act| host.emit(super::top_bar::pane_nav_event(Some(target.clone()), verb))
     };
     let mut bar = top_bar(cx).loading(model.loading);
+    if lower {
+        bar = bar.inert_gutter();
+    }
     if let Some((_, ref strip_theme, strip_l)) = page_strip {
         bar = bar.strip_theme(strip_theme, strip_l);
     }
@@ -598,6 +617,19 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), top
     };
     // The bar's own box (the gutter and the strip over this card) is its
     // hover group: reload and the split menu show while the pointer is on it.
+    if lower {
+        // Only the strip is this bar's box: the gutter above it hangs out
+        // over the divider's row, drawn but never hit.
+        let cap = el().left(0.0).top(0.0).size(width, TOOLBAR_HEIGHT).radii([r, r, 0.0, 0.0]).squircle().fill(fill).decorative().pass_through();
+        return stack()
+            .key(INACTIVE_BAR)
+            .group(INACTIVE_BAR)
+            .left(left)
+            .top(strip_top)
+            .size(width, TOOLBAR_HEIGHT)
+            .child(cap)
+            .child(El::from(bar).left(0.0).top(-top).width(width));
+    }
     let cap = el().left(0.0).top(top).size(width, TOOLBAR_HEIGHT).radii([r, r, 0.0, 0.0]).squircle().fill(fill).decorative().pass_through();
     stack()
         .key(INACTIVE_BAR)
@@ -611,13 +643,14 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), top
 
 /// The ring around the shown pane's card, outside it, in the space's
 /// accent: it moves with the shown pane. The other pane is never dimmed.
-fn ring(cx: &mut Cx, panes: &PaneBars, top: f32) -> El {
+fn ring(cx: &mut Cx, panes: &PaneBars) -> El {
     let (left, right) = panes.spans[panes.active];
+    let (top, bottom) = (panes.tops[panes.active], panes.bottoms[panes.active]);
     let accent = cx.theme().accent;
     el().key(PANE_RING)
         .left(left - RING)
         .top(top - RING)
-        .size(right - left + 2.0 * RING, panes.bottom - top + 2.0 * RING)
+        .size(right - left + 2.0 * RING, bottom - top + 2.0 * RING)
         .radius(CARD_RADIUS + RING)
         .squircle()
         .border(RING, Paint::Raw(accent, 1.0))

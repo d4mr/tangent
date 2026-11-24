@@ -22,6 +22,7 @@ pub(super) fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
         has_peek: false,
         peek_is_loading: false,
         peek_favicon_png: None,
+        split_layout: None,
     }
 }
 

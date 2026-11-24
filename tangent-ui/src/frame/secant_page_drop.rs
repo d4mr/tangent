@@ -1,0 +1,165 @@
+//! Page-edge drop targets: a Today tab
+//! dragged from the sidebar over the page card. Over a single page, a
+//! half-card target on the left or right edge forms a split with the tab
+//! landing on that side; over a split, the pane under the pointer lights
+//! and the drop puts the tab in that pane's place (the replaced tab stays
+//! open). The host decides; these only offer what it would take, and a
+//! refused drop leaves everything as it was.
+
+use std::rc::Rc;
+
+use secant::prelude::*;
+
+use super::secant_host::paint;
+use super::secant_sidebar::Host;
+use super::sidebar_model::EntryId;
+use crate::host_event::{HapticPattern, HostEvent, SplitSide};
+use crate::state::{TabKey, WindowState};
+use crate::ui_types::Hsla;
+
+/// The layer's key, for tests and probes.
+pub(crate) const PAGE_DROP: &str = "page-drop";
+
+/// What a drop on one target does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PageDropAction {
+    /// The shown single tab and the dragged one split, the dragged tab on
+    /// this side.
+    Create(SplitSide),
+    /// The dragged tab replaces this pane's tab.
+    Replace(TabKey),
+}
+
+/// One target: its window rect and what a drop there does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PageDropZone {
+    pub rect: (f32, f32, f32, f32),
+    pub action: PageDropAction,
+    pub label: &'static str,
+}
+
+/// The targets the page offers, and the tabs that may land on them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PageDropModel {
+    pub zones: Vec<PageDropZone>,
+    /// The Today tabs in no split that are not shown: the only ones the
+    /// page takes.
+    pub takes: Vec<TabKey>,
+    pub accent: Hsla,
+    pub radius: f32,
+}
+
+/// The page's targets for `state`, `None` when it offers none (no shown
+/// Today tab, a Peek or a surface over the page, fullscreen).
+pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Option<PageDropModel> {
+    if state.fullscreen || state.peek.is_some() {
+        return None;
+    }
+    let space = state.active_space_id?;
+    let shown = state.active_tab_id.as_ref()?;
+    let takes: Vec<TabKey> = state.today_tabs(space).filter(|tab| tab.split_group == 0 && &tab.key != shown).map(|tab| tab.key.clone()).collect();
+    if takes.is_empty() {
+        return None;
+    }
+    let island = state.page_rect();
+    let zones = if let Some(panes) = state.split_panes() {
+        let ratio = state.shown_split_ratio()?;
+        let rects = crate::devtools_dock::split_panes_on(island, ratio, state.split_stacked());
+        let bar = crate::state::TOP_BAR_HEIGHT;
+        panes
+            .iter()
+            .zip(rects)
+            .enumerate()
+            .map(|(pane, (tab, (x, y, w, h)))| PageDropZone {
+                // A pane's card is its bar and its page.
+                rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
+                action: PageDropAction::Replace(tab.key.clone()),
+                label: if pane == 0 { "Replace the first pane" } else { "Replace the second pane" },
+            })
+            .collect()
+    } else {
+        state.split_anchor()?;
+        let (x, y, w, h) = island;
+        let half = (w as f32 / 2.0).floor();
+        vec![
+            PageDropZone { rect: (x as f32, y as f32, half, h as f32), action: PageDropAction::Create(SplitSide::Left), label: "Split to the left" },
+            PageDropZone {
+                rect: (x as f32 + half, y as f32, w as f32 - half, h as f32),
+                action: PageDropAction::Create(SplitSide::Right),
+                label: "Split to the right",
+            },
+        ]
+    };
+    Some(PageDropModel { zones, takes, accent: theme.accent, radius: theme.radius.lg.into() })
+}
+
+/// The targets while a tab the page takes is dragged; nothing otherwise.
+pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El {
+    let layer = stack().key(PAGE_DROP).fill_width().fill_height();
+    let Some(EntryId::Live(dragged)) = cx.dragging::<EntryId>() else {
+        return layer;
+    };
+    if !model.takes.contains(&dragged) {
+        return layer;
+    }
+    let lit = cx.state::<Option<usize>>("page-drop-lit", || None);
+    let shown = lit.get(cx);
+    let accent = model.accent;
+    let zones = model.zones.iter().enumerate().map(|(at, zone)| {
+        let (x, y, w, h) = zone.rect;
+        let action = zone.action.clone();
+        let (drop, key) = (host.clone(), dragged.clone());
+        let on = shown == Some(at);
+        // Over a single page, the target is the half card at that edge;
+        // over a split, the whole pane.
+        let inset = 8.0;
+        let card = el()
+            .left(inset)
+            .top(inset)
+            .right(inset)
+            .bottom(inset)
+            .radius((model.radius - inset / 2.0).max(4.0))
+            .fill(paint(Hsla { a: if on { 0.18 } else { 0.0 }, ..accent }))
+            .border(2.0, paint(Hsla { a: if on { 0.9 } else { 0.0 }, ..accent }))
+            .animate_look(secant::motion::SNAPPY)
+            .decorative();
+        stack()
+            .key(format!("page-drop-{at}"))
+            .left(x)
+            .top(y)
+            .size(w, h)
+            .role(Role::Group)
+            .label(zone.label)
+            .on_drag_enter::<EntryId>(move |act| lit.set(act, Some(at)))
+            .on_drag_over::<EntryId>(move |act, _| {
+                if lit.get(act) != Some(at) {
+                    lit.set(act, Some(at));
+                }
+            })
+            .on_drag_leave::<EntryId>(move |act| {
+                if lit.get(act) == Some(at) {
+                    lit.set(act, None);
+                }
+            })
+            .on_drop::<EntryId>(move |act, payload, _| {
+                lit.set(act, None);
+                if payload == EntryId::Live(key.clone()) {
+                    drop.page_dropped(&key, &action);
+                }
+            })
+            .child(card)
+    });
+    layer.children(zones.collect::<Vec<_>>())
+}
+
+impl Host {
+    /// A Today tab dropped on a page target.
+    pub(crate) fn page_dropped(&self, dragged: &TabKey, action: &PageDropAction) {
+        let event = match action {
+            PageDropAction::Create(side) => HostEvent::SplitCreate { target: dragged.clone(), side: Some(*side) },
+            PageDropAction::Replace(pane) => HostEvent::SplitReplacePane { target: pane.clone(), replacement: dragged.clone() },
+        };
+        self.emit(event);
+        self.emit(HostEvent::Haptic { pattern: HapticPattern::Alignment });
+    }
+}

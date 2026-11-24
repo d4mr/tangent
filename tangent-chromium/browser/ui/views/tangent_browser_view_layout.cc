@@ -9,7 +9,12 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -99,8 +104,21 @@ GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout) {
   const gfx::Rect trailing = card(layout.panes[1]);
   GpuiDevToolsDivider divider;
   divider.column = true;
-  if (leading.IsEmpty() || trailing.IsEmpty() ||
-      trailing.x() <= leading.right()) {
+  if (leading.IsEmpty() || trailing.IsEmpty()) {
+    return divider;
+  }
+  if (trailing.y() > leading.bottom()) {
+    // Stacked: the lower pane's own bar sits between the cards, so the divider
+    // is the pane gap directly under the upper card, across the island, exactly
+    // as devtools_dock.rs split_divider reads it.
+    constexpr int kPaneGap = 8;
+    divider.column = false;
+    divider.rect = gfx::Rect(layout.island.x(), leading.bottom(),
+                             layout.island.width(),
+                             std::min(kPaneGap, trailing.y() - leading.bottom()));
+    return divider;
+  }
+  if (trailing.x() <= leading.right()) {
     return divider;
   }
   divider.rect = gfx::Rect(leading.right(), layout.island.y(),
@@ -108,6 +126,26 @@ GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout) {
                            layout.island.height());
   return divider;
 }
+
+namespace {
+
+// Whether the host split `pane` belongs to stacks its panes: read from the
+// authoritative host model (SplitTabVisualData), never cached here.
+bool PaneSplitStacked(content::WebContents* pane) {
+  tabs::TabInterface* tab =
+      pane ? tabs::TabInterface::MaybeGetFromContents(pane) : nullptr;
+  if (!tab || !tab->IsSplit()) {
+    return false;
+  }
+  BrowserWindowInterface* home = tab->GetBrowserWindowInterface();
+  TabStripModel* model = home ? home->GetTabStripModel() : nullptr;
+  split_tabs::SplitTabData* data =
+      model ? model->GetSplitData(*tab->GetSplit()) : nullptr;
+  return data && data->visual_data()->split_layout() ==
+                     split_tabs::SplitTabLayout::kStacked;
+}
+
+}  // namespace
 
 TangentBrowserViewLayout::TangentBrowserViewLayout(
     TangentBrowserView* browser_view)
@@ -242,12 +280,15 @@ void TangentBrowserViewLayout::PushPaneFacts() {
       facts.split ? static_cast<float>(transplant->split_ratio()) : 0.0f;
   facts.devtools0 = devtools && devtools->BoundFrontendContents(0);
   facts.devtools1 = devtools && devtools->BoundFrontendContents(1);
+  facts.split_stacked =
+      facts.split && PaneSplitStacked(transplant->pane_contents(0));
   if (pushed_pane_facts_ == facts) {
     return;
   }
   pushed_pane_facts_ = facts;
   SetPagePanesGpuiMac(browser_view_->gpui_handle(), facts.split,
-                      facts.split_ratio, facts.devtools0, facts.devtools1);
+                      facts.split_ratio, facts.devtools0, facts.devtools1,
+                      facts.split_stacked);
 }
 
 // static The recede is ONE Core Animation transform on Chromium's views

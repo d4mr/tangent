@@ -402,8 +402,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x85500253c67683d6ull, 0x45471d9aac4907ccull,
-        0xd8ea946b644c83d6ull, 0x8ce9f7c96f1d94acull,
+        0x7ff680795abffcc6ull, 0xb03b0e1a72b30796ull,
+        0x20497621593f72f0ull, 0xc4c4416f32f1af56ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -437,6 +437,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentTabInfo, can_go_forward);
     TANGENT_ABI_FIELD(TangentTabInfo, security_level);
     TANGENT_ABI_FIELD(TangentTabInfo, url_bar_color);
+    TANGENT_ABI_FIELD(TangentTabInfo, split_stacked);
     TANGENT_ABI_STRUCT(TangentSpaceInfo);
     TANGENT_ABI_FIELD(TangentSpaceInfo, id);
     TANGENT_ABI_FIELD(TangentSpaceInfo, name);
@@ -464,6 +465,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_is_loading);
     TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png);
     TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png_len);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, split_layout);
     TANGENT_ABI_STRUCT(TangentPeekInfo);
     TANGENT_ABI_FIELD(TangentPeekInfo, generation);
     TANGENT_ABI_FIELD(TangentPeekInfo, anchor_tab_id);

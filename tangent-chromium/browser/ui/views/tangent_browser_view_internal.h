@@ -131,6 +131,7 @@
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/peek_navigation.h"
+#include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -470,6 +471,17 @@ enum SpaceMenuCommand {
   kSplitMenuCloseBoth,
   kSplitMenuPane0,
   kSplitMenuPane1,
+  // Layout, Saved, and Copy Both Links; the saved-only items, and the unloaded
+  // saved split's Open and Remove.
+  kSplitMenuLayout,
+  kSplitMenuSave,
+  kSplitMenuUnsave,
+  kSplitMenuRename,
+  kSplitMenuChangeIcon,
+  kSplitMenuResetNameIcon,
+  kSplitMenuCopyBothLinks,
+  kSplitMenuOpen,
+  kSplitMenuRemove,
   kSplitMenuPaneBase = 920,
 };
 
@@ -480,7 +492,11 @@ enum SplitPaneMenuItem : int {
   kSplitPaneCopyLink,
   kSplitPaneRename,
   kSplitPaneClose,
+  // The pane's "Open Links in Other Pane" check item.
+  kSplitPaneLinksInOtherPane,
 };
+static_assert(kSplitMenuRemove < kSplitMenuPaneBase);
+static_assert(kSplitPaneLinksInOtherPane < kSplitMenuPaneStride);
 
 // The docked DevTools split's side on the wire (tangent-ui DockSide, snake
 // case) and over the FFI (its discriminant). A pure re-typing.

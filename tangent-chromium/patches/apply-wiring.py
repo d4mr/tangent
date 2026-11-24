@@ -6408,6 +6408,48 @@ EDITS = [
         "  map->Add<glic::mojom::WebClientHandler>(&glic::BindGlicWebClientHandler);\n",
         "tangent::surfaces::AddProtectedMediaBinder(map);",
     ),
+    # Link-to-split. A link opened "in
+    # split" lands beside its page through the workspace's split
+    # transactions; stock's own path edits the hidden host's TabStripModel
+    # directly (navigating the other pane, or AddToNewSplit). These two hooks
+    # hand such opens to the window; anything they decline keeps stock code.
+    (
+        "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc",
+        '#include "tangent/browser/surfaces/tangent_repost_form.h"\n',
+        '#include "tangent/browser/surfaces/tangent_repost_form.h"\n'
+        '#include "tangent/browser/tabs/split_link_routing.h"\n',
+        "tangent/browser/tabs/split_link_routing.h",
+    ),
+    (
+        "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc",
+        "  // If the source is already split, navigate the other pane instead of\n",
+        "  if (tangent::MaybeOpenLinkInSplit(source, params)) {\n"
+        "    return source;\n"
+        "  }\n"
+        "\n"
+        "  // If the source is already split, navigate the other pane instead of\n",
+        "tangent::MaybeOpenLinkInSplit(source, params)",
+    ),
+    (
+        "chrome/browser/renderer_context_menu/render_view_context_menu.cc",
+        '#include "url/url_constants.h"\n',
+        '#include "url/url_constants.h"\n'
+        '\n'
+        '#include "tangent/browser/tabs/split_link_routing.h"\n',
+        "tangent/browser/tabs/split_link_routing.h",
+    ),
+    (
+        "chrome/browser/renderer_context_menu/render_view_context_menu.cc",
+        "void RenderViewContextMenu::OpenLinkInSplitView(\n"
+        "    split_tabs::SplitTabLayout layout) {\n",
+        "void RenderViewContextMenu::OpenLinkInSplitView(\n"
+        "    split_tabs::SplitTabLayout layout) {\n"
+        "  if (tangent::MaybeOpenContextMenuLinkInSplit(source_web_contents_,\n"
+        "                                               params_.link_url)) {\n"
+        "    return;\n"
+        "  }\n",
+        "tangent::MaybeOpenContextMenuLinkInSplit(",
+    ),
 ]
 
 

@@ -3,6 +3,7 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_WORKSPACE_COORDINATOR_H_
 #define TANGENT_BROWSER_WORKSPACE_WORKSPACE_COORDINATOR_H_
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -348,6 +349,13 @@ struct PresentationReplaceResult {
   bool previous_restored = true;
   std::optional<DisplayedTab> displayed_tab;
   std::optional<DisplayedSplit> displayed_split;
+  // Tabs the effect itself opened in the host (a saved split's unloaded
+  // rows, a link opened into a pane). The coordinator's undo of a refused
+  // success closes exactly these; nothing else is inferred.
+  std::vector<TabId> opened_tabs;
+  // True when the effect formed a new host-model split rather than showing
+  // one that already existed (a saved split whose rows were live but apart).
+  bool formed_split = false;
 };
 
 struct RebindViewportReceipt {
@@ -395,6 +403,27 @@ using ContentEngineEffect =
 enum class SplitSide : uint8_t {
   kLeft,
   kRight,
+};
+
+// The host model's split layout. The coordinator never stores it: TabStripModel
+// owns it and the backend reads it back as the receipt of a layout change.
+enum class SplitLayout : uint8_t {
+  kSideBySide,
+  kStacked,
+};
+
+// A saved split to present. The rows are the BookmarkModel's facts, read by the
+// caller from TangentSavedTabBridge in the same task; a pane whose `tab_id` is
+// not live is materialized from `url`.
+struct SavedSplitPresentation {
+  struct Pane {
+    TabId tab_id;
+    std::string url;
+  };
+  std::array<Pane, 2> panes;
+  SplitLayout layout = SplitLayout::kSideBySide;
+  double ratio = 0.5;
+  int active_pane = 0;
 };
 
 class PresentationBackend {
@@ -492,6 +521,57 @@ public:
                                   const DisplayedSplit &created,
                                   const TabId &anchor_tab,
                                   const std::vector<TabId> &excluded_tabs) = 0;
+  // Split View.
+  //
+  // The displayed split's layout. Validates `displayed_split` exactly as
+  // SetSplitRatio does, commits UpdateSplitLayout and reads the model layout
+  // back; the presenter re-lays its panes from the re-pushed facts. False
+  // leaves the old layout standing.
+  virtual bool SetSplitLayout(const ViewportId &viewport_id, HostHandle host,
+                              const ProfileKey &profile_key,
+                              const DisplayedSplit &displayed_split,
+                              SplitLayout layout) = 0;
+  // Puts `replacement` in place of pane `pane` of the displayed split. The
+  // replaced tab stays open in the host (UpdateTabInSplit kSwap: it takes
+  // the replacement's old index). `replacement_active` makes the new pane
+  // the active one; otherwise the other pane keeps focus. The presenter
+  // attaches the new pair first (checked), then the model commits and the
+  // pair reads back; any failure restores the old pair and reads it back.
+  virtual PresentationReplaceResult
+  ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
+                   const ProfileKey &profile_key,
+                   const DisplayedSplit &displayed_split, int pane,
+                   const TabId &replacement, bool replacement_active,
+                   const std::vector<TabId> &excluded_tabs) = 0;
+  // Opens `url` in a new background tab of `host` and puts it in place of
+  // pane `pane` as ReplaceSplitPane does, the other pane staying active.
+  // The new tab is reported in `opened_tabs`; on failure it is closed and
+  // the old pair stands (read back).
+  virtual PresentationReplaceResult
+  OpenUrlReplacingPane(const ViewportId &viewport_id, HostHandle host,
+                       const ProfileKey &profile_key,
+                       const DisplayedSplit &displayed_split, int pane,
+                       const std::string &url,
+                       const std::vector<TabId> &excluded_tabs) = 0;
+  // Presents a saved split: materializes each pane whose tab is not live
+  // (restored with its saved TangentTabId), forms the host split with the
+  // saved layout and ratio unless the two tabs already form one, and
+  // attaches it. Reports the tabs it opened and whether it formed the
+  // split. On failure every tab it opened is closed, any split it formed is
+  // gone, and the previous presentation is restored (read back).
+  virtual PresentationReplaceResult
+  PresentSavedSplit(const ViewportId &viewport_id, HostHandle host,
+                    const ProfileKey &profile_key,
+                    const SavedSplitPresentation &saved,
+                    const std::vector<TabId> &excluded_tabs) = 0;
+  // Receipt-driven cleanup of an effect the authority refused, run after
+  // the previous presentation was replayed: removes the split it formed
+  // (when `formed_split`) and closes `opened_tabs`. True only when every
+  // opened tab is gone and no formed split remains.
+  virtual bool UnwindSplitEffect(HostHandle host, const ProfileKey &profile_key,
+                                 const DisplayedSplit &split,
+                                 const std::vector<TabId> &opened_tabs,
+                                 bool formed_split) = 0;
   // Suppresses Tangent's derived extension projection while the exact split
   // native effect and model commit complete.
   virtual void BeginModelMutationSuppression();
@@ -729,6 +809,8 @@ enum class PeekCommandOutcome {
   kInvalidRequest,
   kNativeEffectFailed,
   kPromotionFailed,
+  // PromotePeekToSplit: the Peek became a tab, but the split could not form.
+  kPromotedWithoutSplit,
 };
 
 enum class RefreshOutcome {
@@ -943,6 +1025,27 @@ public:
   void OpenUrlInSplit(ViewportId viewport_id, TabTarget anchor,
                       std::string url, SplitSide side,
                       TabSelectionCallback callback = {});
+  // Split View transactions, with the same refusal rules as the ones above.
+  //
+  // Set layout: like the ratio, a host-model fact with nothing to stage.
+  void SetSplitLayout(ViewportId viewport_id, TabTarget target,
+                      SplitLayout layout, TabSelectionCallback callback = {});
+  // Replace pane: `target` names the pane being replaced; `replacement` is a
+  // tab of the same host that no viewport shows. The replaced tab stays open.
+  void ReplaceSplitPane(ViewportId viewport_id, TabTarget target,
+                        TabTarget replacement, bool replacement_active,
+                        TabSelectionCallback callback = {});
+  // Link to split: `source` is a displayed pane, and `url` opens in a new tab
+  // that replaces the OTHER pane; `source` stays active.
+  void OpenUrlReplacingOtherPane(ViewportId viewport_id, TabTarget source,
+                                 std::string url,
+                                 TabSelectionCallback callback = {});
+  // Saved split activation: one transaction loads both rows, forms
+  // the split with the saved shape and shows it. Refused while another
+  // viewport shows either pane.
+  void PresentSavedSplit(ViewportId viewport_id, ProfileKey profile_key,
+                         SavedSplitPresentation saved,
+                         TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing its space/tab commitment — used when the committed host's
   // derived presentation (e.g. its active contents) changed underneath the
@@ -1043,6 +1146,13 @@ public:
   void CompletePeekOpening(PeekTarget target, PeekResponseDecision decision);
   void DismissPeek(PeekCommandTarget target, PeekCommandCallback callback = {});
   void PromotePeek(PeekCommandTarget target, PeekCommandCallback callback = {});
+  // Peek to split. A Peek's anchor is a favorite, which can
+  // never be a pane, so the peeked page becomes the trailing pane beside
+  // `partner`, the space's own current tab: one reduction promotes the Peek
+  // and then forms the split. A refused split after a committed promotion
+  // reports kPromotedWithoutSplit; the promoted tab stands as a Single.
+  void PromotePeekToSplit(PeekCommandTarget target, TabTarget partner,
+                          PeekCommandCallback callback = {});
   void OnPeekResourceLost(PeekTarget target);
   void RetirePeeksForProfile(ProfileKey profile_key);
 
@@ -1156,6 +1266,19 @@ private:
   void ReduceOpenUrlInSplit(ViewportId viewport_id, TabTarget anchor,
                             std::string url, SplitSide side,
                             TabSelectionCallback callback);
+  void ReduceSetSplitLayout(ViewportId viewport_id, TabTarget target,
+                            SplitLayout layout, TabSelectionCallback callback);
+  void ReduceReplaceSplitPane(ViewportId viewport_id, TabTarget target,
+                              TabTarget replacement, bool replacement_active,
+                              TabSelectionCallback callback);
+  void ReduceOpenUrlReplacingOtherPane(ViewportId viewport_id,
+                                       TabTarget source, std::string url,
+                                       TabSelectionCallback callback);
+  void ReducePresentSavedSplit(ViewportId viewport_id, ProfileKey profile_key,
+                               SavedSplitPresentation saved,
+                               TabSelectionCallback callback);
+  void ReducePromotePeekToSplit(PeekCommandTarget target, TabTarget partner,
+                                PeekCommandCallback callback);
   // The one split-dissolution effect: verifies the single-pane native
   // presentation, removes the host-model split, commits and publishes. False
   // leaves the viewport failed closed (a re-formed split would be a false

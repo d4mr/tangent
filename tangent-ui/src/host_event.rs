@@ -343,6 +343,15 @@ pub enum HostEvent {
         anchor_tab_id: String,
         peek_tab_id: String,
     },
+    /// The Peek card's "Open in Split": promote the peeked page and make it the
+    /// trailing pane of a split with the tab the space shows behind the Peek's
+    /// anchor. The same flat identity as promote.
+    PeekOpenedInSplit {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
     /// The Peek's own bar navigated its own history. These carry the complete
     /// Peek identity for the same reason dismiss and promote do: a command
     /// emitted by a viewport that has since parked or lost the claim is stale
@@ -624,6 +633,35 @@ pub enum HostEvent {
         input: String,
         side: SplitSide,
     },
+    /// Lay the split `target` is a pane of out as `layout`.
+    SplitSetLayout {
+        target: TabTarget,
+        layout: crate::state::SplitLayout,
+    },
+    /// `replacement`, a tab in no split, takes the place of the pane `target`;
+    /// the replaced tab stays open.
+    SplitReplacePane {
+        target: TabTarget,
+        replacement: TabTarget,
+    },
+    /// Save the split `target` is a pane of as one Saved item, in front of
+    /// the space-root row `before_saved_id` (`null` = append).
+    SplitSave {
+        target: TabTarget,
+        before_saved_id: InsertBefore,
+    },
+    /// Unsave the saved split `target` (its folder): both rows become a
+    /// live split in Today and the folder goes.
+    SavedSplitUnsaved {
+        target: SavedTarget,
+    },
+    /// `tab`, a Today tab in no split, dropped on the saved row `target`:
+    /// the two become a saved split in the row's place, `tab` taking `side`.
+    SavedSplitCreated {
+        target: SavedTarget,
+        tab: TabTarget,
+        side: SplitSide,
+    },
     /// Cmd-click on a LOADED favourite tile: the instance leaves the
     /// favourites host and becomes an ordinary tab in the space, keeping its
     /// page state. The tile stays in the grid, unbound, so the next click on
@@ -872,6 +910,45 @@ mod tests {
             r#"{"type":"split_open_url","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"input":"rust lang","side":"right"}"#
         );
         assert_eq!(
+            HostEvent::SplitSetLayout {
+                target: tab_target(),
+                layout: crate::state::SplitLayout::Stacked,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_set_layout","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"layout":"stacked"}"#
+        );
+        assert_eq!(
+            HostEvent::SplitSetLayout {
+                target: tab_target(),
+                layout: crate::state::SplitLayout::SideBySide,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_set_layout","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"layout":"side_by_side"}"#
+        );
+        assert_eq!(
+            HostEvent::SplitReplacePane {
+                target: tab_target(),
+                replacement: TabTarget::new(
+                    crate::state::ProfileKey::new("Profile 1"),
+                    uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+                ),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_replace_pane","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"replacement":{"profile_key":"Profile 1","tab_id":"22222222-2222-4222-8222-222222222222"}}"#
+        );
+        assert_eq!(
+            HostEvent::SplitSave {
+                target: tab_target(),
+                before_saved_id: InsertBefore::APPEND,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_save","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"before_saved_id":null}"#
+        );
+        assert_eq!(
             HostEvent::NavBack {
                 target: Some(tab_target()),
             }
@@ -1027,6 +1104,20 @@ mod tests {
             r#"{"type":"saved_folder_context_requested","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
+            HostEvent::SavedSplitUnsaved { target: saved_target() }.to_json().unwrap(),
+            r#"{"type":"saved_split_unsaved","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
+        );
+        assert_eq!(
+            HostEvent::SavedSplitCreated {
+                target: saved_target(),
+                tab: tab_target(),
+                side: SplitSide::Left,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_split_created","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"tab":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"side":"left"}"#
+        );
+        assert_eq!(
             HostEvent::SavedTabContextRequested {
                 target: saved_target(),
             }
@@ -1130,6 +1221,17 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"peek_nav_back","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::PeekOpenedInSplit {
+                generation: 9,
+                profile_key: "Profile 1".into(),
+                anchor_tab_id: "11111111-1111-4111-8111-111111111111".into(),
+                peek_tab_id: "44444444-4444-4444-8444-444444444444".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"peek_opened_in_split","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
         );
         assert_eq!(
             HostEvent::PeekNavForward {

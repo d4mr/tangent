@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x8550_0253_c676_83d6;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4547_1d9a_ac49_07cc;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xd8ea_946b_644c_83d6;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x8ce9_f7c9_6f1d_94ac;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7ff6_8079_5abf_fcc6;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xb03b_0e1a_72b3_0796;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x2049_7621_593f_72f0;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xc4c4_416f_32f1_af56;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -721,12 +721,13 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentTabInfo
     assert_layout!(TabInfo {
-        size: 88, align: 8,
+        size: 96, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             is_loading: 48, is_audible: 49, is_muted: 50,
             split_group: 52, space_id: 56, profile_key: 72, capture_flags: 80,
             can_go_back: 81, can_go_forward: 82, security_level: 83, url_bar_color: 84,
+            split_stacked: 88,
         }
     });
 
@@ -766,13 +767,14 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSavedTabInfo
     assert_layout!(SavedTabInfo {
-        size: 136, align: 8,
+        size: 144, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             space_id: 48, tab_id: 64, is_favorite: 80,
             favorite_index: 84, is_folder: 88, depth: 89, icon: 96,
             profile_key: 104, has_peek: 112, peek_is_loading: 113,
             peek_favicon_png: 120, peek_favicon_png_len: 128,
+            split_layout: 136,
         }
     });
 

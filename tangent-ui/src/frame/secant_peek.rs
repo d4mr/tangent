@@ -32,6 +32,7 @@ pub(crate) const FIND_ROW: &str = "peek-find-row";
 /// The margin controls' accessible names.
 pub(crate) const CLOSE_LABEL: &str = super::PEEK_CLOSE_LABEL;
 pub(crate) const PROMOTE_LABEL: &str = super::PEEK_PROMOTE_LABEL;
+pub(crate) const SPLIT_LABEL: &str = super::PEEK_SPLIT_LABEL;
 
 /// The root's Peek motion this frame, as its render computes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -436,6 +437,10 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
             let (host, peek) = (host.clone(), model.peek.clone());
             move |_: &mut Act| host.request(RootRequest::ClosePeek { peek: Box::new(peek.clone()), promote })
         };
+        let split = {
+            let (host, peek) = (host.clone(), model.peek.clone());
+            move |_: &mut Act| host.request(RootRequest::SplitPeek { peek: Box::new(peek.clone()) })
+        };
         layer = layer.child(
             column()
                 .key("peek-margin")
@@ -447,7 +452,8 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .border(1.0, Paint::hsla(0.0, 0.0, 1.0, 0.08))
                 .shadows(painted(&model.pill_shadows))
                 .child(control(CLOSE_LABEL, Glyph::Close, hover, ink, press(false)))
-                .child(control(PROMOTE_LABEL, Glyph::External, hover, ink, press(true))),
+                .child(control(PROMOTE_LABEL, Glyph::External, hover, ink, press(true)))
+                .child(control(SPLIT_LABEL, Glyph::Split, hover, ink, split)),
         );
     }
     layer

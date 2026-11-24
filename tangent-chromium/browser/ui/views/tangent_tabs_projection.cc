@@ -3,6 +3,8 @@
 
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "tangent/browser/surfaces/tangent_tab_capture.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -125,6 +127,9 @@ void TangentTabsProjection::SyncTabs() {
       if (inserted) {
         ++next_split_group_id;
       }
+      const split_tabs::SplitTabData* data = model->GetSplitData(*split);
+      tab.split_stacked = data && data->visual_data()->split_layout() ==
+                                      split_tabs::SplitTabLayout::kStacked;
     }
     tab.is_loading = TangentContentEngine::IsLoading(contents);
     // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
@@ -458,6 +463,10 @@ void TangentTabsProjection::SyncSavedTabs() {
       info.is_folder = row.is_folder;
       info.depth = static_cast<uint8_t>(std::clamp(row.depth, 0, 255));
       info.icon = row.icon;
+      if (row.split_layout) {
+        info.split_layout =
+            *row.split_layout == SavedSplitLayout::kStacked ? 2 : 1;
+      }
       if (row.is_folder) {
         // Folder rows carry no URL, favicon, favorite bit, or
         // materialization binding.

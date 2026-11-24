@@ -332,6 +332,7 @@ public:
     TabId split_id;
     std::array<TabId, 2> tabs;
     double ratio = 0.5;
+    SplitLayout layout = SplitLayout::kSideBySide;
   };
 
   HostSplit *FindHostSplit(HostHandle host, const DisplayedSplit &split) {
@@ -434,6 +435,165 @@ public:
            single.displayed_tab->tab_id == anchor_tab;
   }
 
+  bool SetSplitLayout(const ViewportId &viewport_id, HostHandle host,
+                      const ProfileKey &profile_key,
+                      const DisplayedSplit &displayed_split,
+                      SplitLayout layout) override {
+    split_mutations_were_suppressed &= model_mutation_suppressed;
+    HostSplit *split = FindHostSplit(host, displayed_split);
+    if (!split || std::exchange(fail_next, false)) {
+      return false;
+    }
+    split->layout = layout;
+    return true;
+  }
+
+  // UpdateTabInSplit(kSwap) stand-in: the replacement takes the pane and
+  // the replaced tab takes the replacement's old index, staying open.
+  PresentationReplaceResult
+  ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
+                   const ProfileKey &profile_key,
+                   const DisplayedSplit &displayed_split, int pane,
+                   const TabId &replacement, bool replacement_active,
+                   const std::vector<TabId> &excluded_tabs) override {
+    split_mutations_were_suppressed &= model_mutation_suppressed;
+    ++replace_pane_calls;
+    HostSplit *split = FindHostSplit(host, displayed_split);
+    std::vector<TabId> &tabs = host_tabs[host];
+    const auto replacement_it = std::ranges::find(tabs, replacement);
+    const auto replaced_it =
+        split ? std::ranges::find(tabs, split->tabs[pane]) : tabs.end();
+    const bool replacement_in_split = std::ranges::any_of(
+        host_splits[host], [&](const HostSplit &candidate) {
+          return std::ranges::contains(candidate.tabs, replacement);
+        });
+    if (!split || replacement_it == tabs.end() || replaced_it == tabs.end() ||
+        replacement_in_split || std::exchange(fail_next, false)) {
+      return {};
+    }
+    const HostSplit saved = *split;
+    std::iter_swap(replacement_it, replaced_it);
+    split->tabs[pane] = replacement;
+    const TabId active = replacement_active ? replacement : split->tabs[1 - pane];
+    PresentationReplaceResult result =
+        Replace(viewport_id, host, host, profile_key, active,
+                /*require_target=*/true, excluded_tabs);
+    if (!result.success) {
+      std::iter_swap(std::ranges::find(tabs, replacement),
+                     std::ranges::find(tabs, saved.tabs[pane]));
+      *FindHostSplitById(host, saved.split_id) = saved;
+    }
+    return result;
+  }
+
+  PresentationReplaceResult
+  OpenUrlReplacingPane(const ViewportId &viewport_id, HostHandle host,
+                       const ProfileKey &profile_key,
+                       const DisplayedSplit &displayed_split, int pane,
+                       const std::string &url,
+                       const std::vector<TabId> &excluded_tabs) override {
+    split_mutations_were_suppressed &= model_mutation_suppressed;
+    opened_urls.push_back(url);
+    HostSplit *split = FindHostSplit(host, displayed_split);
+    if (!split || std::exchange(fail_next, false)) {
+      return {};
+    }
+    std::vector<TabId> &tabs = host_tabs[host];
+    const TabId opened = Tab(++next_opened_tab);
+    const HostSplit saved = *split;
+    tabs.insert(std::ranges::find(tabs, split->tabs[pane]), opened);
+    split->tabs[pane] = opened;
+    PresentationReplaceResult result = Replace(
+        viewport_id, host, host, profile_key, saved.tabs[1 - pane],
+        /*require_target=*/true, excluded_tabs);
+    if (!result.success) {
+      *FindHostSplitById(host, saved.split_id) = saved;
+      std::erase(tabs, opened);
+      return result;
+    }
+    result.opened_tabs = {opened};
+    return result;
+  }
+
+  PresentationReplaceResult
+  PresentSavedSplit(const ViewportId &viewport_id, HostHandle host,
+                    const ProfileKey &profile_key,
+                    const SavedSplitPresentation &saved,
+                    const std::vector<TabId> &excluded_tabs) override {
+    split_mutations_were_suppressed &= model_mutation_suppressed;
+    ++present_saved_calls;
+    std::vector<TabId> &tabs = host_tabs[host];
+    std::vector<TabId> opened;
+    const auto unwind = [&](std::optional<TabId> formed) {
+      if (formed) {
+        std::erase_if(host_splits[host], [&](const HostSplit &split) {
+          return split.split_id == *formed;
+        });
+      }
+      for (const TabId &tab : opened) {
+        std::erase(tabs, tab);
+      }
+      return PresentationReplaceResult{};
+    };
+    for (const SavedSplitPresentation::Pane &pane : saved.panes) {
+      if (std::ranges::contains(tabs, pane.tab_id)) {
+        continue;
+      }
+      if (fail_materialize && *fail_materialize == pane.tab_id) {
+        fail_materialize.reset();
+        return unwind(std::nullopt);
+      }
+      tabs.push_back(pane.tab_id);
+      opened.push_back(pane.tab_id);
+    }
+    const std::array<TabId, 2> pair{saved.panes[0].tab_id,
+                                    saved.panes[1].tab_id};
+    std::optional<TabId> formed;
+    const auto existing =
+        std::ranges::find(host_splits[host], pair, &HostSplit::tabs);
+    if (existing == host_splits[host].end()) {
+      const bool either_split = std::ranges::any_of(
+          host_splits[host], [&](const HostSplit &split) {
+            return std::ranges::contains(split.tabs, pair[0]) ||
+                   std::ranges::contains(split.tabs, pair[1]);
+          });
+      if (either_split) {
+        return unwind(std::nullopt);
+      }
+      formed = SplitIdOf(++next_split);
+      host_splits[host].push_back(
+          HostSplit{*formed, pair, saved.ratio, saved.layout});
+    }
+    PresentationReplaceResult result = Replace(
+        viewport_id, host, host, profile_key, pair[saved.active_pane],
+        /*require_target=*/true, excluded_tabs);
+    if (!result.success || !result.displayed_split) {
+      return unwind(formed);
+    }
+    result.opened_tabs = opened;
+    result.formed_split = formed.has_value();
+    return result;
+  }
+
+  bool UnwindSplitEffect(HostHandle host, const ProfileKey &profile_key,
+                         const DisplayedSplit &split,
+                         const std::vector<TabId> &opened_tabs,
+                         bool formed_split) override {
+    ++unwind_calls;
+    if (std::exchange(fail_unwind, false)) {
+      return false;
+    }
+    if (formed_split) {
+      std::erase_if(host_splits[host], [&](const HostSplit &candidate) {
+        return candidate.split_id == split.split_id;
+      });
+    }
+    for (const TabId &tab : opened_tabs) {
+      std::erase(host_tabs[host], tab);
+    }
+    return true;
+  }
+
   void Focus(const ViewportId &viewport_id) override {
     focused.push_back(viewport_id);
   }
@@ -473,6 +633,11 @@ public:
   int next_opened_tab = 500;
   int swap_calls = 0;
   int undo_open_calls = 0;
+  int replace_pane_calls = 0;
+  int present_saved_calls = 0;
+  int unwind_calls = 0;
+  bool fail_unwind = false;
+  std::optional<TabId> fail_materialize;
   std::vector<std::string> opened_urls;
 };
 
@@ -958,6 +1123,8 @@ public:
     if (presentation) {
       presentation->host_tabs[request.destination_host].push_back(
           receipt.target.peek_tab_id);
+      presentation->host_active[request.destination_host] =
+          receipt.target.peek_tab_id;
       pre_promotion_native = presentation->displayed[receipt.source_viewport_id];
       presentation->displayed[receipt.source_viewport_id] =
           DisplayedTab{receipt.target.peek_tab_id, false};
@@ -5126,6 +5293,351 @@ TEST_F(WorkspaceCoordinatorTest, SplitAFailedOpenUrlInSplitClosesNothingItDidNot
             TabSelectionOutcome::kInvalidRequest);
   EXPECT_EQ(presentation.opened_urls.size(), 1u);
   EXPECT_EQ(presentation.undo_open_calls, 0);
+  ExpectValid();
+}
+
+// Split View layouts and panes.
+
+TEST_F(WorkspaceCoordinatorTest, SplitSetLayoutCommitsTheHostModelLayout) {
+  ShowFirstOfThreeTabs();
+  const DisplayedSplit split = FormSplitWith(2);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.SetSplitLayout(Viewport(1), Target(2),
+                                         SplitLayout::kStacked,
+                                         std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].layout,
+            SplitLayout::kStacked);
+  // The presentation identity is unchanged: nothing about the layout is
+  // WorkspaceState's.
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            std::make_optional<DisplayedPresentation>(split));
+  EXPECT_TRUE(presentation.split_mutations_were_suppressed);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitAFailedOrMisaimedLayoutLeavesTheOldLayout) {
+  ShowFirstOfThreeTabs();
+  FormSplitWith(2);
+  presentation.fail_next = true;
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.SetSplitLayout(Viewport(1), Target(1),
+                                         SplitLayout::kStacked,
+                                         std::move(done));
+            }),
+            TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].layout,
+            SplitLayout::kSideBySide);
+  // Tab 3 is not a pane of the shown split.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.SetSplitLayout(Viewport(1), Target(3),
+                                         SplitLayout::kStacked,
+                                         std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  // A single tab has no layout to set.
+  coordinator.CloseSplit(Viewport(1), Target(1));
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.SetSplitLayout(Viewport(1), Target(1),
+                                         SplitLayout::kStacked,
+                                         std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitReplacePaneKeepsTheReplacedTabOpen) {
+  ShowFirstOfThreeTabs();
+  FormSplitWith(2);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.ReplaceSplitPane(Viewport(1), Target(2), Target(3),
+                                           /*replacement_active=*/true,
+                                           std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  // Same split id; tab 3 takes pane 1 and is active; tab 2 takes tab 3's
+  // old index and stays open.
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            SplitDisplay(101, 1, 3, /*active_pane=*/1));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(3), Tab(2)}));
+  EXPECT_TRUE(presentation.split_mutations_were_suppressed);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitReplacePaneKeepsTheOtherPaneActiveOnRequest) {
+  ShowFirstOfThreeTabs();
+  FormSplitWith(2);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.ReplaceSplitPane(Viewport(1), Target(2), Target(3),
+                                           /*replacement_active=*/false,
+                                           std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            SplitDisplay(101, 1, 3, /*active_pane=*/0));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitAFailedOrInvalidReplaceRestoresTheOldPair) {
+  ShowFirstOfThreeTabs();
+  const DisplayedSplit split = FormSplitWith(2);
+  presentation.fail_next = true;
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.ReplaceSplitPane(Viewport(1), Target(2), Target(3),
+                                           /*replacement_active=*/true,
+                                           std::move(done));
+            }),
+            TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            std::make_optional<DisplayedPresentation>(split));
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
+            (std::array{Tab(1), Tab(2)}));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3)}));
+  // A pane cannot replace its own split's pane, and another profile's tab
+  // is never a candidate.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.ReplaceSplitPane(Viewport(1), Target(2), Target(1),
+                                           /*replacement_active=*/true,
+                                           std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.ReplaceSplitPane(
+                  Viewport(1), Target(2), TabTarget{Profile(2), Tab(3)},
+                  /*replacement_active=*/true, std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(presentation.replace_pane_calls, 1);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitLinkToSplitReplacesTheOtherPaneOnly) {
+  ShowFirstOfThreeTabs();
+  FormSplitWith(2);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.OpenUrlReplacingOtherPane(
+                  Viewport(1), Target(1), "https://example.com/detail",
+                  std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  // The link opened as Tab 501 in pane 1; the source pane stays active and
+  // the replaced tab 2 stays open in Today.
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            SplitDisplay(101, 1, 501, /*active_pane=*/0));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(501), Tab(2), Tab(3)}));
+  EXPECT_EQ(presentation.opened_urls,
+            std::vector<std::string>{"https://example.com/detail"});
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitAFailedLinkToSplitOpensNothing) {
+  ShowFirstOfThreeTabs();
+  const DisplayedSplit split = FormSplitWith(2);
+  presentation.fail_next = true;
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.OpenUrlReplacingOtherPane(
+                  Viewport(1), Target(2), "https://example.com/",
+                  std::move(done));
+            }),
+            TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            std::make_optional<DisplayedPresentation>(split));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3)}));
+  // No URL, or a source that is not a shown pane, is refused before any tab
+  // opens.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.OpenUrlReplacingOtherPane(Viewport(1), Target(1),
+                                                    std::string(),
+                                                    std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.OpenUrlReplacingOtherPane(
+                  Viewport(1), Target(3), "https://a.test/", std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(presentation.opened_urls.size(), 1u);
+  ExpectValid();
+}
+
+SavedSplitPresentation SavedPair(int first, int second,
+                                 SplitLayout layout = SplitLayout::kStacked,
+                                 double ratio = 0.3) {
+  SavedSplitPresentation saved;
+  saved.panes = {SavedSplitPresentation::Pane{Tab(first), "https://one.test/"},
+                 SavedSplitPresentation::Pane{Tab(second), "https://two.test/"}};
+  saved.layout = layout;
+  saved.ratio = ratio;
+  return saved;
+}
+
+TEST_F(WorkspaceCoordinatorTest, SavedSplitLoadsBothRowsWithTheSavedShape) {
+  ShowFirstOfThreeTabs();
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                            SavedPair(8, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            SplitDisplay(101, 8, 9, /*active_pane=*/0));
+  ASSERT_EQ(presentation.host_splits[HostHandle(1)].size(), 1u);
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].layout,
+            SplitLayout::kStacked);
+  EXPECT_DOUBLE_EQ(presentation.host_splits[HostHandle(1)][0].ratio, 0.3);
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3), Tab(8), Tab(9)}));
+  EXPECT_TRUE(presentation.split_mutations_were_suppressed);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SavedSplitWhoseRowFailsToLoadLeavesNeitherLoaded) {
+  ShowFirstOfThreeTabs();
+  presentation.fail_materialize = Tab(9);
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                            SavedPair(8, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(DisplayedIn(Viewport(1)), SpaceDisplay(1));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3)}));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  // A failed attach after both rows loaded unwinds them too.
+  presentation.fail_next = true;
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                            SavedPair(8, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3)}));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  EXPECT_EQ(DisplayedIn(Viewport(1)), SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SavedSplitReusesLiveRowsAndAnExistingSplit) {
+  ShowFirstOfThreeTabs();
+  // Tab 2 is live, tab 9 is not: only tab 9 loads.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                            SavedPair(2, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3), Tab(9)}));
+  // Presenting it again finds the split already formed: no second split.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                            SavedPair(2, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kSelected);
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)].size(), 1u);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            SplitDisplay(101, 2, 9, /*active_pane=*/0));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SavedSplitRefusesMalformedRequests) {
+  ShowFirstOfThreeTabs();
+  SavedSplitPresentation same = SavedPair(8, 8);
+  SavedSplitPresentation bad_ratio = SavedPair(8, 9, SplitLayout::kStacked, 1.0);
+  SavedSplitPresentation bad_pane = SavedPair(8, 9);
+  bad_pane.active_pane = 2;
+  SavedSplitPresentation no_url = SavedPair(8, 9);
+  no_url.panes[1].url.clear();
+  for (SavedSplitPresentation request : {same, bad_ratio, bad_pane, no_url}) {
+    EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+                coordinator.PresentSavedSplit(Viewport(1), Profile(1),
+                                              std::move(request),
+                                              std::move(done));
+              }),
+              TabSelectionOutcome::kInvalidRequest);
+  }
+  // Another profile's request is refused for this viewport.
+  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
+              coordinator.PresentSavedSplit(Viewport(1), Profile(2),
+                                            SavedPair(8, 9), std::move(done));
+            }),
+            TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(presentation.present_saved_calls, 0);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, PeekToSplitMakesThePeekedPageTheTrailingPane) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+  coordinator.OpenPeek(EligiblePeekIntent());
+  ASSERT_TRUE(peek.last_creation);
+  const PeekTarget target = peek.last_creation->target();
+  coordinator.CompletePeekOpening(target, PeekResponseDecision::kCommitLive);
+  const PeekCommandTarget command{Viewport(1), Profile(1), Tab(7),
+                                  target.generation, target.peek_tab_id};
+
+  // The anchor favorite is never a partner; the refusal costs no Peek.
+  std::optional<PeekCommandOutcome> refused;
+  coordinator.PromotePeekToSplit(
+      command, TabTarget{Profile(1), Tab(7)},
+      base::BindOnce([](std::optional<PeekCommandOutcome> *out,
+                        PeekCommandOutcome value) { *out = value; },
+                     &refused));
+  EXPECT_EQ(refused, PeekCommandOutcome::kInvalidRequest);
+  EXPECT_NE(coordinator.state().FindPeek(target), nullptr);
+
+  std::optional<PeekCommandOutcome> split;
+  coordinator.PromotePeekToSplit(
+      command, TabTarget{Profile(1), Tab(1)},
+      base::BindOnce([](std::optional<PeekCommandOutcome> *out,
+                        PeekCommandOutcome value) { *out = value; },
+                     &split));
+  EXPECT_EQ(split, PeekCommandOutcome::kCommitted);
+  EXPECT_EQ(coordinator.state().FindPeek(target), nullptr);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            std::make_optional<DisplayedPresentation>(DisplayedSplit{
+                SplitIdOf(101),
+                {DisplayedTab{Tab(1), false},
+                 DisplayedTab{target.peek_tab_id, false}},
+                /*active_pane=*/1}));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, PeekToSplitReportsAPromotionWhoseSplitRefused) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+  coordinator.OpenPeek(EligiblePeekIntent());
+  ASSERT_TRUE(peek.last_creation);
+  const PeekTarget target = peek.last_creation->target();
+  coordinator.CompletePeekOpening(target, PeekResponseDecision::kCommitLive);
+  const PeekCommandTarget command{Viewport(1), Profile(1), Tab(7),
+                                  target.generation, target.peek_tab_id};
+  // Tab 4 is not in the host: the split refuses after the promotion.
+  std::optional<PeekCommandOutcome> outcome;
+  coordinator.PromotePeekToSplit(
+      command, TabTarget{Profile(1), Tab(4)},
+      base::BindOnce([](std::optional<PeekCommandOutcome> *out,
+                        PeekCommandOutcome value) { *out = value; },
+                     &outcome));
+  EXPECT_EQ(outcome, PeekCommandOutcome::kPromotedWithoutSplit);
+  EXPECT_EQ(DisplayedIn(Viewport(1)),
+            std::make_optional<DisplayedPresentation>(
+                DisplayedTab{target.peek_tab_id, false}));
   ExpectValid();
 }
 

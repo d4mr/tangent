@@ -252,7 +252,15 @@ impl SpacesOverviewState {
                             .visible_saved_rows(space.id)
                             .into_iter()
                             .filter(|row| row.depth == 0)
-                            .map(|row| saved_entry(&state.saved_tabs[row.index], row.is_folder)),
+                            .map(|row| match row.split {
+                                // A saved split is one item: its first pane's
+                                // row, which the host opens as the split.
+                                Some(split) => Entry {
+                                    title: state.saved_split_title(&state.saved_tabs[row.index], &split),
+                                    ..saved_entry(&state.saved_tabs[split.panes[0]], false)
+                                },
+                                None => saved_entry(&state.saved_tabs[row.index], row.is_folder),
+                            }),
                     );
                 }
                 let saved_count = rows.len();

@@ -745,6 +745,7 @@ void TangentBrowserView::DisplayedLoadingObserver::ObserveDisplayedContents(
 void TangentBrowserView::DisplayedLoadingObserver::DidGetUserInteraction(
     const blink::WebInputEvent& event) {
   RecordPeekClickOrigin(web_contents(), event);
+  RecordSplitLinkClick(web_contents(), event);
 }
 
 // Reload classification is reported FROM HERE, because this is the only

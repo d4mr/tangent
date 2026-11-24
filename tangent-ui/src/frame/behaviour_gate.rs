@@ -1394,6 +1394,7 @@ fn tab(n: u128, title: &str) -> Tab {
         can_go_forward: false,
         security_level: Default::default(),
         url_bar_color: None,
+        split_stacked: false,
         split_group: 0,
         space_id: SPACE,
     }
@@ -1414,6 +1415,7 @@ fn saved(n: u128, title: &str, depth: u8) -> SavedTab {
         has_peek: false,
         peek_is_loading: false,
         peek_favicon_png: None,
+        split_layout: None,
     }
 }
 
@@ -2103,7 +2105,7 @@ fn docked_below(state: &mut WindowState) {
 
 fn docked_in_both_panes(state: &mut WindowState) {
     page_seed(state);
-    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), devtools: [true, true] };
+    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), devtools: [true, true], stacked: false };
 }
 
 pub(super) fn devtools_divider_scripts() -> Vec<Script> {
@@ -2647,6 +2649,7 @@ pub(super) fn peek_scripts() -> Vec<Script> {
     const SCOPE: &str = "Peek navigation";
     const CLOSE: At = At::Named(Button, super::PEEK_CLOSE_LABEL);
     const PROMOTE: At = At::Named(Button, super::PEEK_PROMOTE_LABEL);
+    const SPLIT: At = At::Named(Button, super::PEEK_SPLIT_LABEL);
     const BACK: At = At::In(SCOPE, Button, "Back");
     const FORWARD: At = At::In(SCOPE, Button, "Forward");
     const RELOAD: At = At::In(SCOPE, Button, "Reload");
@@ -2671,6 +2674,8 @@ pub(super) fn peek_scripts() -> Vec<Script> {
         ]),
         s("peek_close_control", vec![Click(CLOSE), Host("the host detaches the Peek", gone), Facts]),
         s("peek_promote_control", vec![Click(PROMOTE), Host("the host adopts the Peek", gone), Facts]),
+        // The peeked page becomes the trailing pane beside its page.
+        s("peek_split_control", vec![Click(SPLIT), Host("the host shows the Peek beside its page", gone), Facts]),
         o("peek_close_melts", vec![Facts, Click(CLOSE), Click(At::Point("outside the card again", 280.0, 400.0)), Clock(220), Facts, Host("the host detaches the Peek", gone), Clock(220), Facts]),
         o("peek_promote_skips_the_melt", vec![Click(PROMOTE), Facts]),
         s("peek_outside_press", vec![Click(At::Point("the island beside the card", 280.0, 400.0)), Host("the host detaches the Peek", gone)]),
@@ -2839,7 +2844,7 @@ fn every_script_matches_its_expected_log() {
         }
     }
     assert!(failures.is_empty(), "{failures}");
-    assert_eq!(compared, 164, "every blessed script ran");
+    assert_eq!(compared, 165, "every script ran");
 }
 
 /// Every expected log belongs to a script, so none can quietly stop running.
@@ -2855,7 +2860,7 @@ fn every_expected_log_has_a_script() {
         assert!(scripts.contains(&script), "{name} has no script");
         logs += 1;
     }
-    assert_eq!(logs, 166, "the frozen set: 164 script logs and 2 intended logs");
+    assert_eq!(logs, 167, "the frozen set: 165 script logs and 2 intended logs");
 }
 
 /// The comparator is strict where it says it is: a reordered event, a line

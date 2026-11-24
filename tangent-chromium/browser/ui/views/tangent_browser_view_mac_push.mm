@@ -186,6 +186,7 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.can_go_forward = tab.can_go_forward;
     ffi_tab.security_level = tab.security_level;
     ffi_tab.url_bar_color = tab.url_bar_color;
+    ffi_tab.split_stacked = tab.split_stacked;
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -335,6 +336,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.peek_favicon_png =
         tab.peek_favicon_png.empty() ? nullptr : tab.peek_favicon_png.data();
     ffi_tab.peek_favicon_png_len = tab.peek_favicon_png.size();
+    ffi_tab.split_layout = tab.split_layout;
     ffi_tabs.push_back(ffi_tab);
   }
 

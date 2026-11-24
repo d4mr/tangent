@@ -583,6 +583,15 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
 }
 
 void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
+  // A saved split is loaded or unloaded whole: closing either pane unloads both. Its rows stay.
+  const std::vector<workspace::TabTarget> panes =
+      saved_tabs_->LoadedSavedSplitPanes(command);
+  if (!panes.empty()) {
+    for (const workspace::TabTarget& pane : panes) {
+      TangentWorkspaceService::GetInstance()->CloseTab(pane);
+    }
+    return;
+  }
   // A target that no longer resolves is a stale command: nothing to close.
   TangentWorkspaceService::GetInstance()->CloseTab(command);
 }
@@ -727,25 +736,125 @@ void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
   // arrives through the presenter's relayout; a refused one changes no fact,
   // so the standing facts are pushed again either way and the in-flight
   // value is dropped.
+  workspace::TabTarget pane = target;
   TangentWorkspaceService::GetInstance()->SetSplitRatio(
       viewport_id_, std::move(target), ratio,
+      base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
+                     weak_factory_.GetWeakPtr(), std::move(pane)));
+}
+
+void TangentBrowserView::HandleSplitSwap(workspace::TabTarget target) {
+  workspace::TabTarget pane = target;
+  TangentWorkspaceService::GetInstance()->SwapSplit(
+      viewport_id_, std::move(target),
+      base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
+                     weak_factory_.GetWeakPtr(), std::move(pane)));
+}
+
+void TangentBrowserView::HandleSplitSetLayout(workspace::TabTarget target,
+                                              workspace::SplitLayout layout) {
+  workspace::TabTarget pane = target;
+  TangentWorkspaceService::GetInstance()->SetSplitLayout(
+      viewport_id_, std::move(target), layout,
+      base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
+                     weak_factory_.GetWeakPtr(), std::move(pane)));
+}
+
+void TangentBrowserView::OnSplitShapeAnswered(
+    workspace::TabTarget pane,
+    workspace::TabSelectionOutcome outcome) {
+  if (outcome == workspace::TabSelectionOutcome::kSelected) {
+    saved_tabs_->PersistSplitShape(pane);
+  } else {
+    VLOG(1) << "Tangent: split shape change refused ("
+            << static_cast<int>(outcome) << ")";
+  }
+  if (tangent_layout_) {
+    tangent_layout_->RepushPaneFacts();
+  }
+}
+
+void TangentBrowserView::HandleSplitReplacePane(
+    workspace::TabTarget target,
+    workspace::TabTarget replacement) {
+  // The dropped tab becomes the active pane: it is what the user reached
+  // for. A saved split's pane is never replaced: its rows are its panes.
+  if (saved_tabs_->SavedSplitFolderOf(target)) {
+    VLOG(1) << "Tangent: a saved split's pane is not replaced";
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->ReplaceSplitPane(
+      viewport_id_, std::move(target), std::move(replacement),
+      /*replacement_active=*/true,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view,
              workspace::TabSelectionOutcome outcome) {
             if (outcome != workspace::TabSelectionOutcome::kSelected) {
-              VLOG(1) << "Tangent: split ratio refused ("
+              VLOG(1) << "Tangent: split pane replace refused ("
                       << static_cast<int>(outcome) << ")";
             }
-            if (view && view->tangent_layout_) {
-              view->tangent_layout_->RepushPaneFacts();
+            if (view) {
+              view->SyncTabsToAllWindows();
             }
           },
           weak_factory_.GetWeakPtr()));
 }
 
-void TangentBrowserView::HandleSplitSwap(workspace::TabTarget target) {
-  TangentWorkspaceService::GetInstance()->SwapSplit(viewport_id_,
-                                                    std::move(target));
+// static
+bool TangentBrowserView::OpenLinkInSplitFrom(content::WebContents* source,
+                                             const GURL& url) {
+  const base::Uuid* tab_id = source ? TangentTabId::Get(source) : nullptr;
+  Profile* profile =
+      source ? Profile::FromBrowserContext(source->GetBrowserContext())
+             : nullptr;
+  if (!tab_id || !tab_id->is_valid() || !profile || !url.is_valid()) {
+    return false;
+  }
+  workspace::TabTarget target{workspace::ProfileKey(ProfileRuntimeKey(profile)),
+                              workspace::TabId(tab_id->AsLowercaseString())};
+  const std::string viewport =
+      TangentWorkspaceService::GetInstance()->DisplayingViewportId(
+          target.profile_key.value(), target.tab_id.value());
+  if (viewport.empty()) {
+    return false;
+  }
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    TangentBrowserView* view = window ? ForBrowser(window) : nullptr;
+    if (view && view->has_gpui_bridge() && view->viewport_id_ == viewport) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&TangentBrowserView::HandleOpenLinkInSplit,
+                                    view->weak_factory_.GetWeakPtr(),
+                                    std::move(target), url));
+      return true;
+    }
+  }
+  return false;
+}
+
+void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
+                                               const GURL& url) {
+  if (!url.is_valid()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto live = service->Resolve(source);
+  if (!live) {
+    return;
+  }
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(live.contents);
+  if (tab && tab->IsSplit()) {
+    // The link replaces the OTHER pane; the replaced tab stays in Today.
+    // A saved split's panes are its rows: a new tab in one's place would
+    // leave the split showing a page it does not hold, so it is refused.
+    if (saved_tabs_->SavedSplitFolderOf(source)) {
+      VLOG(1) << "Tangent: a saved split's pane is not replaced by a link";
+      return;
+    }
+    service->OpenUrlReplacingOtherPane(viewport_id_, std::move(source), url);
+    return;
+  }
+  service->OpenUrlInSplit(viewport_id_, std::move(source), url,
+                          workspace::SplitSide::kRight);
 }
 
 void TangentBrowserView::HandleSplitOpenUrl(workspace::TabTarget anchor,
@@ -761,6 +870,14 @@ void TangentBrowserView::HandleSplitOpenUrl(workspace::TabTarget anchor,
 }
 
 void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
+  // Separating a saved split separates its folder too (both rows stay, as
+  // sibling saved rows), so a saved split never sits loaded but unsplit.
+  // The folder is gone before SeparateSplit closes the live split here.
+  if (const std::optional<workspace::SavedTarget> folder =
+          saved_tabs_->SavedSplitFolderOf(target)) {
+    saved_tabs_->SeparateSplit(*folder, std::move(target));
+    return;
+  }
   TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id_,
                                                      std::move(target));
 }

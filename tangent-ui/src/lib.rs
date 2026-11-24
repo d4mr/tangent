@@ -271,6 +271,7 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             can_go_forward: tab.can_go_forward,
             security_level: crate::state::SecurityLevel::from_host(tab.security_level),
             url_bar_color: hsla_from_rgba_u32(tab.url_bar_color),
+            split_stacked: tab.split_stacked,
         })
     }
 }
@@ -301,6 +302,11 @@ unsafe fn parse_saved_row(tab: &SavedTabInfo) -> Option<SavedTab> {
             has_peek: tab.has_peek,
             peek_is_loading: tab.peek_is_loading,
             peek_favicon_png: copy_png(tab.peek_favicon_png, tab.peek_favicon_png_len),
+            split_layout: if tab.is_folder {
+                crate::state::SplitLayout::from_host(tab.split_layout)
+            } else {
+                None
+            },
         })
     }
 }
@@ -484,6 +490,8 @@ pub struct TabInfo {
     /// The tab's own page colour, `0xRRGGBBAA` as
     /// `tangent_gpui_window_set_url_bar_color` takes it; 0 = unknown.
     pub url_bar_color: u32,
+    /// The host split this tab is in stacks its panes. Appended LAST.
+    pub split_stacked: bool,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -596,6 +604,9 @@ pub struct SavedTabInfo {
     pub peek_is_loading: bool,
     pub peek_favicon_png: *const u8,
     pub peek_favicon_png_len: usize,
+    /// Folder rows only: 0 an ordinary folder, 1 a saved split side by side,
+    /// 2 a saved split stacked. Appended LAST.
+    pub split_layout: u8,
 }
 
 #[repr(C)]
@@ -1849,10 +1860,12 @@ ffi_window_setter! {
         split_ratio: f32,
         devtools0: bool,
         devtools1: bool,
+        split_stacked: bool,
     ) => |state| {
         let facts = crate::devtools_dock::PaneFacts {
             split_ratio: split.then_some(split_ratio),
             devtools: [devtools0, devtools1],
+            stacked: split && split_stacked,
         };
         // The host's answer to a split-ratio request, or facts moved under
         // a live drag: either way the in-flight ratio is no longer shown.
@@ -3643,10 +3656,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x8550_0253_c676_83d6,
-    0x4547_1d9a_ac49_07cc,
-    0xd8ea_946b_644c_83d6,
-    0x8ce9_f7c9_6f1d_94ac,
+    0x7ff6_8079_5abf_fcc6,
+    0xb03b_0e1a_72b3_0796,
+    0x2049_7621_593f_72f0,
+    0xc4c4_416f_32f1_af56,
 ];
 
 #[cfg(test)]
@@ -4375,6 +4388,7 @@ mod scoped_identity_ingress_tests {
             can_go_forward: false,
             security_level: 0,
             url_bar_color: 0,
+            split_stacked: false,
         }
     }
 
@@ -4456,6 +4470,7 @@ mod scoped_identity_ingress_tests {
             peek_is_loading: false,
             peek_favicon_png: std::ptr::null(),
             peek_favicon_png_len: 0,
+            split_layout: 0,
             profile_key: good.as_ptr(),
         };
         let rows = [row(1, 5, 0), row(0, 5, 0), row(2, 0, 0), row(3, 5, 9)];
@@ -4595,6 +4610,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 can_go_forward,
                 security_level,
                 url_bar_color,
+                split_stacked,
             });
             abi_struct!(SpaceInfo {
                 id,
@@ -4624,6 +4640,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 peek_is_loading,
                 peek_favicon_png,
                 peek_favicon_png_len,
+                split_layout,
             });
             abi_struct!(PeekInfo {
                 generation,

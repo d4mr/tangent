@@ -45,6 +45,9 @@ pub(crate) struct Entry {
     pub capture: Capture,
     /// Today rows: the side-by-side split group, 0 for none.
     pub split_group: u32,
+    /// Today rows of a split: its panes are stacked, so the tile's
+    /// indicator lies flat.
+    pub split_stacked: bool,
 }
 
 /// A row of the Saved section: a saved tab or a folder, at its depth.
@@ -55,6 +58,23 @@ pub(crate) struct SavedEntry {
     /// Folder rows: whether this window shows it collapsed, and how many
     /// saved tabs it holds.
     pub folder: Option<(bool, usize)>,
+    /// A saved split's tile. `entry` is the
+    /// folder: its id, the split's name, and the panes' joint facts (shown
+    /// when either pane is, loaded when either is).
+    pub split: Option<SavedSplitEntry>,
+}
+
+/// A saved split's panes and how its tile reads.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedSplitEntry {
+    /// Its two rows, in pane order.
+    pub panes: [Entry; 2],
+    pub stacked: bool,
+    /// The folder's own icon (the space icon grammar), empty for none.
+    pub icon: String,
+    /// Named or given an icon: the tile shows the icon, the name and a "2"
+    /// in place of the two halves.
+    pub custom: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +157,7 @@ impl SidebarModel {
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: tab.map_or(0, |tab| tab.split_group),
+                split_stacked: tab.is_some_and(|tab| tab.split_group != 0 && tab.split_stacked),
             }
         };
         let saved = |index: usize| {
@@ -154,6 +175,7 @@ impl SidebarModel {
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: 0,
+                split_stacked: false,
             }
         };
         let favorites = state
@@ -172,10 +194,39 @@ impl SidebarModel {
             state
                 .visible_saved_rows(space)
                 .into_iter()
-                .map(|row| SavedEntry {
-                    entry: saved(row.index),
-                    depth: row.depth,
-                    folder: row.is_folder.then_some((row.collapsed, row.child_count)),
+                .map(|row| match row.split {
+                    Some(split) => {
+                        let folder = &state.saved_tabs[row.index];
+                        let panes = split.panes.map(saved);
+                        let entry = Entry {
+                            title: state.saved_split_title(folder, &split),
+                            active: panes.iter().any(|pane| pane.active),
+                            loaded: panes.iter().any(|pane| pane.loaded),
+                            loading: panes.iter().any(|pane| pane.loading),
+                            audible: panes.iter().any(|pane| pane.audible),
+                            muted: panes.iter().all(|pane| pane.muted),
+                            favicon: None,
+                            url: String::new(),
+                            ..saved(row.index)
+                        };
+                        SavedEntry {
+                            entry,
+                            depth: row.depth,
+                            folder: None,
+                            split: Some(SavedSplitEntry {
+                                panes,
+                                stacked: split.layout == crate::state::SplitLayout::Stacked,
+                                icon: folder.icon.clone(),
+                                custom: !folder.title.is_empty() || !folder.icon.is_empty(),
+                            }),
+                        }
+                    }
+                    None => SavedEntry {
+                        entry: saved(row.index),
+                        depth: row.depth,
+                        folder: row.is_folder.then_some((row.collapsed, row.child_count)),
+                        split: None,
+                    },
                 })
                 .collect()
         };
@@ -203,7 +254,7 @@ impl SidebarModel {
                 if e.audible { " audible" } else { "" },
                 if e.muted { " muted" } else { "" },
                 e.capture.label().map_or(String::new(), |said| format!(" capture({said})")),
-                if e.split_group != 0 { format!(" split{}", e.split_group) } else { String::new() },
+                if e.split_group != 0 { format!(" split{}{}", e.split_group, if e.split_stacked { " stacked" } else { "" }) } else { String::new() },
             )
         };
         let presence = &self.presence;
@@ -226,6 +277,14 @@ impl SidebarModel {
                 None => String::new(),
             };
             out.push(format!("saved{} {}{folder}", row.depth, entry(&row.entry)));
+            if let Some(split) = &row.split {
+                out.push(format!(
+                    "saved-split{}{}{}",
+                    if split.stacked { " stacked" } else { "" },
+                    if split.custom { format!(" custom {:?}", split.icon) } else { String::new() },
+                    split.panes.iter().map(|pane| format!(" [{}]", entry(pane))).collect::<String>(),
+                ));
+            }
         }
         for e in &self.today {
             out.push(format!("today {}", entry(e)));
@@ -262,6 +321,7 @@ mod tests {
             can_go_forward: false,
             security_level: Default::default(),
             url_bar_color: None,
+            split_stacked: false,
             split_group: 0,
             space_id: space,
         }
@@ -282,6 +342,7 @@ mod tests {
             has_peek: false,
             peek_is_loading: false,
             peek_favicon_png: None,
+            split_layout: None,
         };
         row.tab_key = bound.map(key);
         if let Some(index) = favorite {

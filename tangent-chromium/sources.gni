@@ -101,6 +101,8 @@ tangent_ui_sources = [
   "//tangent/browser/tabs/peek_navigation.cc",
   "//tangent/browser/tabs/peek_navigation.h",
   "//tangent/browser/tabs/peek_trigger.h",
+  "//tangent/browser/tabs/split_link_routing.cc",
+  "//tangent/browser/tabs/split_link_routing.h",
   "//tangent/browser/tabs/tangent_presenter_manager.cc",
   "//tangent/browser/tabs/tangent_presenter_manager.h",
   "//tangent/browser/tabs/tangent_tab_id.cc",

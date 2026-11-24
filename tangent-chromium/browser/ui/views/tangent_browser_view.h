@@ -68,6 +68,7 @@ enum class RefreshOutcome;
 enum class SelectionOutcome;
 enum class TabSelectionOutcome;
 enum class SplitSide : uint8_t;
+enum class SplitLayout : uint8_t;
 }  // namespace workspace
 
 enum class ProfileDeletionRefusal : uint8_t;
@@ -393,6 +394,12 @@ class TangentBrowserView : public BrowserView,
   std::optional<AttachedPeek> AttachedPeekPage() const;
   // The TangentBrowserView of `browser`'s window, or null.
   static TangentBrowserView* ForBrowser(const BrowserWindowInterface* browser);
+  // Link-to-split (split_link_routing.h): hands `url`, opened from `source`,
+  // to the window that shows `source`, on a later task (a navigation or
+  // menu callback never runs a workspace transaction inline). False when no
+  // window shows it, so the caller's own path runs.
+  static bool OpenLinkInSplitFrom(content::WebContents* source,
+                                  const GURL& url);
   // The viewport that shows the Peek `peek_host` holds, attached, or null.
   // The placement comes from WorkspaceState (the Peek's binding, its record
   // and the display map), and the viewport must agree that this Browser
@@ -660,6 +667,19 @@ class TangentBrowserView : public BrowserView,
   void HandleSplitOpenUrl(workspace::TabTarget anchor,
                           const std::string& input,
                           workspace::SplitSide side);
+  // Split View: the layout, a tab in a pane's place (the replaced tab stays
+  // open), and a link opened beside the page it came from (a new trailing pane
+  // for a single page, the other pane's place in a split).
+  void HandleSplitSetLayout(workspace::TabTarget target,
+                            workspace::SplitLayout layout);
+  void HandleSplitReplacePane(workspace::TabTarget target,
+                              workspace::TabTarget replacement);
+  void HandleOpenLinkInSplit(workspace::TabTarget source, const GURL& url);
+  // A committed ratio, layout or swap of the split `pane` is a pane of
+  // (`outcome`): a saved split writes its shape back, and the standing pane
+  // facts are pushed again either way.
+  void OnSplitShapeAnswered(workspace::TabTarget pane,
+                            workspace::TabSelectionOutcome outcome);
   // The page a nav verb acts on: the pane of this window's displayed split
   // (or single tab) the event's optional `target` names, else the shown
   // page. Null for a target this window does not show (a stale bar press).
@@ -788,6 +808,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventPeekDismissed(const base::DictValue& event);
   void OnEventFavoriteDemoted(const base::DictValue& event);
   void OnEventPeekPromoted(const base::DictValue& event);
+  void OnEventPeekOpenedInSplit(const base::DictValue& event);
   void OnEventPeekNavBack(const base::DictValue& event);
   void OnEventPeekNavForward(const base::DictValue& event);
   void OnEventPeekNavReload(const base::DictValue& event);
@@ -811,6 +832,11 @@ class TangentBrowserView : public BrowserView,
   void OnEventSplitRatioCommitted(const base::DictValue& event);
   void OnEventSplitSwap(const base::DictValue& event);
   void OnEventSplitOpenUrl(const base::DictValue& event);
+  void OnEventSplitSetLayout(const base::DictValue& event);
+  void OnEventSplitReplacePane(const base::DictValue& event);
+  void OnEventSplitSave(const base::DictValue& event);
+  void OnEventSavedSplitUnsaved(const base::DictValue& event);
+  void OnEventSavedSplitCreated(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);

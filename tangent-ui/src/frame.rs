@@ -98,6 +98,7 @@ pub(crate) mod secant_profile_sheet;
 pub(crate) mod secant_icon_picker;
 pub(crate) mod secant_theme_picker;
 pub(crate) mod secant_peek;
+pub(crate) mod secant_page_drop;
 #[cfg(test)]
 mod behaviour_gate;
 
@@ -1836,6 +1837,7 @@ impl BrowserFrame {
             }
             secant_sidebar::RootRequest::LandingFocused(focused) => self.landing_focused_in_chrome(focused),
             secant_sidebar::RootRequest::ClosePeek { peek, promote } => self.begin_peek_close(&peek, promote),
+            secant_sidebar::RootRequest::SplitPeek { peek } => self.emit(Self::peek_split_event(&peek)),
             secant_sidebar::RootRequest::PeekKey { key, platform } => {
                 if let KeyOwner::ClosePeek { promote } = KeySurfaces::read(self).owner(key, platform) {
                     let peek = self.state.borrow().peek.clone();
@@ -2360,6 +2362,16 @@ impl BrowserFrame {
         }
     }
 
+    /// The Peek's "Open in Split", with the same flat identity as promote.
+    fn peek_split_event(peek: &PeekSnapshot) -> HostEvent {
+        HostEvent::PeekOpenedInSplit {
+            generation: peek.generation,
+            profile_key: peek.anchor.profile_key().to_string(),
+            anchor_tab_id: peek.anchor.uuid().to_string(),
+            peek_tab_id: peek.peek_tab_id.to_string(),
+        }
+    }
+
     fn peek_event(peek: &PeekSnapshot, promote: bool) -> HostEvent {
         let fields = (
             peek.generation,
@@ -2491,6 +2503,7 @@ const PEEK_PILL_INSET: f32 = 2.0;
 /// The margin controls' accessible names.
 const PEEK_CLOSE_LABEL: &str = "Close Peek";
 const PEEK_PROMOTE_LABEL: &str = "Open Peek as Tab";
+const PEEK_SPLIT_LABEL: &str = "Open Peek in Split";
 
 /// The Peek PAGE's currently PRESENTED rect `(x, y, width, height)`: the page
 /// part — below the card's scaled bar ([`peek_bar_height`]) — of the growing

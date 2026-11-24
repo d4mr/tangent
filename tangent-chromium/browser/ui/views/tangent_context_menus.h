@@ -75,6 +75,16 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
                             content::WebContents* contents);
   // One split pane submenu command.
   void ExecuteSplitPaneCommand(int pane, int item);
+  // A saved split folder's menu: the live split's while it is loaded, else
+  // the unloaded saved split's own (Open, Separate, layout, Unsave, name and
+  // icon, Copy Both Links, Remove).
+  void ShowSavedSplitContextMenu(const workspace::SavedTarget& folder);
+  // The saved-only items: Rename Split…, Change Icon…, and Reset Name and
+  // Icon while it has either.
+  void AddSavedSplitItems(ui::SimpleMenuModel& menu,
+                          const workspace::SavedTarget& folder);
+  // The two URLs the menu's split shows, one per line.
+  std::u16string SplitLinks() const;
 
   const raw_ref<TangentBrowserView> view_;
 
@@ -95,6 +105,10 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   // command re-resolves its own.
   std::array<std::optional<workspace::TabTarget>, 2> menu_target_split_panes_;
   std::array<std::unique_ptr<ui::SimpleMenuModel>, 2> split_pane_menu_models_;
+  // The split menu's saved split folder (unset for a split in Today) and
+  // whether its layout was stacked when the menu opened.
+  std::optional<workspace::SavedTarget> menu_target_split_folder_;
+  bool menu_split_stacked_ = false;
   // The docked DevTools divider menu's pane and the side GPUI reported as
   // current (for the check mark).
   int menu_target_devtools_pane_ = 0;

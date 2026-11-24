@@ -104,6 +104,7 @@ class TangentBrowserViewLayout : public views::LayoutManager {
     float split_ratio = 0.0f;
     bool devtools0 = false;
     bool devtools1 = false;
+    bool split_stacked = false;
     bool operator==(const PaneFacts&) const = default;
   };
 

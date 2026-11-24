@@ -59,6 +59,7 @@ inline constexpr std::string_view kPeekNavBack = "peek_nav_back";
 inline constexpr std::string_view kPeekNavForward = "peek_nav_forward";
 inline constexpr std::string_view kPeekNavReload = "peek_nav_reload";
 inline constexpr std::string_view kPeekNavStop = "peek_nav_stop";
+inline constexpr std::string_view kPeekOpenedInSplit = "peek_opened_in_split";
 inline constexpr std::string_view kPeekPromoted = "peek_promoted";
 inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
@@ -72,6 +73,8 @@ inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_c
 inline constexpr std::string_view kSavedFolderDeleteConfirmed = "saved_folder_delete_confirmed";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
+inline constexpr std::string_view kSavedSplitCreated = "saved_split_created";
+inline constexpr std::string_view kSavedSplitUnsaved = "saved_split_unsaved";
 inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
 inline constexpr std::string_view kSavedTabContextRequested = "saved_tab_context_requested";
 inline constexpr std::string_view kSavedTabFavoriteChanged = "saved_tab_favorite_changed";
@@ -99,6 +102,9 @@ inline constexpr std::string_view kSplitClose = "split_close";
 inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSplitOpenUrl = "split_open_url";
 inline constexpr std::string_view kSplitRatioCommitted = "split_ratio_committed";
+inline constexpr std::string_view kSplitReplacePane = "split_replace_pane";
+inline constexpr std::string_view kSplitSave = "split_save";
+inline constexpr std::string_view kSplitSetLayout = "split_set_layout";
 inline constexpr std::string_view kSplitSwap = "split_swap";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
@@ -116,7 +122,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 99> kAll = {
+inline constexpr std::array<std::string_view, 105> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -160,6 +166,7 @@ inline constexpr std::array<std::string_view, 99> kAll = {
     kPeekNavForward,
     kPeekNavReload,
     kPeekNavStop,
+    kPeekOpenedInSplit,
     kPeekPromoted,
     kPipToggle,
     kProfileCreateRequested,
@@ -173,6 +180,8 @@ inline constexpr std::array<std::string_view, 99> kAll = {
     kSavedFolderDeleteConfirmed,
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
+    kSavedSplitCreated,
+    kSavedSplitUnsaved,
     kSavedTabActivated,
     kSavedTabContextRequested,
     kSavedTabFavoriteChanged,
@@ -200,6 +209,9 @@ inline constexpr std::array<std::string_view, 99> kAll = {
     kSplitCreate,
     kSplitOpenUrl,
     kSplitRatioCommitted,
+    kSplitReplacePane,
+    kSplitSave,
+    kSplitSetLayout,
     kSplitSwap,
     kSurfaceAction,
     kTabClosed,

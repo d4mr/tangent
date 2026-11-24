@@ -41,6 +41,7 @@ pub(super) fn tab(n: usize) -> Tab {
         can_go_forward: false,
         security_level: Default::default(),
         url_bar_color: None,
+        split_stacked: false,
     }
 }
 

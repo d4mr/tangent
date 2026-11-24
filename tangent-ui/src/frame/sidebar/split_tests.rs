@@ -609,3 +609,265 @@ fn the_ring_follows_the_shown_pane() {
     let ring = cx.rect_of_key(crate::frame::secant_top_bar::PANE_RING).expect("ring");
     assert!(ring[0] >= (divider.0 + divider.2) as f32 - 2.0, "around the trailing card now: {ring:?}");
 }
+
+// ---- saved splits ---------------------------------------------------------
+
+use crate::state::{ProfileKey, SavedTab, SavedTarget, SplitLayout};
+
+fn saved_row(n: u128, title: &str, depth: u8) -> SavedTab {
+    SavedTab {
+        target: SavedTarget::new(ProfileKey::new("Default"), super::super::test_frame::SPACE, uuid::Uuid::from_u128(0x1000 + n)),
+        title: title.into(),
+        url: format!("https://{}.example/", title.to_lowercase()),
+        favicon_png: None,
+        tab_key: None,
+        is_favorite: false,
+        favorite_index: 0,
+        icon: String::new(),
+        is_folder: false,
+        depth,
+        has_peek: false,
+        peek_is_loading: false,
+        peek_favicon_png: None,
+        split_layout: None,
+    }
+}
+
+fn split_folder(n: u128, layout: SplitLayout) -> SavedTab {
+    SavedTab { is_folder: true, url: String::new(), split_layout: Some(layout), ..saved_row(n, "", 0) }
+}
+
+/// Today as [`seed`]; Saved: an unnamed saved split of Docs and Mail, then
+/// Notes.
+fn saved_split(state: &mut WindowState) {
+    seed(state);
+    state.saved_tabs = vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1), saved_row(4, "Notes", 0)];
+}
+
+fn saved_uuid(n: u128) -> String {
+    uuid::Uuid::from_u128(0x1000 + n).to_string()
+}
+
+fn saved_events<'a>(events: &'a [String], kind: &str) -> Vec<&'a String> {
+    events.iter().filter(|json| json.contains(&format!(r#""type":"{kind}""#))).collect()
+}
+
+/// A folder is a saved split only with the split entry AND exactly two URL
+/// rows directly inside it; a malformed one stays an ordinary folder and
+/// its rows stay visible.
+#[test]
+fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
+    let space = super::super::test_frame::SPACE;
+    let mut state = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
+    state.saved_tabs = vec![split_folder(1, SplitLayout::Stacked), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1)];
+    let key = state.saved_tabs[0].key();
+    let split = state.saved_split(space, &key).expect("two rows: a saved split");
+    assert_eq!((split.layout, split.panes), (SplitLayout::Stacked, [1, 2]));
+    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Docs + Mail");
+    state.saved_tabs[0].title = "Research".into();
+    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Research");
+
+    let malformed: [Vec<SavedTab>; 4] = [
+        vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1)],
+        vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1), saved_row(4, "Notes", 1)],
+        vec![
+            split_folder(1, SplitLayout::SideBySide),
+            saved_row(2, "Docs", 1),
+            SavedTab { is_folder: true, url: String::new(), ..saved_row(3, "Inner", 1) },
+        ],
+        // The entry on a URL row means nothing.
+        vec![SavedTab { split_layout: Some(SplitLayout::SideBySide), ..saved_row(1, "Docs", 0) }, saved_row(2, "Mail", 0), saved_row(3, "Notes", 0)],
+    ];
+    for rows in malformed {
+        state.saved_tabs = rows;
+        let key = state.saved_tabs[0].key();
+        assert_eq!(state.saved_split(space, &key), None, "{:?}", state.saved_tabs.iter().map(|row| &row.title).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn an_unnamed_saved_split_is_one_tile_of_two_halves_that_each_show_their_pane() {
+    let mut cx = SecantDriver::mount_product(saved_split);
+    let (docs, mail, notes) = (bounds(&mut cx, Role::Tab, "Docs"), bounds(&mut cx, Role::Tab, "Mail"), bounds(&mut cx, Role::Tab, "Notes"));
+    assert_eq!((docs[1], docs[3]), (mail[1], mail[3]), "one row");
+    assert_eq!(docs[3] - docs[1], notes[3] - notes[1], "of a row's height");
+    assert!(docs[2] < mail[0], "pane 0's half first");
+    take_events();
+    press(&mut cx, mail);
+    let events = take_events();
+    let activated = saved_events(&events, "saved_tab_activated");
+    assert_eq!(activated.len(), 1, "{events:#?}");
+    assert!(activated[0].contains(&saved_uuid(3)), "the pane pressed is the one shown: {}", activated[0]);
+    // Its right button asks for the split's menu, built for the folder.
+    let (x, y) = ((docs[0] + docs[2]) / 2.0, (docs[1] + docs[3]) / 2.0);
+    cx.mouse(0, x, y, 1, 0, 1);
+    cx.mouse(1, x, y, 1, 0, 1);
+    let events = take_events();
+    let menus = saved_events(&events, "saved_folder_context_requested");
+    assert_eq!(menus.len(), 1, "{events:#?}");
+    assert!(menus[0].contains(&saved_uuid(1)), "{}", menus[0]);
+}
+
+#[test]
+fn a_named_saved_split_is_one_row_that_shows_the_split() {
+    fn named(state: &mut WindowState) {
+        saved_split(state);
+        state.saved_tabs[0].title = "Research".into();
+        state.saved_tabs[0].icon = "phosphor:books".into();
+    }
+    let mut cx = SecantDriver::mount_product(named);
+    let tile = bounds(&mut cx, Role::Tab, "Research");
+    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "its panes are inside it");
+    take_events();
+    press(&mut cx, tile);
+    let events = take_events();
+    let activated = saved_events(&events, "saved_tab_activated");
+    assert_eq!(activated.len(), 1, "{events:#?}");
+    assert!(activated[0].contains(&saved_uuid(1)), "the folder: both panes load as one split: {}", activated[0]);
+}
+
+#[test]
+fn the_saved_split_tiles_end_control_unloads_a_loaded_split_and_removes_an_unloaded_one() {
+    fn loaded(state: &mut WindowState) {
+        saved_split(state);
+        state.tabs.push(tab(7));
+        state.tabs.push(tab(8));
+        state.tabs[5].split_group = 9;
+        state.tabs[6].split_group = 9;
+        state.saved_tabs[1].tab_key = Some(key(7));
+        state.saved_tabs[2].tab_key = Some(key(8));
+    }
+    let mut cx = SecantDriver::mount_product(loaded);
+    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Tab 7"), "a loaded saved split's tabs are not in Today");
+    let mail = bounds(&mut cx, Role::Tab, "Mail");
+    cx.mouse(2, (mail[0] + mail[2]) / 2.0, (mail[1] + mail[3]) / 2.0, 0, 0, 0);
+    take_events();
+    cx.a11y_click(Role::Button, "Unload Mail");
+    let events = take_events();
+    let unloads = saved_events(&events, "saved_tab_unloaded");
+    assert_eq!(unloads.len(), 1, "{events:#?}");
+    assert!(unloads[0].contains(&saved_uuid(1)), "both panes unload: {}", unloads[0]);
+
+    let mut cx = SecantDriver::mount_product(saved_split);
+    let mail = bounds(&mut cx, Role::Tab, "Mail");
+    cx.mouse(2, (mail[0] + mail[2]) / 2.0, (mail[1] + mail[3]) / 2.0, 0, 0, 0);
+    take_events();
+    cx.a11y_click(Role::Button, "Remove Mail");
+    let events = take_events();
+    let removes = saved_events(&events, "saved_tab_removed");
+    assert_eq!(removes.len(), 1, "{events:#?}");
+    assert!(removes[0].contains(&saved_uuid(1)), "{}", removes[0]);
+}
+
+// ---- stacked layout -------------------------------------------------------
+
+#[test]
+fn a_stacked_split_turns_its_divider_and_its_indicator() {
+    fn stacked(state: &mut WindowState) {
+        shown_split(state);
+        state.tabs[2].split_stacked = true;
+        state.tabs[3].split_stacked = true;
+        state.page_panes.stacked = true;
+    }
+    let mut cx = SecantDriver::mount_product(stacked);
+    let [x0, y0, x1, y1] = bounds(&mut cx, Role::Splitter, "Resize split");
+    assert!(x1 - x0 > y1 - y0, "the divider runs across: {:?}", [x0, y0, x1, y1]);
+    let island = cx.read(|state| state.page_rect());
+    assert!(y0 > island.1 as f32 + crate::devtools_dock::split_min_pane(true) as f32 - 1.0, "between an upper and a lower pane");
+    // The other pane's bar stands under the divider, over its own card.
+    let backs = {
+        let mut backs = all_bounds(&mut cx, Role::Button, "Back");
+        backs.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        backs
+    };
+    assert_eq!(backs.len(), 2, "{backs:?}");
+    assert!(backs[1][1] >= y1, "the lower pane's bar is below the divider: {backs:?}");
+}
+
+// ---- page-edge drop targets -----------------------------------------------
+
+fn page_drops(events: &[String]) -> Vec<&String> {
+    events.iter().filter(|json| json.contains(r#""type":"split_create""#) || json.contains(r#""type":"split_replace_pane""#)).collect()
+}
+
+/// Press on Today tab `from` and carry it to `to`, holding there.
+fn carry_to(cx: &mut SecantDriver, from: &str, to: (f32, f32)) {
+    let start = centre(cx, Role::Tab, from);
+    cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
+    cx.mouse(0, start.0, start.1, 0, 0, 1);
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+    }
+    for _ in 0..3 {
+        cx.mouse(2, to.0, to.1, 0, 0, 1);
+    }
+}
+
+#[test]
+fn a_today_tab_dropped_on_a_pages_edge_splits_on_that_side() {
+    for (fraction, side) in [(0.2, "left"), (0.8, "right")] {
+        let mut cx = SecantDriver::mount_product(seed);
+        let (x, y, w, h) = cx.read(|state| state.page_rect());
+        let at = (x as f32 + w as f32 * fraction, y as f32 + h as f32 / 2.0);
+        carry_to(&mut cx, "Tab 3", at);
+        let label = if side == "left" { "Split to the left" } else { "Split to the right" };
+        assert!(labels(&mut cx, Role::Group).iter().any(|group| group == label), "the target shows while the tab is held: {:?}", labels(&mut cx, Role::Group));
+        take_events();
+        cx.mouse(1, at.0, at.1, 0, 0, 1);
+        let events = take_events();
+        let drops = page_drops(&events);
+        assert_eq!(drops.len(), 1, "{events:#?}");
+        assert!(drops[0].contains(&key(3).uuid().to_string()) && drops[0].contains(&format!(r#""side":"{side}""#)), "{}", drops[0]);
+        assert!(!events.iter().any(|json| json.contains("tab_reordered")), "{events:#?}");
+        assert!(!labels(&mut cx, Role::Group).iter().any(|group| group.starts_with("Split to")), "the targets go with the drag");
+    }
+}
+
+#[test]
+fn over_a_split_the_drop_replaces_the_pane_under_the_pointer() {
+    let mut cx = SecantDriver::mount_product(shown_split);
+    let divider = cx.read(|state| state.split_divider()).expect("split");
+    let (_, y, _, h) = cx.read(|state| state.page_rect());
+    let at = ((divider.0 + divider.2) as f32 + 60.0, y as f32 + h as f32 / 2.0);
+    carry_to(&mut cx, "Tab 4", at);
+    take_events();
+    cx.mouse(1, at.0, at.1, 0, 0, 1);
+    let events = take_events();
+    let drops = page_drops(&events);
+    assert_eq!(drops.len(), 1, "{events:#?}");
+    let replaced: serde_json::Value = serde_json::from_str(drops[0]).expect("json");
+    assert_eq!(replaced["type"], "split_replace_pane", "{}", drops[0]);
+    assert_eq!(replaced["target"]["tab_id"], key(3).uuid().to_string(), "the trailing pane: {}", drops[0]);
+    assert_eq!(replaced["replacement"]["tab_id"], key(4).uuid().to_string(), "{}", drops[0]);
+}
+
+#[test]
+fn the_page_takes_no_tab_it_could_not_place() {
+    // The shown tab itself, and a pane of a split, offer no target.
+    let mut cx = SecantDriver::mount_product(with_split);
+    let (x, y, w, h) = cx.read(|state| state.page_rect());
+    let at = (x as f32 + w as f32 * 0.2, y as f32 + h as f32 / 2.0);
+    for from in ["Tab 0", "Tab 2"] {
+        carry_to(&mut cx, from, at);
+        assert!(!labels(&mut cx, Role::Group).iter().any(|group| group.starts_with("Split to")), "{from}");
+        take_events();
+        cx.mouse(1, at.0, at.1, 0, 0, 1);
+        assert!(page_drops(&take_events()).is_empty(), "{from}");
+    }
+}
+
+// ---- Peek to split --------------------------------------------------------
+
+#[test]
+fn the_peek_card_opens_its_page_in_split() {
+    let mut cx = SecantDriver::mount_product(super::super::behaviour_gate::peek_seed);
+    let control = bounds(&mut cx, Role::Button, crate::frame::PEEK_SPLIT_LABEL);
+    take_events();
+    press(&mut cx, control);
+    let events = take_events();
+    let opened = saved_events(&events, "peek_opened_in_split");
+    assert_eq!(opened.len(), 1, "{events:#?}");
+    assert!(opened[0].contains(&uuid::Uuid::from_u128(0xBEEF).to_string()) && opened[0].contains(r#""generation":7"#), "{}", opened[0]);
+    assert!(saved_events(&events, "peek_promoted").is_empty(), "{events:#?}");
+}

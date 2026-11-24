@@ -1087,9 +1087,17 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       }
       return true;
     case IDC_BOOKMARK_THIS_TAB:
+      // Cmd+D saves the active tab into the current space's saved tabs
+      // ("listed, not loaded"), never the native bookmark bubble (which our
+      // layout would hide anyway).
+      // A split shown saves as one saved split (Cmd+S is Toggle Sidebar, so
+      // Cmd+D is the save key for both).
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        saved_tabs_->SaveTab(TabTargetForContents(active),
-                             /*before=*/std::nullopt);
+        if (!saved_tabs_->SaveSplit(TabTargetForContents(active),
+                                    /*before=*/std::nullopt)) {
+          saved_tabs_->SaveTab(TabTargetForContents(active),
+                               /*before=*/std::nullopt);
+        }
       }
       return true;
     default:

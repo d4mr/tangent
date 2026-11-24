@@ -142,9 +142,13 @@ impl DockCause {
 /// dock coordinator's verified attachments).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PaneFacts {
-    /// Pane 0's share of the split's width, `None` for a single page.
+    /// Pane 0's share of the split's width (stacked: its height), `None`
+    /// for a single page.
     pub split_ratio: Option<f32>,
     pub devtools: [bool; 2],
+    /// The split stacks its panes, one above the other (the host model's
+    /// `SplitTabLayout::kStacked`). Meaningless without `split_ratio`.
+    pub stacked: bool,
 }
 
 pub use crate::PaneLayoutInfo as PaneLayout;
@@ -198,7 +202,7 @@ pub fn page_layout(island: Rect, facts: PaneFacts, dock: DevToolsDock) -> [PaneL
     let panes: [Option<(Rect, u32)>; 2] = match facts.split_ratio {
         None => [Some(((x, y, w, h), both)), None],
         Some(ratio) => {
-            let [first, second] = split_panes(island, ratio);
+            let [first, second] = split_panes_on(island, ratio, facts.stacked);
             [Some((first, both)), Some((second, both))]
         }
     };
@@ -218,6 +222,44 @@ pub fn page_layout(island: Rect, facts: PaneFacts, dock: DevToolsDock) -> [PaneL
 /// The narrowest split pane, in logical px.
 pub const MIN_SPLIT_PANE: i32 = 320;
 
+/// The shortest stacked split page, in logical px: an island too short for two
+/// falls back to even halves.
+pub const MIN_STACKED_PANE: i32 = 200;
+
+/// The lower stacked pane's own bar: it stands between the gap and that
+/// pane's page, as the top bar stands above pane 0's.
+pub const STACKED_BAR: i32 = crate::state::TOP_BAR_HEIGHT as i32;
+
+/// The length the two pages of a split `island` share on the split's axis:
+/// its width less the gap, or (stacked) its height less the gap and the
+/// lower pane's bar.
+pub fn split_available(island: Rect, stacked: bool) -> i32 {
+    if stacked {
+        island.3 - PANE_GAP - STACKED_BAR
+    } else {
+        island.2 - PANE_GAP
+    }
+}
+
+/// The narrowest page on the split's axis.
+pub fn split_min_pane(stacked: bool) -> i32 {
+    if stacked { MIN_STACKED_PANE } else { MIN_SPLIT_PANE }
+}
+
+/// [`shown_split_ratio`] on either axis: the ratio a split `island` shows
+/// for a wanted `ratio`.
+pub fn shown_ratio_on(ratio: f32, island: Rect, stacked: bool) -> f32 {
+    shown_ratio_within(ratio, split_available(island, stacked), split_min_pane(stacked))
+}
+
+fn shown_ratio_within(ratio: f32, available: i32, min: i32) -> f32 {
+    if available < 2 * min || !ratio.is_finite() {
+        return 0.5;
+    }
+    let min = min as f32 / available as f32;
+    ratio.clamp(min, 1.0 - min)
+}
+
 /// Where a split divider drag snaps: thirds and halves.
 pub const SPLIT_DETENTS: [f32; 3] = [1.0 / 3.0, 0.5, 2.0 / 3.0];
 
@@ -229,28 +271,47 @@ pub const SPLIT_SNAP: f32 = 10.0;
 /// such panes (and the gap) splits evenly. The one clamp: the layout, a
 /// drag and the keyboard nudge all read it, so a drag commits what shows.
 pub fn shown_split_ratio(ratio: f32, width: i32) -> f32 {
-    let available = width - PANE_GAP;
-    if available < 2 * MIN_SPLIT_PANE || !ratio.is_finite() {
-        return 0.5;
-    }
-    let min = MIN_SPLIT_PANE as f32 / available as f32;
-    ratio.clamp(min, 1.0 - min)
+    shown_ratio_within(ratio, width - PANE_GAP, MIN_SPLIT_PANE)
 }
 
 /// The two pane rects of a split `island` at `ratio` (pane 0 leading), the
 /// [`PANE_GAP`] between them.
 pub fn split_panes(island: Rect, ratio: f32) -> [Rect; 2] {
+    split_panes_on(island, ratio, false)
+}
+
+/// The two pane PAGES of a split `island` at `ratio` on either axis. Stacked,
+/// pane 0's page takes the top, then the [`PANE_GAP`], then pane 1's own
+/// [`STACKED_BAR`], then pane 1's page; both span the island's width.
+pub fn split_panes_on(island: Rect, ratio: f32, stacked: bool) -> [Rect; 2] {
     let (x, y, w, h) = island;
-    let available = (w - PANE_GAP).max(0);
-    let first = (available as f32 * shown_split_ratio(ratio, w)).round() as i32;
-    [(x, y, first, h), (x + first + PANE_GAP, y, available - first, h)]
+    let available = split_available(island, stacked).max(0);
+    let first = (available as f32 * shown_ratio_on(ratio, island, stacked)).round() as i32;
+    if stacked {
+        [(x, y, w, first), (x, y + first + PANE_GAP + STACKED_BAR, w, available - first)]
+    } else {
+        [(x, y, first, h), (x + first + PANE_GAP, y, available - first, h)]
+    }
 }
 
 /// The split divider: the gap between the panes of a split `island` at
 /// `ratio`, its full height.
 pub fn split_divider(island: Rect, ratio: f32) -> Rect {
-    let [(x, y, w, h), _] = split_panes(island, ratio);
-    (x + w, y, PANE_GAP, h)
+    split_divider_on(island, ratio, false)
+}
+
+/// The split divider on either axis. Stacked, it is the gap under pane 0's
+/// page, across the island (the lower pane's bar sits below it).
+pub fn split_divider_on(island: Rect, ratio: f32, stacked: bool) -> Rect {
+    let [(x, y, w, h), _] = split_panes_on(island, ratio, stacked);
+    if stacked { (x, y + h, w, PANE_GAP) } else { (x + w, y, PANE_GAP, h) }
+}
+
+/// Where the lower stacked pane's bar stands: its top edge, `None` side by
+/// side (both bars share the island's top).
+pub fn stacked_bar_top(island: Rect, ratio: f32) -> i32 {
+    let [(_, y, _, h), _] = split_panes_on(island, ratio, true);
+    y + h + PANE_GAP
 }
 
 /// The ratio of a split `island` whose divider is dragged so pane 0 would
@@ -258,23 +319,33 @@ pub fn split_divider(island: Rect, ratio: f32) -> Rect {
 /// when `snap`, pulled onto a detent within [`SPLIT_SNAP`] (which detent,
 /// as its index into [`SPLIT_DETENTS`]).
 pub fn split_ratio_at(width: i32, first: f32, snap: bool) -> (f32, Option<usize>) {
-    let available = (width - PANE_GAP) as f32;
-    if available <= 0.0 || !first.is_finite() {
+    split_ratio_along(width - PANE_GAP, MIN_SPLIT_PANE, first, snap)
+}
+
+/// [`split_ratio_at`] on either axis of a split `island`: pane 0 would be
+/// `first` px long on it.
+pub fn split_ratio_on(island: Rect, stacked: bool, first: f32, snap: bool) -> (f32, Option<usize>) {
+    split_ratio_along(split_available(island, stacked), split_min_pane(stacked), first, snap)
+}
+
+fn split_ratio_along(available: i32, min: i32, first: f32, snap: bool) -> (f32, Option<usize>) {
+    let length = available as f32;
+    if length <= 0.0 || !first.is_finite() {
         return (0.5, None);
     }
     if snap {
         for (index, detent) in SPLIT_DETENTS.iter().enumerate() {
-            let at = available * detent;
+            let at = length * detent;
             if (first - at).abs() <= SPLIT_SNAP {
-                let shown = shown_split_ratio(*detent, width);
-                // A detent the minimum width hides is no detent.
+                let shown = shown_ratio_within(*detent, available, min);
+                // A detent the minimum length hides is no detent.
                 if (shown - detent).abs() < f32::EPSILON {
                     return (shown, Some(index));
                 }
             }
         }
     }
-    (shown_split_ratio(first / available, width), None)
+    (shown_ratio_within(first / length, available, min), None)
 }
 
 /// A live split divider drag (no spring: the ratio follows the pointer):
@@ -301,11 +372,13 @@ impl SplitDrag {
         self.island == island && self.facts == facts && facts.split_ratio.is_some()
     }
 
-    /// The ratio and detent for a pointer at window x `x`.
-    pub fn ratio_at(&self, x: f32, snap: bool) -> (f32, Option<usize>) {
-        let available = (self.island.2 - PANE_GAP) as f32;
-        let first = available * self.start_ratio + (x - self.origin);
-        split_ratio_at(self.island.2, first, snap)
+    /// The ratio and detent for a pointer at window coordinate `at` on the
+    /// split's axis (x side by side, y stacked).
+    pub fn ratio_at(&self, at: f32, snap: bool) -> (f32, Option<usize>) {
+        let stacked = self.facts.stacked;
+        let available = split_available(self.island, stacked) as f32;
+        let first = available * self.start_ratio + (at - self.origin);
+        split_ratio_on(self.island, stacked, first, snap)
     }
 }
 
@@ -444,6 +517,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let [l, _] = page_layout(ISLAND, facts, right(480.0));
         assert_eq!(page(&l), (240, 44, 1192 - 8 - 480, 848));
@@ -459,6 +533,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let left = DevToolsDock {
             side: DockSide::Left,
@@ -488,6 +563,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let [l, _] = page_layout(ISLAND, facts, right(5000.0));
         assert_eq!(l.page_w, MIN_PAGE_EXTENT);
@@ -500,6 +576,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let [l, _] = page_layout((0, 0, 200, 400), facts, right(480.0));
         assert_eq!(page(&l), (0, 0, 200, 400));
@@ -512,6 +589,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let undocked = DevToolsDock {
             side: DockSide::Undocked,
@@ -528,6 +606,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: Some(0.5),
             devtools: [false, true],
+            stacked: false,
         };
         let [first, second] = page_layout(ISLAND, facts, right(300.0));
         assert_eq!(page(&first), (240, 44, 592, 848));
@@ -580,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_split_drag_follows_the_pointer_and_ends_with_its_layout() {
-        let facts = PaneFacts { split_ratio: Some(0.5), devtools: [false, false] };
+        let facts = PaneFacts { split_ratio: Some(0.5), devtools: [false, false], stacked: false };
         let drag = SplitDrag { island: ISLAND, facts, origin: 832.0, start_ratio: 0.5, ratio: 0.5, detent: None, released: false };
         let (ratio, _) = drag.ratio_at(832.0 + 100.0, false);
         assert!((ratio - (592.0 + 100.0) / 1184.0).abs() < 1e-6);
@@ -620,6 +699,7 @@ mod tests {
         let facts = PaneFacts {
             split_ratio: None,
             devtools: [true, false],
+            stacked: false,
         };
         let [l, _] = page_layout(ISLAND, facts, right(480.0));
         let drag = DividerDrag {
@@ -636,4 +716,63 @@ mod tests {
         let [closed, _] = page_layout(ISLAND, PaneFacts::default(), right(480.0));
         assert!(!drag.fits(&closed, DockSide::Right));
     }
+    #[test]
+    fn a_stacked_split_divides_the_height_and_gives_the_lower_pane_its_bar() {
+        let facts = PaneFacts { split_ratio: Some(0.5), devtools: [false, false], stacked: true };
+        let [first, second] = page_layout(ISLAND, facts, right(300.0));
+        let available = ISLAND.3 - PANE_GAP - STACKED_BAR;
+        // Both pages span the island's width; the heights share what the gap
+        // and the lower bar leave.
+        assert_eq!(page(&first), (ISLAND.0, ISLAND.1, ISLAND.2, available / 2));
+        assert_eq!(second.page_x, ISLAND.0);
+        assert_eq!(second.page_w, ISLAND.2);
+        assert_eq!(second.page_y, ISLAND.1 + available / 2 + PANE_GAP + STACKED_BAR);
+        assert_eq!(first.page_h + PANE_GAP + STACKED_BAR + second.page_h, ISLAND.3);
+        // Each is a whole card: both bottom corners are its own.
+        assert_eq!(first.page_corners, CORNER_BOTTOM_LEFT | CORNER_BOTTOM_RIGHT);
+        assert_eq!(second.page_corners, CORNER_BOTTOM_LEFT | CORNER_BOTTOM_RIGHT);
+        // The divider is the gap under the upper page, across the island,
+        // and the lower bar starts right under it.
+        assert_eq!(split_divider_on(ISLAND, 0.5, true), (ISLAND.0, ISLAND.1 + first.page_h, ISLAND.2, PANE_GAP));
+        assert_eq!(stacked_bar_top(ISLAND, 0.5), ISLAND.1 + first.page_h + PANE_GAP);
+        assert_eq!(stacked_bar_top(ISLAND, 0.5) + STACKED_BAR, second.page_y);
+    }
+
+    #[test]
+    fn every_stacked_page_keeps_its_minimum_height_or_splits_evenly() {
+        let available = ISLAND.3 - PANE_GAP - STACKED_BAR;
+        let [a, b] = split_panes_on(ISLAND, 0.02, true);
+        assert_eq!(a.3, MIN_STACKED_PANE);
+        assert_eq!(b.3, available - MIN_STACKED_PANE);
+        let [a, b] = split_panes_on(ISLAND, 0.98, true);
+        assert_eq!(b.3, MIN_STACKED_PANE);
+        assert_eq!(a.3 + b.3, available);
+        // Too short for two minimum pages: even halves.
+        let short = (ISLAND.0, ISLAND.1, ISLAND.2, 2 * MIN_STACKED_PANE + PANE_GAP + STACKED_BAR - 1);
+        assert_eq!(shown_ratio_on(0.8, short, true), 0.5);
+        let tall_enough = (ISLAND.0, ISLAND.1, ISLAND.2, 2 * MIN_STACKED_PANE + PANE_GAP + STACKED_BAR);
+        assert!(shown_ratio_on(0.8, tall_enough, true) > 0.49);
+        // A narrow island that could not split side by side still stacks.
+        let narrow = (ISLAND.0, ISLAND.1, 2 * MIN_SPLIT_PANE - 1, ISLAND.3);
+        assert_eq!(shown_ratio_on(0.3, narrow, false), 0.5);
+        assert!((shown_ratio_on(0.3, narrow, true) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_stacked_divider_snaps_to_thirds_and_halves_on_the_height() {
+        let available = (ISLAND.3 - PANE_GAP - STACKED_BAR) as f32;
+        let (ratio, detent) = split_ratio_on(ISLAND, true, available / 3.0 + 9.0, true);
+        assert_eq!((ratio, detent), (1.0 / 3.0, Some(0)));
+        let (ratio, detent) = split_ratio_on(ISLAND, true, available / 2.0 + 4.0, false);
+        assert_eq!(detent, None, "command drags freely");
+        assert!((ratio - (available / 2.0 + 4.0) / available).abs() < 1e-6);
+        assert_eq!(split_ratio_on(ISLAND, true, 5.0, true).0, MIN_STACKED_PANE as f32 / available);
+        // A drag on a stacked split follows the pointer's y.
+        let facts = PaneFacts { split_ratio: Some(0.5), devtools: [false, false], stacked: true };
+        let drag = SplitDrag { island: ISLAND, facts, origin: 400.0, start_ratio: 0.5, ratio: 0.5, detent: None, released: false };
+        let (ratio, _) = drag.ratio_at(400.0 + 50.0, false);
+        assert!((ratio - (available / 2.0 + 50.0) / available).abs() < 1e-6);
+        assert!(!drag.fits(ISLAND, PaneFacts { stacked: false, ..facts }), "a layout change ends it");
+    }
+
 }

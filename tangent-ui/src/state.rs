@@ -415,6 +415,37 @@ pub struct Tab {
     pub security_level: SecurityLevel,
     /// The tab's own page colour, for its pane's bar cap (`None`: unknown).
     pub url_bar_color: Option<crate::ui_types::Hsla>,
+    /// The host split this tab is in stacks its panes (TabStripModel's
+    /// `SplitTabLayout::kStacked`); false outside a split. The sidebar's
+    /// indicator turns into a short horizontal bar for it.
+    pub split_stacked: bool,
+}
+
+/// A split's layout axis: the host model's fact, projected; never decided here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitLayout {
+    SideBySide,
+    Stacked,
+}
+
+impl SplitLayout {
+    /// The wire value of `TangentSavedTabInfo::split_layout`: 0 is an
+    /// ordinary folder (and any unknown value reads as one).
+    pub fn from_host(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::SideBySide),
+            2 => Some(Self::Stacked),
+            _ => None,
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::SideBySide => "side_by_side",
+            Self::Stacked => "stacked",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +514,10 @@ pub struct SavedTab {
     pub has_peek: bool,
     pub peek_is_loading: bool,
     pub peek_favicon_png: Option<Png>,
+    /// Folder rows only: `Some` when this folder is a saved split (the host
+    /// read its split meta-info and found exactly two URL rows). A malformed
+    /// folder arrives as `None` and renders as an ordinary folder.
+    pub split_layout: Option<SplitLayout>,
 }
 
 impl SavedTab {
@@ -554,6 +589,19 @@ pub struct VisibleSavedRow {
     pub collapsed: bool,
     /// Folder rows only: descendant URL-row count (the count badge).
     pub child_count: usize,
+    /// A well-formed saved split: a folder
+    /// the host tagged with a layout that holds exactly its two URL rows.
+    /// Its rows are the tile's panes, never rows of their own, so they are
+    /// not in the visible list. Anything else tagged is an ordinary folder.
+    pub split: Option<SavedSplitRows>,
+}
+
+/// A saved split's two rows, in pane order (indices into
+/// `WindowState::saved_tabs`), and its stored layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedSplitRows {
+    pub layout: SplitLayout,
+    pub panes: [usize; 2],
 }
 
 /// Where a Saved-section drop lands: a BookmarkModel parent (None = the space
@@ -1753,6 +1801,24 @@ impl WindowState {
             .is_some_and(|bound| self.tabs.iter().any(|tab| &tab.key == bound))
     }
 
+    /// The saved split folder `key` of space `id` is, whether or not a
+    /// collapsed folder hides it here; `None` for any other row.
+    pub fn saved_split(&self, id: Uuid, key: &SavedKey) -> Option<SavedSplitRows> {
+        visible_saved_rows(&self.saved_tabs, id, &std::collections::HashSet::new())
+            .into_iter()
+            .find(|row| self.saved_tabs[row.index].key() == *key)?
+            .split
+    }
+
+    /// What a saved split is called: its custom name, or its panes' titles
+    /// joined (an unnamed split's folder title is empty).
+    pub fn saved_split_title(&self, folder: &SavedTab, split: &SavedSplitRows) -> String {
+        if !folder.title.is_empty() {
+            return folder.title.clone();
+        }
+        split.panes.map(|index| self.saved_tabs[index].title.as_str()).join(" + ")
+    }
+
     pub fn saved_is_active(&self, row: &SavedTab) -> bool {
         saved_row_is_active(row, self.active_tab_id.as_ref())
     }
@@ -1882,12 +1948,15 @@ impl WindowState {
             .map(VisibleTab::from)
             .collect();
         if !self.seal.refuses_durable() {
-            visible.extend(
-                self.visible_saved_rows(id)
-                    .into_iter()
-                    .filter(|row| !row.is_folder)
-                    .map(|row| VisibleTab::Saved(self.saved_tabs[row.index].key())),
-            );
+            // A saved split's tile stands for its two rows, in pane order.
+            visible.extend(self.visible_saved_rows(id).into_iter().flat_map(|row| {
+                let rows = match (row.split, row.is_folder) {
+                    (Some(split), _) => split.panes.to_vec(),
+                    (None, true) => Vec::new(),
+                    (None, false) => vec![row.index],
+                };
+                rows.into_iter().map(|index| VisibleTab::Saved(self.saved_tabs[index].key()))
+            }));
         }
         visible.extend(
             self.today_tabs(id)
@@ -2207,13 +2276,19 @@ impl WindowState {
     /// The split's shown ratio (pane 0's share), as the layout clamps it;
     /// `None` without a split.
     pub fn shown_split_ratio(&self) -> Option<f32> {
-        let ratio = self.shown_pane_facts().split_ratio?;
-        Some(crate::devtools_dock::shown_split_ratio(ratio, self.page_rect().2))
+        let facts = self.shown_pane_facts();
+        Some(crate::devtools_dock::shown_ratio_on(facts.split_ratio?, self.page_rect(), facts.stacked))
+    }
+
+    /// Whether the shown split stacks its panes (the host model's layout);
+    /// false without a split.
+    pub fn split_stacked(&self) -> bool {
+        self.page_panes.split_ratio.is_some() && self.page_panes.stacked
     }
 
     /// The split divider's rect, `None` without a split.
     pub fn split_divider(&self) -> Option<crate::devtools_dock::Rect> {
-        Some(crate::devtools_dock::split_divider(self.page_rect(), self.shown_split_ratio()?))
+        Some(crate::devtools_dock::split_divider_on(self.page_rect(), self.shown_split_ratio()?, self.split_stacked()))
     }
 
     /// The host answered with pane facts (`set_page_panes`, changed or
@@ -2227,9 +2302,10 @@ impl WindowState {
         drop
     }
 
-    /// A press on the split divider at window x `x` starts a drag from the
-    /// ratio shown. Whether it began.
-    pub fn begin_split_drag(&mut self, x: f32) -> bool {
+    /// A press on the split divider at window point (`x`, `y`) starts a
+    /// drag from the ratio shown, on the split's axis (y when stacked).
+    /// Whether it began.
+    pub fn begin_split_drag(&mut self, x: f32, y: f32) -> bool {
         let Some(ratio) = self.shown_split_ratio() else { return false };
         if self.split_drag.is_some_and(|drag| !drag.released) {
             return false;
@@ -2237,7 +2313,7 @@ impl WindowState {
         self.split_drag = Some(crate::devtools_dock::SplitDrag {
             island: self.page_rect(),
             facts: self.page_panes,
-            origin: x,
+            origin: if self.split_stacked() { y } else { x },
             start_ratio: ratio,
             ratio,
             detent: None,
@@ -2246,9 +2322,10 @@ impl WindowState {
         true
     }
 
-    /// One pointer step of the live split drag, at window x `x`; `snap`
-    /// unless Command is held. Entering a detent taps. Whether it moved.
-    pub fn step_split_drag(state: &Rc<RefCell<Self>>, x: f32, snap: bool) -> bool {
+    /// One pointer step of the live split drag, at window point (`x`, `y`);
+    /// `snap` unless Command is held. Entering a detent taps. Whether it
+    /// moved.
+    pub fn step_split_drag(state: &Rc<RefCell<Self>>, x: f32, y: f32, snap: bool) -> bool {
         let tap = {
             let mut state = state.borrow_mut();
             let island = state.page_rect();
@@ -2256,7 +2333,7 @@ impl WindowState {
             let Some(drag) = state.split_drag.as_mut().filter(|drag| !drag.released && drag.fits(island, panes)) else {
                 return false;
             };
-            let (ratio, detent) = drag.ratio_at(x, snap);
+            let (ratio, detent) = drag.ratio_at(if drag.facts.stacked { y } else { x }, snap);
             let entered = detent.is_some() && detent != drag.detent;
             if drag.ratio == ratio && drag.detent == detent {
                 return false;
@@ -2307,9 +2384,9 @@ impl WindowState {
             if !ratio.is_finite() {
                 return false;
             }
-            let ratio = crate::devtools_dock::shown_split_ratio(ratio, island.2);
-            let start = state.shown_split_ratio().unwrap_or(ratio);
             let facts = state.page_panes;
+            let ratio = crate::devtools_dock::shown_ratio_on(ratio, island, facts.stacked);
+            let start = state.shown_split_ratio().unwrap_or(ratio);
             state.split_drag = Some(crate::devtools_dock::SplitDrag {
                 island,
                 facts,
@@ -2651,6 +2728,7 @@ mod sealed_window_tests {
             can_go_forward: false,
             security_level: Default::default(),
             url_bar_color: None,
+            split_stacked: false,
         });
         // A durable saved row -- the surface a sealed window must never show.
         state.saved_tabs.push(SavedTab {
@@ -2671,6 +2749,7 @@ mod sealed_window_tests {
             has_peek: false,
             peek_is_loading: false,
             peek_favicon_png: None,
+            split_layout: None,
         });
         state.reading_list.push(ReadingListEntry {
             url: "https://example.test".into(),
@@ -2762,8 +2841,9 @@ fn visible_saved_rows(
             }
             skip_below = None;
         }
-        let is_collapsed = row.is_folder && collapsed.contains(&row.key());
-        if is_collapsed {
+        let split = saved_split_rows(&flat, flat_ix);
+        let is_collapsed = split.is_none() && row.is_folder && collapsed.contains(&row.key());
+        if is_collapsed || split.is_some() {
             skip_below = Some(row.depth);
         }
         let child_count = if row.is_folder {
@@ -2781,9 +2861,23 @@ fn visible_saved_rows(
             is_folder: row.is_folder,
             collapsed: is_collapsed,
             child_count,
+            split,
         });
     }
     rows
+}
+
+/// The saved split the folder at `flat[at]` is, when it is one: the host
+/// tags only a folder holding exactly two URL rows, and this checks the
+/// pushed rows again (a push is never trusted to be well formed), so a
+/// tagged folder whose children say otherwise shows as an ordinary folder.
+fn saved_split_rows(flat: &[(usize, &SavedTab)], at: usize) -> Option<SavedSplitRows> {
+    let (_, folder) = flat[at];
+    let layout = folder.split_layout.filter(|_| folder.is_folder)?;
+    let children: Vec<usize> =
+        flat[at + 1..].iter().take_while(|(_, row)| row.depth > folder.depth).map(|(index, row)| (row.depth == folder.depth + 1 && !row.is_folder).then_some(*index)).collect::<Option<_>>()?;
+    let [first, second] = children[..] else { return None };
+    Some(SavedSplitRows { layout, panes: [first, second] })
 }
 
 /// Every space-tree row's BookmarkModel position, in flat order:
@@ -2886,6 +2980,7 @@ mod saved_tree_tests {
             has_peek: false,
             peek_is_loading: false,
             peek_favicon_png: None,
+            split_layout: None,
         }
     }
 
@@ -3372,6 +3467,7 @@ mod today_section_tests {
             can_go_forward: false,
             security_level: Default::default(),
             url_bar_color: None,
+            split_stacked: false,
         }
     }
 
@@ -3396,6 +3492,7 @@ mod today_section_tests {
             has_peek: false,
             peek_is_loading: false,
             peek_favicon_png: None,
+            split_layout: None,
         }
     }
 
@@ -4055,6 +4152,7 @@ mod incognito_seal_tests {
             can_go_forward: false,
             security_level: Default::default(),
             url_bar_color: None,
+            split_stacked: false,
         }
     }
 
@@ -4554,7 +4652,7 @@ mod divider_drag_tests {
             None,
         )));
         let mut window = state.borrow_mut();
-        window.page_panes = PaneFacts { split_ratio: None, devtools: [true, false] };
+        window.page_panes = PaneFacts { split_ratio: None, devtools: [true, false], stacked: false };
         let layout = window.page_layout()[0];
         window.divider_drag = Some(DividerDrag {
             pane: 0,

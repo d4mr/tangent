@@ -54,7 +54,7 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 88, align 8. */
+ * Layout (64-bit): size 96, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -91,6 +91,10 @@ typedef struct {
     uint32_t url_bar_color;     /* the tab's own page colour, 0xRRGGBBAA as
                                  * tangent_gpui_window_set_url_bar_color takes
                                  * it; 0 = unknown */
+    bool split_stacked;         /* the host split this tab is in lays out one
+                                 * pane above the other (SplitTabLayout::
+                                 * kStacked); false outside a split. Appended
+                                 * LAST (append-only ABI). */
 } TangentTabInfo;
 
 #define TANGENT_TAB_CAPTURE_CAMERA 1
@@ -153,7 +157,7 @@ typedef struct {
 } TangentProfileInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 136, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 144, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -188,6 +192,13 @@ typedef struct {
     bool peek_is_loading;       /* exact Peek WebContents loading fact */
     const uint8_t* peek_favicon_png; /* badge PNG; never a palette input */
     size_t peek_favicon_png_len;     /* 0 may coexist with has_peek=true */
+    uint8_t split_layout;       /* folder rows only: 0 = an ordinary folder,
+                                 * 1 = a saved split laid side by side,
+                                 * 2 = a saved split stacked. A folder is a
+                                 * saved split only when it carries the split
+                                 * meta-info AND exactly two URL rows; a
+                                 * malformed one projects 0, untouched.
+                                 * Appended LAST (append-only ABI). */
 } TangentSavedTabInfo;
 
 /* Projected Peek overlay detail for one viewport. Layout (64-bit): size 136,
@@ -981,10 +992,11 @@ void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
 
 /* Docked DevTools split (docs/tab-model.md §4). The host's pane facts: a split and pane 0's share of it (`split_ratio`
- * read only when `split`), and which panes have DevTools docked. */
+ * read only when `split`), which panes have DevTools docked, and whether the
+ * split stacks its panes (`split_stacked`, read only when `split`). */
 void tangent_gpui_window_set_page_panes(void* window, bool split,
                                         float split_ratio, bool devtools0,
-                                        bool devtools1);
+                                        bool devtools1, bool split_stacked);
 /* The profile's saved split at window creation (the gateway's Restore
  * entry). side: 0 right, 1 bottom, 2 left, 3 undocked; extents in logical
  * px. */

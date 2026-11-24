@@ -2273,6 +2273,417 @@ public:
     return result;
   }
 
+  static split_tabs::SplitTabLayout ModelLayout(workspace::SplitLayout layout) {
+    return layout == workspace::SplitLayout::kStacked
+               ? split_tabs::SplitTabLayout::kStacked
+               : split_tabs::SplitTabLayout::kSideBySide;
+  }
+
+  bool SetSplitLayout(const ViewportId &viewport_id, HostHandle host,
+                      const ProfileKey &profile_key,
+                      const DisplayedSplit &displayed_split,
+                      workspace::SplitLayout layout) override {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    const std::optional<ModelSplit> split =
+        browser ? ResolveModelSplit(browser, displayed_split, {})
+                : std::nullopt;
+    TransplantController *transplant = ShownSplitTransplant(viewport_id, split);
+    if (!split || !transplant ||
+        std::exchange(fail_next_replace_for_testing_, false)) {
+      return false;
+    }
+    split_tabs::SplitTabData *data = split->model->GetSplitData(split->id);
+    const split_tabs::SplitTabLayout old_layout =
+        data->visual_data()->split_layout();
+    const split_tabs::SplitTabLayout new_layout = ModelLayout(layout);
+    // The presenter holds no layout: the view re-pushes pane facts read from
+    // this model fact and GPUI's page layout re-places both panes. The model
+    // read-back is the receipt.
+    split->model->UpdateSplitLayout(split->id, new_layout, std::nullopt);
+    data = split->model->GetSplitData(split->id);
+    if (data && data->visual_data()->split_layout() == new_layout) {
+      return true;
+    }
+    LOG(ERROR) << "tangent-diag: split layout did not read back for split "
+               << split->id.ToString();
+    if (data) {
+      split->model->UpdateSplitLayout(split->id, old_layout, std::nullopt);
+    }
+    return false;
+  }
+
+  PresentationReplaceResult
+  ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
+                   const ProfileKey &profile_key,
+                   const DisplayedSplit &displayed_split, int pane,
+                   const TabId &replacement, bool replacement_active,
+                   const std::vector<TabId> &excluded_tabs) override {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    const std::optional<ModelSplit> split =
+        browser && (pane == 0 || pane == 1)
+            ? ResolveModelSplit(browser, displayed_split, excluded_tabs)
+            : std::nullopt;
+    TransplantController *transplant = ShownSplitTransplant(viewport_id, split);
+    content::WebContents *incoming =
+        browser ? ResolveTabInHost(browser, replacement) : nullptr;
+    if (!split || !transplant || !incoming ||
+        std::ranges::contains(excluded_tabs, replacement)) {
+      return {};
+    }
+    TabStripModel *model = split->model.get();
+    content::WebContents *replaced =
+        pane == 0 ? split->first.get() : split->second.get();
+    content::WebContents *kept =
+        pane == 0 ? split->second.get() : split->first.get();
+    const int incoming_index = model->GetIndexOfWebContents(incoming);
+    const int replaced_index = model->GetIndexOfWebContents(replaced);
+    // UpdateTabInSplit carries pinned state across the swap; a pane and a
+    // replacement on different sides of the pinned boundary would change
+    // one of them, so that is refused rather than approximated.
+    if (incoming_index == TabStripModel::kNoTab ||
+        model->GetSplitForTab(incoming_index) ||
+        model->IsTabPinned(incoming_index) !=
+            model->IsTabPinned(replaced_index) ||
+        std::exchange(fail_next_replace_for_testing_, false)) {
+      return {};
+    }
+    const double ratio =
+        model->GetSplitData(split->id)->visual_data()->split_ratio();
+    const int active_pane = replacement_active ? pane : 1 - pane;
+    std::array<TransplantPane, 2> panes{TransplantPane{split->first, browser},
+                                        TransplantPane{split->second, browser}};
+    panes[pane] = TransplantPane{incoming, browser};
+    // Native first: the new pair attaches and reads back; on failure the
+    // presenter has already restored the old pair.
+    bool previous_restored = true;
+    if (!transplant->ReplaceAttachedSplit(panes, active_pane, ratio,
+                                          &previous_restored)) {
+      PresentationReplaceResult failed;
+      failed.previous_restored = previous_restored;
+      return failed;
+    }
+    // kSwap hands the replaced pane's activeness to the replacement, so the
+    // pane that should end active is activated first (a pane flip inside
+    // the split), then the replaced tab swaps out to the incoming index and
+    // stays open.
+    const int restore_active = model->active_index();
+    model->ActivateTabAt(replacement_active ? replaced_index
+                                            : model->GetIndexOfWebContents(kept));
+    model->UpdateTabInSplit(model->GetTabAtIndex(replaced_index),
+                            incoming_index, TabStripModel::SplitUpdateType::kSwap);
+    split_tabs::SplitTabData *data = model->GetSplitData(split->id);
+    const std::vector<tabs::TabInterface *> order =
+        data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
+    content::WebContents *active_contents = model->GetActiveWebContents();
+    if (order.size() != 2 || order[0]->GetContents() != panes[0].contents ||
+        order[1]->GetContents() != panes[1].contents ||
+        active_contents != panes[active_pane].contents ||
+        model->GetIndexOfWebContents(replaced) == TabStripModel::kNoTab) {
+      LOG(ERROR) << "tangent-diag: split replace-pane did not read back for "
+                    "split "
+                 << split->id.ToString();
+      // Swap back when the model did take it; then the old pair natively.
+      if (data && order.size() == 2 &&
+          (order[0]->GetContents() == incoming ||
+           order[1]->GetContents() == incoming)) {
+        model->UpdateTabInSplit(
+            order[0]->GetContents() == incoming ? order[0] : order[1],
+            model->GetIndexOfWebContents(replaced),
+            TabStripModel::SplitUpdateType::kSwap);
+      }
+      if (model->ContainsIndex(restore_active)) {
+        model->ActivateTabAt(restore_active);
+      }
+      PresentationReplaceResult failed;
+      failed.previous_restored = transplant->ReplaceAttachedSplit(
+          {TransplantPane{split->first, browser},
+           TransplantPane{split->second, browser}},
+          displayed_split.active_pane, ratio);
+      return failed;
+    }
+    PresentationReplaceResult result;
+    result.success = true;
+    DisplayedSplit shown = displayed_split;
+    shown.panes[pane] = DisplayedTab{replacement, /*is_favorite=*/false};
+    shown.active_pane = active_pane;
+    result.displayed_split = shown;
+    return result;
+  }
+
+  PresentationReplaceResult
+  OpenUrlReplacingPane(const ViewportId &viewport_id, HostHandle host,
+                       const ProfileKey &profile_key,
+                       const DisplayedSplit &displayed_split, int pane,
+                       const std::string &url,
+                       const std::vector<TabId> &excluded_tabs) override {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    const GURL gurl(url);
+    const std::optional<ModelSplit> split =
+        browser && (pane == 0 || pane == 1)
+            ? ResolveModelSplit(browser, displayed_split, excluded_tabs)
+            : std::nullopt;
+    // Every refusal is decided before the tab opens, so it has no effect.
+    if (!split || !gurl.is_valid() || !ShownSplitTransplant(viewport_id, split)) {
+      return {};
+    }
+    TabStripModel *model = split->model.get();
+    // The new tab opens in the background just past the split, so the
+    // replaced tab lands there in Today.
+    const int after_split =
+        std::max(model->GetIndexOfWebContents(split->first),
+                 model->GetIndexOfWebContents(split->second)) +
+        1;
+    content::WebContents *opened = chrome::AddAndReturnTabAt(
+        browser, gurl, after_split, /*foreground=*/false);
+    if (!opened) {
+      return {};
+    }
+    const TabId opened_tab(TangentTabId::GetOrCreate(opened).AsLowercaseString());
+    PresentationReplaceResult replaced =
+        Profile::FromBrowserContext(opened->GetBrowserContext()) ==
+                browser->GetProfile()
+            ? ReplaceSplitPane(viewport_id, host, profile_key, displayed_split,
+                               pane, opened_tab, /*replacement_active=*/false,
+                               excluded_tabs)
+            : PresentationReplaceResult{};
+    if (!replaced.success) {
+      if (!CloseOpenedTab(browser, opened_tab)) {
+        LOG(ERROR) << "tangent-diag: link-to-split could not close the tab "
+                      "it opened after the replace failed";
+      }
+      return replaced;
+    }
+    replaced.opened_tabs = {opened_tab};
+    return replaced;
+  }
+
+  // Restores a saved row as an unselected tab at `index` with its durable
+  // TangentTabId, read back; nullptr (and nothing left open) otherwise.
+  content::WebContents *MaterializeSavedRow(Browser *browser,
+                                            const TabId &tab_id,
+                                            const GURL &url, int index) {
+    sessions::SerializedNavigationEntry navigation;
+    navigation.set_index(0);
+    navigation.set_virtual_url(url);
+    navigation.set_transition_type(ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+    navigation.set_is_restored(true);
+    std::vector<sessions::SerializedNavigationEntry> navigations;
+    navigations.push_back(std::move(navigation));
+    std::map<std::string, std::string> extra_data;
+    extra_data.emplace(std::string(TangentTabId::kExtraDataKey),
+                       tab_id.value());
+    content::WebContents *contents = chrome::AddRestoredTab(
+        browser, navigations, index, /*selected_navigation=*/0,
+        /*extension_app_id=*/std::string(), /*group=*/std::nullopt,
+        /*select=*/false, /*pin=*/false, base::TimeTicks(), base::Time(),
+        /*session_storage_namespace=*/nullptr,
+        sessions::SerializedUserAgentOverride(), extra_data,
+        /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
+    const base::Uuid *restored = contents ? TangentTabId::Get(contents) : nullptr;
+    if (restored && restored->AsLowercaseString() == tab_id.value() &&
+        Profile::FromBrowserContext(contents->GetBrowserContext()) ==
+            browser->GetProfile()) {
+      return contents;
+    }
+    if (contents) {
+      TabStripModel *model = browser->tab_strip_model();
+      const int at = model->GetIndexOfWebContents(contents);
+      if (at != TabStripModel::kNoTab) {
+        model->DetachAndDeleteWebContentsAt(at);
+      }
+    }
+    return nullptr;
+  }
+
+  PresentationReplaceResult
+  PresentSavedSplit(const ViewportId &viewport_id, HostHandle host,
+                    const ProfileKey &profile_key,
+                    const workspace::SavedSplitPresentation &saved,
+                    const std::vector<TabId> &excluded_tabs) override {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    TangentBrowserView *view = ResolveViewportView(viewport_id.value());
+    TransplantController *transplant =
+        view ? view->transplant_controller() : nullptr;
+    if (!browser || !transplant ||
+        (saved.active_pane != 0 && saved.active_pane != 1) ||
+        std::ranges::contains(excluded_tabs, saved.panes[0].tab_id) ||
+        std::ranges::contains(excluded_tabs, saved.panes[1].tab_id)) {
+      return {};
+    }
+    TabStripModel *model = browser->tab_strip_model();
+    std::array<content::WebContents *, 2> contents{
+        ResolveTabInHost(browser, saved.panes[0].tab_id),
+        ResolveTabInHost(browser, saved.panes[1].tab_id)};
+    // A row live anywhere else in the profile (another space, the favorites
+    // host) is never born twice: refused before anything opens.
+    for (int i = 0; i < 2; ++i) {
+      const GURL url(saved.panes[i].url);
+      if (!contents[i] &&
+          (!url.is_valid() ||
+           TangentTabId::FindLive(
+               profile_key.value(),
+               base::Uuid::ParseLowercase(saved.panes[i].tab_id.value())))) {
+        return {};
+      }
+    }
+    const auto split_of =
+        [&](content::WebContents *candidate)
+        -> std::optional<split_tabs::SplitTabId> {
+      const int index = candidate ? model->GetIndexOfWebContents(candidate)
+                                  : TabStripModel::kNoTab;
+      return index == TabStripModel::kNoTab ? std::nullopt
+                                            : model->GetSplitForTab(index);
+    };
+    const std::optional<split_tabs::SplitTabId> split0 = split_of(contents[0]);
+    const std::optional<split_tabs::SplitTabId> split1 = split_of(contents[1]);
+    if (contents[0] && contents[1] && split0 && split0 == split1) {
+      // Already formed (both rows loaded): show it, in its model order.
+      return Replace(viewport_id, host, host, profile_key,
+                     saved.panes[saved.active_pane].tab_id,
+                     /*require_target=*/true, excluded_tabs);
+    }
+    // A row already in some other split would have to leave it; refused.
+    if (split0 || split1 || std::exchange(fail_next_replace_for_testing_, false)) {
+      return {};
+    }
+    if (contents[0] && contents[1] &&
+        model->IsTabPinned(model->GetIndexOfWebContents(contents[0])) !=
+            model->IsTabPinned(model->GetIndexOfWebContents(contents[1]))) {
+      return {};
+    }
+
+    // Prepare: load the missing rows in the background, each placed so the
+    // pair is adjacent in pane order and AddToNewSplit moves nothing.
+    std::vector<TabId> opened;
+    const auto unwind = [&](PresentationReplaceResult failed) {
+      for (const TabId &tab : opened) {
+        if (!CloseOpenedTab(browser, tab)) {
+          LOG(ERROR) << "tangent-diag: saved-split could not close a row it "
+                        "loaded";
+          failed.previous_restored = false;
+        }
+      }
+      return failed;
+    };
+    for (int i = 0; i < 2; ++i) {
+      if (contents[i]) {
+        continue;
+      }
+      content::WebContents *other = contents[1 - i];
+      const int other_index =
+          other ? model->GetIndexOfWebContents(other) : TabStripModel::kNoTab;
+      const int index = other_index == TabStripModel::kNoTab
+                            ? model->count()
+                            : (i == 0 ? other_index : other_index + 1);
+      contents[i] = MaterializeSavedRow(browser, saved.panes[i].tab_id,
+                                        GURL(saved.panes[i].url), index);
+      if (!contents[i]) {
+        return unwind({});
+      }
+      opened.push_back(saved.panes[i].tab_id);
+    }
+    // Two live rows that sit apart: pane 1 moves next to pane 0 (and back on
+    // failure).
+    const int moved_from = model->GetIndexOfWebContents(contents[1]);
+    bool moved = false;
+    {
+      const int first_index = model->GetIndexOfWebContents(contents[0]);
+      if (moved_from != first_index + 1) {
+        model->MoveWebContentsAt(
+            moved_from, moved_from < first_index ? first_index : first_index + 1,
+            /*select_after_move=*/false);
+        moved = true;
+      }
+    }
+    const int index0 = model->GetIndexOfWebContents(contents[0]);
+    const int index1 = model->GetIndexOfWebContents(contents[1]);
+    const auto put_back = [&]() {
+      if (moved) {
+        model->MoveWebContentsAt(model->GetIndexOfWebContents(contents[1]),
+                                 moved_from, /*select_after_move=*/false);
+      }
+    };
+    if (index1 != index0 + 1) {
+      put_back();
+      return unwind({});
+    }
+    // Native first: both panes attach in pane order and read back.
+    const std::array<TransplantPane, 2> panes{
+        TransplantPane{contents[0], browser},
+        TransplantPane{contents[1], browser}};
+    bool previous_restored = true;
+    if (!transplant->ReplaceAttachedSplit(panes, saved.active_pane,
+                                          saved.ratio, &previous_restored)) {
+      put_back();
+      PresentationReplaceResult failed;
+      failed.previous_restored = previous_restored;
+      return unwind(failed);
+    }
+    // The model commit: the active pane becomes the host's active tab, the
+    // split forms with the saved shape, and the whole of it reads back.
+    model->ActivateTabAt(saved.active_pane == 0 ? index0 : index1);
+    const split_tabs::SplitTabId split_id = model->AddToNewSplit(
+        {index0, index1},
+        split_tabs::SplitTabVisualData(ModelLayout(saved.layout), saved.ratio),
+        split_tabs::SplitTabCreatedSource::kTabContextMenu);
+    split_tabs::SplitTabData *data = model->GetSplitData(split_id);
+    const std::vector<tabs::TabInterface *> order =
+        data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
+    if (order.size() != 2 || order[0]->GetContents() != contents[0] ||
+        order[1]->GetContents() != contents[1] ||
+        data->visual_data()->split_ratio() != saved.ratio ||
+        data->visual_data()->split_layout() != ModelLayout(saved.layout)) {
+      LOG(ERROR) << "tangent-diag: saved split did not read back as formed";
+      if (data) {
+        model->RemoveSplit(split_id);
+      }
+      put_back();
+      PresentationReplaceResult failed;
+      failed.previous_restored = false;
+      return unwind(failed);
+    }
+    PresentationReplaceResult result;
+    result.success = true;
+    result.formed_split = true;
+    result.opened_tabs = opened;
+    result.displayed_split = DisplayedSplit{
+        TabId(split_id.ToString()),
+        {DisplayedTab{saved.panes[0].tab_id, /*is_favorite=*/false},
+         DisplayedTab{saved.panes[1].tab_id, /*is_favorite=*/false}},
+        saved.active_pane};
+    return result;
+  }
+
+  bool UnwindSplitEffect(HostHandle host, const ProfileKey &profile_key,
+                         const DisplayedSplit &split,
+                         const std::vector<TabId> &opened_tabs,
+                         bool formed_split) override {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    if (!browser) {
+      return false;
+    }
+    TabStripModel *model = browser->tab_strip_model();
+    if (formed_split) {
+      content::WebContents *pane =
+          ResolveTabInHost(browser, split.panes[0].tab_id);
+      const int index = model->GetIndexOfWebContents(pane);
+      const std::optional<split_tabs::SplitTabId> split_id =
+          index == TabStripModel::kNoTab ? std::nullopt
+                                         : model->GetSplitForTab(index);
+      if (split_id && split_id->ToString() == split.split_id.value()) {
+        model->RemoveSplit(*split_id);
+      }
+      if (split_id && model->ContainsSplit(*split_id)) {
+        return false;
+      }
+    }
+    bool closed = true;
+    for (const TabId &tab : opened_tabs) {
+      closed &= CloseOpenedTab(browser, tab);
+    }
+    return closed;
+  }
+
   // Closes a tab this backend opened for a split that did not form, and
   // reads back that it is gone from `browser`.
   bool CloseOpenedTab(Browser *browser, const TabId &tab_id) {
@@ -4521,6 +4932,50 @@ void TangentWorkspaceService::OpenUrlInSplit(const std::string &viewport_id,
                                url.spec(), side, std::move(callback));
 }
 
+void TangentWorkspaceService::SetSplitLayout(const std::string &viewport_id,
+                                             TabTarget target,
+                                             workspace::SplitLayout layout,
+                                             TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->SetSplitLayout(ViewportId(viewport_id), std::move(target),
+                               layout, std::move(callback));
+}
+
+void TangentWorkspaceService::ReplaceSplitPane(const std::string &viewport_id,
+                                               TabTarget target,
+                                               TabTarget replacement,
+                                               bool replacement_active,
+                                               TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->ReplaceSplitPane(ViewportId(viewport_id), std::move(target),
+                                 std::move(replacement), replacement_active,
+                                 std::move(callback));
+}
+
+void TangentWorkspaceService::OpenUrlReplacingOtherPane(
+    const std::string &viewport_id, TabTarget source, const GURL &url,
+    TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!url.is_valid()) {
+    if (callback) {
+      std::move(callback).Run(workspace::TabSelectionOutcome::kInvalidRequest);
+    }
+    return;
+  }
+  coordinator_->OpenUrlReplacingOtherPane(ViewportId(viewport_id),
+                                          std::move(source), url.spec(),
+                                          std::move(callback));
+}
+
+void TangentWorkspaceService::PresentSavedSplit(
+    const std::string &viewport_id, workspace::ProfileKey profile_key,
+    workspace::SavedSplitPresentation saved, TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->PresentSavedSplit(ViewportId(viewport_id),
+                                  std::move(profile_key), std::move(saved),
+                                  std::move(callback));
+}
+
 void TangentWorkspaceService::CloseSplit(const std::string &viewport_id,
                                          TabTarget target,
                                          TabSelectionCallback callback) {
@@ -4959,6 +5414,14 @@ void TangentWorkspaceService::PromotePeek(
     workspace::WorkspaceCoordinator::PeekCommandCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->PromotePeek(std::move(target), std::move(callback));
+}
+
+void TangentWorkspaceService::PromotePeekToSplit(
+    workspace::PeekCommandTarget target, workspace::TabTarget partner,
+    workspace::WorkspaceCoordinator::PeekCommandCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->PromotePeekToSplit(std::move(target), std::move(partner),
+                                   std::move(callback));
 }
 
 void TangentWorkspaceService::OnPeekResourceLost(workspace::PeekTarget target) {

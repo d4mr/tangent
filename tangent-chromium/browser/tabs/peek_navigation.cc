@@ -3,6 +3,8 @@
 
 #include "tangent/browser/tabs/peek_navigation.h"
 
+#include "tangent/browser/tabs/split_link_routing.h"
+
 #include <memory>
 #include <optional>
 
@@ -550,6 +552,8 @@ void MaybeAddPeekNavigationThrottle(
   // The one navigation-throttle hook Tangent has: a WebKit carrier's page
   // lives in WebKit, so nothing may navigate its renderer-less contents.
   MaybeAddCarrierNavigationThrottle(registry);
+  // A split pane's "Open Links in Other Pane" (split_link_routing.h).
+  MaybeAddSplitLinkThrottle(registry);
 }
 
 namespace {

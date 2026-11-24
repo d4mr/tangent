@@ -8,9 +8,11 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 
+#include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 
 namespace tangent {
 
@@ -41,16 +43,26 @@ using browser_view_internal::kSpaceMenuNewFolder;
 using browser_view_internal::kSpaceMenuNewProfile;
 using browser_view_internal::kSpaceMenuProfileBase;
 using browser_view_internal::kSpaceMenuRename;
+using browser_view_internal::kSplitMenuChangeIcon;
 using browser_view_internal::kSplitMenuCloseBoth;
+using browser_view_internal::kSplitMenuCopyBothLinks;
+using browser_view_internal::kSplitMenuLayout;
+using browser_view_internal::kSplitMenuOpen;
 using browser_view_internal::kSplitMenuPane0;
 using browser_view_internal::kSplitMenuPane1;
 using browser_view_internal::kSplitMenuPaneBase;
 using browser_view_internal::kSplitMenuPaneStride;
+using browser_view_internal::kSplitMenuRemove;
+using browser_view_internal::kSplitMenuRename;
+using browser_view_internal::kSplitMenuResetNameIcon;
 using browser_view_internal::kSplitMenuResetRatio;
+using browser_view_internal::kSplitMenuSave;
 using browser_view_internal::kSplitMenuSeparate;
 using browser_view_internal::kSplitMenuSwap;
+using browser_view_internal::kSplitMenuUnsave;
 using browser_view_internal::kSplitPaneClose;
 using browser_view_internal::kSplitPaneCopyLink;
+using browser_view_internal::kSplitPaneLinksInOtherPane;
 using browser_view_internal::kSplitPaneRename;
 using browser_view_internal::kSplitPaneSeparate;
 using browser_view_internal::TabTargetForContents;
@@ -178,6 +190,10 @@ void TangentContextMenus::ShowExtensionContextMenu(
 
 void TangentContextMenus::ShowSavedFolderContextMenu(
     workspace::SavedTarget target) {
+  if (view_->saved_tabs_->SavedSplitOf(target)) {
+    ShowSavedSplitContextMenu(target);
+    return;
+  }
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
@@ -264,12 +280,26 @@ bool TangentContextMenus::ShowSplitContextMenu(
     return false;
   }
   menu_target_tab_ = command;
+  menu_target_split_folder_ = view_->saved_tabs_->SavedSplitFolderOf(command);
+  menu_split_stacked_ =
+      data->visual_data()->split_layout() == split_tabs::SplitTabLayout::kStacked;
   auto menu = std::make_unique<ui::SimpleMenuModel>(this);
   menu->AddItem(kSplitMenuSeparate, u"Separate Tabs");
   menu->AddItem(kSplitMenuSwap, u"Swap Sides");
   // Only while the panes are uneven.
   if (std::abs(data->visual_data()->split_ratio() - 0.5) > 0.005) {
-    menu->AddItem(kSplitMenuResetRatio, u"Reset to Equal Widths");
+    menu->AddItem(kSplitMenuResetRatio, menu_split_stacked_
+                                            ? u"Reset to Equal Heights"
+                                            : u"Reset to Equal Widths");
+  }
+  menu->AddItem(kSplitMenuLayout, menu_split_stacked_ ? u"Place Side by Side"
+                                                      : u"Stack Vertically");
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  if (menu_target_split_folder_) {
+    menu->AddItem(kSplitMenuUnsave, u"Unsave Split");
+    AddSavedSplitItems(*menu, *menu_target_split_folder_);
+  } else {
+    menu->AddItem(kSplitMenuSave, u"Save Split");
   }
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
   for (size_t pane = 0; pane < panes.size(); ++pane) {
@@ -281,6 +311,12 @@ bool TangentContextMenus::ShowSplitContextMenu(
     submenu->AddItem(base + kSplitPaneSeparate, u"Separate from Split");
     submenu->AddItem(base + kSplitPaneCopyLink, u"Copy Link");
     submenu->AddItem(base + kSplitPaneRename, u"Rename…");
+    // A WebKit pane's links never reach Chromium's navigation path, so the
+    // toggle could not keep its word there.
+    if (!TangentContentEngine::IsCarrier(pane_contents)) {
+      submenu->AddCheckItem(base + kSplitPaneLinksInOtherPane,
+                            u"Open Links in Other Pane");
+    }
     submenu->AddSeparator(ui::NORMAL_SEPARATOR);
     submenu->AddItem(base + kSplitPaneClose, u"Close Tab");
     split_pane_menu_models_[pane] = std::move(submenu);
@@ -295,9 +331,84 @@ bool TangentContextMenus::ShowSplitContextMenu(
                      split_pane_menu_models_[pane].get());
   }
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kSplitMenuCopyBothLinks, u"Copy Both Links");
   menu->AddItem(kSplitMenuCloseBoth, u"Close Both Tabs");
   RunContextMenu(std::move(menu));
   return true;
+}
+
+void TangentContextMenus::ShowSavedSplitContextMenu(
+    const workspace::SavedTarget& folder) {
+  const std::optional<TangentSavedTabBridge::SavedSplit> split =
+      view_->saved_tabs_->SavedSplitOf(folder);
+  if (!split) {
+    return;
+  }
+  // Loaded: the live split's menu, which knows it is saved.
+  const workspace::TabTarget first{
+      folder.profile_key,
+      workspace::TabId(split->panes[0].tab_id.AsLowercaseString())};
+  if (!view_->saved_tabs_->LoadedSavedSplitPanes(first).empty()) {
+    const auto live = TangentWorkspaceService::GetInstance()->Resolve(first);
+    if (live && ShowSplitContextMenu(first, live.host, live.contents)) {
+      return;
+    }
+  }
+  menu_target_tab_.reset();
+  menu_target_split_panes_ = {};
+  menu_target_split_folder_ = folder;
+  menu_split_stacked_ = split->layout == SavedSplitLayout::kStacked;
+  auto menu = std::make_unique<ui::SimpleMenuModel>(this);
+  menu->AddItem(kSplitMenuOpen, u"Open Split");
+  menu->AddItem(kSplitMenuSeparate, u"Separate Tabs");
+  menu->AddItem(kSplitMenuLayout, menu_split_stacked_ ? u"Place Side by Side"
+                                                      : u"Stack Vertically");
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kSplitMenuUnsave, u"Unsave Split");
+  AddSavedSplitItems(*menu, folder);
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kSplitMenuCopyBothLinks, u"Copy Both Links");
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kSplitMenuRemove, u"Remove Split");
+  RunContextMenu(std::move(menu));
+}
+
+void TangentContextMenus::AddSavedSplitItems(
+    ui::SimpleMenuModel& menu,
+    const workspace::SavedTarget& folder) {
+  menu.AddItem(kSplitMenuRename, u"Rename Split…");
+  menu.AddItem(kSplitMenuChangeIcon, u"Change Icon…");
+  const std::optional<TangentSavedTabBridge::SavedSplit> split =
+      view_->saved_tabs_->SavedSplitOf(folder);
+  if (split && (!split->title.empty() || !split->icon.empty())) {
+    menu.AddItem(kSplitMenuResetNameIcon, u"Reset Name and Icon");
+  }
+}
+
+std::u16string TangentContextMenus::SplitLinks() const {
+  std::array<std::string, 2> links;
+  if (menu_target_split_panes_[0] && menu_target_split_panes_[1]) {
+    for (size_t pane = 0; pane < links.size(); ++pane) {
+      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
+          *menu_target_split_panes_[pane]);
+      if (!resolved) {
+        return std::u16string();
+      }
+      links[pane] = TangentDisplayUrl(resolved.contents->GetVisibleURL());
+    }
+  } else if (menu_target_split_folder_) {
+    const std::optional<TangentSavedTabBridge::SavedSplit> split =
+        view_->saved_tabs_->SavedSplitOf(*menu_target_split_folder_);
+    if (!split) {
+      return std::u16string();
+    }
+    for (size_t pane = 0; pane < links.size(); ++pane) {
+      links[pane] = TangentDisplayUrl(split->panes[pane].url);
+    }
+  } else {
+    return std::u16string();
+  }
+  return base::UTF8ToUTF16(links[0] + "\n" + links[1]);
 }
 
 void TangentContextMenus::ExecuteSplitPaneCommand(int pane, int item) {
@@ -312,8 +423,13 @@ void TangentContextMenus::ExecuteSplitPaneCommand(int pane, int item) {
   }
   switch (item) {
     case kSplitPaneSeparate:
-      // The gateway keeps this pane's tab shown as the split dissolves.
+      // The gateway keeps this pane's tab shown as the split dissolves (a
+      // saved split's folder separates with it).
       view_->HandleSplitClose(target);
+      return;
+    case kSplitPaneLinksInOtherPane:
+      SetOpensLinksInOtherPane(resolved.contents,
+                               !OpensLinksInOtherPane(resolved.contents));
       return;
     case kSplitPaneCopyLink: {
       ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
@@ -349,6 +465,18 @@ void TangentContextMenus::ShowDevToolsDockMenu(int pane, std::string side) {
 }
 
 bool TangentContextMenus::IsCommandIdChecked(int command_id) const {
+  if (command_id >= kSplitMenuPaneBase &&
+      command_id < kSplitMenuPaneBase + 2 * kSplitMenuPaneStride &&
+      (command_id - kSplitMenuPaneBase) % kSplitMenuPaneStride ==
+          kSplitPaneLinksInOtherPane) {
+    const auto& pane =
+        menu_target_split_panes_[(command_id - kSplitMenuPaneBase) /
+                                 kSplitMenuPaneStride];
+    const auto resolved =
+        pane ? TangentWorkspaceService::GetInstance()->Resolve(*pane)
+             : TangentWorkspaceService::ResolvedTabTarget();
+    return resolved && OpensLinksInOtherPane(resolved.contents);
+  }
   switch (command_id) {
     case kDevToolsMenuDockRight:
     case kDevToolsMenuDockBottom:
@@ -539,8 +667,77 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       }
       return;
     case kSplitMenuSeparate:
+      // A saved split's separates its folder (HandleSplitClose routes a
+      // loaded one there too); an unloaded one has no live split.
       if (menu_target_tab_ && resolve_menu_tab()) {
         view_->HandleSplitClose(*menu_target_tab_);
+      } else if (!menu_target_tab_ && menu_target_split_folder_) {
+        view_->saved_tabs_->SeparateSplit(*menu_target_split_folder_);
+      }
+      return;
+    case kSplitMenuLayout: {
+      const workspace::SplitLayout layout =
+          menu_split_stacked_ ? workspace::SplitLayout::kSideBySide
+                              : workspace::SplitLayout::kStacked;
+      if (menu_target_tab_ && resolve_menu_tab()) {
+        view_->HandleSplitSetLayout(*menu_target_tab_, layout);
+      } else if (!menu_target_tab_ && menu_target_split_folder_) {
+        view_->saved_tabs_->SetSplitLayout(*menu_target_split_folder_, layout);
+      }
+      return;
+    }
+    case kSplitMenuSave:
+      if (menu_target_tab_ && resolve_menu_tab()) {
+        view_->saved_tabs_->SaveSplit(*menu_target_tab_, std::nullopt);
+      }
+      return;
+    case kSplitMenuUnsave:
+      if (menu_target_split_folder_) {
+        view_->saved_tabs_->UnsaveSplit(*menu_target_split_folder_);
+      }
+      return;
+    case kSplitMenuRename:
+      // The inline rename edits the tile in this window's sidebar.
+      if (menu_target_split_folder_ &&
+          menu_target_split_folder_->space_id.value() ==
+              view_->ActiveSpaceIdString() &&
+          view_->saved_tabs_->SavedSplitOf(*menu_target_split_folder_)) {
+        BeginSavedFolderRenameGpuiMac(
+            view_->gpui_handle_, menu_target_split_folder_->saved_id.value(),
+            menu_target_split_folder_->profile_key.value(),
+            menu_target_split_folder_->space_id.value());
+      }
+      return;
+    case kSplitMenuChangeIcon:
+      if (menu_target_split_folder_ &&
+          view_->saved_tabs_->SavedSplitOf(*menu_target_split_folder_)) {
+        BeginSavedFolderIconPickerGpuiMac(
+            view_->gpui_handle_, menu_target_split_folder_->saved_id.value(),
+            menu_target_split_folder_->profile_key.value(),
+            menu_target_split_folder_->space_id.value());
+      }
+      return;
+    case kSplitMenuResetNameIcon:
+      if (menu_target_split_folder_) {
+        view_->saved_tabs_->ResetSplitNameAndIcon(*menu_target_split_folder_);
+      }
+      return;
+    case kSplitMenuCopyBothLinks: {
+      const std::u16string links = SplitLinks();
+      if (!links.empty()) {
+        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+        writer.WriteText(links);
+      }
+      return;
+    }
+    case kSplitMenuOpen:
+      if (menu_target_split_folder_) {
+        view_->saved_tabs_->Activate(*menu_target_split_folder_);
+      }
+      return;
+    case kSplitMenuRemove:
+      if (menu_target_split_folder_) {
+        view_->saved_tabs_->RemoveSplit(*menu_target_split_folder_);
       }
       return;
     case kSplitMenuSwap:

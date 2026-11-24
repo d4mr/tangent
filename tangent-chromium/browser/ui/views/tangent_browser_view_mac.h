@@ -78,6 +78,8 @@ struct GpuiTabInfo {
   bool can_go_forward = false;
   uint8_t security_level = 0;
   uint32_t url_bar_color = 0;
+  // The host split this tab is in stacks its panes (SplitTabLayout::kStacked).
+  bool split_stacked = false;
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome for
@@ -262,12 +264,14 @@ void SetDevToolsDividersGpuiMac(
 std::optional<bool> DevToolsDividerDragGpuiMac(uintptr_t handle);
 
 // The host's pane facts for GPUI's page layout: a split and pane 0's share,
-// and which panes have DevTools docked (verified attachments).
+// which panes have DevTools docked (verified attachments), and whether the
+// split stacks its panes.
 void SetPagePanesGpuiMac(uintptr_t handle,
                          bool split,
                          float split_ratio,
                          bool devtools0,
-                         bool devtools1);
+                         bool devtools1,
+                         bool split_stacked);
 
 // The docked DevTools split gateway's host entries: the profile's saved split
 // at window creation, and a side chosen from the divider's native menu or by a
@@ -459,6 +463,10 @@ struct GpuiSavedTabInfo {
   bool has_peek = false;
   bool peek_is_loading = false;
   std::vector<uint8_t> peek_favicon_png;
+  // Folder rows only: 0 an ordinary folder, 1 a saved split side by side,
+  // 2 a saved split stacked (TangentSavedTabBridge reads the meta-info and
+  // requires exactly two URL rows; a malformed folder projects 0).
+  uint8_t split_layout = 0;
 };
 
 // The singular per-window attached Peek snapshot. This never enters

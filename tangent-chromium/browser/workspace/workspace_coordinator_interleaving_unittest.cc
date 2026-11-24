@@ -189,6 +189,54 @@ class ControlledPresentationBackend final : public PresentationBackend {
     return {};
   }
 
+  bool SetSplitLayout(const ViewportId& viewport_id,
+                      HostHandle host,
+                      const ProfileKey& profile_key,
+                      const DisplayedSplit& displayed_split,
+                      SplitLayout layout) override {
+    return false;
+  }
+
+  PresentationReplaceResult ReplaceSplitPane(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
+      int pane,
+      const TabId& replacement,
+      bool replacement_active,
+      const std::vector<TabId>& excluded_tabs) override {
+    return {};
+  }
+
+  PresentationReplaceResult OpenUrlReplacingPane(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
+      int pane,
+      const std::string& url,
+      const std::vector<TabId>& excluded_tabs) override {
+    return {};
+  }
+
+  PresentationReplaceResult PresentSavedSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const SavedSplitPresentation& saved,
+      const std::vector<TabId>& excluded_tabs) override {
+    return {};
+  }
+
+  bool UnwindSplitEffect(HostHandle host,
+                         const ProfileKey& profile_key,
+                         const DisplayedSplit& split,
+                         const std::vector<TabId>& opened_tabs,
+                         bool formed_split) override {
+    return false;
+  }
+
   bool UndoOpenUrlInSplit(const ViewportId& viewport_id,
                           HostHandle host,
                           const ProfileKey& profile_key,

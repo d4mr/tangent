@@ -22,6 +22,7 @@ using browser_view_internal::ParsePeekCommandTarget;
 using browser_view_internal::ParseSavedTarget;
 using browser_view_internal::ParseTabTarget;
 using browser_view_internal::SavedInsertBefore;
+using browser_view_internal::TabTargetForContents;
 using browser_view_internal::VisibleProfiles;
 using browser_view_internal::kDevToolsDockSides;
 
@@ -431,7 +432,12 @@ void TangentBrowserView::OnEventSavedTabRemoved(const base::DictValue& event) {
       base::Uuid::ParseLowercase(target.space_id.value());
   const std::optional<TangentSavedTabBridge::Row> row =
       resolved.bridge->RowForSavedId(space_id, saved_guid);
-  if (!row || row->is_folder || !row->tab_id.is_valid()) {
+  // A saved split's tile removes the split: its folder and both rows.
+  if (row && row->is_folder) {
+    saved_tabs_->RemoveSplit(std::move(target));
+    return;
+  }
+  if (!row || !row->tab_id.is_valid()) {
     return;
   }
   // Favorite rows use demote-then-remove inside the serialized coordinator
@@ -1016,6 +1022,27 @@ void TangentBrowserView::OnEventPeekPromoted(
   }
 }
 
+void TangentBrowserView::OnEventPeekOpenedInSplit(
+    const base::DictValue& event) {
+  std::optional<workspace::PeekCommandTarget> target =
+      ParsePeekCommandTarget(event, viewport_id_);
+  if (!target) {
+    return;
+  }
+  // The partner is the tab the space shows behind the Peek's anchor: its
+  // host's active tab, which the promotion does not move (a favourite's
+  // Peek promotes into the committed space beside it).
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
+  content::WebContents* behind =
+      host ? host->tab_strip_model()->GetActiveWebContents() : nullptr;
+  if (!behind) {
+    service->PromotePeek(std::move(*target));
+    return;
+  }
+  service->PromotePeekToSplit(std::move(*target), TabTargetForContents(behind));
+}
+
 content::NavigationController* TangentBrowserView::AttachedPeekController(
     const base::DictValue& event) {
   const std::optional<workspace::PeekCommandTarget> command =
@@ -1196,6 +1223,76 @@ void TangentBrowserView::OnEventSplitOpenUrl(const base::DictValue& event) {
     return;
   }
   HandleSplitOpenUrl(std::move(*target), *input, *side);
+}
+
+void TangentBrowserView::OnEventSplitSetLayout(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::string* layout = event.FindString("layout");
+  if (!target || !layout ||
+      (*layout != "side_by_side" && *layout != "stacked")) {
+    LOG(ERROR) << "split_set_layout: malformed event";
+    return;
+  }
+  HandleSplitSetLayout(std::move(*target),
+                       *layout == "stacked"
+                           ? workspace::SplitLayout::kStacked
+                           : workspace::SplitLayout::kSideBySide);
+}
+
+void TangentBrowserView::OnEventSplitReplacePane(
+    const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const base::DictValue* replacement = event.FindDict("replacement");
+  const std::string* profile_key =
+      replacement ? replacement->FindString("profile_key") : nullptr;
+  const std::string* tab_id =
+      replacement ? replacement->FindString("tab_id") : nullptr;
+  if (!target || !profile_key || !tab_id) {
+    LOG(ERROR) << "split_replace_pane: malformed event";
+    return;
+  }
+  HandleSplitReplacePane(std::move(*target),
+                         workspace::TabTarget{workspace::ProfileKey(*profile_key),
+                                              workspace::TabId(*tab_id)});
+}
+
+void TangentBrowserView::OnEventSplitSave(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::optional<InsertAnchor> anchor =
+      ParseInsertAnchor(event, "before_saved_id");
+  if (!target || !anchor) {
+    LOG(ERROR) << "split_save: malformed event";
+    return;
+  }
+  saved_tabs_->SaveSplit(std::move(*target), SavedInsertBefore(*anchor));
+}
+
+void TangentBrowserView::OnEventSavedSplitUnsaved(
+    const base::DictValue& event) {
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
+    saved_tabs_->UnsaveSplit(std::move(*target));
+  }
+}
+
+void TangentBrowserView::OnEventSavedSplitCreated(
+    const base::DictValue& event) {
+  bool malformed = false;
+  const std::optional<workspace::SplitSide> side =
+      ParseSplitSide(event, &malformed);
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
+  const base::DictValue* tab = event.FindDict("tab");
+  const std::string* profile_key =
+      tab ? tab->FindString("profile_key") : nullptr;
+  const std::string* tab_id = tab ? tab->FindString("tab_id") : nullptr;
+  if (!target || !side || malformed || !profile_key || !tab_id) {
+    LOG(ERROR) << "saved_split_created: malformed event";
+    return;
+  }
+  saved_tabs_->CreateSplitFromRow(
+      std::move(*target),
+      workspace::TabTarget{workspace::ProfileKey(*profile_key),
+                           workspace::TabId(*tab_id)},
+      *side);
 }
 
 void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {

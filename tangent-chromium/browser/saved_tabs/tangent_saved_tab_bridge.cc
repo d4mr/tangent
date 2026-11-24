@@ -4,6 +4,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "base/auto_reset.h"
@@ -14,6 +15,7 @@
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -177,7 +179,59 @@ std::optional<size_t> DescendantCount(const bookmarks::BookmarkNode* folder) {
   return nodes.size();
 }
 
+// The shape a folder stores, when it is a well-formed saved split: a known
+// `tangent.split.layout`, and exactly two children, both URL rows
+//. Anything else is an ordinary folder.
+std::optional<std::pair<SavedSplitLayout, double>> SavedSplitShapeOf(
+    const bookmarks::BookmarkNode* folder) {
+  std::string layout_name;
+  if (!folder || !folder->is_folder() ||
+      !folder->GetMetaInfo(kSavedSplitLayoutKey, &layout_name)) {
+    return std::nullopt;
+  }
+  const std::optional<SavedSplitLayout> layout =
+      ParseSavedSplitLayout(layout_name);
+  if (!layout || folder->children().size() != 2 ||
+      !folder->children()[0]->is_url() || !folder->children()[1]->is_url()) {
+    return std::nullopt;
+  }
+  double ratio = 0.5;
+  std::string ratio_text;
+  if (folder->GetMetaInfo(kSavedSplitRatioKey, &ratio_text)) {
+    double parsed = 0.0;
+    if (base::StringToDouble(ratio_text, &parsed) && parsed > 0.0 &&
+        parsed < 1.0) {
+      ratio = parsed;
+    }
+  }
+  return std::make_pair(*layout, ratio);
+}
+
+bool IsSavedSplitRatio(double ratio) {
+  return std::isfinite(ratio) && ratio > 0.0 && ratio < 1.0;
+}
+
 }  // namespace
+
+std::string_view SavedSplitLayoutName(SavedSplitLayout layout) {
+  switch (layout) {
+    case SavedSplitLayout::kSideBySide:
+      return "side_by_side";
+    case SavedSplitLayout::kStacked:
+      return "stacked";
+  }
+  return "side_by_side";
+}
+
+std::optional<SavedSplitLayout> ParseSavedSplitLayout(std::string_view name) {
+  if (name == "side_by_side") {
+    return SavedSplitLayout::kSideBySide;
+  }
+  if (name == "stacked") {
+    return SavedSplitLayout::kStacked;
+  }
+  return std::nullopt;
+}
 
 // static
 TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
@@ -517,7 +571,8 @@ bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
   bool is_favorite = false;
   const bookmarks::BookmarkNode* node =
       NodeForSavedId(space_id, saved_id, &is_favorite);
-  if (!node || !model_) {
+  // A saved split's row goes only with its split (RemoveSavedSplit).
+  if (!node || !model_ || SavedSplitShapeOf(node->parent())) {
     return false;
   }
   model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
@@ -727,6 +782,290 @@ bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
   return true;
 }
 
+// static
+std::optional<TangentSavedTabBridge::SavedSplit>
+TangentSavedTabBridge::ReadSavedSplit(const bookmarks::BookmarkNode* folder) {
+  const std::optional<std::pair<SavedSplitLayout, double>> shape =
+      SavedSplitShapeOf(folder);
+  if (!shape) {
+    return std::nullopt;
+  }
+  SavedSplit split;
+  split.folder_id = folder->uuid();
+  split.title = folder->GetTitle();
+  folder->GetMetaInfo(kIconKey, &split.icon);
+  split.layout = shape->first;
+  split.ratio = shape->second;
+  for (size_t pane = 0; pane < 2; ++pane) {
+    split.panes[pane] =
+        MakeRow(folder->children()[pane].get(), /*is_favorite=*/false);
+    split.panes[pane].depth = 1;
+  }
+  return split;
+}
+
+std::optional<TangentSavedTabBridge::SavedSplit>
+TangentSavedTabBridge::GetSavedSplit(const base::Uuid& space_id,
+                                     const base::Uuid& folder_id) const {
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
+  return node ? ReadSavedSplit(node) : std::nullopt;
+}
+
+std::optional<TangentSavedTabBridge::SavedSplit>
+TangentSavedTabBridge::SavedSplitForTabId(const base::Uuid& space_id,
+                                          const base::Uuid& tab_id) const {
+  const std::optional<Row> row = RowForTabId(space_id, tab_id);
+  if (!row || row->is_favorite || row->is_folder) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(space_id, row->saved_id);
+  // The space folder itself carries no split entries, so a root row reads
+  // as no split here.
+  return node && node->parent() ? ReadSavedSplit(node->parent())
+                                : std::nullopt;
+}
+
+bool TangentSavedTabBridge::TabIdBound(const base::Uuid& tab_id) const {
+  const FolderLookup root = LookupRoot();
+  if (root.state == LookupState::kAbsent) {
+    return false;
+  }
+  if (root.state == LookupState::kConflict) {
+    return true;
+  }
+  std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
+  if (!CollectTabIdMatches(root.node, tab_id, /*is_favorite=*/false,
+                           &matches)) {
+    return true;
+  }
+  return !matches.empty();
+}
+
+bool TangentSavedTabBridge::SavedSplitReadsBack(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id,
+    const std::array<base::Uuid, 2>& pane_tabs,
+    SavedSplitLayout layout,
+    double ratio) const {
+  const std::optional<SavedSplit> split = GetSavedSplit(space_id, folder_id);
+  return split && split->layout == layout && split->ratio == ratio &&
+         split->panes[0].tab_id == pane_tabs[0] &&
+         split->panes[1].tab_id == pane_tabs[1];
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::CreateSavedSplit(
+    const base::Uuid& space_id,
+    const std::string& space_name,
+    const std::array<SavedSplitPane, 2>& panes,
+    SavedSplitLayout layout,
+    double ratio,
+    std::optional<InsertBefore> before) {
+  if (!ready() || !model_ || !space_id.is_valid() ||
+      !IsSavedSplitRatio(ratio) || panes[0].tab_id == panes[1].tab_id) {
+    return std::nullopt;
+  }
+  for (const SavedSplitPane& pane : panes) {
+    // Identity is never rewritten: a tab already saved anywhere cannot
+    // become a second row.
+    if (!pane.url.is_valid() || !pane.tab_id.is_valid() ||
+        TabIdBound(pane.tab_id)) {
+      return std::nullopt;
+    }
+  }
+  // An anchored insert needs the folder its anchor lives in.
+  if (before && LookupSpaceFolder(space_id).state != LookupState::kFound) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* space =
+      EnsureSpaceFolder(space_id, space_name);
+  const std::optional<size_t> index =
+      space ? InsertionIndex(space, before) : std::nullopt;
+  if (!index) {
+    return std::nullopt;
+  }
+  std::optional<base::Uuid> folder_id;
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    bookmarks::BookmarkNode::MetaInfoMap folder_meta;
+    folder_meta[kSavedSplitLayoutKey] = std::string(SavedSplitLayoutName(layout));
+    folder_meta[kSavedSplitRatioKey] = base::NumberToString(ratio);
+    const bookmarks::BookmarkNode* folder =
+        model_->AddFolder(space, *index, std::u16string(), &folder_meta);
+    if (folder) {
+      folder_id = folder->uuid();
+      for (size_t pane = 0; pane < panes.size(); ++pane) {
+        bookmarks::BookmarkNode::MetaInfoMap row_meta;
+        row_meta[kTabUuidKey] = panes[pane].tab_id.AsLowercaseString();
+        model_->AddURL(folder, pane, panes[pane].title, panes[pane].url,
+                       &row_meta);
+      }
+    }
+  }
+  const bool committed =
+      folder_id &&
+      SavedSplitReadsBack(space_id, *folder_id,
+                          {panes[0].tab_id, panes[1].tab_id}, layout, ratio);
+  if (folder_id && !committed) {
+    LOG(ERROR) << "tangent-diag: saved split did not read back; removing it";
+    if (const bookmarks::BookmarkNode* written =
+            NodeInSpaceTree(space_id, *folder_id)) {
+      model_->Remove(written, bookmarks::metrics::BookmarkEditSource::kUser,
+                     FROM_HERE);
+    }
+  }
+  EndProjectionSuppression();
+  return committed ? folder_id : std::nullopt;
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::CreateSavedSplitFromRow(
+    const base::Uuid& space_id,
+    const base::Uuid& row_id,
+    const SavedSplitPane& joining,
+    int joining_pane,
+    SavedSplitLayout layout,
+    double ratio) {
+  if (!ready() || !model_ || (joining_pane != 0 && joining_pane != 1) ||
+      !IsSavedSplitRatio(ratio) || !joining.url.is_valid() ||
+      !joining.tab_id.is_valid() || TabIdBound(joining.tab_id)) {
+    return std::nullopt;
+  }
+  const FolderLookup space = LookupSpaceFolder(space_id);
+  const bookmarks::BookmarkNode* row = NodeInSpaceTree(space_id, row_id);
+  const std::optional<base::Uuid> row_tab =
+      row && row->is_url() ? TabUuidOf(row) : std::nullopt;
+  if (space.state != LookupState::kFound || !row_tab ||
+      row->parent() != space.node || *row_tab == joining.tab_id) {
+    return std::nullopt;
+  }
+  const size_t index = *space.node->GetIndexOf(row);
+  const std::array<base::Uuid, 2> pane_tabs =
+      joining_pane == 0 ? std::array{joining.tab_id, *row_tab}
+                        : std::array{*row_tab, joining.tab_id};
+  std::optional<base::Uuid> folder_id;
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    bookmarks::BookmarkNode::MetaInfoMap folder_meta;
+    folder_meta[kSavedSplitLayoutKey] = std::string(SavedSplitLayoutName(layout));
+    folder_meta[kSavedSplitRatioKey] = base::NumberToString(ratio);
+    const bookmarks::BookmarkNode* folder =
+        model_->AddFolder(space.node, index, std::u16string(), &folder_meta);
+    if (folder) {
+      folder_id = folder->uuid();
+      model_->Move(row, folder, 0);
+      bookmarks::BookmarkNode::MetaInfoMap row_meta;
+      row_meta[kTabUuidKey] = joining.tab_id.AsLowercaseString();
+      model_->AddURL(folder, static_cast<size_t>(joining_pane), joining.title,
+                     joining.url, &row_meta);
+    }
+  }
+  const bool committed =
+      folder_id &&
+      SavedSplitReadsBack(space_id, *folder_id, pane_tabs, layout, ratio);
+  if (folder_id && !committed) {
+    // Undo: the row back to its place, then the folder (with whatever the
+    // joining row became) removed.
+    LOG(ERROR) << "tangent-diag: saved split from a row did not read back; "
+                  "restoring the row";
+    const bookmarks::BookmarkNode* moved = NodeInSpaceTree(space_id, row_id);
+    if (moved && moved->parent() != space.node) {
+      model_->Move(moved, space.node, index);
+    }
+    if (const bookmarks::BookmarkNode* written =
+            NodeInSpaceTree(space_id, *folder_id)) {
+      model_->Remove(written, bookmarks::metrics::BookmarkEditSource::kUser,
+                     FROM_HERE);
+    }
+  }
+  EndProjectionSuppression();
+  return committed ? folder_id : std::nullopt;
+}
+
+bool TangentSavedTabBridge::SetSavedSplitShape(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id,
+    SavedSplitLayout layout,
+    double ratio,
+    const std::array<base::Uuid, 2>& pane_tabs) {
+  const bookmarks::BookmarkNode* folder = NodeInSpaceTree(space_id, folder_id);
+  const std::optional<SavedSplit> split =
+      folder ? ReadSavedSplit(folder) : std::nullopt;
+  if (!split || !model_ || !IsSavedSplitRatio(ratio)) {
+    return false;
+  }
+  const bool in_order = split->panes[0].tab_id == pane_tabs[0] &&
+                        split->panes[1].tab_id == pane_tabs[1];
+  const bool reversed = split->panes[0].tab_id == pane_tabs[1] &&
+                        split->panes[1].tab_id == pane_tabs[0];
+  if (!in_order && !reversed) {
+    return false;
+  }
+  if (in_order && split->layout == layout && split->ratio == ratio) {
+    return true;
+  }
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    if (reversed) {
+      model_->Move(folder->children()[1].get(), folder, 0);
+    }
+    model_->SetNodeMetaInfo(folder, kSavedSplitLayoutKey,
+                            std::string(SavedSplitLayoutName(layout)));
+    model_->SetNodeMetaInfo(folder, kSavedSplitRatioKey,
+                            base::NumberToString(ratio));
+  }
+  EndProjectionSuppression();
+  return SavedSplitReadsBack(space_id, folder_id, pane_tabs, layout, ratio);
+}
+
+bool TangentSavedTabBridge::DissolveSavedSplit(const base::Uuid& space_id,
+                                               const base::Uuid& folder_id) {
+  const std::optional<SavedSplit> split = GetSavedSplit(space_id, folder_id);
+  if (!split || !DeleteFolderPromotingChildren(space_id, folder_id)) {
+    return false;
+  }
+  // Read back: the folder is gone and both rows are still rows of the
+  // space, siblings in pane order.
+  const bookmarks::BookmarkNode* first =
+      NodeInSpaceTree(space_id, split->panes[0].saved_id);
+  const bookmarks::BookmarkNode* second =
+      NodeInSpaceTree(space_id, split->panes[1].saved_id);
+  return !NodeInSpaceTree(space_id, folder_id) && first && second &&
+         first->parent() == second->parent() &&
+         *first->parent()->GetIndexOf(first) + 1 ==
+             *second->parent()->GetIndexOf(second);
+}
+
+bool TangentSavedTabBridge::RemoveSavedSplit(const base::Uuid& space_id,
+                                             const base::Uuid& folder_id) {
+  if (!GetSavedSplit(space_id, folder_id) ||
+      !DeleteFolderWithContents(space_id, folder_id)) {
+    return false;
+  }
+  return !NodeInSpaceTree(space_id, folder_id);
+}
+
+bool TangentSavedTabBridge::ResetSavedSplitNameAndIcon(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id) {
+  const bookmarks::BookmarkNode* folder = NodeInSpaceTree(space_id, folder_id);
+  if (!folder || !ReadSavedSplit(folder) || !model_) {
+    return false;
+  }
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    model_->SetTitle(folder, std::u16string(),
+                     bookmarks::metrics::BookmarkEditSource::kUser);
+    model_->DeleteNodeMetaInfo(folder, kIconKey);
+  }
+  EndProjectionSuppression();
+  const std::optional<SavedSplit> reset = GetSavedSplit(space_id, folder_id);
+  return reset && reset->title.empty() && reset->icon.empty();
+}
+
 bool TangentSavedTabBridge::DeleteFolderPromotingChildren(
     const base::Uuid& space_id,
     const base::Uuid& folder_id) {
@@ -807,6 +1146,11 @@ bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
       return false;
     }
     target = space.node;
+  }
+  // A saved split holds exactly its two rows: nothing moves into one, and
+  // neither row moves out on its own (separate dissolves it whole).
+  if (SavedSplitShapeOf(target) || SavedSplitShapeOf(node->parent())) {
+    return false;
   }
   // Cycle guard: a folder must never move into its own subtree (target ==
   // node covers the degenerate self-drop).
@@ -1891,6 +2235,10 @@ TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
   }
   if (row.is_folder) {
     node->GetMetaInfo(kIconKey, &row.icon);
+    if (const auto shape = SavedSplitShapeOf(node)) {
+      row.split_layout = shape->first;
+      row.split_ratio = shape->second;
+    }
   }
   row.title = node->GetTitle();
   row.is_favorite = is_favorite;

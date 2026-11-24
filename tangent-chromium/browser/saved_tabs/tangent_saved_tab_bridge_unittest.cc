@@ -1482,5 +1482,297 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
   EXPECT_EQ(target_model()->other_node()->children().size(), target_nodes);
 }
 
+// Saved splits: a folder of exactly two URL
+// rows tagged with the split entries. Each test reads the BookmarkModel
+// itself, never only the bridge's projection.
+TangentSavedTabBridge::SavedSplitPane SplitPane(const std::string& url,
+                                                const base::Uuid& tab_id) {
+  return {GURL(url), u"pane", tab_id};
+}
+
+TEST_F(TangentSavedTabBridgeTest, SaveSplitWritesOneFolderOfTwoRowsInPaneOrder) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> anchor = AddRow(NewUuid(), "https://a.test/");
+  ASSERT_TRUE(anchor);
+  const base::Uuid left = NewUuid();
+  const base::Uuid right = NewUuid();
+  CountingObserver observer;
+  bridge()->AddObserver(&observer);
+  ASSERT_EQ(observer.changed, 1);
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", left),
+       SplitPane("https://right.test/", right)},
+      SavedSplitLayout::kStacked, 0.3, Before(*anchor));
+  bridge()->RemoveObserver(&observer);
+  ASSERT_TRUE(folder_id);
+  // One grouped change: one projection invalidation beyond the initial sync.
+  EXPECT_EQ(observer.changed, 2);
+
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  ASSERT_EQ(space_folder->children().size(), 2u);
+  const bookmarks::BookmarkNode* folder = space_folder->children()[0].get();
+  EXPECT_EQ(folder->uuid(), *folder_id);
+  EXPECT_TRUE(folder->GetTitle().empty());
+  std::string layout;
+  std::string ratio;
+  ASSERT_TRUE(folder->GetMetaInfo(kSavedSplitLayoutKey, &layout));
+  ASSERT_TRUE(folder->GetMetaInfo(kSavedSplitRatioKey, &ratio));
+  EXPECT_EQ(layout, "stacked");
+  EXPECT_EQ(ratio, "0.3");
+  ASSERT_EQ(folder->children().size(), 2u);
+  EXPECT_EQ(folder->children()[0]->url(), GURL("https://left.test/"));
+  EXPECT_EQ(folder->children()[1]->url(), GURL("https://right.test/"));
+
+  // The projection: the folder row carries the split, its rows follow.
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(rows.size(), 4u);
+  EXPECT_TRUE(rows[0].is_folder);
+  EXPECT_EQ(rows[0].split_layout, SavedSplitLayout::kStacked);
+  EXPECT_DOUBLE_EQ(rows[0].split_ratio, 0.3);
+  EXPECT_EQ(rows[1].tab_id, left);
+  EXPECT_EQ(rows[1].depth, 1);
+  EXPECT_EQ(rows[2].tab_id, right);
+  EXPECT_FALSE(rows[3].is_folder);
+  EXPECT_FALSE(rows[3].split_layout);
+
+  const std::optional<TangentSavedTabBridge::SavedSplit> by_tab =
+      bridge()->SavedSplitForTabId(space_id_, right);
+  ASSERT_TRUE(by_tab);
+  EXPECT_EQ(by_tab->folder_id, *folder_id);
+  EXPECT_EQ(by_tab->panes[0].tab_id, left);
+  // A root row is in no split.
+  EXPECT_FALSE(bridge()->SavedSplitForTabId(space_id_, rows[3].tab_id));
+}
+
+TEST_F(TangentSavedTabBridgeTest, SaveSplitRefusesABoundTabAndABadShape) {
+  WaitForModelLoad();
+  const base::Uuid saved_tab = NewUuid();
+  ASSERT_TRUE(AddRow(saved_tab, "https://saved.test/"));
+  const size_t before = FindSpaceFolder(space_id_)->children().size();
+  // A tab already bound to a row never becomes a second row.
+  EXPECT_FALSE(bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://a.test/", saved_tab),
+       SplitPane("https://b.test/", NewUuid())},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt));
+  const base::Uuid same = NewUuid();
+  EXPECT_FALSE(bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://a.test/", same), SplitPane("https://b.test/", same)},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt));
+  for (const double ratio : {0.0, 1.0, -1.0}) {
+    EXPECT_FALSE(bridge()->CreateSavedSplit(
+        space_id_, "Work",
+        {SplitPane("https://a.test/", NewUuid()),
+         SplitPane("https://b.test/", NewUuid())},
+        SavedSplitLayout::kSideBySide, ratio, std::nullopt));
+  }
+  EXPECT_EQ(FindSpaceFolder(space_id_)->children().size(), before);
+}
+
+TEST_F(TangentSavedTabBridgeTest, MalformedSplitFoldersProjectAsFoldersUntouched) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://seed.test/"));
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta[kSavedSplitLayoutKey] = "side_by_side";
+  meta[kSavedSplitRatioKey] = "0.5";
+  // One row (a sync merge lost the other), three rows, and two rows of
+  // which one is a folder: all carry the entries, none is a split.
+  const bookmarks::BookmarkNode* one = model()->AddFolder(
+      space_folder, space_folder->children().size(), u"one", &meta);
+  model()->AddURL(one, 0, u"a", GURL("https://one.test/"));
+  const bookmarks::BookmarkNode* three = model()->AddFolder(
+      space_folder, space_folder->children().size(), u"three", &meta);
+  for (size_t i = 0; i < 3; ++i) {
+    model()->AddURL(three, i, u"r", GURL("https://three.test/"));
+  }
+  const bookmarks::BookmarkNode* nested = model()->AddFolder(
+      space_folder, space_folder->children().size(), u"nested", &meta);
+  model()->AddURL(nested, 0, u"r", GURL("https://nested.test/"));
+  model()->AddFolder(nested, 1, u"inner");
+  // And an unknown layout name on an otherwise well-formed folder.
+  bookmarks::BookmarkNode::MetaInfoMap odd;
+  odd[kSavedSplitLayoutKey] = "diagonal";
+  const bookmarks::BookmarkNode* unknown = model()->AddFolder(
+      space_folder, space_folder->children().size(), u"odd", &odd);
+  model()->AddURL(unknown, 0, u"r", GURL("https://odd1.test/"));
+  model()->AddURL(unknown, 1, u"r", GURL("https://odd2.test/"));
+
+  for (const TangentSavedTabBridge::Row& row :
+       bridge()->RowsForSpace(space_id_)) {
+    EXPECT_FALSE(row.split_layout) << base::UTF16ToUTF8(row.title);
+  }
+  for (const bookmarks::BookmarkNode* folder : {one, three, nested, unknown}) {
+    EXPECT_FALSE(bridge()->GetSavedSplit(space_id_, folder->uuid()));
+    // Nothing a split mutator does touches a malformed folder.
+    EXPECT_FALSE(bridge()->DissolveSavedSplit(space_id_, folder->uuid()));
+    EXPECT_FALSE(bridge()->RemoveSavedSplit(space_id_, folder->uuid()));
+    EXPECT_FALSE(bridge()->ResetSavedSplitNameAndIcon(space_id_,
+                                                      folder->uuid()));
+    EXPECT_FALSE(bridge()->SetSavedSplitShape(
+        space_id_, folder->uuid(), SavedSplitLayout::kStacked, 0.4,
+        {NewUuid(), NewUuid()}));
+  }
+  EXPECT_EQ(one->children().size(), 1u);
+  EXPECT_EQ(three->children().size(), 3u);
+  EXPECT_EQ(nested->children().size(), 2u);
+  EXPECT_EQ(one->GetTitle(), u"one");
+  std::string layout;
+  ASSERT_TRUE(three->GetMetaInfo(kSavedSplitLayoutKey, &layout));
+  EXPECT_EQ(layout, "side_by_side");
+}
+
+TEST_F(TangentSavedTabBridgeTest, SavedSplitShapeFollowsTheLoadedSplit) {
+  WaitForModelLoad();
+  const base::Uuid left = NewUuid();
+  const base::Uuid right = NewUuid();
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", left),
+       SplitPane("https://right.test/", right)},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(folder_id);
+  // A swap reverses the rows; ratio and layout are written alongside.
+  EXPECT_TRUE(bridge()->SetSavedSplitShape(
+      space_id_, *folder_id, SavedSplitLayout::kStacked, 0.25, {right, left}));
+  std::optional<TangentSavedTabBridge::SavedSplit> split =
+      bridge()->GetSavedSplit(space_id_, *folder_id);
+  ASSERT_TRUE(split);
+  EXPECT_EQ(split->layout, SavedSplitLayout::kStacked);
+  EXPECT_DOUBLE_EQ(split->ratio, 0.25);
+  EXPECT_EQ(split->panes[0].tab_id, right);
+  EXPECT_EQ(split->panes[1].tab_id, left);
+  // Tabs that are not the split's are refused; nothing changes.
+  EXPECT_FALSE(bridge()->SetSavedSplitShape(space_id_, *folder_id,
+                                            SavedSplitLayout::kSideBySide, 0.5,
+                                            {right, NewUuid()}));
+  EXPECT_FALSE(bridge()->SetSavedSplitShape(
+      space_id_, *folder_id, SavedSplitLayout::kSideBySide, 1.5, {right, left}));
+  split = bridge()->GetSavedSplit(space_id_, *folder_id);
+  EXPECT_EQ(split->layout, SavedSplitLayout::kStacked);
+  EXPECT_DOUBLE_EQ(split->ratio, 0.25);
+}
+
+TEST_F(TangentSavedTabBridgeTest, SeparatingASavedSplitPromotesItsRowsInPlace) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> first = AddRow(NewUuid(), "https://1.test/");
+  const base::Uuid left = NewUuid();
+  const base::Uuid right = NewUuid();
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", left),
+       SplitPane("https://right.test/", right)},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(first && folder_id);
+  ASSERT_TRUE(AddRow(NewUuid(), "https://3.test/"));
+  EXPECT_TRUE(bridge()->DissolveSavedSplit(space_id_, *folder_id));
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  ASSERT_EQ(space_folder->children().size(), 4u);
+  EXPECT_EQ(space_folder->children()[1]->url(), GURL("https://left.test/"));
+  EXPECT_EQ(space_folder->children()[2]->url(), GURL("https://right.test/"));
+  EXPECT_FALSE(bridge()->GetSavedSplit(space_id_, *folder_id));
+  EXPECT_TRUE(bridge()->RowForTabId(space_id_, left));
+}
+
+TEST_F(TangentSavedTabBridgeTest, UnsavingASavedSplitRemovesTheFolderAndRows) {
+  WaitForModelLoad();
+  const base::Uuid left = NewUuid();
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", left),
+       SplitPane("https://right.test/", NewUuid())},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(folder_id);
+  EXPECT_TRUE(bridge()->RemoveSavedSplit(space_id_, *folder_id));
+  EXPECT_TRUE(FindSpaceFolder(space_id_)->children().empty());
+  EXPECT_FALSE(bridge()->RowForTabId(space_id_, left));
+}
+
+TEST_F(TangentSavedTabBridgeTest, ATabDroppedOnASavedRowSplitsItInPlace) {
+  WaitForModelLoad();
+  const base::Uuid row_tab = NewUuid();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://before.test/"));
+  const std::optional<base::Uuid> row = AddRow(row_tab, "https://row.test/");
+  ASSERT_TRUE(AddRow(NewUuid(), "https://after.test/"));
+  const base::Uuid joining = NewUuid();
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplitFromRow(
+      space_id_, *row, SplitPane("https://joining.test/", joining),
+      /*joining_pane=*/0, SavedSplitLayout::kSideBySide, 0.5);
+  ASSERT_TRUE(folder_id);
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  ASSERT_EQ(space_folder->children().size(), 3u);
+  EXPECT_EQ(space_folder->children()[1]->uuid(), *folder_id);
+  const std::optional<TangentSavedTabBridge::SavedSplit> split =
+      bridge()->GetSavedSplit(space_id_, *folder_id);
+  ASSERT_TRUE(split);
+  EXPECT_EQ(split->panes[0].tab_id, joining);
+  EXPECT_EQ(split->panes[1].tab_id, row_tab);
+  EXPECT_EQ(split->panes[1].saved_id, *row);
+  // A tab already saved cannot join; the row stays where it was.
+  EXPECT_FALSE(bridge()->CreateSavedSplitFromRow(
+      space_id_, space_folder->children()[0]->uuid(),
+      SplitPane("https://x.test/", row_tab), 1, SavedSplitLayout::kSideBySide,
+      0.5));
+  EXPECT_TRUE(space_folder->children()[0]->is_url());
+}
+
+// A saved split holds exactly its two rows: neither row moves out or is
+// removed on its own, and nothing moves in; the split itself still moves.
+TEST_F(TangentSavedTabBridgeTest, ASavedSplitsRowsMoveAndGoOnlyWithIt) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> loose = AddRow(NewUuid(), "https://loose.test/");
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", NewUuid()),
+       SplitPane("https://right.test/", NewUuid())},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(loose && folder_id);
+  const std::optional<TangentSavedTabBridge::SavedSplit> split =
+      bridge()->GetSavedSplit(space_id_, *folder_id);
+  ASSERT_TRUE(split);
+  const base::Uuid left_row = split->panes[0].saved_id;
+
+  EXPECT_FALSE(bridge()->MoveRow(space_id_, left_row, std::nullopt,
+                                 std::nullopt));
+  EXPECT_FALSE(bridge()->MoveRow(space_id_, *loose, *folder_id, std::nullopt));
+  EXPECT_FALSE(bridge()->RemoveRow(space_id_, left_row));
+  ASSERT_TRUE(bridge()->GetSavedSplit(space_id_, *folder_id));
+  EXPECT_EQ(bridge()->GetSavedSplit(space_id_, *folder_id)->panes[0].saved_id,
+            left_row);
+
+  // The split moves as one item.
+  EXPECT_TRUE(bridge()->MoveRow(space_id_, *folder_id, std::nullopt,
+                                TangentSavedTabBridge::InsertBefore(*loose)));
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  ASSERT_EQ(space_folder->children().size(), 2u);
+  EXPECT_EQ(space_folder->children()[0]->uuid(), *folder_id);
+  EXPECT_TRUE(bridge()->GetSavedSplit(space_id_, *folder_id));
+}
+
+TEST_F(TangentSavedTabBridgeTest, ResetNameAndIconClearsBothOnASavedSplit) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> folder_id = bridge()->CreateSavedSplit(
+      space_id_, "Work",
+      {SplitPane("https://left.test/", NewUuid()),
+       SplitPane("https://right.test/", NewUuid())},
+      SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(folder_id);
+  ASSERT_TRUE(bridge()->RenameNode(space_id_, *folder_id, u"Reading",
+                                   /*expect_folder=*/true));
+  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, "📚"));
+  std::optional<TangentSavedTabBridge::SavedSplit> split =
+      bridge()->GetSavedSplit(space_id_, *folder_id);
+  EXPECT_EQ(split->title, u"Reading");
+  EXPECT_EQ(split->icon, "📚");
+  EXPECT_TRUE(bridge()->ResetSavedSplitNameAndIcon(space_id_, *folder_id));
+  split = bridge()->GetSavedSplit(space_id_, *folder_id);
+  ASSERT_TRUE(split);
+  EXPECT_TRUE(split->title.empty());
+  EXPECT_TRUE(split->icon.empty());
+}
+
 }  // namespace
 }  // namespace tangent

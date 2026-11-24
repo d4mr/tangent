@@ -68,6 +68,8 @@ pub(crate) struct OverlayPaint {
     pub dividers: Vec<super::secant_devtools_divider::DividerModel>,
     /// The split divider, while the island shows a split.
     pub split_divider: Option<super::secant_devtools_divider::SplitDividerModel>,
+    /// The page-edge drop targets a dragged Today tab may land on.
+    pub page_drop: Option<super::secant_page_drop::PageDropModel>,
     /// The sidebar's edge: the resize handle and the auto-hide strip.
     pub edge: Option<super::secant_sidebar_edge::EdgeModel>,
     /// The sidebar's parts beyond its model.
@@ -166,6 +168,7 @@ impl OverlayPaint {
         let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
         let dividers = if state.fullscreen { Vec::new() } else { super::secant_devtools_divider::capture(state, theme) };
         let split_divider = if state.fullscreen { None } else { super::secant_devtools_divider::capture_split(state, theme) };
+        let page_drop = super::secant_page_drop::capture(state, theme);
         let edge = (!state.fullscreen).then(|| super::secant_sidebar_edge::EdgeModel::capture(state));
         let sidebar_extras = secant_sidebar::SidebarExtras {
             media: state.media.as_ref().map(|media| super::secant_media_chip::MediaChipModel::capture(media, theme)),
@@ -190,7 +193,7 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
     }
 }
 
@@ -386,6 +389,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // The dividers in the page's gaps, then the cards over the page, under
         // every chrome overlay.
         root = root.child(super::secant_devtools_divider::element(&overlay.dividers, overlay.split_divider.as_ref(), host));
+        if let Some(model) = &overlay.page_drop {
+            root = root.child(super::secant_page_drop::element(cx, model, host));
+        }
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
         }
@@ -1294,7 +1300,7 @@ impl OverlayRoot {
         // pointer has gone.
         if let Some(host) = &self.sidebar {
             host.track_divider_drag(kind, x as f32, y as f32, button, clicks);
-            host.track_split_drag(kind, x as f32, button, clicks, modifiers(bits).cmd);
+            host.track_split_drag(kind, x as f32, y as f32, button, clicks, modifiers(bits).cmd);
             host.track_theme_drag(kind, x as f32, y as f32, button);
             host.track_sidebar_edge(self.edge, kind, x as f32, y as f32, button, self.size);
         }
@@ -1663,6 +1669,7 @@ mod tests {
             extension_popup: None,
             dividers: Vec::new(),
             split_divider: None,
+            page_drop: None,
             edge: None,
             sidebar_extras: Default::default(),
             rebind: None,

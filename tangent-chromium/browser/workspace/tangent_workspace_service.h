@@ -304,6 +304,22 @@ public:
                       workspace::TabTarget anchor, const GURL &url,
                       workspace::SplitSide side,
                       TabSelectionCallback callback = {});
+  // Split View transactions.
+  void SetSplitLayout(const std::string &viewport_id,
+                      workspace::TabTarget target, workspace::SplitLayout layout,
+                      TabSelectionCallback callback = {});
+  void ReplaceSplitPane(const std::string &viewport_id,
+                        workspace::TabTarget target,
+                        workspace::TabTarget replacement,
+                        bool replacement_active,
+                        TabSelectionCallback callback = {});
+  void OpenUrlReplacingOtherPane(const std::string &viewport_id,
+                                 workspace::TabTarget source, const GURL &url,
+                                 TabSelectionCallback callback = {});
+  void PresentSavedSplit(const std::string &viewport_id,
+                         workspace::ProfileKey profile_key,
+                         workspace::SavedSplitPresentation saved,
+                         TabSelectionCallback callback = {});
   // Whether `target` can join this viewport's single tab in a split: the
   // gateway's own rule, plus a live non-favorite tab of the committed space.
   bool CanCreateSplit(const std::string &viewport_id,
@@ -430,6 +446,9 @@ public:
       workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
   void PromotePeek(
       workspace::PeekCommandTarget target,
+      workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
+  void PromotePeekToSplit(
+      workspace::PeekCommandTarget target, workspace::TabTarget partner,
       workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
   void OnPeekResourceLost(workspace::PeekTarget target);
   // Pre-destruction gateway (docs/peek.md, "Closing and lifetime"): every Peek

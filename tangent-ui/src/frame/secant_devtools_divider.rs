@@ -114,7 +114,8 @@ pub(crate) const SPLIT_DIVIDER: &str = "split-divider";
 /// Its accessible name.
 pub(crate) const SPLIT_DIVIDER_LABEL: &str = "Resize split";
 
-/// A keyboard nudge: Left/Right move the divider 1%, with Shift 4%.
+/// A keyboard nudge: Left/Right (stacked: Up/Down) move the divider 1%,
+/// with Shift 4%.
 pub(crate) const SPLIT_NUDGE: f32 = 0.01;
 pub(crate) const SPLIT_NUDGE_SHIFT: f32 = 0.04;
 
@@ -126,6 +127,9 @@ pub(crate) struct SplitDividerModel {
     pub rect: (f32, f32, f32, f32),
     /// Pane 0's shown share, for VoiceOver's value.
     pub ratio: f32,
+    /// The split stacks its panes: the divider is a row (a 36×3 grip, the
+    /// up-down cursor, Up/Down nudges) across the island.
+    pub stacked: bool,
     pub dragging: bool,
     pub rest: Hsla,
     pub lit: Hsla,
@@ -135,11 +139,14 @@ pub(crate) struct SplitDividerModel {
 pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitDividerModel> {
     let (x, y, w, h) = state.split_divider()?;
     let ratio = state.shown_split_ratio()?;
-    // The cards' bars stand above the pages: the gap runs up between them.
-    let bar = crate::state::TOP_BAR_HEIGHT;
+    let stacked = state.split_stacked();
+    // Side by side, the cards' bars stand above the pages: the gap runs up
+    // between them. Stacked, the gap is only the row under the upper card.
+    let bar = if stacked { 0.0 } else { crate::state::TOP_BAR_HEIGHT };
     Some(SplitDividerModel {
         rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
         ratio,
+        stacked,
         dragging: state.split_drag.is_some_and(|drag| !drag.released),
         rest: theme.border_strong,
         lit: theme.text_muted,
@@ -149,8 +156,10 @@ pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitD
 fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
     let (x, y, w, h) = model.rect;
     let lit = paint(model.lit);
+    let stacked = model.stacked;
+    let (grip_w, grip_h) = if stacked { (36.0, 3.0) } else { (3.0, 36.0) };
     let grip = el()
-        .size(3.0, 36.0)
+        .size(grip_w, grip_h)
         .radius(1.5)
         .fill(paint(if model.dragging { model.lit } else { model.rest }))
         .group_hover(SPLIT_DIVIDER, move |s| s.fill(lit.clone()))
@@ -169,7 +178,7 @@ fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
         .label(SPLIT_DIVIDER_LABEL)
         .value(format!("{}%", (model.ratio * 100.0).round() as i32))
         .focusable()
-        .cursor(Cursor::ResizeColumn)
+        .cursor(if stacked { Cursor::ResizeRow } else { Cursor::ResizeColumn })
         .on_press_down(|_| {})
         .on_pointer_down(move |_, p| {
             if p.button != secant::Button::Primary {
@@ -179,14 +188,14 @@ fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
             if p.clicks >= 2 {
                 begin.reset_split();
             } else {
-                begin.begin_split_drag(p.x);
+                begin.begin_split_drag(p.x, p.y);
             }
         })
         .on_key(move |_, press| {
             let step = if press.modifiers.shift { SPLIT_NUDGE_SHIFT } else { SPLIT_NUDGE };
-            match press.key {
-                Key::Left => keys.nudge_split(-step),
-                Key::Right => keys.nudge_split(step),
+            match (press.key, stacked) {
+                (Key::Left, false) | (Key::Up, true) => keys.nudge_split(-step),
+                (Key::Right, false) | (Key::Down, true) => keys.nudge_split(step),
                 _ => return Handled::No,
             }
             Handled::Yes

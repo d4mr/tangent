@@ -6,9 +6,12 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/workspace/workspace_coordinator.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
 class Profile;
@@ -72,7 +75,59 @@ class TangentSavedTabsController {
   // folder. Plain tabs return false so Chrome's default close runs.
   bool MaybeUnloadOnClose();
 
+  // Saved splits: a folder holding exactly
+  // its two rows, written through the bridge, presented through the
+  // coordinator's PresentSavedSplit (both rows load, the split forms with
+  // the stored shape, or neither stays loaded).
+  //
+  // Saves the live split `pane` is a pane of as one saved split in front
+  // of `before` (a space-root row) or appended. False when `pane` is in no
+  // split, so the caller saves it as a single tab instead.
+  bool SaveSplit(workspace::TabTarget pane,
+                 std::optional<TangentSavedTabBridge::InsertBefore> before);
+  // Unsave: both rows leave Saved as a live split in Today (loaded first
+  // when unloaded) and the folder goes.
+  void UnsaveSplit(workspace::SavedTarget folder);
+  // Separate: both rows stay, as sibling saved rows in the folder's place,
+  // the folder goes, and a loaded split dissolves with it, keeping `shown`
+  // (a pane; pane 0 when absent) shown.
+  void SeparateSplit(workspace::SavedTarget folder,
+                     std::optional<workspace::TabTarget> shown = std::nullopt);
+  // A Today tab dropped on the space-root row `row`: the two become a
+  // saved split in the row's place, `tab` on `side`, and it is shown.
+  void CreateSplitFromRow(workspace::SavedTarget row,
+                          workspace::TabTarget tab,
+                          workspace::SplitSide side);
+  // The end control of an unloaded saved split: the folder and both rows go.
+  void RemoveSplit(workspace::SavedTarget folder);
+  // The layout of an unloaded saved split (its menu); a loaded one changes
+  // through the live split, and its shape is written back from there.
+  void SetSplitLayout(workspace::SavedTarget folder,
+                      workspace::SplitLayout layout);
+  void ResetSplitNameAndIcon(workspace::SavedTarget folder);
+  // The well-formed saved split `folder` names, read from the bridge.
+  std::optional<TangentSavedTabBridge::SavedSplit> SavedSplitOf(
+      const workspace::SavedTarget& folder) const;
+  // The saved split folder the live tab `pane` is a row of, if any.
+  std::optional<workspace::SavedTarget> SavedSplitFolderOf(
+      const workspace::TabTarget& pane) const;
+  // Both live panes of the saved split `pane` is a row of (closing either
+  // unloads both), or empty when `pane` is not a saved split's row.
+  std::vector<workspace::TabTarget> LoadedSavedSplitPanes(
+      const workspace::TabTarget& pane) const;
+  // The persistence copy: after a committed ratio, layout or swap of the
+  // live split `pane` is a pane of, its saved split (if it is one) takes
+  // the host model's layout, ratio and pane order.
+  void PersistSplitShape(const workspace::TabTarget& pane);
+
  private:
+  // Shows saved split `split` (folder `folder`) with pane `active_pane`
+  // active; `on_shown` runs when the presentation committed.
+  void PresentSplit(const workspace::SavedTarget& folder,
+                    const TangentSavedTabBridge::SavedSplit& split,
+                    int active_pane,
+                    base::OnceClosure on_shown = {});
+
   const raw_ref<TangentBrowserView> view_;
 };
 
