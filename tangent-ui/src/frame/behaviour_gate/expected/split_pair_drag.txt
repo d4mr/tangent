@@ -27,11 +27,13 @@ mount
   names Button "Remove Essay"
   names Button "New Tab"
   names TabList "Tabs"
+  names Group "Alpha + Beta"
+  names Tab "Alpha + Beta"
+  names Button "Unsplit Alpha"
   names Tab "Alpha"
   names Button "Close Alpha"
   names Tab "Beta" selected
   names Button "Close Beta"
-  names Button "Unsplit Alpha"
   names Tab "Gamma"
   names Button "Mute Gamma"
   names Button "Close Gamma"
@@ -45,6 +47,6 @@ step 0: drag Tab "Alpha" to Tab "Gamma"
   took down false, drag false false false false false false false false, up false
   zones cleared
   haptic alignment (one or more)
-  event {"type":"tab_reordered","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"},"before_tab_id":"00000000-0000-0000-0000-000000000003"}
+  event {"type":"tab_reordered","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"},"before_tab_id":null}
   zones present
   focus Tab "Alpha"

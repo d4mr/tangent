@@ -140,7 +140,11 @@ pub(crate) enum RootRequest {
     ToggleSavedSection,
     /// Toggle whether one saved folder is collapsed.
     ToggleSavedFolder(crate::state::SavedKey),
-    /// Double-clicking a saved tab row opens inline rename for it.
+    /// Toggle whether a Today split minimal folder is collapsed.
+    ToggleTodaySplit(u32),
+    /// Double-clicking a Today split header opens inline rename for it.
+    BeginRenameTodaySplit(u32),
+    /// Double-clicking a saved tab or saved split header opens inline rename.
     BeginRenameSaved(crate::state::SavedKey),
 }
 
@@ -568,21 +572,13 @@ fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
 }
 
 fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
-    today_row_in(cx, entry, rename, host, None)
+    today_row_in(cx, entry, rename, host, 0, false)
 }
 
-/// One half of a split tile: the other half, the tile's width, and this
-/// half's left edge in it.
-struct SplitHalf<'a> {
-    partner: &'a Entry,
-    width: f32,
-    offset: f32,
-}
-
-/// [`today_row`], or a half of a split tile: a half acts as the button
-/// comes up, so grabbing one to drag the tile does not show it first, and
-/// its ghost is the whole tile.
-fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>, half: Option<SplitHalf>) -> El {
+/// [`today_row`], or an indented pane inside a minimal split folder: a split
+/// pane acts on release so grabbing it to drag the split does not flip focus
+/// before the drag arms.
+fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>, indent: u8, in_split: bool) -> El {
     let EntryId::Live(target) = entry.id.clone() else {
         return el();
     };
@@ -590,18 +586,14 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
     let selected = HostEvent::TabSelected { target: target.clone() };
-    let mut row = with_favicon(tab_row(cx, entry.title.clone()), entry);
-    if let Some(half) = &half {
-        let favicon = half.partner.favicon.as_ref().and_then(super::secant_favicons::bitmap);
-        row = row.split_partner(half.partner.title.clone(), favicon.as_ref(), half.width, half.offset);
-    }
-    let row: El = row
+    let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
         .loading(entry.loading)
         .renaming(renaming.is_some())
         .audio(audio(entry))
-        .press_on(if half.is_some() { PressOn::Release } else { PressOn::Down })
+        .indent(indent)
+        .press_on(if in_split { PressOn::Release } else { PressOn::Down })
         .claims(false)
         // A Tab stop, as every Today row is (Saved and favourites are not).
         .focusable(true)
@@ -611,9 +603,9 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
         .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
         .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
         .into();
-    let row = super::capture::on_row(cx, row, entry.capture, 0, &today_says(entry));
+    let row = super::capture::on_row(cx, row, entry.capture, indent, &today_says(entry));
     match renaming {
-        Some(model) => super::secant_rename::over_row(cx, row, 0, model, Some(selected), host),
+        Some(model) => super::secant_rename::over_row(cx, row, indent, model, Some(selected), host),
         None => row,
     }
 }
@@ -916,6 +908,10 @@ pub(crate) struct SidebarExtras {
     /// The Today tabs that the page's drop targets can accept (the only
     /// drags allowed to leave the sidebar lane onto the page).
     pub page_takes: Vec<crate::state::TabKey>,
+    /// Today split groups currently collapsed into their minimal folder header.
+    pub collapsed_today_splits: std::collections::HashSet<u32>,
+    /// Custom user-renamed titles for Today split groups.
+    pub today_split_names: std::collections::HashMap<u32, String>,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -1055,98 +1051,175 @@ pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetM
     !shown.favorites.iter().chain(shown.saved.iter().map(|row| &row.entry)).chain(&shown.today).any(|entry| row_key(&entry.id) == key)
 }
 
-/// Each Today row that stands in a split tile, by its key, with its group:
-/// two neighbours of one group make a tile, as GPUI's list reads them.
+/// Each Today row that stands in a split group, by its key, with its group:
+/// any run of two or more consecutive neighbours sharing a non-zero group
+/// forms one minimal split folder (scalable to N panes).
 pub(crate) fn split_rows(model: &SidebarModel) -> Vec<(String, u32)> {
     let mut rows = Vec::new();
     let mut at = 0;
     while let Some(entry) = model.today.get(at) {
-        match model.today.get(at + 1).filter(|next| entry.split_group != 0 && next.split_group == entry.split_group) {
-            Some(next) => {
-                rows.push((row_key(&entry.id), entry.split_group));
-                rows.push((row_key(&next.id), entry.split_group));
-                at += 2;
+        if entry.split_group != 0 {
+            let group = entry.split_group;
+            let mut end = at + 1;
+            while model.today.get(end).is_some_and(|next| next.split_group == group) {
+                end += 1;
             }
-            None => at += 1,
+            if end - at >= 2 {
+                for pane in &model.today[at..end] {
+                    rows.push((row_key(&pane.id), group));
+                }
+                at = end;
+                continue;
+            }
         }
+        at += 1;
     }
     rows
 }
 
-/// How wide the split indicator's hit area is: the gap between the halves.
-const SPLIT_GAP: f32 = 8.0;
+/// Subtle vertical guide rail along the left indent gutter of a minimal
+/// split folder's child panes.
+fn split_guide_rail(depth: u8, active: bool, look: Option<&SplitLook>) -> El {
+    let lead = secant_kit::chrome::spacing::ROW_LEAD
+        + f32::from(depth) * secant_kit::chrome::spacing::INDENT
+        + secant_kit::chrome::spacing::ICON / 2.0
+        - 0.75;
+    let color = match look {
+        Some(look) if active => paint(crate::ui_types::Hsla { a: 0.45, ..look.rail }),
+        _ => Paint::Ink(Ink::Faint),
+    };
+    el().left(lead).top(4.0).bottom(4.0).width(1.5).radius(0.75).fill(color).opacity(if active { 1.0 } else { 0.25 }).pass_through().decorative()
+}
 
-fn split_tile(cx: &mut Cx, lead: &Entry, trail: &Entry, width: f32, extras: &SidebarExtras, host: &Rc<Host>) -> El {
+/// A Today split group rendered as a minimal collapsible/renameable folder:
+/// one compact header row (split icon / chevron, custom or auto-joined name,
+/// pane count when collapsed, hover separate button, double-click to rename,
+/// right-click for split menu, drag to move the whole group) and each pane
+/// as its own full-width indented tab row underneath — scales cleanly to any
+/// number of panes.
+fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, host: &Rc<Host>) -> El {
+    let Some(lead) = panes.first() else { return el() };
+    let EntryId::Live(lead_target) = lead.id.clone() else { return el() };
+    let group_id = lead.split_group;
+    let open = !extras.collapsed_today_splits.contains(&group_id);
+    let any_active = panes.iter().any(|p| p.active);
+    let any_loading = panes.iter().any(|p| p.loading);
+    let title = extras
+        .today_split_names
+        .get(&group_id)
+        .filter(|name| !name.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| panes.iter().map(|p| p.title.as_str()).collect::<Vec<_>>().join(" + "));
+    let renaming = extras.rename.as_ref().filter(|model| model.rename.is_today_split(group_id));
+    let is_renaming = renaming.is_some();
+    let header_group = format!("split-header-{group_id}");
+    let g = glaze(cx);
     let look = extras.split.as_ref();
-    let EntryId::Live(target) = lead.id.clone() else {
-        return el();
-    };
-    let group = format!("split-tile-{}", lead.split_group);
-    let rename = extras.rename.as_ref();
-    let half = |cx: &mut Cx, entry: &Entry, partner: &Entry, offset: f32| {
-        let half = SplitHalf { partner, width, offset };
-        column().grow().basis(0.0).min_width(0.0).child(today_row_in(cx, entry, rename, host, Some(half)))
-    };
-    let halves = row().fill_width().height(ROW_HEIGHT).gap(SPLIT_GAP).child(half(cx, lead, trail, 0.0)).child(half(cx, trail, lead, (width + SPLIT_GAP) / 2.0));
-    let (press, menu, menu_target) = (host.clone(), host.clone(), target.clone());
-    let mut rail = split_rail(lead.split_stacked);
-    if let Some(look) = look {
-        rail = rail.fill(paint(look.rail)).opacity(0.7).group_hover(&group, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
+
+    let (toggle, dbl, menu, separate, sep_menu) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
+    let (menu_target, sep_target, sep_menu_target) = (lead_target.clone(), lead_target.clone(), lead_target.clone());
+    let icon = if open { SpaceIcon::Glyph(Glyph::Split) } else { SpaceIcon::Glyph(Glyph::ChevronRight) };
+    let mut header_row = tab_row(cx, title.clone())
+        .icon(icon)
+        .key(format!("split-head-{group_id}"))
+        .selected(!open && any_active)
+        .loading(any_loading && !open)
+        .renaming(is_renaming)
+        .claims(false)
+        .focus_on_press(false)
+        .drag(lead.id.clone())
+        .on_press(move |_, _| {
+            if !is_renaming {
+                toggle.request(RootRequest::ToggleTodaySplit(group_id));
+            }
+        })
+        .on_double_click(move |_, _| {
+            if !is_renaming {
+                dbl.request(RootRequest::BeginRenameTodaySplit(group_id));
+            }
+        })
+        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }));
+    if !open {
+        header_row = header_row.count(panes.len());
     }
-    // Last in the tree, so its press is its own over both halves' edges.
-    let indicator = column()
-        .key("split-indicator")
-        .left((width - SPLIT_GAP) / 2.0)
-        .top(0.0)
-        .size(SPLIT_GAP, ROW_HEIGHT)
+    let unsplit_btn = row()
+        .key("split-unsplit")
+        .right(secant_kit::chrome::spacing::ROW_TRAIL)
+        .top((ROW_HEIGHT - 20.0) / 2.0)
+        .size(20.0, 20.0)
+        .radius(5.0)
+        .squircle()
         .align(Align::Center)
         .justify(Justify::Center)
+        .fill(Paint::Clear)
+        .hover(move |s| s.fill(g.row_hover))
+        .opacity(0.0)
+        .group_hover(&header_group, |s| s.opacity(1.0))
+        .animate_look(secant::motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(super::sidebar::unsplit_label(&lead.title))
         .press_keeps_focus()
-        .on_press_down(move |_| press.emit(HostEvent::SplitClose { target: target.clone() }))
-        // A left press separates at once; a right press opens the split's
-        // own menu, the host's native one.
-        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
-        .child(rail);
-    let mut tile = stack().key(group.clone()).fill_width().height(ROW_HEIGHT).group(&group);
-    if let Some(look) = look {
-        tile = tile.radius(look.radius).fill(paint(look.plate));
+        .on_press_down(move |_| separate.emit(HostEvent::SplitClose { target: sep_target.clone() }))
+        .on_context_menu(move |_, _| sep_menu.emit(HostEvent::TabContextRequested { target: sep_menu_target.clone() }))
+        .child(secant::icon(&glyph(Glyph::Split)).size(12.0, 12.0).ink(Ink::Faint).decorative());
+
+    let mut header = stack().fill_width().height(ROW_HEIGHT).group(&header_group).child(El::from(header_row));
+    if !is_renaming {
+        header = header.child(unsplit_btn);
     }
-    tile.child(halves).child(indicator)
+    if let Some(model) = renaming {
+        header = super::secant_rename::over_row(cx, header, 0, model, None, host);
+    }
+
+    let mut folder = column()
+        .key(format!("split-tile-{group_id}"))
+        .fill_width()
+        .gap(ROW_GAP)
+        .role(Role::Group)
+        .label(title);
+    if let Some(look) = look {
+        folder = folder.radius(look.radius).fill(paint(look.plate));
+    }
+    folder = folder.child(header);
+    if open {
+        let rename = extras.rename.as_ref();
+        let pane_rows: Vec<El> = panes.iter().map(|pane| today_row_in(cx, pane, rename, host, 1, true)).collect();
+        let body = column()
+            .key("split-panes")
+            .fill_width()
+            .gap(ROW_GAP)
+            .child(split_guide_rail(0, any_active, look))
+            .children(pane_rows)
+            .enter(|e| e.opacity(0.0).translate(0.0, -4.0))
+            .animate_look(secant::motion::SNAPPY);
+        folder = folder.child(body);
+    }
+    folder
 }
 
-/// The split indicator's rail: upright for side by side, flat for stacked
-
-fn split_rail(stacked: bool) -> El {
-    let (w, h) = if stacked { (8.0, 2.0) } else { (2.0, 16.0) };
-    el().width(w).height(h).radius(1.0).decorative()
-}
-
-/// A saved split's tile. Unnamed, it is the
-/// Today tile's two halves, each its pane's saved row (a press shows the
-/// split with that pane active); named or given an icon, one row with the
-/// icon, the name and a "2". Either way it drags as one item (its
-/// folder), its right button asks for the split's menu (the host's native
-/// one, built for the folder), and its end control unloads both panes
-/// when loaded and removes the split when not. `width` is the tile's own.
-fn saved_split_tile(
+/// A saved split rendered as the same minimal collapsible/renameable folder:
+/// its header shows the split's custom name (or joined pane titles), custom
+/// icon (or split glyph), pane count when collapsed, unload/remove control on
+/// hover, single-click collapse/expand, double-click inline rename, and
+/// right-click native split menu; underneath, each pane is a full-width
+/// individually addressable row.
+fn saved_split_folder(
     cx: &mut Cx,
     saved: &super::sidebar_model::SavedEntry,
     split: &super::sidebar_model::SavedSplitEntry,
     depth: u8,
-    width: f32,
     extras: &SidebarExtras,
     host: &Rc<Host>,
 ) -> El {
-    let EntryId::Saved(folder) = saved.entry.id.clone() else {
+    let EntryId::Saved(folder_key) = saved.entry.id.clone() else {
         return el();
     };
+    let open = !split.collapsed;
     let loaded = saved.entry.loaded;
     let end = if loaded { RowEnd::Unload } else { RowEnd::Remove };
     let control = {
-        let (host, folder) = (host.clone(), folder.clone());
+        let (host, folder) = (host.clone(), folder_key.clone());
         move |_: &mut Act| {
             if let Some(target) = host.saved_target(&folder) {
                 host.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
@@ -1154,7 +1227,7 @@ fn saved_split_tile(
         }
     };
     let menu = {
-        let (host, folder) = (host.clone(), folder.clone());
+        let (host, folder) = (host.clone(), folder_key.clone());
         move |_: &mut Act, _: Pointer| {
             if let Some(target) = host.saved_target(&folder) {
                 host.emit(HostEvent::SavedFolderContextRequested { target });
@@ -1169,86 +1242,89 @@ fn saved_split_tile(
             }
         }
     };
-    let renaming = extras.rename.as_ref().filter(|model| model.rename.is_saved(&folder, true));
-    let tile: El = if split.custom || renaming.is_some() {
-        let tile = tab_row(cx, saved.entry.title.clone()).count(2);
-        let tile = match SpaceIcon::parse(&split.icon) {
-            Some(icon) => tile.icon(icon),
-            None => with_favicon(tile, &split.panes[0]),
-        };
-        tile.key(row_key(&saved.entry.id))
-            .selected(saved.entry.active)
-            .loading(saved.entry.loading)
-            .renaming(renaming.is_some())
-            .indent(depth)
-            .claims(false)
-            .focus_on_press(false)
-            .drag(saved.entry.id.clone())
-            .on_press(activate(folder.clone()))
-            .on_context_menu(menu)
-            .end(end, control)
-            .into()
+    let renaming = extras.rename.as_ref().filter(|model| model.rename.is_saved(&folder_key, true));
+    let is_renaming = renaming.is_some();
+    let look = extras.split.as_ref();
+
+    let (toggle, dbl) = (host.clone(), host.clone());
+    let (toggle_key, dbl_key) = (folder_key.clone(), folder_key.clone());
+    let icon = if !open {
+        SpaceIcon::Glyph(Glyph::ChevronRight)
     } else {
-        let look = extras.split.as_ref();
-        let group = format!("saved-split-{}", folder.uuid());
-        let inner = width - f32::from(depth) * secant_kit::chrome::spacing::INDENT;
-        let half = |cx: &mut Cx, pane: &Entry, partner: &Entry, offset: f32, end: Option<RowEnd>| {
-            let EntryId::Saved(key) = pane.id.clone() else { return el() };
-            let favicon = partner.favicon.as_ref().and_then(super::secant_favicons::bitmap);
-            let mut half = with_favicon(tab_row(cx, pane.title.clone()), pane)
-                .split_partner(partner.title.clone(), favicon.as_ref(), inner, offset)
-                .key(format!("pane-{}", key.uuid()))
-                .selected(pane.active)
-                .loading(pane.loading)
-                .audio(audio(pane))
-                .claims(false)
-                .focus_on_press(false)
-                .drag(saved.entry.id.clone())
-                .on_press(activate(key))
-                .on_context_menu(menu.clone());
-            if let Some(end) = end {
-                half = half.end(end, control.clone());
-            }
-            column().grow().basis(0.0).min_width(0.0).child(El::from(half))
-        };
-        let halves = row()
-            .fill_width()
-            .height(ROW_HEIGHT)
-            .gap(SPLIT_GAP)
-            .child(half(cx, &split.panes[0], &split.panes[1], 0.0, None))
-            .child(half(cx, &split.panes[1], &split.panes[0], (inner + SPLIT_GAP) / 2.0, Some(end)));
-        let mut rail = split_rail(split.stacked);
-        if let Some(look) = look {
-            rail = rail.fill(paint(look.rail)).opacity(0.7).group_hover(&group, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
-        }
-        let indicator = column()
-            .key("split-indicator")
-            .left((inner - SPLIT_GAP) / 2.0)
-            .top(0.0)
-            .size(SPLIT_GAP, ROW_HEIGHT)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .on_context_menu(menu)
-            .decorative()
-            .child(rail);
-        let mut tile = stack()
-            .key(row_key(&saved.entry.id))
-            .fill_width()
-            .height(ROW_HEIGHT)
-            .margin_sides([f32::from(depth) * secant_kit::chrome::spacing::INDENT, 0.0, 0.0, 0.0])
-            .group(&group)
-            .role(Role::Group)
-            .label(saved.entry.title.clone());
-        if let Some(look) = look {
-            tile = tile.radius(look.radius).fill(paint(look.plate));
-        }
-        tile.child(halves).child(indicator).into()
+        SpaceIcon::parse(&split.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Split))
     };
-    let tile = super::capture::on_row(cx, tile, saved.entry.capture, depth, &[]);
-    match renaming {
-        Some(model) => super::secant_rename::over_row(cx, tile, depth, model, None, host),
-        None => tile,
+    let mut header_row = tab_row(cx, saved.entry.title.clone())
+        .icon(icon)
+        .key(format!("saved-split-head-{}", folder_key.uuid()))
+        .selected(!open && saved.entry.active)
+        .loading(saved.entry.loading && !open)
+        .renaming(is_renaming)
+        .indent(depth)
+        .claims(false)
+        .focus_on_press(false)
+        .drag(saved.entry.id.clone())
+        .on_press(move |_, _| {
+            if !is_renaming {
+                toggle.request(RootRequest::ToggleSavedFolder(toggle_key.clone()));
+            }
+        })
+        .on_double_click(move |_, _| {
+            if !is_renaming {
+                dbl.request(RootRequest::BeginRenameSaved(dbl_key.clone()));
+            }
+        })
+        .on_context_menu(menu.clone())
+        .end(end, control);
+    if !open {
+        header_row = header_row.count(split.panes.len());
     }
+    let header: El = super::capture::on_row(cx, El::from(header_row), saved.entry.capture, depth, &[]);
+    let header = match renaming {
+        Some(model) => super::secant_rename::over_row(cx, header, depth, model, None, host),
+        None => header,
+    };
+
+    let mut folder = column()
+        .key(row_key(&saved.entry.id))
+        .fill_width()
+        .gap(ROW_GAP)
+        .role(Role::Group)
+        .label(saved.entry.title.clone());
+    if let Some(look) = look {
+        folder = folder.radius(look.radius).fill(paint(look.plate));
+    }
+    folder = folder.child(header);
+    if open {
+        let pane_rows: Vec<El> = split
+            .panes
+            .iter()
+            .map(|pane| {
+                let EntryId::Saved(key) = pane.id.clone() else { return el() };
+                with_favicon(tab_row(cx, pane.title.clone()), pane)
+                    .key(format!("pane-{}", key.uuid()))
+                    .selected(pane.active)
+                    .loading(pane.loading)
+                    .audio(audio(pane))
+                    .indent(depth + 1)
+                    .claims(false)
+                    .focus_on_press(false)
+                    .drag(saved.entry.id.clone())
+                    .on_press(activate(key))
+                    .on_context_menu(menu.clone())
+                    .into()
+            })
+            .collect();
+        let body = column()
+            .key("saved-split-panes")
+            .fill_width()
+            .gap(ROW_GAP)
+            .child(split_guide_rail(depth, saved.entry.active, look))
+            .children(pane_rows)
+            .enter(|e| e.opacity(0.0).translate(0.0, -4.0))
+            .animate_look(secant::motion::SNAPPY);
+        folder = folder.child(body);
+    }
+    folder
 }
 
 /// The sidebar for `model`, its presses acting through `host`. While a new
@@ -1374,7 +1450,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     while let Some((at, row)) = rows.next() {
         starts.push(at);
         if let Some(split) = &row.split {
-            saved = saved.child(saved_split_tile(cx, row, split, row.depth, inner, extras, host));
+            saved = saved.child(saved_split_folder(cx, row, split, row.depth, extras, host));
             continue;
         }
         if lone_today
@@ -1419,7 +1495,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                     });
                 while let Some((_, child)) = rows.next_if(|(_, child)| child.depth > row.depth) {
                     folder = folder.child(match &child.split {
-                        Some(split) => saved_split_tile(cx, child, split, 0, inner, extras, host),
+                        Some(split) => saved_split_folder(cx, child, split, 0, extras, host),
                         None => saved_row(cx, &child.entry, 0, extras.rename.as_ref(), host),
                     });
                 }
@@ -1489,32 +1565,37 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     let mut at = 0;
     while let Some(entry) = model.today.get(at) {
         today_starts.push(at);
-        match model.today.get(at + 1).filter(|next| entry.split_group != 0 && next.split_group == entry.split_group) {
-            Some(next) => {
-                today.push(split_tile(cx, entry, next, inner, extras, host));
-                at += 2;
+        if entry.split_group != 0 {
+            let group = entry.split_group;
+            let mut end = at + 1;
+            while model.today.get(end).is_some_and(|next| next.split_group == group) {
+                end += 1;
             }
-            None => {
-                if let (Some(from), EntryId::Live(key)) = (dragged, &entry.id)
-                    && from != at
-                    && single(entry)
-                {
-                    // Until the pointer crosses the engaged row, the slot opens
-                    // on the side matching list order (the tab higher in the
-                    // list leading); then it follows the pointer's half.
-                    let side = if from < at { secant_kit::chrome::OntoSide::Leading } else { secant_kit::chrome::OntoSide::Trailing };
-                    onto.push((today.len(), side, key.clone()));
-                } else if let EntryId::Live(key) = &entry.id
-                    && saved_dragged
-                    && single(entry)
-                {
-                    // From Saved, above: it leads until the pointer says.
-                    onto.push((today.len(), secant_kit::chrome::OntoSide::Leading, key.clone()));
-                }
-                today.push(today_row(cx, entry, extras.rename.as_ref(), host));
-                at += 1;
+            if end - at >= 2 {
+                let panes: Vec<&Entry> = model.today[at..end].iter().collect();
+                today.push(split_group_folder(cx, &panes, extras, host));
+                at = end;
+                continue;
             }
         }
+        if let (Some(from), EntryId::Live(key)) = (dragged, &entry.id)
+            && from != at
+            && single(entry)
+        {
+            // Until the pointer crosses the engaged row, the slot opens
+            // on the side matching list order (the tab higher in the
+            // list leading); then it follows the pointer's half.
+            let side = if from < at { secant_kit::chrome::OntoSide::Leading } else { secant_kit::chrome::OntoSide::Trailing };
+            onto.push((today.len(), side, key.clone()));
+        } else if let EntryId::Live(key) = &entry.id
+            && saved_dragged
+            && single(entry)
+        {
+            // From Saved, above: it leads until the pointer says.
+            onto.push((today.len(), secant_kit::chrome::OntoSide::Leading, key.clone()));
+        }
+        today.push(today_row(cx, entry, extras.rename.as_ref(), host));
+        at += 1;
     }
     today_starts.push(model.today.len());
     let keys: Vec<crate::state::TabKey> =
@@ -1699,7 +1780,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new() };
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone() };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {

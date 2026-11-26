@@ -421,6 +421,17 @@ impl SidebarState {
                 target,
                 name: trimmed,
             }),
+            // A Today split folder rename is window-local; empty restores the
+            // automatic joined pane title.
+            Some(crate::state::RenameTarget::TodaySplit(group)) => {
+                let mut state = self.state.borrow_mut();
+                if trimmed.is_empty() {
+                    state.today_split_names.remove(&group);
+                } else {
+                    state.today_split_names.insert(group, trimmed);
+                }
+                None
+            }
             // Saved-row names never commit empty; Escape/empty keeps the
             // BookmarkModel title unchanged.
             Some(crate::state::RenameTarget::Saved { target, is_folder }) => (!trimmed.is_empty())

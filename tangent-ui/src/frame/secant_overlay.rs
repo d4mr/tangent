@@ -183,6 +183,8 @@ impl OverlayPaint {
             saved_collapsed: state.saved_section_collapsed,
             sealed: state.seal.refuses_durable(),
             page_takes: page_drop.as_ref().map(|model| model.takes.clone()).unwrap_or_default(),
+            collapsed_today_splits: state.collapsed_today_splits.clone(),
+            today_split_names: state.today_split_names.clone(),
         };
         let rebind = if state.fullscreen {
             None

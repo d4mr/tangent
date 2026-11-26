@@ -1877,18 +1877,49 @@ impl BrowserFrame {
                     state.collapsed_saved_folders.insert(key);
                 }
             }
+            secant_sidebar::RootRequest::ToggleTodaySplit(group) => {
+                let mut state = self.state.borrow_mut();
+                if !state.collapsed_today_splits.remove(&group) {
+                    state.collapsed_today_splits.insert(group);
+                }
+            }
+            secant_sidebar::RootRequest::BeginRenameTodaySplit(group) => {
+                let mut state = self.state.borrow_mut();
+                state.collapsed_today_splits.remove(&group);
+                let seed = state.today_split_names.get(&group).cloned().unwrap_or_else(|| {
+                    state
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.split_group == group)
+                        .map(|tab| tab.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" + ")
+                });
+                state.begin_rename(crate::state::Rename {
+                    target: crate::state::RenameTarget::TodaySplit(group),
+                    seed,
+                });
+            }
             secant_sidebar::RootRequest::BeginRenameSaved(key) => {
                 let mut state = self.state.borrow_mut();
                 if let Some(space) = state.active_space_id
                     && let Some(row) = state
                         .saved_tabs
                         .iter()
-                        .find(|row| row.space_id() == space && !row.is_folder && row.key() == key)
+                        .find(|row| row.space_id() == space && row.key() == key)
                 {
                     let target = row.target();
-                    let seed = row.title.clone();
+                    let is_folder = row.is_folder;
+                    let seed = if row.title.is_empty() && is_folder {
+                        state.saved_split(space, &key).map(|split| state.saved_split_title(row, &split)).unwrap_or_default()
+                    } else {
+                        row.title.clone()
+                    };
+                    if is_folder {
+                        state.collapsed_saved_folders.remove(&key);
+                    }
                     state.begin_rename(crate::state::Rename {
-                        target: crate::state::RenameTarget::Saved { target, is_folder: false },
+                        target: crate::state::RenameTarget::Saved { target, is_folder },
                         seed,
                     });
                 }

@@ -110,17 +110,16 @@ fn held_at_a_rows_edge_it_still_reorders() {
 }
 
 #[test]
-fn the_engaged_row_previews_the_slot_on_the_dragged_tabs_side() {
+fn the_engaged_row_highlights_full_width_as_a_split_target() {
     let mut cx = SecantDriver::mount_product(seed);
     let rest = bounds(&mut cx, Role::Tab, "Tab 2");
     carry_onto(&mut cx, "Tab 0", "Tab 2");
     cx.dwell(200);
     let engaged = bounds(&mut cx, Role::Tab, "Tab 2");
     let (rest_w, engaged_w) = (rest[2] - rest[0], engaged[2] - engaged[0]);
-    assert!(engaged_w < rest_w * 0.6, "the target compresses to a half: {rest_w} -> {engaged_w}");
-    // Tab 0 is higher in the list, so it becomes the leading pane: the slot
-    // opens on the left and the target keeps the right half.
-    assert!(engaged[0] > rest[0] + rest_w * 0.4, "the target holds the trailing half: {engaged:?} of {rest:?}");
+    assert!((engaged_w - rest_w).abs() < 1.0, "the target stays full width (no half-width squish): {rest_w} -> {engaged_w}");
+    assert!(cx.rect_of_key("onto-slot").is_some(), "accent split-target highlight shows over the engaged row");
+    assert!(cx.rect_of_key("onto-badge").is_some(), "trailing split badge shows on the engaged row");
 }
 
 /// The slot follows the pointer across the engaged row: over its trailing
@@ -138,14 +137,12 @@ fn the_slot_follows_the_pointer_across_the_engaged_row() {
     for _ in 0..3 {
         cx.mouse(2, trailing.0, trailing.1, 0, 0, 1);
     }
-    let engaged = bounds(&mut cx, Role::Tab, "Tab 2");
-    assert!(engaged[2] < rest[0] + rest_w * 0.6, "the target keeps the leading half: {engaged:?} of {rest:?}");
+    assert!(cx.rect_of_key("onto-slot").is_some(), "full-width split highlight stays engaged");
     let leading = (rest[0] + rest_w * 0.15, at.1);
     for _ in 0..3 {
         cx.mouse(2, leading.0, leading.1, 0, 0, 1);
     }
-    let engaged = bounds(&mut cx, Role::Tab, "Tab 2");
-    assert!(engaged[0] > rest[0] + rest_w * 0.4, "back over the leading half, the target keeps the trailing half: {engaged:?}");
+    assert!(cx.rect_of_key("onto-slot").is_some(), "full-width split highlight stays engaged across halves");
     for _ in 0..3 {
         cx.mouse(2, trailing.0, trailing.1, 0, 0, 1);
     }
@@ -197,12 +194,12 @@ fn a_tab_in_a_split_never_splits_again() {
     assert!(split_creates(&events).is_empty(), "{events:#?}");
 }
 
-/// A tab let go high on a split's half lands before the split: a tile's
-/// halves only reorder.
+/// A tab let go high on a split folder's header lands before the split: a
+/// split folder only reorders (never becomes a 2-pane drag-onto target).
 #[test]
-fn a_tab_dropped_high_on_a_split_half_lands_before_the_split() {
+fn a_tab_dropped_high_on_a_split_header_lands_before_the_split() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 3");
+    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 2 + Tab 3");
     let start = centre(&mut cx, Role::Tab, "Tab 4");
     let to = ((x0 + x1) / 2.0, top + 6.0);
     cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
@@ -220,8 +217,8 @@ fn a_tab_dropped_high_on_a_split_half_lands_before_the_split() {
     assert!(reorder.contains(&key(4).uuid().to_string()) && reorder.contains(&key(2).uuid().to_string()), "before the split's lead: {reorder}");
 }
 
-/// Grabbing a split's half to drag the tile does not show that half
-/// first: a half acts as the button comes up, and a drag is no press.
+/// Grabbing a split's pane to drag the folder does not show that pane
+/// first: a split pane acts as the button comes up, and a drag is no press.
 #[test]
 fn grabbing_a_split_half_to_drag_it_shows_nothing() {
     let mut cx = SecantDriver::mount_product(with_split);
@@ -237,23 +234,54 @@ fn grabbing_a_split_half_to_drag_it_shows_nothing() {
     cx.mouse(1, start.0, bottom + 4.0, 0, 0, 1);
     let events = take_events();
     assert!(!events.iter().any(|json| json.contains("tab_selected")), "{events:#?}");
-    assert!(events.iter().any(|json| json.contains("tab_reordered")), "the tile moved: {events:#?}");
+    assert!(events.iter().any(|json| json.contains("tab_reordered")), "the split folder moved: {events:#?}");
 }
 
 #[test]
-fn a_split_is_one_row_with_its_halves_side_by_side() {
+fn a_split_is_a_minimal_folder_with_full_width_panes_and_scales_to_many() {
+    fn three_way(state: &mut WindowState) {
+        seed(state);
+        state.tabs[2].split_group = 5;
+        state.tabs[3].split_group = 5;
+        state.tabs[4].split_group = 5;
+    }
+    let mut cx = SecantDriver::mount_product(three_way);
+    let header = bounds(&mut cx, Role::Tab, "Tab 2 + Tab 3 + Tab 4");
+    let p0 = bounds(&mut cx, Role::Tab, "Tab 2");
+    let p1 = bounds(&mut cx, Role::Tab, "Tab 3");
+    let p2 = bounds(&mut cx, Role::Tab, "Tab 4");
+    let single = bounds(&mut cx, Role::Tab, "Tab 0");
+    assert!(header[3] <= p0[1] && p0[3] <= p1[1] && p1[3] <= p2[1], "vertical minimal folder stack: {header:?} {p0:?} {p1:?} {p2:?}");
+    assert_eq!(p0[2] - p0[0], single[2] - single[0], "each pane is a full-width row");
+    assert_eq!(p1[2] - p1[0], single[2] - single[0], "second pane is full width");
+    assert_eq!(p2[2] - p2[0], single[2] - single[0], "third pane is full width");
+    // Clicking the header collapses the split folder; clicking again expands it.
+    press(&mut cx, header);
+    assert!(!labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" || t == "Tab 3" || t == "Tab 4"), "collapsed hides child panes");
+    press(&mut cx, fold);
+    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" && labels(&mut cx, Role::Tab).contains(&"Tab 4".to_string())), "expanded restores all panes");
+}
+
+#[test]
+fn double_clicking_a_today_split_header_renames_it_inline() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let (lead, trail, single) = (bounds(&mut cx, Role::Tab, "Tab 2"), bounds(&mut cx, Role::Tab, "Tab 3"), bounds(&mut cx, Role::Tab, "Tab 0"));
-    assert_eq!((lead[1], lead[3]), (trail[1], trail[3]), "one row");
-    assert_eq!(lead[3] - lead[1], single[3] - single[1], "of a row's height");
-    assert!(lead[2] < trail[0], "the leading pane's half comes first");
-    let indicator = centre(&mut cx, Role::Button, "Unsplit Tab 2");
-    assert!(lead[2] <= indicator.0 && indicator.0 <= trail[0], "the indicator sits between the halves");
+    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
+    cx.mouse(0, header.0, header.1, 0, 0, 2);
+    cx.mouse(1, header.0, header.1, 0, 0, 2);
+    assert!(labels(&mut cx, Role::TextInput).iter().any(|l| l == "Rename"), "inline rename field opened: {:?}", labels(&mut cx, Role::TextInput));
+    cx.key(&Keystroke::parse("cmd-a"));
+    type_text(&mut cx, "Research");
+    cx.key(&Keystroke::parse("enter"));
+    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Research"), "custom split name shown on header: {:?}", labels(&mut cx, Role::Tab));
+    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Tab 2"), "panes stay addressable underneath");
 }
 
 #[test]
 fn a_press_on_the_indicator_separates_the_split() {
     let mut cx = SecantDriver::mount_product(with_split);
+    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     let at = centre(&mut cx, Role::Button, "Unsplit Tab 2");
     take_events();
     cx.mouse(0, at.0, at.1, 0, 0, 1);
@@ -268,6 +296,8 @@ fn a_press_on_the_indicator_separates_the_split() {
 #[test]
 fn a_right_press_on_the_indicator_opens_the_split_menu() {
     let mut cx = SecantDriver::mount_product(with_split);
+    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     let at = centre(&mut cx, Role::Button, "Unsplit Tab 2");
     take_events();
     cx.mouse(0, at.0, at.1, 1, 0, 1);
@@ -731,12 +761,17 @@ fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
 }
 
 #[test]
-fn an_unnamed_saved_split_is_one_tile_of_two_halves_that_each_show_their_pane() {
+fn an_unnamed_saved_split_is_a_minimal_folder_whose_panes_are_each_addressable() {
     let mut cx = SecantDriver::mount_product(saved_split);
-    let (docs, mail, notes) = (bounds(&mut cx, Role::Tab, "Docs"), bounds(&mut cx, Role::Tab, "Mail"), bounds(&mut cx, Role::Tab, "Notes"));
-    assert_eq!((docs[1], docs[3]), (mail[1], mail[3]), "one row");
-    assert_eq!(docs[3] - docs[1], notes[3] - notes[1], "of a row's height");
-    assert!(docs[2] < mail[0], "pane 0's half first");
+    let (header, docs, mail, notes) = (
+        bounds(&mut cx, Role::Tab, "Docs + Mail"),
+        bounds(&mut cx, Role::Tab, "Docs"),
+        bounds(&mut cx, Role::Tab, "Mail"),
+        bounds(&mut cx, Role::Tab, "Notes"),
+    );
+    assert!(header[3] <= docs[1] && docs[3] <= mail[1] && mail[3] <= notes[1], "vertical minimal folder stack");
+    assert_eq!(docs[2] - docs[0], notes[2] - notes[0], "full-width pane row");
+    assert_eq!(mail[2] - mail[0], notes[2] - notes[0], "full-width pane row");
     take_events();
     press(&mut cx, mail);
     let events = take_events();
@@ -754,21 +789,21 @@ fn an_unnamed_saved_split_is_one_tile_of_two_halves_that_each_show_their_pane() 
 }
 
 #[test]
-fn a_named_saved_split_is_one_row_that_shows_the_split() {
+fn a_named_saved_split_keeps_its_panes_addressable_and_folds_on_header_click() {
     fn named(state: &mut WindowState) {
         saved_split(state);
         state.saved_tabs[0].title = "Research".into();
         state.saved_tabs[0].icon = "phosphor:books".into();
     }
     let mut cx = SecantDriver::mount_product(named);
-    let tile = bounds(&mut cx, Role::Tab, "Research");
-    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "its panes are inside it");
-    take_events();
-    press(&mut cx, tile);
-    let events = take_events();
-    let activated = saved_events(&events, "saved_tab_activated");
-    assert_eq!(activated.len(), 1, "{events:#?}");
-    assert!(activated[0].contains(&saved_uuid(1)), "the folder: both panes load as one split: {}", activated[0]);
+    let header = bounds(&mut cx, Role::Tab, "Research");
+    let docs = bounds(&mut cx, Role::Tab, "Docs");
+    assert!(header[3] <= docs[1], "panes sit directly underneath the named split header");
+    // Clicking the header collapses and expands the minimal folder.
+    press(&mut cx, header);
+    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "collapsed hides panes");
+    press(&mut cx, fold);
+    assert!(labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" && labels(&mut cx, Role::Tab).contains(&"Mail".to_string())), "expanded shows panes again");
 }
 
 #[test]
@@ -784,20 +819,20 @@ fn the_saved_split_tiles_end_control_unloads_a_loaded_split_and_removes_an_unloa
     }
     let mut cx = SecantDriver::mount_product(loaded);
     assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Tab 7"), "a loaded saved split's tabs are not in Today");
-    let mail = bounds(&mut cx, Role::Tab, "Mail");
-    cx.mouse(2, (mail[0] + mail[2]) / 2.0, (mail[1] + mail[3]) / 2.0, 0, 0, 0);
+    let header = bounds(&mut cx, Role::Tab, "Docs + Mail");
+    cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
     take_events();
-    cx.a11y_click(Role::Button, "Unload Mail");
+    cx.a11y_click(Role::Button, "Unload Docs + Mail");
     let events = take_events();
     let unloads = saved_events(&events, "saved_tab_unloaded");
     assert_eq!(unloads.len(), 1, "{events:#?}");
     assert!(unloads[0].contains(&saved_uuid(1)), "both panes unload: {}", unloads[0]);
 
     let mut cx = SecantDriver::mount_product(saved_split);
-    let mail = bounds(&mut cx, Role::Tab, "Mail");
-    cx.mouse(2, (mail[0] + mail[2]) / 2.0, (mail[1] + mail[3]) / 2.0, 0, 0, 0);
+    let header = bounds(&mut cx, Role::Tab, "Docs + Mail");
+    cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
     take_events();
-    cx.a11y_click(Role::Button, "Remove Mail");
+    cx.a11y_click(Role::Button, "Remove Docs + Mail");
     let events = take_events();
     let removes = saved_events(&events, "saved_tab_removed");
     assert_eq!(removes.len(), 1, "{events:#?}");

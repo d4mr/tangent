@@ -72,9 +72,10 @@ pub(crate) struct SavedSplitEntry {
     pub stacked: bool,
     /// The folder's own icon (the space icon grammar), empty for none.
     pub icon: String,
-    /// Named or given an icon: the tile shows the icon, the name and a "2"
-    /// in place of the two halves.
+    /// Named or given an icon: custom label/icon on the split folder header.
     pub custom: bool,
+    /// Whether this window currently shows the split folder collapsed.
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +219,7 @@ impl SidebarModel {
                                 stacked: split.layout == crate::state::SplitLayout::Stacked,
                                 icon: folder.icon.clone(),
                                 custom: !folder.title.is_empty() || !folder.icon.is_empty(),
+                                collapsed: row.collapsed,
                             }),
                         }
                     }

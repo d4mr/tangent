@@ -1348,6 +1348,12 @@ pub struct WindowState {
     /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
     /// aligned.
     pub collapsed_saved_folders: std::collections::HashSet<SavedKey>,
+    /// Today split groups collapsed into their minimal folder header (per-window
+    /// UI state; default expanded).
+    pub collapsed_today_splits: std::collections::HashSet<u32>,
+    /// User-renamed titles for Today split groups (per-window UI state; empty
+    /// or absent falls back to joined pane titles).
+    pub today_split_names: std::collections::HashMap<u32, String>,
     /// The space header has folded this window's Saved rows. Per-window UI
     /// state like [`Self::collapsed_saved_folders`]: not persisted, and the
     /// host never writes it.
@@ -1446,6 +1452,8 @@ pub struct WindowState {
 pub enum RenameTarget {
     Space(Uuid),
     Tab(TabKey),
+    /// A Today split group's minimal folder header.
+    TodaySplit(u32),
     /// A saved row: the exact durable target, and whether it is a folder.
     Saved {
         target: SavedTarget,
@@ -1481,6 +1489,10 @@ impl Rename {
 
     pub fn is_tab(&self, key: &TabKey) -> bool {
         matches!(&self.target, RenameTarget::Tab(tab) if tab == key)
+    }
+
+    pub fn is_today_split(&self, group: u32) -> bool {
+        self.target == RenameTarget::TodaySplit(group)
     }
 
     pub fn is_saved(&self, key: &SavedKey, folder: bool) -> bool {
@@ -1543,6 +1555,8 @@ impl WindowState {
             history_query_generation: 0,
             editor: None,
             collapsed_saved_folders: std::collections::HashSet::new(),
+            collapsed_today_splits: std::collections::HashSet::new(),
+            today_split_names: std::collections::HashMap::new(),
             saved_section_collapsed: false,
             icon_picker_query: String::new(),
             icon_picker_tab: IconPickerTab::Icons,
@@ -2842,7 +2856,7 @@ fn visible_saved_rows(
             skip_below = None;
         }
         let split = saved_split_rows(&flat, flat_ix);
-        let is_collapsed = split.is_none() && row.is_folder && collapsed.contains(&row.key());
+        let is_collapsed = row.is_folder && collapsed.contains(&row.key());
         if is_collapsed || split.is_some() {
             skip_below = Some(row.depth);
         }

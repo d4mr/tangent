@@ -27,11 +27,13 @@ mount
   names Button "Remove Essay"
   names Button "New Tab"
   names TabList "Tabs"
+  names Group "Alpha + Beta"
+  names Tab "Alpha + Beta"
+  names Button "Unsplit Alpha"
   names Tab "Alpha"
   names Button "Close Alpha"
   names Tab "Beta" selected
   names Button "Close Beta"
-  names Button "Unsplit Alpha"
   names Tab "Gamma"
   names Button "Mute Gamma"
   names Button "Close Gamma"
@@ -55,5 +57,7 @@ step 3: host: the pair dissolves
   model - today live:00000000-0000-0000-0000-000000000002 "Beta" active split7
   model + today live:00000000-0000-0000-0000-000000000001 "Alpha"
   model + today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  names - Group "Alpha + Beta"
+  names - Tab "Alpha + Beta"
   names - Button "Unsplit Alpha"
   focus Window
