@@ -22,11 +22,6 @@ pub(crate) enum RenamePress {
     Cancel,
 }
 
-/// The name of a split pair's unsplit control, by its top tab.
-pub(crate) fn unsplit_label(title: &str) -> String {
-    format!("Unsplit {title}")
-}
-
 /// The sidebar: favorites grid, space header + saved rows, reading list, the
 /// Today tab list, the spaces rail with the downloads control, the library
 /// beneath, and the downloads hover sheet.

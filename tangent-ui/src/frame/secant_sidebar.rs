@@ -1129,13 +1129,12 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .unwrap_or_else(|| crate::state::default_split_title(panes.iter().map(|p| (p.title.as_str(), p.url.as_str()))));
     let renaming = extras.rename.as_ref().filter(|model| model.rename.is_today_split(group_id));
     let is_renaming = renaming.is_some();
-    let header_group = format!("split-header-{group_id}");
-    let g = glaze(cx);
 
-    let (click_host, dbl, menu, separate, sep_menu) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
-    let (select_target, menu_target, sep_target, sep_menu_target) = (lead_target.clone(), lead_target.clone(), lead_target.clone(), lead_target.clone());
+    let (click_host, dbl, menu, separate) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let (select_target, menu_target, sep_target) = (lead_target.clone(), lead_target.clone(), lead_target.clone());
     let icon = if open { SpaceIcon::Glyph(Glyph::Split) } else { SpaceIcon::Glyph(Glyph::ChevronRight) };
     let mut header_row = tab_row(cx, title.clone())
+        .name(lead.title.clone())
         .icon(icon)
         .key(format!("split-head-{group_id}"))
         .selected(!open && any_active)
@@ -1158,39 +1157,15 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
                 dbl.request(RootRequest::BeginRenameTodaySplit(group_id));
             }
         })
-        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }));
+        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
+        .end(RowEnd::Unsplit, move |_| separate.emit(HostEvent::SplitClose { target: sep_target.clone() }));
     if !open {
         header_row = header_row.count(panes.len());
     }
-    let unsplit_btn = row()
-        .key("split-unsplit")
-        .right(secant_kit::chrome::spacing::ROW_TRAIL)
-        .top((ROW_HEIGHT - 20.0) / 2.0)
-        .size(20.0, 20.0)
-        .radius(5.0)
-        .squircle()
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .fill(Paint::Clear)
-        .hover(move |s| s.fill(g.row_hover))
-        .opacity(0.0)
-        .group_hover(&header_group, |s| s.opacity(1.0))
-        .animate_look(secant::motion::SNAPPY)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(super::sidebar::unsplit_label(&lead.title))
-        .press_keeps_focus()
-        .on_press_down(move |_| separate.emit(HostEvent::SplitClose { target: sep_target.clone() }))
-        .on_context_menu(move |_, _| sep_menu.emit(HostEvent::TabContextRequested { target: sep_menu_target.clone() }))
-        .child(secant::icon(&glyph(Glyph::Split)).size(12.0, 12.0).ink(Ink::Faint).decorative());
-
-    let mut header = stack().fill_width().height(ROW_HEIGHT).group(&header_group).child(El::from(header_row));
-    if !is_renaming {
-        header = header.child(unsplit_btn);
-    }
-    if let Some(model) = renaming {
-        header = super::secant_rename::over_row(cx, header, 0, model, None, host);
-    }
+    let header = match renaming {
+        Some(model) => super::secant_rename::over_row(cx, El::from(header_row), 0, model, None, host),
+        None => El::from(header_row),
+    };
 
     let mut folder = column()
         .key(format!("split-tile-{group_id}"))
