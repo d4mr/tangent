@@ -725,8 +725,13 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
         })
         .on_context_menu(move |_, _| {
             menu.clear_tab_selection();
-            if let EntryId::Live(target) = &menu_id {
-                menu.emit(HostEvent::TabContextRequested { target: target.clone() });
+            match &menu_id {
+                EntryId::Live(target) => menu.emit(HostEvent::TabContextRequested { target: target.clone() }),
+                EntryId::Saved(key) => {
+                    if let Some(target) = menu.saved_target(key) {
+                        menu.emit(HostEvent::SavedTabContextRequested { target });
+                    }
+                }
             }
         })
 }

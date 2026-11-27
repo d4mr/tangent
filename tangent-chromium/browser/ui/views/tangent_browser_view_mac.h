@@ -41,6 +41,12 @@ namespace tangent {
 // Opens the system share picker at the cursor in this viewport.
 void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls);
 
+// Opens a native macOS sheet over `widget` allowing the user to edit a saved
+// tab or favorite's pinned URL; calls `on_save` with the entered string on Save.
+void ShowEditSavedUrlDialog(views::Widget* widget,
+                            const std::string& current_url,
+                            base::OnceCallback<void(std::string)> on_save);
+
 namespace webkit {
 enum class PageEngine : uint8_t;
 }  // namespace webkit

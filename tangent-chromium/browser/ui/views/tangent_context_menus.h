@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -130,6 +131,24 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::string menu_devtools_side_;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
+  // Auxiliary submenus and targets for single-item / folder / space menus.
+  std::unique_ptr<ui::SimpleMenuModel> aux_move_menu_model_;
+  std::unique_ptr<ui::SimpleMenuModel> aux_edit_pinned_menu_model_;
+  std::unique_ptr<ui::SimpleMenuModel> space_export_menu_model_;
+  std::map<int, workspace::SpaceRecord> menu_move_space_targets_;
+  std::map<int, workspace::SpaceRecord> menu_export_space_targets_;
+  std::set<int> menu_disabled_commands_;
+  // Tracks what kind of target `aux_move_menu_model_` moves when chosen.
+  enum class MoveMenuKind { kNone, kLiveTab, kSavedTab, kFavorite, kSavedFolder };
+  MoveMenuKind menu_move_kind_ = MoveMenuKind::kNone;
+  // Saved-tab target resolved for the active live favorite when opened via
+  // ShowTabContextMenu.
+  std::optional<workspace::SavedTarget> menu_target_live_saved_;
+  // Live tab bound to `menu_target_saved_` (if currently loaded).
+  std::optional<workspace::TabTarget> menu_target_saved_live_;
+  bool menu_saved_is_favorite_ = false;
+  // Today tabs below the right-clicked Today tab (for "Archive Tabs Below").
+  std::vector<workspace::TabTarget> menu_tabs_below_;
 
   base::WeakPtrFactory<TangentContextMenus> weak_factory_{this};
 };

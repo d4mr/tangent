@@ -324,6 +324,46 @@ class TangentSavedTabBridge final
                      const base::Uuid& folder_id,
                      const std::string& icon);
 
+  // Updates the pinned URL of a saved tab or favorite node.
+  bool SetNodeUrl(const base::Uuid& space_id,
+                  const base::Uuid& saved_id,
+                  const GURL& url);
+
+  // Creates a nested folder inside `parent_folder_id` (refuses saved splits).
+  std::optional<base::Uuid> CreateNestedFolder(
+      const base::Uuid& space_id,
+      const base::Uuid& parent_folder_id,
+      const std::u16string& name);
+
+  // Duplicates a user folder (and all descendants with fresh node & tab UUIDs)
+  // immediately after `folder_id` inside the same parent.
+  std::optional<base::Uuid> DuplicateFolder(const base::Uuid& space_id,
+                                            const base::Uuid& folder_id);
+
+  // Collects all valid URLs inside `folder_id` in depth-first sidebar order.
+  std::vector<GURL> CollectFolderUrls(const base::Uuid& space_id,
+                                      const base::Uuid& folder_id) const;
+
+  // Moves a user folder and its entire subtree to another space's root folder.
+  bool MoveFolderToSpace(const base::Uuid& source_space_id,
+                         const base::Uuid& folder_id,
+                         const base::Uuid& target_space_id,
+                         const std::string& target_space_name);
+
+  // Moves all direct children of `folder_id` into `target_space_id`'s root
+  // folder and deletes the emptied `folder_id` (powers "Turn Folder into Space").
+  bool MoveFolderContentsToSpace(const base::Uuid& source_space_id,
+                                 const base::Uuid& folder_id,
+                                 const base::Uuid& target_space_id,
+                                 const std::string& target_space_name);
+
+  // Copies all saved rows/subfolders from `source_space_id` into a new folder
+  // named `folder_name` inside `target_space_id`.
+  bool ExportSpaceToFolder(const base::Uuid& source_space_id,
+                           const std::string& folder_name,
+                           const base::Uuid& target_space_id,
+                           const std::string& target_space_name);
+
   // Saved splits. The BookmarkModel is their
   // one authority: a saved split IS a folder of the space tree holding
   // exactly two URL rows, pane 0 first, tagged with `tangent.split.layout`

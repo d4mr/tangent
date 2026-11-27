@@ -735,6 +735,251 @@ std::optional<base::Uuid> TangentSavedTabBridge::CreateFolder(
   return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
 }
 
+bool TangentSavedTabBridge::SetNodeUrl(const base::Uuid& space_id,
+                                       const base::Uuid& saved_id,
+                                       const GURL& url) {
+  if (!ready() || !model_ || !url.is_valid()) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* node =
+      ResolveNodeForCommand(space_id, saved_id);
+  if (!node || !node->is_url()) {
+    return false;
+  }
+  model_->SetURL(node, url, bookmarks::metrics::BookmarkEditSource::kUser);
+  return true;
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::CreateNestedFolder(
+    const base::Uuid& space_id,
+    const base::Uuid& parent_folder_id,
+    const std::u16string& name) {
+  if (!ready() || !model_ || !space_id.is_valid() ||
+      !parent_folder_id.is_valid() || name.empty()) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* parent =
+      NodeInSpaceTree(space_id, parent_folder_id);
+  if (!parent || !parent->is_folder() ||
+      GetSavedSplit(space_id, parent_folder_id)) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* node = model_->AddFolder(
+      parent, parent->children().size(), name, /*meta_info=*/nullptr);
+  return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::DuplicateFolder(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id) {
+  if (!ready() || !model_ || !space_id.is_valid() || !folder_id.is_valid() ||
+      GetSavedSplit(space_id, folder_id)) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* source = NodeInSpaceTree(space_id, folder_id);
+  if (!source || !source->is_folder() || !source->parent()) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* parent = source->parent();
+  const auto index = parent->GetIndexOf(source);
+  if (!index) {
+    return std::nullopt;
+  }
+  std::vector<TraversedBookmarkNode> nodes;
+  if (!CollectSubtreeDepthFirst(source, /*include_root=*/true,
+                                /*first_depth=*/0, &nodes)) {
+    return std::nullopt;
+  }
+
+  std::optional<base::Uuid> duplicated_root_id;
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions group(model_);
+    base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
+    std::vector<const bookmarks::BookmarkNode*> parents;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const TraversedBookmarkNode& entry = nodes[i];
+      parents.resize(static_cast<size_t>(entry.depth));
+      const bookmarks::BookmarkNode* target_parent =
+          entry.depth == 0 ? parent : parents.back();
+      const size_t insert_at =
+          entry.depth == 0 ? (*index + 1) : target_parent->children().size();
+      bookmarks::BookmarkNode::MetaInfoMap meta;
+      if (const auto* existing = entry.node->GetMetaInfoMap()) {
+        meta = *existing;
+      }
+      if (entry.node->is_url()) {
+        meta[kTabUuidKey] =
+            base::Uuid::GenerateRandomV4().AsLowercaseString();
+      }
+      const bookmarks::BookmarkNode* copy =
+          entry.node->is_folder()
+              ? model_->AddFolder(target_parent, insert_at,
+                                  entry.node->GetTitle(), &meta)
+              : model_->AddURL(target_parent, insert_at, entry.node->GetTitle(),
+                               entry.node->url(), &meta);
+      if (!copy) {
+        break;
+      }
+      if (i == 0) {
+        duplicated_root_id = copy->uuid();
+      }
+      parents.push_back(copy);
+    }
+  }
+  EndProjectionSuppression();
+  return duplicated_root_id;
+}
+
+std::vector<GURL> TangentSavedTabBridge::CollectFolderUrls(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id) const {
+  std::vector<GURL> urls;
+  if (!ready() || !space_id.is_valid() || !folder_id.is_valid()) {
+    return urls;
+  }
+  const bookmarks::BookmarkNode* folder = NodeInSpaceTree(space_id, folder_id);
+  if (!folder || !folder->is_folder()) {
+    return urls;
+  }
+  std::vector<TraversedBookmarkNode> nodes;
+  if (!CollectSubtreeDepthFirst(folder, /*include_root=*/false,
+                                /*first_depth=*/0, &nodes)) {
+    return urls;
+  }
+  for (const TraversedBookmarkNode& entry : nodes) {
+    if (entry.node->is_url() && entry.node->url().is_valid()) {
+      urls.push_back(entry.node->url());
+    }
+  }
+  return urls;
+}
+
+bool TangentSavedTabBridge::MoveFolderToSpace(
+    const base::Uuid& source_space_id,
+    const base::Uuid& folder_id,
+    const base::Uuid& target_space_id,
+    const std::string& target_space_name) {
+  if (!ready() || !model_ || !source_space_id.is_valid() ||
+      !folder_id.is_valid() || !target_space_id.is_valid() ||
+      source_space_id == target_space_id ||
+      GetSavedSplit(source_space_id, folder_id)) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* folder =
+      NodeInSpaceTree(source_space_id, folder_id);
+  if (!folder || !folder->is_folder()) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* target_space =
+      EnsureSpaceFolder(target_space_id, target_space_name);
+  if (!target_space) {
+    return false;
+  }
+  model_->Move(folder, target_space, target_space->children().size());
+  return true;
+}
+
+bool TangentSavedTabBridge::MoveFolderContentsToSpace(
+    const base::Uuid& source_space_id,
+    const base::Uuid& folder_id,
+    const base::Uuid& target_space_id,
+    const std::string& target_space_name) {
+  if (!ready() || !model_ || !source_space_id.is_valid() ||
+      !folder_id.is_valid() || !target_space_id.is_valid() ||
+      source_space_id == target_space_id ||
+      GetSavedSplit(source_space_id, folder_id)) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* folder =
+      NodeInSpaceTree(source_space_id, folder_id);
+  if (!folder || !folder->is_folder()) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* target_space =
+      EnsureSpaceFolder(target_space_id, target_space_name);
+  if (!target_space) {
+    return false;
+  }
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions group(model_);
+    base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
+    while (!folder->children().empty()) {
+      const bookmarks::BookmarkNode* child = folder->children().front().get();
+      model_->Move(child, target_space, target_space->children().size());
+    }
+    model_->Remove(folder, bookmarks::metrics::BookmarkEditSource::kUser,
+                   FROM_HERE);
+  }
+  EndProjectionSuppression();
+  return true;
+}
+
+bool TangentSavedTabBridge::ExportSpaceToFolder(
+    const base::Uuid& source_space_id,
+    const std::string& folder_name,
+    const base::Uuid& target_space_id,
+    const std::string& target_space_name) {
+  if (!ready() || !model_ || !source_space_id.is_valid() ||
+      !target_space_id.is_valid() || source_space_id == target_space_id ||
+      folder_name.empty()) {
+    return false;
+  }
+  const FolderLookup source = LookupSpaceFolder(source_space_id);
+  const bookmarks::BookmarkNode* target_space =
+      EnsureSpaceFolder(target_space_id, target_space_name);
+  if (!target_space) {
+    return false;
+  }
+  std::vector<TraversedBookmarkNode> nodes;
+  if (source.state == LookupState::kFound &&
+      !CollectSubtreeDepthFirst(source.node, /*include_root=*/false,
+                                /*first_depth=*/0, &nodes)) {
+    return false;
+  }
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions group(model_);
+    base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
+    const bookmarks::BookmarkNode* wrapper = model_->AddFolder(
+        target_space, target_space->children().size(),
+        base::UTF8ToUTF16(folder_name), /*meta_info=*/nullptr);
+    if (!wrapper) {
+      EndProjectionSuppression();
+      return false;
+    }
+    std::vector<const bookmarks::BookmarkNode*> parents;
+    for (const TraversedBookmarkNode& entry : nodes) {
+      parents.resize(static_cast<size_t>(entry.depth));
+      const bookmarks::BookmarkNode* target_parent =
+          entry.depth == 0 ? wrapper : parents.back();
+      bookmarks::BookmarkNode::MetaInfoMap meta;
+      if (const auto* existing = entry.node->GetMetaInfoMap()) {
+        meta = *existing;
+      }
+      if (entry.node->is_url()) {
+        meta[kTabUuidKey] =
+            base::Uuid::GenerateRandomV4().AsLowercaseString();
+      }
+      const bookmarks::BookmarkNode* copy =
+          entry.node->is_folder()
+              ? model_->AddFolder(target_parent,
+                                  target_parent->children().size(),
+                                  entry.node->GetTitle(), &meta)
+              : model_->AddURL(target_parent, target_parent->children().size(),
+                               entry.node->GetTitle(), entry.node->url(),
+                               &meta);
+      if (!copy) {
+        break;
+      }
+      parents.push_back(copy);
+    }
+  }
+  EndProjectionSuppression();
+  return true;
+}
+
 std::optional<base::Uuid> TangentSavedTabBridge::GroupTabsInNewFolder(
     const base::Uuid& space_id,
     const std::string& space_name,

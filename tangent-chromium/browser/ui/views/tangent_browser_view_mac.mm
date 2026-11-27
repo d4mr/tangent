@@ -123,6 +123,39 @@ void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls) {
                preferredEdge:NSMinYEdge];
 }
 
+void ShowEditSavedUrlDialog(views::Widget* widget,
+                            const std::string& current_url,
+                            base::OnceCallback<void(std::string)> on_save) {
+  NSWindow* window =
+      widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
+  if (!window || !window.isVisible) {
+    return;
+  }
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = @"Edit Pinned URL";
+  alert.informativeText = @"Enter the URL this pinned item should open:";
+  [alert addButtonWithTitle:@"Save"];
+  [alert addButtonWithTitle:@"Cancel"];
+  NSTextField* field =
+      [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 24)];
+  field.stringValue = base::SysUTF8ToNSString(current_url);
+  field.bezeled = YES;
+  field.bezelStyle = NSTextFieldRoundedBezel;
+  field.usesSingleLineMode = YES;
+  field.lineBreakMode = NSLineBreakByTruncatingHead;
+  alert.accessoryView = field;
+  alert.window.initialFirstResponder = field;
+
+  __block base::OnceCallback<void(std::string)> callback = std::move(on_save);
+  [alert beginSheetModalForWindow:window
+                completionHandler:^(NSModalResponse response) {
+                  if (response == NSAlertFirstButtonReturn && callback) {
+                    std::move(callback).Run(
+                        base::SysNSStringToUTF8(field.stringValue));
+                  }
+                }];
+}
+
 namespace {
 
 template <typename T>
