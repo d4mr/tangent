@@ -1049,6 +1049,13 @@ void tangent_gpui_window_set_media(void* window,
                                    const uint8_t* artwork_png,
                                    size_t artwork_png_len);
 
+/* Update playback duration, position, and rate for the active media chip.
+ * duration_ms == 0 means live/indeterminate (seek bar hidden). */
+void tangent_gpui_window_set_media_position(void* window,
+                                            uint64_t duration_ms,
+                                            uint64_t position_ms,
+                                            double playback_rate);
+
 /* Set/clear this window's no-NTP empty (zero-tab) state. */
 void tangent_gpui_window_set_empty(void* window, bool empty);
 
@@ -1481,6 +1488,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_palette_suggestions) \
   X(window_set_extension_actions) \
   X(window_set_media) \
+  X(window_set_media_position) \
   X(window_set_history) \
   X(window_set_downloads) \
   X(window_set_active_downloads) \

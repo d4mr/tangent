@@ -1092,6 +1092,14 @@ pub struct MediaStatus {
     pub can_previous: bool,
     pub can_next: bool,
     pub artwork_png: Option<Png>,
+    /// Total duration in milliseconds (`0` for live/indeterminate streams).
+    pub duration_ms: u64,
+    /// Last reported playback position in milliseconds.
+    pub position_ms: u64,
+    /// Playback rate (typically `1.0` while playing, `0.0` while paused).
+    pub playback_rate: f64,
+    /// Monotonic instant when `position_ms` was captured for live interpolation.
+    pub position_updated_at: Option<std::time::Instant>,
 }
 
 /// Projection for a RemoteActive presentation. The tab's live contents is

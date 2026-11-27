@@ -3,11 +3,16 @@
 
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 
+#include <algorithm>
+
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "services/media_session/public/cpp/media_position.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
 namespace tangent {
 
+using browser_view_internal::LiveFaviconPng;
 using browser_view_internal::ParseTabUuid;
 
 class TangentMediaController::SessionObserver
@@ -100,7 +105,10 @@ class TangentMediaController::SessionObserver
                        weak_factory_.GetWeakPtr(), request));
   }
   void MediaSessionPositionChanged(
-      const std::optional<media_session::MediaPosition>&) override {}
+      const std::optional<media_session::MediaPosition>& position) override {
+    position_ = position;
+    controller_->Recompute();
+  }
 
   bool available() const { return available_ && recency_ > 0; }
   bool playing() const { return playing_; }
@@ -109,6 +117,9 @@ class TangentMediaController::SessionObserver
   uint64_t recency() const { return recency_; }
   const std::string& profile_key() const { return profile_key_; }
   const std::string& tab_id() const { return tab_id_; }
+  const std::optional<media_session::MediaPosition>& position() const {
+    return position_;
+  }
   std::string display_title() const {
     return metadata_title_.empty() ? title_ : metadata_title_;
   }
@@ -123,16 +134,8 @@ class TangentMediaController::SessionObserver
     if (!web_contents()) {
       return {};
     }
-    content::NavigationEntry* entry =
-        web_contents()->GetController().GetVisibleEntry();
-    if (!entry || !entry->GetFavicon().valid ||
-        entry->GetFavicon().image.IsEmpty()) {
-      return {};
-    }
-    scoped_refptr<base::RefCountedMemory> png =
-        entry->GetFavicon().image.As1xPNGBytes();
-    return png ? std::vector<uint8_t>(png->begin(), png->end())
-               : std::vector<uint8_t>();
+    return LiveFaviconPng(controller_->owner_->favicon_controller_.get(),
+                          web_contents(), /*dark_background=*/true);
   }
 
  private:
@@ -162,6 +165,7 @@ class TangentMediaController::SessionObserver
   bool playing_ = false;
   bool can_previous_ = false;
   bool can_next_ = false;
+  std::optional<media_session::MediaPosition> position_;
   uint64_t recency_ = 0;
   uint64_t artwork_request_ = 0;
   base::WeakPtrFactory<SessionObserver> weak_factory_{this};
@@ -199,6 +203,21 @@ void TangentMediaController::Recompute() {
                         latest->display_title(), latest->playing(),
                         latest->can_previous(), latest->can_next(),
                         latest->artwork_or_favicon());
+  uint64_t duration_ms = 0;
+  uint64_t position_ms = 0;
+  double playback_rate = 0.0;
+  if (const auto& pos = latest->position(); pos.has_value()) {
+    const base::TimeDelta dur = pos->duration();
+    if (!dur.is_max() && dur > base::TimeDelta()) {
+      duration_ms = static_cast<uint64_t>(dur.InMilliseconds());
+      const int64_t cur = std::clamp<int64_t>(
+          pos->GetPosition().InMilliseconds(), 0, dur.InMilliseconds());
+      position_ms = static_cast<uint64_t>(cur);
+      playback_rate = std::max(0.0, pos->playback_rate());
+    }
+  }
+  WindowSetMediaPositionGpuiMac(owner_->gpui_handle_, duration_ms, position_ms,
+                                playback_rate);
 }
 
 void TangentMediaController::RefreshTabs() {
@@ -253,6 +272,31 @@ void TangentMediaController::Control(const std::string& profile_key,
       session->PreviousTrack();
     } else if (control == "next" && observer->can_next()) {
       session->NextTrack();
+    } else if (control == "pip") {
+      PictureInPictureWindowManager* pip_manager =
+          PictureInPictureWindowManager::GetInstance();
+      if (pip_manager && pip_manager->GetWebContents() == contents) {
+        pip_manager->ExitPictureInPicture();
+      } else {
+        session->EnterPictureInPicture();
+      }
+    } else if (control == "stop") {
+      session->Stop(content::MediaSession::SuspendType::kUI);
+    }
+    return;
+  }
+}
+
+void TangentMediaController::SeekTo(const std::string& profile_key,
+                                    const std::string& tab_id,
+                                    base::TimeDelta seek_time) {
+  for (const auto& [contents, observer] : observers_) {
+    if (observer->profile_key() != profile_key ||
+        observer->tab_id() != tab_id) {
+      continue;
+    }
+    if (content::MediaSession* session = observer->session()) {
+      session->SeekTo(std::max(base::TimeDelta(), seek_time));
     }
     return;
   }

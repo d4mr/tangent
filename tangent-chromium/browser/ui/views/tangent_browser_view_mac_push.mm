@@ -527,6 +527,14 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
       artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size());
 }
 
+void WindowSetMediaPositionGpuiMac(uintptr_t handle,
+                                   uint64_t duration_ms,
+                                   uint64_t position_ms,
+                                   double playback_rate) {
+  CallWindow(handle, &TangentGpuiApi::window_set_media_position, duration_ms,
+             position_ms, playback_rate);
+}
+
 void WindowSetActiveTabGpuiMac(uintptr_t handle,
                                const uint8_t* tab_id,
                                const std::string& profile_key) {

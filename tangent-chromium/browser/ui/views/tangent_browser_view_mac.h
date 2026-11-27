@@ -795,6 +795,10 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
                            bool can_previous,
                            bool can_next,
                            const std::vector<uint8_t>& artwork_png);
+void WindowSetMediaPositionGpuiMac(uintptr_t handle,
+                                   uint64_t duration_ms,
+                                   uint64_t position_ms,
+                                   double playback_rate);
 void WindowSetActiveTabGpuiMac(uintptr_t handle,
                                const uint8_t* tab_id,
                                const std::string& profile_key);

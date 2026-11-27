@@ -258,6 +258,10 @@ pub enum HostEvent {
         target: TabTarget,
         control: &'static str,
     },
+    MediaSeek {
+        target: TabTarget,
+        position_ms: u64,
+    },
     MediaTabSelected {
         target: TabTarget,
     },

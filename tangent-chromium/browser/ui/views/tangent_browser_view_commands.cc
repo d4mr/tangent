@@ -199,6 +199,17 @@ void TangentBrowserView::OnEventMediaControl(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventMediaSeek(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  std::optional<double> position_ms = event.FindDouble("position_ms");
+  if (target && position_ms && *position_ms >= 0.0 && media_controller_ &&
+      TangentWorkspaceService::GetInstance()->Resolve(*target)) {
+    media_controller_->SeekTo(
+        target->profile_key.value(), target->tab_id.value(),
+        base::Milliseconds(static_cast<int64_t>(*position_ms)));
+  }
+}
+
 void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   if (!target || viewport_id_.empty()) {

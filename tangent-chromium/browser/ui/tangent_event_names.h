@@ -44,6 +44,7 @@ inline constexpr std::string_view kHistoryQuery = "history_query";
 inline constexpr std::string_view kInputClaims = "input_claims";
 inline constexpr std::string_view kKeyboardClaimChanged = "keyboard_claim_changed";
 inline constexpr std::string_view kMediaControl = "media_control";
+inline constexpr std::string_view kMediaSeek = "media_seek";
 inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kMultiTabContextRequested = "multi_tab_context_requested";
 inline constexpr std::string_view kNavBack = "nav_back";
@@ -123,7 +124,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 106> kAll = {
+inline constexpr std::array<std::string_view, 107> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -152,6 +153,7 @@ inline constexpr std::array<std::string_view, 106> kAll = {
     kInputClaims,
     kKeyboardClaimChanged,
     kMediaControl,
+    kMediaSeek,
     kMediaTabSelected,
     kMultiTabContextRequested,
     kNavBack,

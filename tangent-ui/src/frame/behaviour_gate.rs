@@ -2352,7 +2352,18 @@ pub(super) fn sidebar_part_scripts() -> Vec<Script> {
     const NOTICE: &str = "Space moved to Work";
     fn with_media(state: &mut WindowState, playing: bool, can_previous: bool, can_next: bool) {
         sidebar_seed(state);
-        state.media = Some(crate::state::MediaStatus { key: key(3), title: "Song".into(), playing, can_previous, can_next, artwork_png: None });
+        state.media = Some(crate::state::MediaStatus {
+            key: key(3),
+            title: "Song".into(),
+            playing,
+            can_previous,
+            can_next,
+            artwork_png: None,
+            duration_ms: 0,
+            position_ms: 0,
+            playback_rate: if playing { 1.0 } else { 0.0 },
+            position_updated_at: None,
+        });
     }
     fn playing(state: &mut WindowState) {
         with_media(state, true, true, true);

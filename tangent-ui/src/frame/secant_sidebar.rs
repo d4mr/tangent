@@ -1446,9 +1446,9 @@ impl Reveal {
 
 /// The media chip's place in the footer, held while no session plays so the
 /// rail never moves in the tree.
-fn media_slot(cx: &mut Cx, extras: &SidebarExtras, host: &Rc<Host>) -> El {
+fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) -> El {
     match &extras.media {
-        Some(media) => super::secant_media_chip::element(cx, media, host),
+        Some(media) => super::secant_media_chip::element(cx, media, (width - 2.0 * SIDEBAR_INSET).max(120.0), host),
         None => el().key(super::secant_media_chip::CHIP).decorative(),
     }
 }
@@ -1889,7 +1889,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .gap(FOOTER_GAP)
         .margin_sides([0.0, FOOTER_GAP, 0.0, 0.0])
-        .children((!live_is_draft).then(|| media_slot(cx, extras, host)))
+        .children((!live_is_draft).then(|| media_slot(cx, extras, width, host)))
         .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. Its bare space moves the window.

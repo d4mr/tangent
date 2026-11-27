@@ -2904,6 +2904,11 @@ ffi_window_setter! {
             log::error!("set_media: malformed tab identity; clearing the chip");
             return state.media.take().is_some();
         };
+        let prev = state.media.as_ref().filter(|m| m.key == key);
+        let (duration_ms, position_ms, playback_rate, position_updated_at) = match prev {
+            Some(m) => (m.duration_ms, m.position_ms, m.playback_rate, m.position_updated_at),
+            None => (0, 0, 0.0, None),
+        };
         state.media = Some(crate::state::MediaStatus {
             key,
             title: c_str_to_string(title),
@@ -2911,7 +2916,31 @@ ffi_window_setter! {
             can_previous,
             can_next,
             artwork_png: copy_png(artwork_png, artwork_png_len),
+            duration_ms,
+            position_ms,
+            playback_rate,
+            position_updated_at,
         });
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Update playback duration, position, and rate for the active media chip.
+    fn tangent_gpui_window_set_media_position(
+        duration_ms: u64,
+        position_ms: u64,
+        playback_rate: f64,
+    ) => |state| {
+        let Some(media) = state.media.as_mut() else {
+            return false;
+        };
+        let clamped_pos = if duration_ms > 0 { position_ms.min(duration_ms) } else { position_ms };
+        let rate = if playback_rate.is_finite() && playback_rate >= 0.0 { playback_rate } else { 0.0 };
+        media.duration_ms = duration_ms;
+        media.position_ms = clamped_pos;
+        media.playback_rate = rate;
+        media.position_updated_at = Some(std::time::Instant::now());
         true
     }
 }
@@ -3663,8 +3692,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x7ff6_8079_5abf_fcc6,
     0xb03b_0e1a_72b3_0796,
-    0x2049_7621_593f_72f0,
-    0xc4c4_416f_32f1_af56,
+    0xe510_bcdb_a587_fee8,
+    0xce7b_c82c_dedc_14d8,
 ];
 
 #[cfg(test)]

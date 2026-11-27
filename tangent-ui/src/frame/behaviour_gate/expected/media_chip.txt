@@ -38,6 +38,7 @@ mount
   names Button "Previous track"
   names Button "Pause"
   names Button "Next track"
+  names Button "Mute"
   names Button "Downloads"
   names TabList "Spaces"
   names Tab "Work" selected
@@ -46,6 +47,8 @@ mount
   focus Window
 step 0: click Button "Go to Song"
   took down true, up false
+  names + Button "Picture in Picture"
+  names + Button "Stop playback"
   event {"type":"media_tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
 step 1: click Button "Previous track"
   took down true, up false
@@ -64,6 +67,9 @@ step 5: click Button "Next track"
   event {"type":"media_control","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"control":"next"}
 step 6: host: the session ends
   names - Button "Go to Song"
+  names - Button "Picture in Picture"
+  names - Button "Stop playback"
   names - Button "Previous track"
   names - Button "Play"
   names - Button "Next track"
+  names - Button "Mute"

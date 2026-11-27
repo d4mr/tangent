@@ -10,6 +10,7 @@
 #include <string>
 
 #include "base/memory/raw_ptr.h"
+#include "base/time/time.h"
 
 namespace content {
 class WebContents;
@@ -34,6 +35,9 @@ class TangentMediaController {
   void Control(const std::string& profile_key,
                const std::string& tab_id,
                const std::string& control);
+  void SeekTo(const std::string& profile_key,
+              const std::string& tab_id,
+              base::TimeDelta seek_time);
 
  private:
   class SessionObserver;
