@@ -6604,6 +6604,19 @@ def main() -> int:
         print(result.stderr, end="", file=sys.stderr)
         return result.returncode
     print(result.stdout, end="")
+
+    pip_style_script = pathlib.Path(__file__).resolve().parent / (
+        "style-tangent-pip.py")
+    result = subprocess.run(
+        [sys.executable, str(pip_style_script), str(src)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    print(result.stdout, end="")
     unsettled = unsettled_steps(src)
     if unsettled:
         print("ERROR: these steps would apply again on the next run "
