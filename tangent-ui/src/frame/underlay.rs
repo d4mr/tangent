@@ -42,7 +42,8 @@
 
 use crate::ui_types::Hsla;
 
-use crate::state::{WindowState, island_edges};
+use crate::devtools_dock::{DevToolsDock, PaneFacts, page_layout, shown_ratio_on, stacked_bar_top};
+use crate::state::{TOP_BAR_HEIGHT, WindowState, island_edges};
 use crate::theme::{FrameFinish, FramePaint, Theme};
 
 /// Every input of [`UnderlayPaint`], by value, comparable. The tick
@@ -59,13 +60,18 @@ pub(crate) struct UnderlayFacts {
     chrome_hidden: bool,
     /// `WindowState::effective_sidebar_width()` — the island's left edge.
     sidebar_width: f32,
-    /// The LIVE `peek_recede`; the plate follows it exactly as the page's
+    /// The LIVE `peek_recede`; the plates follow it exactly as the page's
     /// native transform does.
     recede: f32,
     /// A native page is expected in the island: not Landing, not the draft.
-    /// Without one the plate is skipped (see the module doc).
+    /// Without one the plates are skipped (see the module doc).
     page_expected: bool,
-    /// The theme pieces the frame fill and the plate read.
+    /// Live split and docked-DevTools pane facts: each card gets its own
+    /// plate so the 8pt divider gaps show the ONE continuous full-window
+    /// frame gradient and grain with zero opaque slab across the gap.
+    page_panes: PaneFacts,
+    devtools_dock: DevToolsDock,
+    /// The theme pieces the frame fill and the plates read.
     frame_stops: Vec<Hsla>,
     frame_offsets: Vec<f32>,
     frame_base: Hsla,
@@ -83,6 +89,8 @@ impl UnderlayFacts {
             sidebar_width: state.effective_sidebar_width().into(),
             recede: state.peek_recede,
             page_expected: !state.empty_state && !state.space_draft_layout_active(),
+            page_panes: state.shown_pane_facts(),
+            devtools_dock: state.devtools_dock,
             frame_stops: theme.frame_stops.clone(),
             frame_offsets: theme.frame_offsets.clone(),
             frame_base: theme.frame_base,
@@ -98,8 +106,9 @@ impl UnderlayFacts {
         !self.chrome_hidden
     }
 
-    /// The island plate `(x, y, width, height)` at the live recede, or
-    /// `None` when no plate is painted (fullscreen, Landing, draft).
+    /// The single-island plate rect `(x, y, width, height)` at the live recede,
+    /// or `None` when no plate is painted (fullscreen, Landing, draft).
+    #[cfg(test)]
     pub(crate) fn plate_rect(&self) -> Option<(f32, f32, f32, f32)> {
         if self.chrome_hidden || !self.page_expected {
             return None;
@@ -108,12 +117,89 @@ impl UnderlayFacts {
             island_edges(self.width, self.height, self.sidebar_width, self.recede);
         Some((left, top, (right - left).max(0.0), (bottom - top).max(0.0)))
     }
+
+    /// Per-card plate rects `(x, y, width, height)` at the live recede.
+    ///
+    /// A single page with no docked DevTools yields one rect (the whole
+    /// island). A split view (side-by-side or stacked) or docked DevTools
+    /// yields one rect per card, leaving every 8pt divider gap completely open
+    /// so the ONE continuous full-window Secant frame shows seamlessly through
+    /// the separator with identical translucency, gradient, and grain.
+    pub(crate) fn plate_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        if self.chrome_hidden || !self.page_expected {
+            return Vec::new();
+        }
+        let (fl, ft, fr, fb) = island_edges(self.width, self.height, self.sidebar_width, 0.0);
+        let (rl, rt, rr, rb) = island_edges(self.width, self.height, self.sidebar_width, self.recede);
+        let (fw, fh) = ((fr - fl).max(0.0), (fb - ft).max(0.0));
+        let (rw, rh) = ((rr - rl).max(0.0), (rb - rt).max(0.0));
+        if self.page_panes.split_ratio.is_none() && !self.page_panes.devtools[0] {
+            return vec![(rl, rt, rw, rh)];
+        }
+        let flush_page = (
+            fl.round() as i32,
+            (ft + TOP_BAR_HEIGHT).round() as i32,
+            fw.round().max(0.0) as i32,
+            (fh - TOP_BAR_HEIGHT).round().max(0.0) as i32,
+        );
+        let panes = page_layout(flush_page, self.page_panes, self.devtools_dock);
+        let stacked_lower_top = self
+            .page_panes
+            .split_ratio
+            .filter(|_| self.page_panes.stacked)
+            .map(|ratio| {
+                let shown = shown_ratio_on(ratio, flush_page, true);
+                stacked_bar_top(flush_page, shown) as f32
+            });
+        let map_recede = |(x, y, w, h): (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+            if self.recede == 0.0 || fw <= 0.0 || fh <= 0.0 {
+                return (x, y, w.max(0.0), h.max(0.0));
+            }
+            let sx = rw / fw;
+            let sy = rh / fh;
+            (rl + (x - fl) * sx, rt + (y - ft) * sy, (w * sx).max(0.0), (h * sy).max(0.0))
+        };
+        let mut cards = Vec::with_capacity(4);
+        let count = if self.page_panes.split_ratio.is_some() { 2 } else { 1 };
+        for (index, pane) in panes.iter().take(count).enumerate() {
+            if pane.page_w <= 0 || pane.page_h <= 0 {
+                continue;
+            }
+            let bar_top = if index == 1 { stacked_lower_top.unwrap_or(ft) } else { ft };
+            let px = pane.page_x as f32;
+            let py = pane.page_y as f32;
+            let pw = pane.page_w as f32;
+            let ph = pane.page_h as f32;
+            if !pane.has_devtools() {
+                cards.push(map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))));
+            } else {
+                let dx = pane.devtools_x as f32;
+                let dy = pane.devtools_y as f32;
+                let dw = pane.devtools_w as f32;
+                let dh = pane.devtools_h as f32;
+                if pane.is_column() {
+                    let min_x = px.min(dx);
+                    let max_x = (px + pw).max(dx + dw);
+                    cards.push(map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))));
+                    cards.push(map_recede((px, py, pw, ph)));
+                    cards.push(map_recede((dx, dy, dw, dh)));
+                } else {
+                    cards.push(map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))));
+                    cards.push(map_recede((dx, dy, dw, dh)));
+                }
+            }
+        }
+        if cards.is_empty() {
+            cards.push((rl, rt, rw, rh));
+        }
+        cards
+    }
 }
 
 /// What the underlay paints, as plain numbers: the frame fill and the island
-/// plate with its elevation, derived from one [`UnderlayFacts`] capture and
-/// the theme. The Secant underlay (`secant_underlay.rs`) draws from this; it
-/// carries no framework type but the colors' `Hsla`.
+/// card plates with their elevation, derived from one [`UnderlayFacts`] capture
+/// and the theme. The Secant underlay (`secant_underlay.rs`) draws from this;
+/// it carries no framework type but the colors' `Hsla`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UnderlayPaint {
     pub(crate) width: f32,
@@ -121,10 +207,10 @@ pub(crate) struct UnderlayPaint {
     /// The full-window frame fill; `None` when nothing is painted
     /// (fullscreen).
     pub(crate) frame: Option<FramePaint>,
-    pub(crate) plate: Option<UnderlayPlate>,
+    pub(crate) plates: Vec<UnderlayPlate>,
 }
 
-/// The island plate: an opaque rounded rect with the island's elevation.
+/// One island card plate: an opaque rounded rect with the island's elevation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnderlayPlate {
     /// `(x, y, width, height)`, logical px.
@@ -146,29 +232,34 @@ pub(crate) struct UnderlayShadow {
 impl UnderlayPaint {
     pub(crate) fn new(facts: &UnderlayFacts, theme: &Theme) -> Self {
         let frame = facts.paints_frame().then(|| theme.frame_paint());
-        let plate = facts.plate_rect().map(|(x, y, width, height)| {
-            // As the GPUI render: opaque, sampled at the plate's midpoint.
-            let mid = (y + height * 0.5) / facts.height.max(1.0);
-            let mut color = theme.frame_color_at(mid);
-            color.a = 1.0;
-            UnderlayPlate {
-                rect: (x, y, width, height),
-                radius: facts.island_radius,
-                color,
-                shadows: theme
-                    .island_shadow()
-                    .into_iter()
-                    .filter(|shadow| !shadow.inset)
-                    .map(|shadow| UnderlayShadow {
-                        color: shadow.color,
-                        offset: (shadow.offset.x.into(), shadow.offset.y.into()),
-                        blur: shadow.blur_radius.into(),
-                        spread: shadow.spread_radius.into(),
-                    })
-                    .collect(),
-            }
-        });
-        Self { width: facts.width, height: facts.height, frame, plate }
+        let shadows: Vec<UnderlayShadow> = theme
+            .island_shadow()
+            .into_iter()
+            .filter(|shadow| !shadow.inset)
+            .map(|shadow| UnderlayShadow {
+                color: shadow.color,
+                offset: (shadow.offset.x.into(), shadow.offset.y.into()),
+                blur: shadow.blur_radius.into(),
+                spread: shadow.spread_radius.into(),
+            })
+            .collect();
+        let plates = facts
+            .plate_rects()
+            .into_iter()
+            .map(|(x, y, width, height)| {
+                // Opaque backing sampled at the card's vertical midpoint.
+                let mid = (y + height * 0.5) / facts.height.max(1.0);
+                let mut color = theme.frame_color_at(mid);
+                color.a = 1.0;
+                UnderlayPlate {
+                    rect: (x, y, width, height),
+                    radius: facts.island_radius,
+                    color,
+                    shadows: shadows.clone(),
+                }
+            })
+            .collect();
+        Self { width: facts.width, height: facts.height, frame, plates }
     }
 }
 
@@ -293,5 +384,30 @@ mod tests {
         assert_eq!(paint.frame, Some(theme.frame_paint()));
         state.fullscreen = true;
         assert_eq!(super::UnderlayPaint::new(&facts_for(&state), &theme).frame, None);
+    }
+
+    /// A side-by-side or stacked split paints one card plate per pane and
+    /// leaves the 8pt separator gap completely open so the ONE continuous
+    /// full-window Secant frame shines through with identical translucency
+    /// and grain.
+    #[test]
+    fn split_underlay_leaves_divider_gap_open_to_the_continuous_frame() {
+        let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        state.page_panes.split_ratio = Some(0.5);
+        let side_by_side = facts_for(&state);
+        let plates = side_by_side.plate_rects();
+        assert_eq!(plates.len(), 2, "two distinct pane cards: {plates:?}");
+        let gap_x = plates[1].0 - (plates[0].0 + plates[0].2);
+        assert_eq!(gap_x, crate::devtools_dock::PANE_GAP as f32, "exact 8pt open gap between split panes: {plates:?}");
+        assert_eq!(plates[0].1, plates[1].1, "both cards align at the top of their bars");
+        assert_eq!(plates[0].3, plates[1].3, "both cards span full island height");
+
+        state.page_panes.stacked = true;
+        let stacked = facts_for(&state);
+        assert_ne!(side_by_side, stacked, "layout change dirties underlay");
+        let stacked_plates = stacked.plate_rects();
+        assert_eq!(stacked_plates.len(), 2, "two stacked pane cards: {stacked_plates:?}");
+        let gap_y = stacked_plates[1].1 - (stacked_plates[0].1 + stacked_plates[0].3);
+        assert_eq!(gap_y, crate::devtools_dock::PANE_GAP as f32, "exact 8pt open horizontal gap: {stacked_plates:?}");
     }
 }

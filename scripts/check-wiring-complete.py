@@ -121,6 +121,8 @@ def wired_files(root: Path) -> set[str]:
         "remove-profile-signin-sync-surfaces.py",
         root / "tangent-chromium" / "patches" /
         "remove-bookmark-ntp-download-surfaces.py",
+        root / "tangent-chromium" / "patches" /
+        "brand-tangent-menus-and-tray.py",
     ]
     # The suffix set must stay in step with checkout_stock_changes(), which
     # reports divergence regardless of suffix. A suffix listed there but not

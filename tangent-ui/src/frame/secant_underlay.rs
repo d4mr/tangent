@@ -25,13 +25,14 @@ use super::secant_host::{HostLayer, Schedule, frame_fill, paint, report};
 use super::underlay::{UnderlayFacts, UnderlayPaint};
 
 /// The underlay as a Secant tree: a full-size stack, the frame as one
-/// element over all of it, and the plate pinned at its rect.
+/// continuous element over all of it, and each card plate pinned at its own
+/// rect (leaving divider gaps completely open to the continuous frame).
 pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
     let mut root = stack().fill_width().fill_height();
     if let Some(frame) = &paint_spec.frame {
         root = root.child(el().inset(0.0).fill(frame_fill(frame)).grain(frame.grain));
     }
-    if let Some(plate) = &paint_spec.plate {
+    for plate in &paint_spec.plates {
         let (x, y, width, height) = plate.rect;
         root = root.child(
             el().left(x)

@@ -6591,6 +6591,19 @@ def main() -> int:
         print(result.stderr, end="", file=sys.stderr)
         return result.returncode
     print(result.stdout, end="")
+
+    branding_menus_script = pathlib.Path(__file__).resolve().parent / (
+        "brand-tangent-menus-and-tray.py")
+    result = subprocess.run(
+        [sys.executable, str(branding_menus_script), str(src)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    print(result.stdout, end="")
     unsettled = unsettled_steps(src)
     if unsettled:
         print("ERROR: these steps would apply again on the next run "
