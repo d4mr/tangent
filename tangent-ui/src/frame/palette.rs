@@ -406,6 +406,7 @@ pub(crate) struct PaletteRowFact {
     pub title: String,
     pub detail: Option<String>,
     pub shortcut: Option<String>,
+    pub favicon: Option<crate::state::Png>,
 }
 
 /// The open palette, as a chrome draws it: the rows in arming order and
@@ -440,6 +441,7 @@ impl PaletteState {
                 detail: spaces.iter().find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id).map(|space| space.name.clone()),
                 title: tab.title,
                 shortcut: None,
+                favicon: tab.favicon_png,
             })
             .collect();
         rows.extend(self.host_suggestions().iter().map(|sug| {
@@ -449,7 +451,7 @@ impl PaletteState {
                 History => (PaletteRowKind::History, Some(format_url(&sug.url))),
                 Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
             };
-            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None }
+            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None }
         }));
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
         rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
@@ -464,6 +466,7 @@ impl PaletteState {
                 title,
                 detail: None,
                 shortcut: row.key.map(crate::commands::Key::glyphs),
+                favicon: None,
             }
         }));
         Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })

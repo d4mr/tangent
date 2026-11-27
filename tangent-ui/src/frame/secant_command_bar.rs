@@ -44,6 +44,9 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
     let query = cx.state(&format!("command-query-{}", palette.opened), || palette.input.clone());
     let rows = palette.rows.iter().enumerate().map(|(i, row)| {
         let mut line = command_row(cx, kind(row.kind), row.title.clone()).key(format!("result-{i}"));
+        if let Some(bitmap) = row.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+            line = line.icon(&bitmap);
+        }
         if let Some(detail) = &row.detail {
             line = line.detail(detail.clone());
         }
