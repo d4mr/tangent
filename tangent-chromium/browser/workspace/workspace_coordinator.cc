@@ -9,6 +9,7 @@
 #include <set>
 #include <utility>
 
+#include "base/containers/adapters.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 
@@ -85,6 +86,18 @@ FavoriteBackend::MoveSavedRowBetweenSpaces(const SpaceId &, const SpaceId &,
   return std::nullopt;
 }
 
+std::optional<SelectionTabMoveResolution>
+FavoriteBackend::ResolveSelectionTabMove(const SpaceId&,
+                                         const SpaceId&,
+                                         const ProfileKey&,
+                                         const SidebarTabTarget&) {
+  return std::nullopt;
+}
+
+bool FavoriteBackend::UndoSavedSpaceLiveMove(const SavedSpaceLiveMoveReceipt&) {
+  return false;
+}
+
 bool FavoriteBackend::UndoSavedRowMove(const SavedRowSpaceMoveReceipt &) {
   return false;
 }
@@ -98,6 +111,27 @@ FavoriteBackend::ResolveFavoriteLiveInstance(const ProfileKey &,
 void PresentationBackend::BeginModelMutationSuppression() {}
 
 void PresentationBackend::EndModelMutationSuppression() {}
+
+PresentationReplaceResult PresentationBackend::CreateSplitWithTabs(
+    const ViewportId& viewport_id,
+    HostHandle host,
+    const ProfileKey& profile_key,
+    const TabId& anchor,
+    const TabId& other,
+    std::optional<SplitSide> side,
+    const std::vector<TabId>& excluded) {
+  return CreateSplit(viewport_id, host, profile_key, anchor, other, side,
+                     excluded);
+}
+
+bool PresentationBackend::UndoCreatedSplit(
+    HostHandle host,
+    const ProfileKey& profile_key,
+    const PresentationReplaceResult& result) {
+  return result.displayed_split &&
+         UnwindSplitEffect(host, profile_key, *result.displayed_split, {},
+                           true);
+}
 
 void PresentationBackend::FailNextReplaceForTesting() {}
 
@@ -432,7 +466,19 @@ void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id, TabTarget target,
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
-                         std::move(target), side, std::move(callback)),
+                         std::move(target), side, std::move(callback),
+                         std::nullopt),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::CreateSplitWithTabs(ViewportId viewport_id,
+                                               TabTarget first,
+                                               TabTarget second) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(second), std::nullopt,
+                         TabSelectionCallback(), std::move(first)),
           std::nullopt, scope);
 }
 
@@ -596,6 +642,21 @@ void WorkspaceCoordinator::ReconcileExternalSavedRowMove(
                      std::move(target_space_id), std::move(tab_id),
                      std::nullopt, std::move(callback)),
       source_scope, std::nullopt, /*serialize_rebind=*/false, target_scope);
+}
+
+void WorkspaceCoordinator::MoveTabSelection(ViewportId viewport_id,
+                                            SpaceId source,
+                                            SpaceId destination,
+                                            std::vector<SidebarTabTarget> rows) {
+  const ViewportId viewport_scope = viewport_id;
+  const SpaceId source_scope = source;
+  const SpaceId destination_scope = destination;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceMoveTabSelection,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(source), std::move(destination),
+                         std::move(rows)),
+          source_scope, viewport_scope, /*serialize_rebind=*/false,
+          destination_scope);
 }
 
 std::optional<ExternalSavedRowMoveOutcome>
@@ -2470,78 +2531,97 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
 }
 
 std::optional<TabSelectionOutcome> WorkspaceCoordinator::CreateSplitRefusal(
-    const ViewportId &viewport_id,
-    const TabTarget &target) const {
+    const ViewportId& viewport_id,
+    const TabTarget& target,
+    const TabTarget* explicit_anchor) const {
   const ViewportRecord *viewport = state_.FindViewport(viewport_id);
   const SpaceRecord *space = state_.CommittedSpace(viewport_id);
   const DisplayedTab *displayed =
       viewport ? viewport->active_displayed_tab() : nullptr;
+  const TabId* anchor_id = explicit_anchor ? &explicit_anchor->tab_id
+                           : displayed     ? &displayed->tab_id
+                                           : nullptr;
   const TabId &other_tab_id = target.tab_id;
-  if (!viewport || viewport->pending || !space || !space->host || !displayed ||
-      space->profile_key != target.profile_key || displayed->is_favorite ||
-      other_tab_id.value().empty() || other_tab_id == displayed->tab_id ||
-      (viewport->displayed &&
-       !std::holds_alternative<DisplayedTab>(*viewport->displayed))) {
+  if (!viewport || viewport->pending || !space || !space->host || !anchor_id ||
+      anchor_id->value().empty() || space->profile_key != target.profile_key ||
+      other_tab_id.value().empty() || other_tab_id == *anchor_id ||
+      (explicit_anchor && explicit_anchor->profile_key != target.profile_key) ||
+      (!explicit_anchor &&
+       (displayed->is_favorite ||
+        !std::holds_alternative<DisplayedTab>(*viewport->displayed)))) {
     return TabSelectionOutcome::kInvalidRequest;
   }
-  const ViewportRecord *claimant =
-      state_.DisplayingViewport(space->profile_key, other_tab_id);
-  if (claimant && claimant->id != viewport_id) {
-    return TabSelectionOutcome::kClaimedByOtherViewport;
+  for (const TabId* tab : {anchor_id, &other_tab_id}) {
+    const ViewportRecord* claimant =
+        state_.DisplayingViewport(space->profile_key, *tab);
+    if (claimant && claimant->id != viewport_id) {
+      return TabSelectionOutcome::kClaimedByOtherViewport;
+    }
   }
   return std::nullopt;
 }
 
-void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
-                                             TabTarget target,
-                                             std::optional<SplitSide> side,
-                                             TabSelectionCallback callback) {
+void WorkspaceCoordinator::ReduceCreateSplit(
+    ViewportId viewport_id,
+    TabTarget target,
+    std::optional<SplitSide> side,
+    TabSelectionCallback callback,
+    std::optional<TabTarget> explicit_anchor) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
       std::move(callback).Run(outcome);
     }
   };
-  if (const std::optional<TabSelectionOutcome> refusal =
-          CreateSplitRefusal(viewport_id, target)) {
+  if (const std::optional<TabSelectionOutcome> refusal = CreateSplitRefusal(
+          viewport_id, target, explicit_anchor ? &*explicit_anchor : nullptr)) {
     finish(*refusal);
     return;
   }
   const ViewportRecord *viewport = state_.FindViewport(viewport_id);
   const SpaceRecord *space = state_.CommittedSpace(viewport_id);
-  const DisplayedTab *displayed = viewport->active_displayed_tab();
   const TabId &other_tab_id = target.tab_id;
 
   const HostHandle host = *space->host;
   const ProfileKey profile_key = space->profile_key;
-  const DisplayedTab single = *displayed;
+  const std::optional<DisplayedPresentation> prior = viewport->displayed;
+  const TabId& anchor = explicit_anchor
+                            ? explicit_anchor->tab_id
+                            : viewport->active_displayed_tab()->tab_id;
   const std::vector<TabId> excluded =
       TabsDisplayedByOtherViewports(viewport_id, profile_key);
   presentation_backend_->BeginModelMutationSuppression();
   const bool created = RunPresentationTransaction(
       viewport_id,
-      base::BindOnce(&PresentationBackend::CreateSplit,
+      base::BindOnce(explicit_anchor ? &PresentationBackend::CreateSplitWithTabs
+                                     : &PresentationBackend::CreateSplit,
                      base::Unretained(&*presentation_backend_), viewport_id,
-                     host, profile_key, single.tab_id, other_tab_id, side,
-                     excluded),
+                     host, profile_key, anchor, other_tab_id, side, excluded),
       {},
-      // The receipt for a created split is dissolving it again; only an
-      // exact return to the prior single tab counts as replayed.
       base::BindOnce(
-          [](PresentationBackend *backend, const ViewportId &viewport_id,
-             HostHandle host, const ProfileKey &profile_key,
-             const DisplayedTab &single, const std::vector<TabId> &excluded,
-             const PresentationReplaceResult &created) {
+          [](WorkspaceCoordinator* self, const ViewportId& viewport_id,
+             HostHandle host, const ProfileKey& profile_key,
+             const std::optional<DisplayedPresentation>& prior,
+             const std::vector<TabId>& excluded,
+             const PresentationReplaceResult& created) {
             if (!created.displayed_split) {
               return false;
             }
-            const PresentationReplaceResult closed = backend->CloseSplit(
-                viewport_id, host, profile_key, *created.displayed_split,
-                excluded);
+            auto& backend = *self->presentation_backend_;
+            if (created.split_original_indices) {
+              return backend.Detach(viewport_id) &&
+                     backend.UndoCreatedSplit(host, profile_key, created) &&
+                     self->RestorePresentationReceipt(viewport_id, host,
+                                                      profile_key, prior);
+            }
+            const auto closed =
+                backend.CloseSplit(viewport_id, host, profile_key,
+                                   *created.displayed_split, excluded);
             return closed.success && !closed.displayed_split &&
-                   closed.displayed_tab == single;
+                   closed.displayed_tab && prior &&
+                   DisplayedPresentation(*closed.displayed_tab) == *prior;
           },
-          base::Unretained(&*presentation_backend_), viewport_id, host,
-          profile_key, single, excluded),
+          base::Unretained(this), viewport_id, host, profile_key, prior,
+          excluded),
       "split-create");
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
@@ -3680,6 +3760,125 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
     }
   }
   return FavoriteMutationOutcome::kCommitted;
+}
+
+void WorkspaceCoordinator::ReduceMoveTabSelection(
+    ViewportId viewport_id,
+    SpaceId source_id,
+    SpaceId destination_id,
+    std::vector<SidebarTabTarget> rows) {
+  const auto* viewport = state_.FindViewport(viewport_id);
+  const auto* source = state_.CommittedSpace(viewport_id);
+  const auto* destination = state_.FindSpace(destination_id);
+  if (!viewport || viewport->pending || !source || source->id != source_id ||
+      !source->host || !destination || !destination->host ||
+      destination->id == source_id || source->ephemeral_owner ||
+      destination->ephemeral_owner ||
+      source->profile_key != destination->profile_key || rows.size() < 2) {
+    return;
+  }
+
+  const ProfileKey profile = source->profile_key;
+  const HostHandle host = *source->host;
+  const auto prior = viewport->displayed;
+  std::vector<SelectionTabMoveResolution> plan;
+  std::set<TabId> seen;
+  bool replace_displayed = false;
+  for (const auto& row : rows) {
+    auto tab = favorite_backend_->ResolveSelectionTabMove(
+        source_id, destination_id, profile, row);
+    if (!tab || !seen.insert(tab->tab_id).second) {
+      return;
+    }
+    const auto* claimant = state_.DisplayingViewport(profile, tab->tab_id);
+    if (claimant && claimant->id != viewport_id) {
+      return;
+    }
+    replace_displayed |= claimant != nullptr;
+    plan.push_back(std::move(*tab));
+  }
+  if (!favorite_backend_->BeginProjectionSuppression(profile)) {
+    return;
+  }
+
+  using MoveReceipt =
+      std::variant<SavedRowSpaceMoveReceipt, SavedSpaceLiveMoveReceipt>;
+  std::vector<MoveReceipt> receipts;
+  const auto replay = [&]() {
+    bool restored = true;
+    for (const auto& receipt : base::Reversed(receipts)) {
+      if (const auto* saved = std::get_if<SavedRowSpaceMoveReceipt>(&receipt)) {
+        restored = favorite_backend_->UndoSavedRowMove(*saved) && restored;
+      } else {
+        restored = favorite_backend_->UndoSavedSpaceLiveMove(
+                       std::get<SavedSpaceLiveMoveReceipt>(receipt)) &&
+                   restored;
+      }
+    }
+    if (!restored) {
+      LOG(ERROR) << "tangent-diag: tab selection move rollback failed";
+    }
+    return restored;
+  };
+  const auto move = [&]() {
+    for (const auto& tab : plan) {
+      if (tab.saved_id) {
+        auto durable = favorite_backend_->MoveSavedRowBetweenSpaces(
+            source_id, destination_id, profile, tab.tab_id, *tab.saved_id,
+            std::nullopt);
+        if (!durable) {
+          return false;
+        }
+        receipts.emplace_back(std::move(*durable));
+      }
+      if (tab.live) {
+        auto live = favorite_backend_->MoveSavedLiveInstanceBetweenSpaces(
+            source_id, destination_id, profile, tab.tab_id, std::nullopt);
+        if (!live) {
+          return false;
+        }
+        receipts.emplace_back(std::move(*live));
+      }
+    }
+    return true;
+  };
+  if (replace_displayed) {
+    const auto restore = [&]() {
+      const bool restored = replay();
+      return RestorePresentationReceipt(viewport_id, host, profile, prior) &&
+             restored;
+    };
+    const auto effect = [&]() {
+      if (presentation_backend_->Detach(viewport_id) && move()) {
+        const auto replaced = presentation_backend_->Replace(
+            viewport_id, host, host, profile, std::nullopt,
+            /*require_target=*/false,
+            TabsDisplayedByOtherViewports(viewport_id, profile));
+        if (replaced.success) {
+          return replaced;
+        }
+      }
+      PresentationReplaceResult failed;
+      failed.previous_restored = restore();
+      return failed;
+    };
+    RunPresentationTransaction(
+        viewport_id,
+        base::BindOnce([](const decltype(effect)* run) { return (*run)(); },
+                       base::Unretained(&effect)),
+        {},
+        base::BindOnce(
+            [](const decltype(restore)* run, const PresentationReplaceResult&) {
+              return (*run)();
+            },
+            base::Unretained(&restore)),
+        "move tab selection");
+    PublishIfChanged();
+  } else if (!move()) {
+    replay();
+  }
+  favorite_backend_->EndProjectionSuppression(profile);
+  favorite_backend_->SyncSavedTabs(profile);
 }
 
 void WorkspaceCoordinator::ReduceMoveTabBetweenSpaces(

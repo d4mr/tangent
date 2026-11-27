@@ -245,6 +245,32 @@ void TangentSavedTabsController::MaterializeOrActivateFavorite(
   view_->SyncSavedTabsToAllWindows();
 }
 
+void TangentSavedTabsController::Remove(workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
+    return;
+  }
+  const base::Uuid saved_guid =
+      base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  const std::optional<TangentSavedTabBridge::Row> row =
+      resolved.bridge->RowForSavedId(space_id, saved_guid);
+  // A saved split's tile removes the split: its folder and both rows.
+  if (row && row->is_folder) {
+    RemoveSplit(std::move(target));
+    return;
+  }
+  if (!row || !row->tab_id.is_valid()) {
+    return;
+  }
+  // Favorite rows use demote-then-remove inside the serialized coordinator
+  // transaction. Ordinary rows use the same durable-removal path without a
+  // live move, so deletion cannot race a favorite toggle.
+  TangentWorkspaceService::GetInstance()->RemoveSavedRow(
+      std::move(target), row->tab_id.AsLowercaseString());
+}
+
 void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const auto resolved = service->Resolve(target);
@@ -358,14 +384,41 @@ void TangentSavedTabsController::CreateFolder(workspace::ProfileKey profile_key,
   if (!folder_id) {
     return;
   }
-  // Push the new folder row to every window FIRST so the rename editor's
-  // seed (the row title) exists in this window's projection, then open the
-  // inline rename for it — only when the folder is in THIS window's
-  // displayed space (the editor renders in that space's column).
+  BeginNewFolderRename(profile, space_id, *folder_id);
+}
+
+void TangentSavedTabsController::GroupTabsInNewFolder(
+    const workspace::ProfileKey& profile_key,
+    const std::string& space_id,
+    const std::vector<TangentSavedTabBridge::FolderTab>& items) {
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto space = service->FindSpace(space_id);
+  if (!space || space->profile_key != profile_key || space->ephemeral_owner ||
+      view_->ActiveSpaceIdString() != space_id) {
+    return;
+  }
+  Profile* profile = FindLoadedSpaceProfile(
+      LoadedSpaceProfiles(view_->browser()->GetProfile()), profile_key.value());
+  auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
+  if (!bridge) {
+    return;
+  }
+  const auto folder = bridge->GroupTabsInNewFolder(
+      base::Uuid::ParseLowercase(space_id), space->name, items);
+  if (folder) {
+    BeginNewFolderRename(profile, space_id, *folder);
+  }
+}
+
+void TangentSavedTabsController::BeginNewFolderRename(
+    Profile* profile,
+    const std::string& space_id,
+    const base::Uuid& folder_id) {
+  // The folder's projection must arrive before the inline editor opens.
   view_->SyncSavedTabsToAllWindows();
   if (view_->gpui_handle_ && space_id == view_->ActiveSpaceIdString()) {
     BeginSavedFolderRenameGpuiMac(view_->gpui_handle_,
-                                  folder_id->AsLowercaseString(),
+                                  folder_id.AsLowercaseString(),
                                   ProfileRuntimeKey(profile), space_id);
   }
 }

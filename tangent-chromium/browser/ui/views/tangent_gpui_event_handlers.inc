@@ -81,6 +81,8 @@ TANGENT_GPUI_EVENT_HANDLER(kMediaTabSelected, OnEventMediaTabSelected)
 TANGENT_GPUI_EVENT_HANDLER(kTabReordered, OnEventTabReordered)
 TANGENT_GPUI_EVENT_HANDLER(kTabFavoriteSet, OnEventTabFavoriteSet)
 TANGENT_GPUI_EVENT_HANDLER(kTabContextRequested, OnEventTabContextRequested)
+TANGENT_GPUI_EVENT_HANDLER(kMultiTabContextRequested,
+                           OnEventMultiTabContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabMuteToggled, OnEventTabMuteToggled)
 TANGENT_GPUI_EVENT_HANDLER(kSplitCreate, OnEventSplitCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSplitClose, OnEventSplitClose)

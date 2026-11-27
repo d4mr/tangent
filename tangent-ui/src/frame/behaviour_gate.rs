@@ -1443,6 +1443,110 @@ pub(super) fn sidebar_seed(state: &mut WindowState) {
     state.active_tab_id = Some(key(2));
 }
 
+fn selection_events() -> Vec<serde_json::Value> {
+    take_events().iter().map(|event| serde_json::from_str(event).unwrap()).collect()
+}
+
+fn selection_click(driver: &mut SecantDriver, name: &'static str, button: u32, bits: u32) {
+    let (x, y) = aim(driver, &At::Named(Role::Tab, name)).expect("visible tab row");
+    driver.mouse(0, x, y, button, bits, 1);
+    driver.mouse(1, x, y, button, bits, 1);
+}
+
+fn selected_rows(driver: &mut SecantDriver) -> Vec<String> {
+    let model = driver.model();
+    model.saved.iter().map(|row| &row.entry).chain(&model.today)
+        .filter(|entry| entry.multi_selected)
+        .map(|entry| entry.title.clone())
+        .collect()
+}
+
+#[test]
+fn sidebar_command_click_toggles_without_activating_and_plain_click_clears() {
+    let mut driver = SecantDriver::mount_product(sidebar_seed);
+    selection_events();
+    selection_click(&mut driver, "Alpha", 0, 8);
+    assert_eq!(selected_rows(&mut driver), ["Alpha", "Beta"]);
+    selection_click(&mut driver, "Gamma", 0, 8);
+    assert_eq!(selected_rows(&mut driver), ["Alpha", "Beta", "Gamma"]);
+    selection_click(&mut driver, "Beta", 0, 8);
+    assert_eq!(selected_rows(&mut driver), ["Alpha", "Gamma"]);
+    assert!(!selection_events().iter().any(|event| event["type"] == "tab_selected"));
+
+    selection_click(&mut driver, "Gamma", 0, 0);
+    assert!(selected_rows(&mut driver).is_empty());
+    assert!(selection_events().iter().any(|event|
+        event["type"] == "tab_selected" && event["target"]["tab_id"] == key(3).uuid().to_string()));
+}
+
+#[test]
+fn sidebar_option_and_shift_click_select_ranges_and_escape_clears() {
+    let mut driver = SecantDriver::mount_product(sidebar_seed);
+    selection_click(&mut driver, "Alpha", 0, 4);
+    assert_eq!(selected_rows(&mut driver), ["Alpha", "Beta"]);
+    selection_click(&mut driver, "Gamma", 0, 2);
+    assert_eq!(selected_rows(&mut driver), ["Beta", "Gamma"]);
+
+    selection_click(&mut driver, "Notes", 0, 8);
+    selection_click(&mut driver, "Essay", 0, 2);
+    assert_eq!(selected_rows(&mut driver), ["Notes", "Paper", "Essay"]);
+    selection_click(&mut driver, "Paper", 0, 4);
+    assert_eq!(selected_rows(&mut driver), ["Notes", "Paper"]);
+    assert!(driver.key(&Keystroke::parse("escape")));
+    assert!(selected_rows(&mut driver).is_empty());
+
+    selection_click(&mut driver, "Essay", 0, 2);
+    driver.chrome_keyboard(false);
+    assert!(secant_overlay::dispatch(&driver.root, |root| {
+        root.handle_key(true, "tab-selection-escape", None, 0)
+    }));
+    driver.settle();
+    assert!(selected_rows(&mut driver).is_empty());
+}
+
+#[test]
+fn sidebar_selection_context_uses_visible_order_and_clears_outside() {
+    let mut driver = SecantDriver::mount_product(sidebar_seed);
+    selection_click(&mut driver, "Alpha", 0, 8);
+    selection_click(&mut driver, "Essay", 0, 8);
+    selection_events();
+    selection_click(&mut driver, "Alpha", 1, 0);
+    let event = selection_events().into_iter().find(|event| event["type"] == "multi_tab_context_requested").unwrap();
+    assert_eq!(event["space_id"], SPACE.to_string());
+    assert_eq!(event["targets"][0]["kind"], "saved");
+    assert_eq!(event["targets"][0]["target"]["saved_id"], Uuid::from_u128(0x1006).to_string());
+    assert_eq!(event["targets"][1]["target"]["tab_id"], key(1).uuid().to_string());
+    assert_eq!(event["targets"][2]["target"]["tab_id"], key(2).uuid().to_string());
+    assert_eq!(event["below"][0]["target"]["tab_id"], key(3).uuid().to_string());
+    assert_eq!(selected_rows(&mut driver), ["Essay", "Alpha", "Beta"]);
+
+    selection_click(&mut driver, "Gamma", 1, 0);
+    assert!(selected_rows(&mut driver).is_empty());
+    assert!(selection_events().iter().any(|event| event["type"] == "tab_context_requested"));
+
+    selection_click(&mut driver, "Notes", 0, 8);
+    selection_click(&mut driver, "Paper", 0, 8);
+    selection_click(&mut driver, "Essay", 1, 0);
+    assert!(selected_rows(&mut driver).is_empty());
+    assert!(selection_events().iter().any(|event| event["type"] == "saved_tab_context_requested"));
+}
+
+#[test]
+fn sidebar_selection_prunes_closed_rows_and_clears_on_space_change() {
+    let mut driver = SecantDriver::mount_product(sidebar_seed);
+    selection_click(&mut driver, "Alpha", 0, 8);
+    driver.host(|state| {
+        state.tabs.retain(|tab| tab.key != key(1));
+        state.prune_tab_selection();
+    });
+    assert_eq!(selected_rows(&mut driver), ["Beta"]);
+    driver.host(|state| {
+        crate::apply_active_space_projection(state, Some(HOME));
+        crate::apply_active_space_projection(state, Some(SPACE));
+    });
+    assert!(selected_rows(&mut driver).is_empty());
+}
+
 fn tabbed(role: Role, label: &'static str) -> At {
     At::Named(role, label)
 }

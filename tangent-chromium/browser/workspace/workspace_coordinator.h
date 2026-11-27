@@ -133,6 +133,7 @@ struct SavedSpaceLiveMoveReceipt {
   SpaceId target_space_id;
   ProfileKey profile_key;
   TabId tab_id;
+  std::optional<HostTabMoveReceipt> host_move = std::nullopt;
 };
 
 struct SavedSpaceLiveResolution {
@@ -146,6 +147,12 @@ struct ExtensionTabMoveResolution {
   // Empty means the live tab is not saved. A value names the source-space
   // BookmarkModel row that must move in the same transaction as the live tab.
   std::optional<std::string> saved_id;
+};
+
+struct SelectionTabMoveResolution {
+  TabId tab_id;
+  std::optional<std::string> saved_id;
+  bool live = false;
 };
 
 struct SavedRowSpaceMoveReceipt {
@@ -293,6 +300,12 @@ public:
       const SpaceId &source_space_id, const SpaceId &target_space_id,
       const ProfileKey &profile_key, const TabId &tab_id,
       const std::string &saved_id, std::optional<size_t> target_index);
+  virtual std::optional<SelectionTabMoveResolution> ResolveSelectionTabMove(
+      const SpaceId& source,
+      const SpaceId& destination,
+      const ProfileKey& profile,
+      const SidebarTabTarget& row);
+  virtual bool UndoSavedSpaceLiveMove(const SavedSpaceLiveMoveReceipt& receipt);
   virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt &receipt);
   // External BookmarkModel deletion has already removed the row, so this
   // identity-only lookup verifies the remaining live authority without
@@ -356,6 +369,10 @@ struct PresentationReplaceResult {
   // True when the effect formed a new host-model split rather than showing
   // one that already existed (a saved split whose rows were live but apart).
   bool formed_split = false;
+  // The two original model indices, in pane order, and the pre-split
+  // selection. Only populated by the explicit two-tab create effect.
+  std::optional<std::array<int, 2>> split_original_indices;
+  FavoriteHostSelectionReceipt split_original_selection;
 };
 
 struct RebindViewportReceipt {
@@ -478,6 +495,18 @@ public:
               const ProfileKey &profile_key, const TabId &displayed_tab,
               const TabId &other_tab, std::optional<SplitSide> other_side,
               const std::vector<TabId> &excluded_tabs) = 0;
+  virtual PresentationReplaceResult CreateSplitWithTabs(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor,
+      const TabId& other,
+      std::optional<SplitSide> side,
+      const std::vector<TabId>& excluded);
+  // Replays the split pair's pre-effect model order and selection.
+  virtual bool UndoCreatedSplit(HostHandle host,
+                                const ProfileKey& profile_key,
+                                const PresentationReplaceResult& result);
   virtual PresentationReplaceResult
   CloseSplit(const ViewportId &viewport_id, HostHandle host,
              const ProfileKey &profile_key,
@@ -1003,11 +1032,15 @@ public:
   void CreateSplit(ViewportId viewport_id, TabTarget target,
                    TabSelectionCallback callback = {},
                    std::optional<SplitSide> side = std::nullopt);
+  void CreateSplitWithTabs(ViewportId viewport_id,
+                           TabTarget first,
+                           TabTarget second);
   // Why CreateSplit would refuse this right now; nullopt when it would run.
   // The reducer and the "Open in Split View" menu item share this one rule.
   std::optional<TabSelectionOutcome> CreateSplitRefusal(
       const ViewportId& viewport_id,
-      const TabTarget& target) const;
+      const TabTarget& target,
+      const TabTarget* explicit_anchor = nullptr) const;
   void CloseSplit(ViewportId viewport_id, TabTarget target,
                   TabSelectionCallback callback = {});
   // Split View transactions. Each is serialized on the coordinator queue and
@@ -1085,6 +1118,12 @@ public:
   ReconcileExternalSavedRowMove(SpaceId source_space_id,
                                 SpaceId target_space_id, TabId tab_id,
                                 ExternalSavedRowMoveCallback callback = {});
+  // Moves every selected row within one profile, replaying exact effects if
+  // any row or the source viewport's replacement fails.
+  void MoveTabSelection(ViewportId viewport_id,
+                        SpaceId source,
+                        SpaceId destination,
+                        std::vector<SidebarTabTarget> rows);
   // Tangent-authored extension intent: move any bound BookmarkModel row first,
   // then the unclaimed live instance under one projection barrier. This is
   // deliberately separate from reconciliation, whose durable writer already
@@ -1243,9 +1282,12 @@ private:
                          SelectionCallback callback);
   void ReduceSelectTab(ViewportId viewport_id, TabTarget target,
                        TabSelectionCallback callback);
-  void ReduceCreateSplit(ViewportId viewport_id, TabTarget target,
-                         std::optional<SplitSide> side,
-                         TabSelectionCallback callback);
+  void ReduceCreateSplit(
+      ViewportId viewport_id,
+      TabTarget target,
+      std::optional<SplitSide> side,
+      TabSelectionCallback callback,
+      std::optional<TabTarget> explicit_anchor = std::nullopt);
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
   // The displayed split `target` is a pane of in `viewport_id`, or the
@@ -1302,6 +1344,10 @@ private:
                                       SpaceId target_space_id, TabId tab_id,
                                       std::optional<size_t> target_index,
                                       ExternalSavedRowMoveCallback callback);
+  void ReduceMoveTabSelection(ViewportId viewport_id,
+                              SpaceId source,
+                              SpaceId destination,
+                              std::vector<SidebarTabTarget> rows);
   void ReduceMoveTabBetweenSpaces(SpaceId source_space_id,
                                   SpaceId target_space_id, TabId tab_id,
                                   std::optional<size_t> target_index,

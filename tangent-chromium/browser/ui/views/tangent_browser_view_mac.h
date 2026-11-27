@@ -20,6 +20,8 @@
 // The C ABI of record. Constants below are spelled from it, never copied.
 #include "tangent_gpui.h"
 
+class GURL;
+
 namespace gfx {
 class RectF;
 }  // namespace gfx
@@ -35,6 +37,9 @@ class Widget;
 }  // namespace views
 
 namespace tangent {
+
+// Opens the system share picker at the cursor in this viewport.
+void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls);
 
 namespace webkit {
 enum class PageEngine : uint8_t;

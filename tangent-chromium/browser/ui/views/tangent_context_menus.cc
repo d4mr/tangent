@@ -4,10 +4,11 @@
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 
 #include <cmath>
+#include <set>
 
+#include "chrome/browser/ui/browser_commands.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
-
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -72,6 +73,396 @@ using browser_view_internal::kTabMenuOpenInSplit;
 using browser_view_internal::kTabMenuRemoveFavorite;
 using browser_view_internal::kTabMenuRename;
 
+namespace {
+
+enum MultiTabCommand {
+  kMultiTabCopy = 10000,
+  kMultiTabShare,
+  kMultiTabIcon,
+  kMultiTabMute,
+  kMultiTabSplit,
+  kMultiTabDuplicate,
+  kMultiTabMove,
+  kMultiTabFolder,
+  kMultiTabArchive,
+  kMultiTabArchiveBelow,
+  kMultiTabMoveSpaceBase = 11000,
+};
+
+bool IsShareable(const GURL& url) {
+  return url.is_valid() && (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile());
+}
+
+}  // namespace
+
+struct TangentContextMenus::MultiTabMenu {
+  std::string space_id;
+  std::vector<TabMenuTarget> targets;
+  std::vector<workspace::TabTarget> below;
+  std::unique_ptr<ui::SimpleMenuModel> move_menu;
+  std::map<int, workspace::SpaceRecord> move_spaces;
+  std::set<int> disabled;
+  bool mute = true;
+  bool unload = false;
+};
+
+struct TangentContextMenus::MultiTabItem {
+  std::optional<workspace::TabTarget> live;
+  std::optional<workspace::SavedTarget> saved;
+  GURL url;
+  std::u16string title;
+  int model_index = TabStripModel::kNoTab;
+  bool in_split = false;
+  bool audible = false;
+  bool muted = false;
+};
+
+std::optional<TangentContextMenus::MultiTabItem>
+TangentContextMenus::ResolveMultiTabItem(const TabMenuTarget& target) const {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string& space = multi_tab_menu_->space_id;
+  const base::Uuid space_id = base::Uuid::ParseLowercase(space);
+  const auto space_record = service->FindSpace(space);
+  if (!space_record) {
+    return std::nullopt;
+  }
+  MultiTabItem item;
+  if (const auto* live = std::get_if<workspace::TabTarget>(&target)) {
+    item.live = *live;
+  } else {
+    const auto& saved = std::get<workspace::SavedTarget>(target);
+    const auto resolved = service->Resolve(saved);
+    if (!resolved || saved.space_id.value() != space ||
+        saved.profile_key != space_record->profile_key ||
+        !resolved.node->is_url()) {
+      return std::nullopt;
+    }
+    const auto row = resolved.bridge->RowForSavedId(
+        space_id, base::Uuid::ParseLowercase(saved.saved_id.value()));
+    if (!row || row->is_favorite || !row->tab_id.is_valid()) {
+      return std::nullopt;
+    }
+    item.saved = saved;
+    item.url = resolved.node->url();
+    item.in_split =
+        resolved.bridge->SavedSplitForTabId(space_id, row->tab_id).has_value();
+    const workspace::TabTarget live_tab{
+        saved.profile_key, workspace::TabId(row->tab_id.AsLowercaseString())};
+    if (service->Resolve(live_tab)) {
+      item.live = live_tab;
+    }
+  }
+  if (item.live) {
+    const auto live = service->Resolve(*item.live);
+    if (!live || live.is_favorite || live.space_id != space_record->id ||
+        item.live->profile_key != space_record->profile_key) {
+      return std::nullopt;
+    }
+    if (!item.saved) {
+      TangentSavedTabBridge* bridge =
+          TangentSavedTabBridge::GetForProfile(live.host->GetProfile());
+      if (bridge &&
+          bridge->RowForTabId(space_id, base::Uuid::ParseLowercase(
+                                            item.live->tab_id.value()))) {
+        return std::nullopt;
+      }
+    }
+    TabStripModel* model = live.host->tab_strip_model();
+    const int index = model->GetIndexOfWebContents(live.contents);
+    if (index == TabStripModel::kNoTab) {
+      return std::nullopt;
+    }
+    item.model_index = index;
+    item.in_split |= model->GetSplitForTab(index).has_value();
+    item.url = live.contents->GetVisibleURL();
+    item.title = live.contents->GetTitle();
+    item.audible = TangentContentEngine::IsAudible(live.contents);
+    item.muted = live.contents->IsAudioMuted();
+  }
+  return item;
+}
+
+std::vector<TangentContextMenus::MultiTabItem>
+TangentContextMenus::ResolveMultiTabItems(
+    const std::vector<TabMenuTarget>& targets) const {
+  std::vector<MultiTabItem> items;
+  std::set<TabMenuTarget> seen;
+  if (view_->ActiveSpaceIdString() != multi_tab_menu_->space_id) {
+    return items;
+  }
+  for (const auto& target : targets) {
+    auto item = ResolveMultiTabItem(target);
+    if (!item || !seen.insert(target).second) {
+      return {};
+    }
+    items.push_back(std::move(*item));
+  }
+  return items;
+}
+
+void TangentContextMenus::ShowMultiTabContextMenu(
+    std::string space_id,
+    std::vector<TabMenuTarget> targets,
+    std::vector<workspace::TabTarget> below) {
+  if (space_menu_runner_ && space_menu_runner_->IsRunning()) {
+    return;
+  }
+  space_menu_runner_.reset();
+  space_menu_model_.reset();
+  multi_tab_menu_ = std::make_unique<MultiTabMenu>();
+  auto& selection = *multi_tab_menu_;
+  selection.space_id = std::move(space_id);
+  selection.targets = std::move(targets);
+  selection.below = std::move(below);
+  const auto items = ResolveMultiTabItems(selection.targets);
+  if (items.size() < 2) {
+    return;
+  }
+
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto space = service->FindSpace(selection.space_id);
+  if (!space) {
+    return;
+  }
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  const std::u16string count = base::NumberToString16(items.size());
+  const auto add = [&](int command, const std::u16string& label, bool enabled) {
+    model->AddItem(command, label);
+    if (!enabled) {
+      selection.disabled.insert(command);
+    }
+  };
+  const bool all_saved = std::ranges::all_of(
+      items, [](const auto& item) { return item.saved.has_value(); });
+  const bool all_live = std::ranges::all_of(
+      items, [](const auto& item) { return item.live.has_value(); });
+  const bool any_live = std::ranges::any_of(
+      items, [](const auto& item) { return item.live.has_value(); });
+  const auto is_single = [](const auto& item) { return !item.in_split; };
+  const bool all_single = std::ranges::all_of(items, is_single);
+  const bool can_move =
+      all_single && std::ranges::all_of(items, [&](const auto& item) {
+        if (!item.live) {
+          return true;
+        }
+        const auto claimant = service->DisplayingViewportId(
+            item.live->profile_key.value(), item.live->tab_id.value());
+        return claimant.empty() || claimant == view_->viewport_id();
+      });
+
+  add(kMultiTabCopy, u"Copy Links",
+      std::ranges::any_of(
+          items, [](const auto& item) { return item.url.is_valid(); }));
+  add(kMultiTabShare, u"Share " + count + u" Items…",
+      std::ranges::any_of(
+          items, [](const auto& item) { return IsShareable(item.url); }));
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  // Custom icons belong to folders and splits, not individual URL rows.
+  add(kMultiTabIcon, u"Change Icon…", false);
+  const bool has_audio = std::ranges::any_of(
+      items, [](const auto& item) { return item.muted || item.audible; });
+  selection.mute = !std::ranges::all_of(
+      items, [](const auto& item) { return !item.live || item.muted; });
+  add(kMultiTabMute, selection.mute ? u"Mute" : u"Unmute", has_audio);
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  add(kMultiTabSplit, u"Open in Split View",
+      items.size() == 2 && all_single && !items[0].saved && !items[1].saved &&
+          service->CanCreateSplitWithTabs(view_->viewport_id(), *items[0].live,
+                                          *items[1].live));
+  add(kMultiTabDuplicate, u"Duplicate", any_live);
+
+  selection.move_menu = std::make_unique<ui::SimpleMenuModel>(this);
+  for (const auto& destination : service->CatalogSnapshot().spaces) {
+    if (destination.id == space->id || destination.ephemeral_owner) {
+      continue;
+    }
+    int command =
+        kMultiTabMoveSpaceBase + static_cast<int>(selection.move_spaces.size());
+    selection.move_spaces.emplace(command, destination);
+    selection.move_menu->AddItem(command, base::UTF8ToUTF16(destination.name));
+    if (!can_move || destination.profile_key != space->profile_key) {
+      selection.disabled.insert(command);
+    }
+  }
+  model->AddSubMenu(kMultiTabMove, u"Move to", selection.move_menu.get());
+  if (std::ranges::none_of(selection.move_spaces, [&](const auto& entry) {
+        return !selection.disabled.contains(entry.first);
+      })) {
+    selection.disabled.insert(kMultiTabMove);
+  }
+  add(kMultiTabFolder, u"New Folder with " + count + u" Items",
+      all_single && !space->ephemeral_owner &&
+          std::ranges::all_of(items, [](const auto& item) {
+            return item.saved || item.url.is_valid();
+          }));
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  selection.unload = all_saved && all_live;
+  add(kMultiTabArchive,
+      all_saved
+          ? (selection.unload ? u"Unload " : u"Remove ") + count + u" Items"
+          : u"Archive Tabs",
+      true);
+  add(kMultiTabArchiveBelow, u"Archive Tabs Below",
+      std::ranges::any_of(selection.below, [&](const auto& target) {
+        return ResolveMultiTabItem(target).has_value();
+      }));
+  RunContextMenu(std::move(model), /*multi_tab=*/true);
+}
+
+void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
+  auto& selection = *multi_tab_menu_;
+  if (selection.disabled.contains(command_id)) {
+    return;
+  }
+  const auto items = ResolveMultiTabItems(selection.targets);
+  if (items.size() < 2) {
+    return;
+  }
+
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  switch (command_id) {
+    case kMultiTabCopy: {
+      std::string links;
+      for (const auto& item : items) {
+        if (item.url.is_valid()) {
+          if (!links.empty()) {
+            links += '\n';
+          }
+          links += TangentDisplayUrl(item.url);
+        }
+      }
+      if (!links.empty()) {
+        ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+            .WriteText(base::UTF8ToUTF16(links));
+      }
+      return;
+    }
+    case kMultiTabShare: {
+      std::vector<GURL> urls;
+      for (const auto& item : items) {
+        if (IsShareable(item.url)) {
+          urls.push_back(item.url);
+        }
+      }
+      if (!urls.empty()) {
+        // Let the context menu unwind before opening a second native menu.
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](base::WeakPtr<TangentContextMenus> menu,
+                              std::vector<GURL> urls) {
+                             if (menu) {
+                               ShowTabLinksSharePicker(menu->view_->GetWidget(),
+                                                       std::move(urls));
+                             }
+                           },
+                           weak_factory_.GetWeakPtr(), std::move(urls)));
+      }
+      return;
+    }
+    case kMultiTabMute:
+      for (const auto& item : items) {
+        if (item.live) {
+          const auto live = service->Resolve(*item.live);
+          if (live && live.contents->IsAudioMuted() != selection.mute &&
+              !TangentContentEngine::ToggleMuted(live.contents)) {
+            live.contents->SetAudioMuted(selection.mute);
+          }
+        }
+      }
+      view_->SyncTabsToAllWindows();
+      return;
+    case kMultiTabSplit:
+      if (items.size() == 2 && !items[0].saved && !items[1].saved &&
+          !items[0].in_split && !items[1].in_split) {
+        service->CreateSplitWithTabs(view_->viewport_id(), *items[0].live,
+                                     *items[1].live);
+      }
+      return;
+    case kMultiTabDuplicate:
+      for (const auto& item : items) {
+        if (item.live) {
+          const auto live = service->Resolve(*item.live);
+          if (live) {
+            const int index =
+                live.host->tab_strip_model()->GetIndexOfWebContents(
+                    live.contents);
+            if (index != TabStripModel::kNoTab) {
+              chrome::DuplicateTabAt(live.host, index);
+            }
+          }
+        }
+      }
+      return;
+    case kMultiTabFolder: {
+      const auto space = service->FindSpace(selection.space_id);
+      if (!space || space->ephemeral_owner) {
+        return;
+      }
+      std::vector<TangentSavedTabBridge::FolderTab> rows;
+      for (const auto& item : items) {
+        if (item.in_split) {
+          return;
+        }
+        if (item.saved) {
+          rows.emplace_back(
+              base::Uuid::ParseLowercase(item.saved->saved_id.value()));
+        } else {
+          rows.emplace_back(TangentSavedTabBridge::NewFolderTab{
+              item.url, item.title,
+              base::Uuid::ParseLowercase(item.live->tab_id.value())});
+        }
+      }
+      view_->saved_tabs_->GroupTabsInNewFolder(space->profile_key,
+                                               selection.space_id, rows);
+      return;
+    }
+    case kMultiTabArchive: {
+      const bool all_saved = std::ranges::all_of(
+          items, [](const auto& item) { return item.saved.has_value(); });
+      for (const auto& item : items) {
+        if (!item.saved) {
+          view_->HandleTabClosed(*item.live);
+        } else if (selection.unload || !all_saved) {
+          view_->saved_tabs_->Unload(*item.saved);
+        } else {
+          view_->saved_tabs_->Remove(*item.saved);
+        }
+      }
+      return;
+    }
+    case kMultiTabArchiveBelow: {
+      int bottom = TabStripModel::kNoTab;
+      for (const auto& item : items) {
+        if (!item.saved) {
+          bottom = std::max(bottom, item.model_index);
+        }
+      }
+      if (bottom == TabStripModel::kNoTab) {
+        return;
+      }
+      std::vector<workspace::TabTarget> targets;
+      for (const auto& target : selection.below) {
+        const auto item = ResolveMultiTabItem(target);
+        if (item && item->model_index > bottom) {
+          targets.push_back(target);
+        }
+      }
+      for (const auto& target : targets) {
+        view_->HandleTabClosed(target);
+      }
+      return;
+    }
+  }
+  const auto destination = selection.move_spaces.find(command_id);
+  if (destination == selection.move_spaces.end() ||
+      std::ranges::any_of(items,
+                          [](const auto& item) { return item.in_split; })) {
+    return;
+  }
+  service->MoveTabSelection(view_->viewport_id(), selection.space_id,
+                            destination->second.id.value(), selection.targets);
+}
+
 TangentContextMenus::TangentContextMenus(TangentBrowserView& view)
     : view_(view) {}
 
@@ -90,7 +481,13 @@ void TangentContextMenus::ExecuteSavedCommand(workspace::SavedTarget target,
 }
 
 void TangentContextMenus::RunContextMenu(
-    std::unique_ptr<ui::SimpleMenuModel> model) {
+    std::unique_ptr<ui::SimpleMenuModel> model,
+    bool multi_tab) {
+  space_menu_runner_.reset();
+  space_menu_model_.reset();
+  if (!multi_tab) {
+    multi_tab_menu_.reset();
+  }
   space_menu_model_ = std::move(model);
   space_menu_runner_ = std::make_unique<views::MenuRunner>(
       space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
@@ -489,6 +886,9 @@ bool TangentContextMenus::IsCommandIdChecked(int command_id) const {
 }
 
 bool TangentContextMenus::IsCommandIdEnabled(int command_id) const {
+  if (multi_tab_menu_ && command_id >= kMultiTabCopy) {
+    return !multi_tab_menu_->disabled.contains(command_id);
+  }
   if (command_id == kExtensionMenuTogglePin) {
     Profile* profile = menu_target_extension_profile_.get();
     ToolbarActionsModel* model =
@@ -500,6 +900,10 @@ bool TangentContextMenus::IsCommandIdEnabled(int command_id) const {
 }
 
 void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
+  if (multi_tab_menu_ && command_id >= kMultiTabCopy) {
+    ExecuteMultiTabCommand(command_id);
+    return;
+  }
   const auto resolve_menu_tab = [this]() {
     if (!menu_target_tab_) {
       return TangentWorkspaceService::ResolvedTabTarget();

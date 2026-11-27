@@ -13,6 +13,14 @@ use serde::Serialize;
 
 use crate::state::{SavedKey, SavedTarget, TabKey, TabTarget};
 
+/// A displayed tab row's authority identity for the native selection menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabMenuTarget {
+    Live { target: TabTarget },
+    Saved { target: SavedTarget },
+}
+
 /// Where a dropped item lands: in front of the sibling this names, or at the
 /// end when it is `None`. On the wire it is that sibling's UUID or `null`.
 ///
@@ -677,6 +685,11 @@ pub enum HostEvent {
     },
     TabContextRequested {
         target: TabTarget,
+    },
+    MultiTabContextRequested {
+        space_id: String,
+        targets: Vec<TabMenuTarget>,
+        below: Vec<TabMenuTarget>,
     },
     TabMuteToggled {
         target: TabTarget,

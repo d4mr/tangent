@@ -634,7 +634,7 @@ pub enum FavoriteTile {
 /// names a position in the favourites GRID, this names a position in the whole
 /// displayed list (grid, Saved, Today). They coincide for the grid's prefix and
 /// must not be conflated where they stop coinciding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VisibleTab {
     /// A live tab — pinned (grid) or ordinary (Today).
     Live(TabKey),
@@ -1290,6 +1290,8 @@ pub struct WindowState {
     pub library: Option<LibraryState>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
+    selected_tabs: std::collections::HashSet<VisibleTab>,
+    selection_anchor: Option<VisibleTab>,
     /// Live sidebar slide on a space switch or draft presentation. Direction
     /// is +1.0 when the destination enters from the right, -1.0 from the
     /// left. Cleared by the root when the shared ease completes.
@@ -1539,6 +1541,8 @@ impl WindowState {
             active_downloads: Vec::new(),
             library: None,
             active_space_id: None,
+            selected_tabs: Default::default(),
+            selection_anchor: None,
             space_slide: None,
             suppress_space_slide_for: None,
             active_tab_id: None,
@@ -1605,6 +1609,7 @@ impl WindowState {
         // keeps only what its OWN ephemeral space owns.
         self.tabs.clear();
         self.saved_tabs.clear();
+        self.clear_tab_selection();
         self.reading_list.clear();
         self.library = None;
         self.space_slide = None;
@@ -1982,6 +1987,118 @@ impl WindowState {
                 .map(|tab| VisibleTab::Live(tab.key.clone())),
         );
         visible
+    }
+
+    /// Selectable rows, in sidebar order. Split headers and folders are controls;
+    /// only their visible tab rows participate in a range.
+    fn selectable_tabs(&self, space: Uuid) -> Vec<VisibleTab> {
+        let mut rows = Vec::new();
+        if !self.seal.refuses_durable() && !self.saved_section_collapsed {
+            for row in self.visible_saved_rows(space) {
+                if let Some(split) = row.split {
+                    if !row.collapsed {
+                        rows.extend(split.panes.map(|index| VisibleTab::Saved(self.saved_tabs[index].key())));
+                    }
+                } else if !row.is_folder {
+                    rows.push(VisibleTab::Saved(self.saved_tabs[row.index].key()));
+                }
+            }
+        }
+        rows.extend(self.today_tabs(space).filter(|tab| {
+            tab.split_group == 0 || !self.collapsed_today_splits.contains(&tab.split_group)
+        }).map(|tab| VisibleTab::Live(tab.key.clone())));
+        rows
+    }
+
+    pub(crate) fn tab_is_multi_selected(&self, tab: &VisibleTab) -> bool {
+        self.selected_tabs.contains(tab)
+    }
+
+    pub(crate) fn has_tab_selection(&self) -> bool {
+        !self.selected_tabs.is_empty()
+    }
+
+    pub(crate) fn clear_tab_selection(&mut self) {
+        self.selection_anchor = None;
+        self.selected_tabs.clear();
+    }
+
+    pub(crate) fn prune_tab_selection(&mut self) {
+        if self.selected_tabs.is_empty() && self.selection_anchor.is_none() {
+            return;
+        }
+        let Some(space) = self.active_space_id else {
+            self.clear_tab_selection();
+            return;
+        };
+        let rows: std::collections::HashSet<_> = self.selectable_tabs(space).into_iter().collect();
+        self.selected_tabs.retain(|tab| rows.contains(tab));
+        if self.selection_anchor.as_ref().is_some_and(|tab| !rows.contains(tab))
+            || self.selected_tabs.is_empty()
+        {
+            self.selection_anchor = None;
+        }
+    }
+
+    pub(crate) fn change_tab_selection(&mut self, clicked: &VisibleTab, toggle: bool) {
+        self.prune_tab_selection();
+        let Some(space) = self.active_space_id else { return };
+        let section: Vec<_> = self.selectable_tabs(space).into_iter().filter(|row| {
+            matches!((row, clicked), (VisibleTab::Live(_), VisibleTab::Live(_)) | (VisibleTab::Saved(_), VisibleTab::Saved(_)))
+        }).collect();
+        let Some(index) = section.iter().position(|row| row == clicked) else { return };
+        let active = self.active_tab_id.as_ref().and_then(|active| match clicked {
+            VisibleTab::Live(_) => Some(VisibleTab::Live(active.clone())),
+            VisibleTab::Saved(_) => self.saved_tabs.iter()
+                .find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(active))
+                .map(|row| VisibleTab::Saved(row.key())),
+        }).filter(|active| section.contains(active));
+
+        if toggle {
+            if self.selected_tabs.is_empty() {
+                if let Some(active) = active.as_ref().filter(|active| *active != clicked) {
+                    self.selected_tabs.insert(active.clone());
+                }
+            }
+            if !self.selected_tabs.remove(clicked) {
+                self.selected_tabs.insert(clicked.clone());
+            }
+            self.selection_anchor = (!self.selected_tabs.is_empty()).then(|| clicked.clone());
+        } else {
+            let anchor = self.selection_anchor.as_ref()
+                .filter(|anchor| section.contains(anchor))
+                .or(active.as_ref())
+                .unwrap_or(clicked);
+            let start = section.iter().position(|row| row == anchor).unwrap_or(index);
+            self.selection_anchor = Some(anchor.clone());
+            self.selected_tabs = section[start.min(index)..=start.max(index)].iter().cloned().collect();
+        }
+    }
+
+    pub(crate) fn tab_selection_context(&mut self, clicked: &VisibleTab) -> Option<crate::host_event::HostEvent> {
+        use crate::host_event::{HostEvent, TabMenuTarget};
+
+        self.prune_tab_selection();
+        if self.selected_tabs.len() < 2 || !self.selected_tabs.contains(clicked) {
+            if !self.selected_tabs.contains(clicked) {
+                self.clear_tab_selection();
+            }
+            return None;
+        }
+        let space = self.active_space_id?;
+        let targets: Vec<_> = self.selectable_tabs(space).into_iter()
+            .filter(|row| self.selected_tabs.contains(row))
+            .filter_map(|row| match row {
+                VisibleTab::Live(target) => Some(TabMenuTarget::Live { target }),
+                VisibleTab::Saved(key) => self.saved_tabs.iter()
+                    .find(|row| row.space_id() == space && row.key() == key)
+                    .map(|row| TabMenuTarget::Saved { target: row.target() }),
+            })
+            .collect();
+        let today: Vec<_> = self.today_tabs(space).map(|tab| tab.key.clone()).collect();
+        let below = today.iter().rposition(|key| self.selected_tabs.contains(&VisibleTab::Live(key.clone())))
+            .map_or_else(Vec::new, |bottom| today[bottom + 1..].iter().cloned().map(|target| TabMenuTarget::Live { target }).collect());
+        Some(HostEvent::MultiTabContextRequested { space_id: space.to_string(), targets, below })
     }
 
     /// Resolve one Cmd+N ordinal against [`Self::visible_tabs`]. `index` is

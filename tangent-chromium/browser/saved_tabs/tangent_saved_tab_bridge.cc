@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <utility>
 
 #include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/check_is_test.h"
+#include "base/containers/adapters.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -731,6 +733,105 @@ std::optional<base::Uuid> TangentSavedTabBridge::CreateFolder(
   const bookmarks::BookmarkNode* node = model_->AddFolder(
       folder, folder->children().size(), name, /*meta_info=*/nullptr);
   return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::GroupTabsInNewFolder(
+    const base::Uuid& space_id,
+    const std::string& space_name,
+    const std::vector<FolderTab>& items) {
+  if (!ready() || !model_ || !space_id.is_valid() || items.size() < 2 ||
+      items.size() > traversal_node_limit_) {
+    return std::nullopt;
+  }
+  const bool space_folder_absent =
+      LookupSpaceFolder(space_id).state == LookupState::kAbsent;
+  std::set<base::Uuid> tab_ids;
+  for (const FolderTab& item : items) {
+    if (const auto* saved = std::get_if<base::Uuid>(&item)) {
+      const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, *saved);
+      const auto tab_id = node ? TabUuidOf(node) : std::nullopt;
+      if (!node || !node->is_url() || !node->parent() || !tab_id ||
+          GetSavedSplit(space_id, node->parent()->uuid()) ||
+          !tab_ids.insert(*tab_id).second) {
+        return std::nullopt;
+      }
+    } else {
+      const NewFolderTab& tab = std::get<NewFolderTab>(item);
+      if (!tab.url.is_valid() || !tab.tab_id.is_valid() ||
+          !tab_ids.insert(tab.tab_id).second ||
+          RowForTabId(space_id, tab.tab_id)) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  struct RowMove {
+    base::Uuid id;
+    base::Uuid parent;
+    size_t index;
+  };
+  std::vector<RowMove> moved;
+  std::vector<base::Uuid> added;
+  std::optional<base::Uuid> result;
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions group(model_);
+    base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
+    const auto folder_id = CreateFolder(space_id, space_name, u"New Folder");
+    bool complete = folder_id.has_value();
+    for (size_t index = 0; complete && index < items.size(); ++index) {
+      const FolderTab& item = items[index];
+      std::optional<base::Uuid> row_id;
+      if (const auto* saved = std::get_if<base::Uuid>(&item)) {
+        const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, *saved);
+        const auto original = node && node->parent()
+                                  ? node->parent()->GetIndexOf(node)
+                                  : std::nullopt;
+        if (!original) {
+          complete = false;
+          break;
+        }
+        moved.push_back({*saved, node->parent()->uuid(), *original});
+        row_id = *saved;
+      } else {
+        const NewFolderTab& tab = std::get<NewFolderTab>(item);
+        row_id = AddRow(space_id, space_name, tab.url, tab.title, std::nullopt,
+                        tab.tab_id);
+        if (row_id) {
+          added.push_back(*row_id);
+        }
+      }
+      complete = row_id && MoveRow(space_id, *row_id, folder_id, std::nullopt);
+    }
+    if (complete) {
+      result = folder_id;
+    } else if (folder_id) {
+      bool restored = true;
+      for (const RowMove& row : base::Reversed(moved)) {
+        const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, row.id);
+        if (node && node->parent() && node->parent()->uuid() == row.parent &&
+            node->parent()->GetIndexOf(node) == row.index) {
+          continue;
+        }
+        restored = RestoreExternalBookmarkMove(row.id, row.parent, row.index,
+                                               *folder_id) &&
+                   restored;
+      }
+      for (const base::Uuid& row : added) {
+        restored = RemoveRow(space_id, row) && restored;
+      }
+      if (restored) {
+        DeleteFolderWithContents(space_id, *folder_id);
+        if (space_folder_absent) {
+          RemoveSpaceFolder(space_id);
+        }
+      } else {
+        LOG(ERROR) << "Could not restore the saved selection grouping";
+      }
+    }
+  }
+  EndProjectionSuppression();
+  return result;
 }
 
 bool TangentSavedTabBridge::RenameNode(const base::Uuid& space_id,

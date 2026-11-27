@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -291,6 +292,19 @@ class TangentSavedTabBridge final
   std::optional<base::Uuid> CreateFolder(const base::Uuid& space_id,
                                          const std::string& space_name,
                                          const std::u16string& name);
+
+  struct NewFolderTab {
+    GURL url;
+    std::u16string title;
+    base::Uuid tab_id;
+  };
+  // Existing rows retain their identities and bindings. Today tabs acquire a
+  // row bound to their live identity. The folder publishes as one change.
+  using FolderTab = std::variant<base::Uuid, NewFolderTab>;
+  std::optional<base::Uuid> GroupTabsInNewFolder(
+      const base::Uuid& space_id,
+      const std::string& space_name,
+      const std::vector<FolderTab>& items);
 
   // The sole BookmarkModel title gateway for a user folder or saved URL row
   // inside a space tree. `expect_folder` makes a stale/mismatched command

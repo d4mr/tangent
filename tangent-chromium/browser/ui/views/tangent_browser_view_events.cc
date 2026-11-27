@@ -422,29 +422,7 @@ void TangentBrowserView::OnEventSavedTabRemoved(const base::DictValue& event) {
     return;
   }
   workspace::SavedTarget& target = *parsed;
-  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
-  if (!resolved) {
-    return;
-  }
-  const base::Uuid saved_guid =
-      base::Uuid::ParseLowercase(target.saved_id.value());
-  const base::Uuid space_id =
-      base::Uuid::ParseLowercase(target.space_id.value());
-  const std::optional<TangentSavedTabBridge::Row> row =
-      resolved.bridge->RowForSavedId(space_id, saved_guid);
-  // A saved split's tile removes the split: its folder and both rows.
-  if (row && row->is_folder) {
-    saved_tabs_->RemoveSplit(std::move(target));
-    return;
-  }
-  if (!row || !row->tab_id.is_valid()) {
-    return;
-  }
-  // Favorite rows use demote-then-remove inside the serialized coordinator
-  // transaction. Ordinary rows use the same durable-removal path without a
-  // live move, so deletion cannot race a favorite toggle.
-  TangentWorkspaceService::GetInstance()->RemoveSavedRow(
-      std::move(target), row->tab_id.AsLowercaseString());
+  saved_tabs_->Remove(std::move(target));
 }
 
 void TangentBrowserView::OnEventSavedTabFavoriteChanged(
@@ -1138,6 +1116,55 @@ void TangentBrowserView::OnEventTabContextRequested(
                                   context_menus_->GetWeakPtr(),
                                   std::move(*target)));
   }
+}
+
+void TangentBrowserView::OnEventMultiTabContextRequested(
+    const base::DictValue& event) {
+  const std::string* space_id = event.FindString("space_id");
+  const base::ListValue* rows = event.FindList("targets");
+  const base::ListValue* lower_rows = event.FindList("below");
+  if (!space_id || !base::Uuid::ParseLowercase(*space_id).is_valid() || !rows ||
+      rows->size() < 2 || !lower_rows) {
+    return;
+  }
+
+  std::vector<TangentContextMenus::TabMenuTarget> targets;
+  for (const base::Value& value : *rows) {
+    const base::DictValue* row = value.GetIfDict();
+    const std::string* kind = row ? row->FindString("kind") : nullptr;
+    if (!kind) {
+      return;
+    }
+    if (*kind == "live") {
+      auto target = ParseTabTarget(*row);
+      if (!target) {
+        return;
+      }
+      targets.emplace_back(std::move(*target));
+    } else if (*kind == "saved") {
+      auto target = ParseSavedTarget(*row);
+      if (!target || target->space_id.value() != *space_id) {
+        return;
+      }
+      targets.emplace_back(std::move(*target));
+    } else {
+      return;
+    }
+  }
+  std::vector<workspace::TabTarget> below;
+  for (const base::Value& value : *lower_rows) {
+    const base::DictValue* row = value.GetIfDict();
+    const std::string* kind = row ? row->FindString("kind") : nullptr;
+    auto target = kind && *kind == "live" ? ParseTabTarget(*row) : std::nullopt;
+    if (!target) {
+      return;
+    }
+    below.push_back(std::move(*target));
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&TangentContextMenus::ShowMultiTabContextMenu,
+                                context_menus_->GetWeakPtr(), *space_id,
+                                std::move(targets), std::move(below)));
 }
 
 void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {

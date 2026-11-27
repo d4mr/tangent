@@ -129,6 +129,20 @@ pub(crate) fn theme_spec(theme: &Theme) -> ThemeSpec {
 }
 
 impl OverlayPaint {
+    fn can_clear_tab_selection(&self) -> bool {
+        self.command_bar.is_none()
+            && self.draft.is_none()
+            && self.profile_sheet.is_none()
+            && self.sidebar_extras.rename.is_none()
+            && self.icon_picker.is_none()
+            && self.theme_picker.is_none()
+            && self.library.is_none()
+            && self.history.is_none()
+            && self.prompts.as_ref().is_none_or(|prompts| prompts.keys().is_empty())
+            && !self.peek_attached
+            && self.site_menu.is_none()
+    }
+
     /// The capture for one tick. HTML5 fullscreen paints no chrome.
     pub(crate) fn capture(state: &WindowState, theme: &Theme, facts: &RootFacts) -> Self {
         let scrim = if state.fullscreen {
@@ -1380,6 +1394,21 @@ impl OverlayRoot {
     /// One host key event; whether a surface took it. An unclaimed printable
     /// key-down is offered as typed text.
     pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
+        // AppKit offers this Escape even when the page is focused. Only
+        // sidebar selection handles that route, with other owners taking
+        // their keys through the regular dispatch below.
+        let sidebar_escape = name == "tab-selection-escape";
+        if is_down && (sidebar_escape || name == "escape")
+            && modifiers(bits) == Modifiers::NONE
+            && !self.landing_field_focused
+            && self.ui.read::<OverlayPaint>().can_clear_tab_selection()
+            && self.sidebar.as_ref().is_some_and(|host| host.clear_tab_selection())
+        {
+            return true;
+        }
+        if sidebar_escape {
+            return false;
+        }
         let Some(key) = key(name) else {
             return false;
         };

@@ -1558,6 +1558,7 @@ ffi_window_list_setter! {
             // seal lands must not deposit another profile's titles, URLs and
             // favicon bytes in this window's memory.
             state.tabs = state.sealed_tabs_only(list);
+            state.prune_tab_selection();
             true
         }
 }
@@ -2011,6 +2012,7 @@ ffi_window_list_setter! {
             state
                 .collapsed_saved_folders
                 .retain(|id| folder_ids.contains(id));
+            state.prune_tab_selection();
             true
         }
 }
@@ -2233,6 +2235,9 @@ fn apply_active_space_projection(
     new_id: Option<uuid::Uuid>,
 ) -> Option<uuid::Uuid> {
     let old_id = state.active_space_id;
+    if old_id != new_id {
+        state.clear_tab_selection();
+    }
     let Some(new_id) = new_id else {
         state.active_space_id = None;
         // A transition to no committed space has no destination surface.

@@ -1867,21 +1867,25 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::ThemePicker(press) => self.theme_picker.from_chrome(press),
             secant_sidebar::RootRequest::Profile(press) => self.profile_sheet_from_chrome(press),
             secant_sidebar::RootRequest::Rename(press) => self.sidebar.rename_from_chrome(press),
+            secant_sidebar::RootRequest::TabSelectionChanged => {}
             secant_sidebar::RootRequest::ToggleSavedSection => {
                 let mut state = self.state.borrow_mut();
                 state.saved_section_collapsed = !state.saved_section_collapsed;
+                state.prune_tab_selection();
             }
             secant_sidebar::RootRequest::ToggleSavedFolder(key) => {
                 let mut state = self.state.borrow_mut();
                 if !state.collapsed_saved_folders.remove(&key) {
                     state.collapsed_saved_folders.insert(key);
                 }
+                state.prune_tab_selection();
             }
             secant_sidebar::RootRequest::ToggleTodaySplit(group) => {
                 let mut state = self.state.borrow_mut();
                 if !state.collapsed_today_splits.remove(&group) {
                     state.collapsed_today_splits.insert(group);
                 }
+                state.prune_tab_selection();
             }
             secant_sidebar::RootRequest::BeginRenameTodaySplit(group) => {
                 let mut state = self.state.borrow_mut();

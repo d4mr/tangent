@@ -543,7 +543,8 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
     return std::nullopt;
   }
   return SavedSpaceLiveMoveReceipt{source_space_id, target_space_id,
-                                   profile_key, tab_id};
+                                   profile_key, tab_id,
+                                   std::move(attempt->receipt)};
 }
 
 // A loaded profile is usable by the workspace once its saved-tab authority
@@ -1524,6 +1525,72 @@ public:
         receipt->target_folder_created};
   }
 
+  std::optional<workspace::SelectionTabMoveResolution> ResolveSelectionTabMove(
+      const SpaceId& source,
+      const SpaceId& destination,
+      const ProfileKey& profile,
+      const workspace::SidebarTabTarget& row) override {
+    auto* service = TangentWorkspaceService::GetInstance();
+    std::optional<std::string> saved_id;
+    TabId tab_id;
+    if (const auto* saved = std::get_if<workspace::SavedTarget>(&row)) {
+      if (saved->space_id != source || saved->profile_key != profile) {
+        return std::nullopt;
+      }
+      const auto resolved = service->Resolve(*saved);
+      const auto space_uuid = base::Uuid::ParseLowercase(source.value());
+      const auto saved_uuid =
+          base::Uuid::ParseLowercase(saved->saved_id.value());
+      const auto saved_row =
+          resolved ? resolved.bridge->RowForSavedId(space_uuid, saved_uuid)
+                   : std::nullopt;
+      if (!saved_row || saved_row->is_favorite || saved_row->is_folder ||
+          !saved_row->tab_id.is_valid() ||
+          resolved.bridge->SavedSplitForTabId(space_uuid, saved_row->tab_id)) {
+        return std::nullopt;
+      }
+      saved_id = saved->saved_id.value();
+      tab_id = TabId(saved_row->tab_id.AsLowercaseString());
+    } else {
+      const auto& live = std::get<workspace::TabTarget>(row);
+      if (live.profile_key != profile) {
+        return std::nullopt;
+      }
+      tab_id = live.tab_id;
+    }
+
+    const auto live =
+        ResolveSavedSpaceLiveInstance(source, destination, profile, tab_id);
+    if (!live.success || live.live_in_target ||
+        (!saved_id && !live.has_live_instance)) {
+      return std::nullopt;
+    }
+    if (live.has_live_instance) {
+      const auto resolved =
+          ResolveExtensionTabMove(source, destination, profile, tab_id);
+      Browser* host = service->SpaceHostBrowser(source.value());
+      TabStripModel* model = host->tab_strip_model();
+      const int index =
+          model->GetIndexOfWebContents(ResolveTabInHost(host, tab_id));
+      if (!resolved.success || resolved.saved_id != saved_id ||
+          index == TabStripModel::kNoTab || model->GetSplitForTab(index)) {
+        return std::nullopt;
+      }
+    }
+    return workspace::SelectionTabMoveResolution{tab_id, std::move(saved_id),
+                                                 live.has_live_instance};
+  }
+
+  bool UndoSavedSpaceLiveMove(
+      const SavedSpaceLiveMoveReceipt& receipt) override {
+    auto* service = TangentWorkspaceService::GetInstance();
+    return receipt.host_move &&
+           UndoTabModelBetweenHosts(
+               service->SpaceHostBrowser(receipt.source_space_id.value()),
+               service->SpaceHostBrowser(receipt.target_space_id.value()),
+               *receipt.host_move);
+  }
+
   bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt &receipt) override {
     Profile *profile = LoadedProfileForKey(receipt.profile_key.value());
     if (!profile) {
@@ -1840,21 +1907,49 @@ public:
     return single_result;
   }
 
-  PresentationReplaceResult
-  CreateSplit(const ViewportId &viewport_id, HostHandle host,
-              const ProfileKey &profile_key, const TabId &displayed_tab,
-              const TabId &other_tab, std::optional<SplitSide> other_side,
-              const std::vector<TabId> &excluded_tabs) override {
-    Browser *browser = ResolveHostOwnedBy(host, profile_key);
-    if (!browser || std::ranges::contains(excluded_tabs, displayed_tab) ||
-        std::ranges::contains(excluded_tabs, other_tab)) {
+  PresentationReplaceResult CreateSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor,
+      const TabId& other,
+      std::optional<SplitSide> side,
+      const std::vector<TabId>& excluded) override {
+    return CreateSplitForTabs(viewport_id, host, profile_key, anchor, other,
+                              side, excluded, false);
+  }
+
+  PresentationReplaceResult CreateSplitWithTabs(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor,
+      const TabId& other,
+      std::optional<SplitSide> side,
+      const std::vector<TabId>& excluded) override {
+    return CreateSplitForTabs(viewport_id, host, profile_key, anchor, other,
+                              side, excluded, true);
+  }
+
+  PresentationReplaceResult CreateSplitForTabs(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor,
+      const TabId& other,
+      std::optional<SplitSide> side,
+      const std::vector<TabId>& excluded,
+      bool allow_background_anchor) {
+    Browser* browser = ResolveHostOwnedBy(host, profile_key);
+    if (!browser || std::ranges::contains(excluded, anchor) ||
+        std::ranges::contains(excluded, other)) {
       return {};
     }
-    return FormSplit(viewport_id, browser,
-                     ResolveTabInHost(browser, displayed_tab), displayed_tab,
-                     ResolveTabInHost(browser, other_tab), other_tab,
-                     other_side, /*joining_active=*/false,
-                     split_tabs::SplitTabCreatedSource::kTabContextMenu);
+    return FormSplit(viewport_id, browser, ResolveTabInHost(browser, anchor),
+                     anchor, ResolveTabInHost(browser, other), other, side,
+                     /*joining_active=*/false,
+                     split_tabs::SplitTabCreatedSource::kTabContextMenu,
+                     allow_background_anchor);
   }
 
   bool SetSplitRatio(const ViewportId &viewport_id, HostHandle host,
@@ -2159,26 +2254,37 @@ public:
   // then the model moves `joining` next to the anchor if the order needs it
   // and commits AddToNewSplit. A failure before the model commit leaves the
   // model untouched and the Single restored by the presenter.
-  PresentationReplaceResult FormSplit(const ViewportId &viewport_id,
-                                      Browser *browser,
-                                      content::WebContents *anchor,
-                                      const TabId &anchor_tab,
-                                      content::WebContents *joining,
-                                      const TabId &joining_tab,
+  PresentationReplaceResult FormSplit(const ViewportId& viewport_id,
+                                      Browser* browser,
+                                      content::WebContents* anchor,
+                                      const TabId& anchor_tab,
+                                      content::WebContents* joining,
+                                      const TabId& joining_tab,
                                       std::optional<SplitSide> side,
                                       bool joining_active,
-                                      split_tabs::SplitTabCreatedSource source) {
+                                      split_tabs::SplitTabCreatedSource source,
+                                      bool allow_background_anchor = false) {
     TabStripModel *model = browser->tab_strip_model();
     const int anchor_index = model->GetIndexOfWebContents(anchor);
     const int joining_index = model->GetIndexOfWebContents(joining);
     if (!anchor || !joining || anchor == joining ||
         anchor_index == TabStripModel::kNoTab ||
         joining_index == TabStripModel::kNoTab ||
-        model->active_index() != anchor_index ||
+        (!allow_background_anchor && model->active_index() != anchor_index) ||
         model->GetSplitForTab(anchor_index) ||
         model->GetSplitForTab(joining_index)) {
       return {};
     }
+    if (allow_background_anchor &&
+        (model->IsTabPinned(anchor_index) !=
+             model->IsTabPinned(joining_index) ||
+         model->GetTabGroupForTab(anchor_index) !=
+             model->GetTabGroupForTab(joining_index))) {
+      return {};
+    }
+    const auto selection = allow_background_anchor
+                               ? std::make_optional(CaptureSelection(model))
+                               : std::nullopt;
     const bool joining_left =
         side ? *side == SplitSide::kLeft : joining_index < anchor_index;
     const bool needs_move = joining_left != (joining_index < anchor_index);
@@ -2244,7 +2350,8 @@ public:
     // FIFO dispatch. Keeping it after native verification also confines
     // RecordSplitTabCreated/LogSplitViewCreatedUKM to successful creates.
     const split_tabs::SplitTabId split_id = model->AddToNewSplit(
-        {joining_at},
+        allow_background_anchor ? std::vector<int>{anchor_index, joining_at}
+                                : std::vector<int>{joining_at},
         split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide,
                                        kInitialSplitRatio),
         source);
@@ -2270,6 +2377,12 @@ public:
         TabId(split_id.ToString()),
         {displayed_for(panes[0].contents), displayed_for(panes[1].contents)},
         active_pane};
+    if (selection) {
+      result.split_original_indices =
+          std::array{std::min(anchor_index, joining_index),
+                     std::max(anchor_index, joining_index)};
+      result.split_original_selection = *selection;
+    }
     return result;
   }
 
@@ -2652,6 +2765,30 @@ public:
          DisplayedTab{saved.panes[1].tab_id, /*is_favorite=*/false}},
         saved.active_pane};
     return result;
+  }
+
+  bool UndoCreatedSplit(HostHandle host,
+                        const ProfileKey& profile_key,
+                        const PresentationReplaceResult& result) override {
+    if (!result.displayed_split || !result.split_original_indices ||
+        !UnwindSplitEffect(host, profile_key, *result.displayed_split, {},
+                           true)) {
+      return false;
+    }
+    Browser* browser = ResolveHostOwnedBy(host, profile_key);
+    TabStripModel* model = browser->tab_strip_model();
+    for (int pane = 0; pane < 2; ++pane) {
+      const TabId& tab = result.displayed_split->panes[pane].tab_id;
+      const int current =
+          model->GetIndexOfWebContents(ResolveTabInHost(browser, tab));
+      const int original = (*result.split_original_indices)[pane];
+      if (current == TabStripModel::kNoTab ||
+          (current != original &&
+           model->MoveWebContentsAt(current, original, false) != original)) {
+        return false;
+      }
+    }
+    return RestoreSelection(model, result.split_original_selection);
   }
 
   bool UnwindSplitEffect(HostHandle host, const ProfileKey &profile_key,
@@ -4997,6 +5134,43 @@ bool TangentWorkspaceService::CanCreateSplit(
          resolved.space_id == space->id;
 }
 
+bool TangentWorkspaceService::CanCreateSplitWithTabs(
+    const std::string& viewport_id,
+    const TabTarget& first,
+    const TabTarget& second) const {
+  const ViewportId id(viewport_id);
+  if (coordinator_->CreateSplitRefusal(id, second, &first)) {
+    return false;
+  }
+  const SpaceRecord* space = coordinator_->state().CommittedSpace(id);
+  const auto a = Resolve(first);
+  const auto b = Resolve(second);
+  if (!space || !a || !b || a.host != b.host || a.is_favorite ||
+      b.is_favorite || a.space_id != space->id || b.space_id != space->id) {
+    return false;
+  }
+  TabStripModel* model = a.host->tab_strip_model();
+  const int first_index = model->GetIndexOfWebContents(a.contents);
+  const int second_index = model->GetIndexOfWebContents(b.contents);
+  return first_index != TabStripModel::kNoTab &&
+         second_index != TabStripModel::kNoTab &&
+         !model->GetSplitForTab(first_index) &&
+         !model->GetSplitForTab(second_index) &&
+         model->IsTabPinned(first_index) == model->IsTabPinned(second_index) &&
+         model->GetTabGroupForTab(first_index) ==
+             model->GetTabGroupForTab(second_index);
+}
+
+void TangentWorkspaceService::CreateSplitWithTabs(
+    const std::string& viewport_id,
+    TabTarget first,
+    TabTarget second) {
+  if (CanCreateSplitWithTabs(viewport_id, first, second)) {
+    coordinator_->CreateSplitWithTabs(ViewportId(viewport_id), std::move(first),
+                                      std::move(second));
+  }
+}
+
 void TangentWorkspaceService::SwitchContentEngine(
     content::WebContents *contents, webkit::PageEngine engine,
     base::OnceCallback<void(bool)> done) {
@@ -5097,6 +5271,34 @@ void TangentWorkspaceService::ReconcileExternalSavedRowMove(
   coordinator_->ReconcileExternalSavedRowMove(
       SpaceId(source_space_id), SpaceId(target_space_id), TabId(tab_id),
       std::move(callback));
+}
+
+void TangentWorkspaceService::MoveTabSelection(
+    const std::string& viewport_id,
+    const std::string& source_space_id,
+    const std::string& destination_space_id,
+    std::vector<workspace::SidebarTabTarget> rows) {
+  const auto source = FindSpace(source_space_id);
+  const auto destination = FindSpace(destination_space_id);
+  if (!source || !destination || source->ephemeral_owner ||
+      destination->ephemeral_owner ||
+      source->profile_key != destination->profile_key ||
+      CommittedSpaceId(viewport_id) != source_space_id) {
+    return;
+  }
+  EnsureSpaceHost(
+      destination_space_id,
+      base::BindOnce(
+          [](ViewportId viewport, SpaceId source, SpaceId destination,
+             std::vector<workspace::SidebarTabTarget> rows, Status status) {
+            if (status == Status::kOk) {
+              GetInstance()->coordinator_->MoveTabSelection(
+                  std::move(viewport), std::move(source),
+                  std::move(destination), std::move(rows));
+            }
+          },
+          ViewportId(viewport_id), SpaceId(source_space_id),
+          SpaceId(destination_space_id), std::move(rows)));
 }
 
 std::optional<workspace::ExternalSavedRowMoveOutcome>

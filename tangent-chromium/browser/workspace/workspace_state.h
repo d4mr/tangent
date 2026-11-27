@@ -68,6 +68,9 @@ struct SavedRowPlacement {
                          const SavedRowPlacement&) = default;
 };
 
+// Each selected sidebar row carries its complete authority identity.
+using SidebarTabTarget = std::variant<TabTarget, SavedTarget>;
+
 // Peek identity is profile-scoped because favourite identity is
 // profile-scoped. Space and viewport are deliberately absent: placement is
 // derived from the ordinary display claims below.

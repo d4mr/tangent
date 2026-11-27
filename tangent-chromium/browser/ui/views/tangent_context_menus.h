@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -48,6 +49,10 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   void ShowSavedTabContextMenu(workspace::SavedTarget target);
   void ShowExtensionContextMenu(const std::string& extension_id);
   void ShowTabContextMenu(workspace::TabTarget target);
+  using TabMenuTarget = workspace::SidebarTabTarget;
+  void ShowMultiTabContextMenu(std::string space_id,
+                               std::vector<TabMenuTarget> targets,
+                               std::vector<workspace::TabTarget> below);
   // The docked DevTools divider's menu: dock side, and Close DevTools.
   void ShowDevToolsDockMenu(int pane, std::string side);
 
@@ -67,7 +72,8 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
 
  private:
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
-  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model);
+  void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model,
+                      bool multi_tab = false);
   // A split tab's menu: the split's own items, then a submenu per pane. Whether
   // `contents` was in a split.
   bool ShowSplitContextMenu(const workspace::TabTarget& command,
@@ -86,9 +92,18 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   // The two URLs the menu's split shows, one per line.
   std::u16string SplitLinks() const;
 
+  struct MultiTabMenu;
+  struct MultiTabItem;
+  std::optional<MultiTabItem> ResolveMultiTabItem(
+      const TabMenuTarget& target) const;
+  std::vector<MultiTabItem> ResolveMultiTabItems(
+      const std::vector<TabMenuTarget>& targets) const;
+  void ExecuteMultiTabCommand(int command_id);
+
   const raw_ref<TangentBrowserView> view_;
 
   // Menu state (must outlive the async menu run).
+  std::unique_ptr<MultiTabMenu> multi_tab_menu_;
   std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
   std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
   std::unique_ptr<views::MenuRunner> space_menu_runner_;

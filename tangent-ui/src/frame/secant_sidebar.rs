@@ -136,6 +136,8 @@ pub(crate) enum RootRequest {
     CopyPeekUrl,
     /// A scroll on the sidebar, for the space swipe.
     SwipeScroll { dx: f32, dy: f32, phase: crate::ui_types::TouchPhase, momentum: bool },
+    /// Repaint the sidebar after a selection gesture.
+    TabSelectionChanged,
     /// Toggle whether the Saved section under the space header is collapsed.
     ToggleSavedSection,
     /// Toggle whether one saved folder is collapsed.
@@ -155,6 +157,58 @@ impl Host {
 
     pub(super) fn emit(&self, event: HostEvent) {
         self.bridge.emit(event);
+    }
+
+    fn tab_pressed(&self, id: &EntryId, modifiers: Modifiers) {
+        let event = {
+            let mut state = self.state.borrow_mut();
+            if selection_modifier(modifiers) {
+                state.change_tab_selection(id, modifiers.cmd);
+                None
+            } else {
+                state.clear_tab_selection();
+                match id {
+                    EntryId::Live(target) => Some(HostEvent::TabSelected { target: target.clone() }),
+                    EntryId::Saved(key) => self.saved_target_in(&state, key)
+                        .map(|target| HostEvent::SavedTabActivated { target }),
+                }
+            }
+        };
+        self.request(RootRequest::TabSelectionChanged);
+        if let Some(event) = event {
+            self.emit(event);
+        }
+    }
+
+    fn tab_context_menu(&self, id: &EntryId, saved_split_menu: Option<&SavedKey>) {
+        let event = {
+            let mut state = self.state.borrow_mut();
+            state.tab_selection_context(id).or_else(|| match id {
+                EntryId::Live(target) => Some(HostEvent::TabContextRequested { target: target.clone() }),
+                EntryId::Saved(key) => {
+                    if let Some(folder) = saved_split_menu {
+                        self.saved_target_in(&state, folder).map(|target| HostEvent::SavedFolderContextRequested { target })
+                    } else {
+                        self.saved_target_in(&state, key).map(|target| HostEvent::SavedTabContextRequested { target })
+                    }
+                }
+            })
+        };
+        self.request(RootRequest::TabSelectionChanged);
+        if let Some(event) = event {
+            self.emit(event);
+        }
+    }
+
+    pub(super) fn clear_tab_selection(&self) -> bool {
+        let mut state = self.state.borrow_mut();
+        if state.has_tab_selection() {
+            state.clear_tab_selection();
+            self.request(RootRequest::TabSelectionChanged);
+            true
+        } else {
+            false
+        }
     }
 
     /// The saved row `key` names, as the host addresses it.
@@ -553,6 +607,16 @@ fn today_says(entry: &Entry) -> Vec<&'static str> {
     [entry.loading.then_some("Loading"), sound].into_iter().flatten().collect()
 }
 
+fn selection_modifier(modifiers: Modifiers) -> bool {
+    modifiers.cmd || modifiers.shift || modifiers.alt
+}
+
+fn selection_no_drag(act: &mut Act, modifiers: Modifiers) {
+    if selection_modifier(modifiers) {
+        act.no_drag();
+    }
+}
+
 fn row_key(id: &EntryId) -> String {
     match id {
         EntryId::Live(key) => format!("tab-{}", key.uuid()),
@@ -584,11 +648,13 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
     };
     let renaming = rename.filter(|model| model.rename.is_tab(&target));
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
-    let (menu_target, close_target, mute_target) = (target.clone(), target.clone(), target.clone());
+    let (close_target, mute_target) = (target.clone(), target.clone());
+    let (press_id, menu_id) = (entry.id.clone(), entry.id.clone());
     let selected = HostEvent::TabSelected { target: target.clone() };
     let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
+        .multi_selected(entry.multi_selected)
         .loading(entry.loading)
         .renaming(renaming.is_some())
         .audio(audio(entry))
@@ -598,8 +664,9 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
         // A Tab stop, as every Today row is (Saved and favourites are not).
         .focusable(true)
         .drag(entry.id.clone())
-        .on_press(move |_, _| select.emit(HostEvent::TabSelected { target: target.clone() }))
-        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
+        .on_down(selection_no_drag)
+        .on_press(move |_, modifiers| select.tab_pressed(&press_id, modifiers))
+        .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, None))
         .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
         .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }))
         .into();
@@ -639,19 +706,25 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
                 act.no_drag();
             }
         })
-        .on_press(move |_, modifiers| match &id {
-            EntryId::Live(target) => press.emit(HostEvent::TabSelected { target: target.clone() }),
-            EntryId::Saved(key) => {
-                if modifiers.cmd
-                    && let Some(target) = press.bound_tab(key)
-                {
-                    press.emit(HostEvent::FavoriteDemoted { target });
-                } else if let Some(target) = press.saved_target(key) {
-                    press.emit(HostEvent::SavedTabActivated { target });
+        .on_press(move |_, modifiers| {
+            if !selection_modifier(modifiers) {
+                press.clear_tab_selection();
+            }
+            match &id {
+                EntryId::Live(target) => press.emit(HostEvent::TabSelected { target: target.clone() }),
+                EntryId::Saved(key) => {
+                    if modifiers.cmd
+                        && let Some(target) = press.bound_tab(key)
+                    {
+                        press.emit(HostEvent::FavoriteDemoted { target });
+                    } else if let Some(target) = press.saved_target(key) {
+                        press.emit(HostEvent::SavedTabActivated { target });
+                    }
                 }
             }
         })
         .on_context_menu(move |_, _| {
+            menu.clear_tab_selection();
             if let EntryId::Live(target) = &menu_id {
                 menu.emit(HostEvent::TabContextRequested { target: target.clone() });
             }
@@ -670,34 +743,32 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
     let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
     let loaded = entry.loaded;
     let (activate, dbl, menu, control) = (host.clone(), host.clone(), host.clone(), host.clone());
-    let (dbl_key, menu_key, control_key) = (key.clone(), key.clone(), key.clone());
+    let (dbl_key, control_key) = (key.clone(), key.clone());
+    let (press_id, menu_id) = (entry.id.clone(), entry.id.clone());
     let is_renaming = renaming.is_some();
     let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
+        .multi_selected(entry.multi_selected)
         .renaming(is_renaming)
         .indent(depth)
         .claims(false)
         // No focus of its own: the press focuses the sidebar.
         .focus_on_press(false)
         .drag(entry.id.clone())
-        .on_press(move |_, _| {
-            if !is_renaming
-                && let Some(target) = activate.saved_target(&key)
-            {
-                activate.emit(HostEvent::SavedTabActivated { target });
+        .on_down(selection_no_drag)
+        .on_press(move |_, modifiers| {
+            if !is_renaming {
+                activate.tab_pressed(&press_id, modifiers);
             }
         })
-        .on_double_click(move |_, _| {
-            if !is_renaming {
+        .on_double_click(move |_, modifiers| {
+            if !is_renaming && !selection_modifier(modifiers) {
+                dbl.clear_tab_selection();
                 dbl.request(RootRequest::BeginRenameSaved(dbl_key.clone()));
             }
         })
-        .on_context_menu(move |_, _| {
-            if let Some(target) = menu.saved_target(&menu_key) {
-                menu.emit(HostEvent::SavedTabContextRequested { target });
-            }
-        })
+        .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, None))
         .end(end, move |_| {
             if let Some(target) = control.saved_target(&control_key) {
                 control.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
@@ -1228,14 +1299,6 @@ fn saved_split_folder(
             }
         }
     };
-    let activate = |key: SavedKey| {
-        let host = host.clone();
-        move |_: &mut Act, _: Modifiers| {
-            if let Some(target) = host.saved_target(&key) {
-                host.emit(HostEvent::SavedTabActivated { target });
-            }
-        }
-    };
     let renaming = extras.rename.as_ref().filter(|model| model.rename.is_saved(&folder_key, true));
     let is_renaming = renaming.is_some();
     let is_active = saved.entry.active;
@@ -1303,17 +1366,22 @@ fn saved_split_folder(
             .iter()
             .map(|pane| {
                 let EntryId::Saved(key) = pane.id.clone() else { return el() };
+                let (press, menu) = (host.clone(), host.clone());
+                let (press_id, menu_id) = (pane.id.clone(), pane.id.clone());
+                let folder = folder_key.clone();
                 with_favicon(tab_row(cx, pane.title.clone()), pane)
                     .key(format!("pane-{}", key.uuid()))
                     .selected(pane.active)
+                    .multi_selected(pane.multi_selected)
                     .loading(pane.loading)
                     .audio(audio(pane))
                     .indent(0)
                     .claims(false)
                     .focus_on_press(false)
                     .drag(saved.entry.id.clone())
-                    .on_press(activate(key))
-                    .on_context_menu(menu.clone())
+                    .on_down(selection_no_drag)
+                    .on_press(move |_, modifiers| press.tab_pressed(&press_id, modifiers))
+                    .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, Some(&folder)))
                     .into()
             })
             .collect();
@@ -1917,6 +1985,7 @@ mod favicon_tests {
             url: "https://site.example/".into(),
             favicon,
             active: false,
+            multi_selected: false,
             loaded: true,
             loading: false,
             audible: false,

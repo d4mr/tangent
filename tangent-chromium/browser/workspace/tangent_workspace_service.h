@@ -325,6 +325,13 @@ public:
   bool CanCreateSplit(const std::string &viewport_id,
                       const workspace::TabTarget &target) const;
 
+  bool CanCreateSplitWithTabs(const std::string& viewport_id,
+                              const workspace::TabTarget& first,
+                              const workspace::TabTarget& second) const;
+  void CreateSplitWithTabs(const std::string& viewport_id,
+                           workspace::TabTarget first,
+                           workspace::TabTarget second);
+
   // Re-performs the committed presentation effect (e.g. after the committed
   // host's active tab changed, or a transplant was lost). Serialized with
   // selections; skipped while a selection is pending for the viewport.
@@ -354,6 +361,10 @@ public:
   void ReconcileExternalSavedRowMove(
       const std::string &source_space_id, const std::string &target_space_id,
       const std::string &tab_id, ExternalSavedRowMoveCallback callback = {});
+  void MoveTabSelection(const std::string& viewport_id,
+                        const std::string& source_space_id,
+                        const std::string& destination_space_id,
+                        std::vector<workspace::SidebarTabTarget> rows);
   std::optional<workspace::ExternalSavedRowMoveOutcome>
   TryMoveTabBetweenSpacesSynchronously(const std::string &source_space_id,
                                        const std::string &target_space_id,

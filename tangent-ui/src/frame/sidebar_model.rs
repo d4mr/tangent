@@ -9,23 +9,9 @@
 use uuid::Uuid;
 
 use super::capture::Capture;
-use crate::state::{FavoriteTile, Png, SavedKey, TabKey, VisibleTab, WindowState};
+use crate::state::{FavoriteTile, Png, TabKey, WindowState};
 
-/// What a row or tile refers to: a live tab or a durable row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum EntryId {
-    Live(TabKey),
-    Saved(SavedKey),
-}
-
-impl From<VisibleTab> for EntryId {
-    fn from(tab: VisibleTab) -> Self {
-        match tab {
-            VisibleTab::Live(key) => EntryId::Live(key),
-            VisibleTab::Saved(key) => EntryId::Saved(key),
-        }
-    }
-}
+pub(super) use crate::state::VisibleTab as EntryId;
 
 /// One tile, row or folder of the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +22,7 @@ pub(crate) struct Entry {
     pub favicon: Option<Png>,
     /// The tab this window displays.
     pub active: bool,
+    pub multi_selected: bool,
     /// A live instance exists (always true for a Today row).
     pub loaded: bool,
     pub loading: bool,
@@ -152,6 +139,7 @@ impl SidebarModel {
                 url: tab.map(|tab| tab.url.clone()).unwrap_or_default(),
                 favicon: tab.and_then(|tab| tab.favicon_png.clone()),
                 active: state.active_tab_id.as_ref() == Some(key),
+                multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Live(key.clone())),
                 loaded: tab.is_some(),
                 loading: tab.is_some_and(|tab| tab.is_loading),
                 audible: tab.is_some_and(|tab| tab.is_audible),
@@ -170,6 +158,7 @@ impl SidebarModel {
                 url: row.url.clone(),
                 favicon: state.saved_favicon(row),
                 active: state.saved_is_active(row),
+                multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Saved(row.key())),
                 loaded: state.saved_is_loaded(row),
                 loading: tab.is_some_and(|tab| tab.is_loading),
                 audible: tab.is_some_and(|tab| tab.is_audible),
@@ -233,7 +222,7 @@ impl SidebarModel {
                 .collect()
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
-        let order = state.visible_tabs(space).into_iter().map(EntryId::from).collect();
+        let order = state.visible_tabs(space);
         Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, order }
     }
 

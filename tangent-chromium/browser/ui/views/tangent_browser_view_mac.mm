@@ -3,6 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -32,6 +33,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "net/base/apple/url_conversions.h"
 #include "tangent/browser/agent/tangent_agent_bridge.h"
 #include "tangent/browser/agent/tangent_agent_sessions.h"
 #include "tangent/browser/extensions/extension_refusal.h"
@@ -93,6 +95,33 @@ void LogContentViewOrder(NSView* content_view, const char* tag) {
 }  // namespace tangent::gpui_bridge_internal
 
 namespace tangent {
+
+void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls) {
+  NSWindow* window =
+      widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
+  NSView* view = window.contentView;
+  if (!view || !window.isVisible) {
+    return;
+  }
+  NSMutableArray<NSURL*>* items =
+      [NSMutableArray arrayWithCapacity:urls.size()];
+  for (const GURL& url : urls) {
+    if (NSURL* item = net::NSURLWithGURL(url)) {
+      [items addObject:item];
+    }
+  }
+  if (!items.count) {
+    return;
+  }
+
+  NSSharingServicePicker* picker =
+      [[NSSharingServicePicker alloc] initWithItems:items];
+  const NSPoint point =
+      [view convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+  [picker showRelativeToRect:NSMakeRect(point.x, point.y, 1, 1)
+                      ofView:view
+               preferredEdge:NSMinYEdge];
+}
 
 namespace {
 
@@ -200,6 +229,32 @@ namespace {
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
+
+id g_tab_selection_escape_monitor = nil;
+
+NSEvent* OfferEscapeToSidebarSelection(NSEvent* event) {
+  constexpr NSEventModifierFlags kChordModifiers =
+      NSEventModifierFlagCommand | NSEventModifierFlagControl |
+      NSEventModifierFlagOption | NSEventModifierFlagShift;
+  if (event.keyCode != kVK_Escape || (event.modifierFlags & kChordModifiers) ||
+      !event.window ||
+      [NSRunLoop.currentRunLoop.currentMode
+          isEqualToString:NSEventTrackingRunLoopMode]) {
+    return event;
+  }
+  // The page may be the first responder. This route only offers Escape to
+  // the selection, and leaves the normal keyboard route for every other
+  // owner (including editors and native menus).
+  for (TangentGpuiHostView* host in g_host_views.allValues) {
+    if (host.window == event.window && host.tangentHandle &&
+        g_api.window_handle_key(host.tangentHandle, true,
+                                "tab-selection-escape", nullptr, 0,
+                                event.isARepeat)) {
+      return nil;
+    }
+  }
+  return event;
+}
 
 uint32_t GpuiModifiersFromNSFlags(NSEventModifierFlags flags) {
   uint32_t modifiers = 0;
@@ -1057,6 +1112,14 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
     g_host_views = [NSMutableDictionary dictionary];
   }
   g_host_views[[NSValue valueWithPointer:handle]] = host_view;
+  if (!g_tab_selection_escape_monitor) {
+    g_tab_selection_escape_monitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                     handler:^NSEvent*(NSEvent* event) {
+                                       return OfferEscapeToSidebarSelection(
+                                           event);
+                                     }];
+  }
 
   [ns_window setOpaque:NO];
   [ns_window setBackgroundColor:[NSColor clearColor]];
@@ -1095,6 +1158,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     host_view.overlayGlassPanel = nil;
     host_view.tangentHandle = nullptr;
     [g_host_views removeObjectForKey:key];
+    if (!g_host_views.count && g_tab_selection_escape_monitor) {
+      [NSEvent removeMonitor:g_tab_selection_escape_monitor];
+      g_tab_selection_escape_monitor = nil;
+    }
   }
   g_api.destroy_window(reinterpret_cast<void*>(handle));
   // Symmetric with InitGpuiBridgeMac (insert, then create/attach): the overlay
