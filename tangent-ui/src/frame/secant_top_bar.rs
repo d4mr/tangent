@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::{
-    CARD_RADIUS, Glyph, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
+    Audio, CARD_RADIUS, Glyph, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
     top_bar, url_pill,
 };
 
@@ -112,6 +112,9 @@ pub(crate) struct TopBarModel {
     pub notice: Option<(String, f64)>,
     /// What the active tab is capturing.
     pub capture: Capture,
+    /// Active tab audio state (`Some(Audio::Playing)` or `Some(Audio::Muted)`),
+    /// exposing a direct browser mute/unmute button right in the top bar.
+    pub audio: Option<Audio>,
     /// The page plays in WebKit: the bar says so, and the chip opens the menu
     /// that switches it back.
     pub webkit: bool,
@@ -160,6 +163,7 @@ pub(crate) struct InactiveBar {
     pub address: String,
     pub marker: Option<KitMarker>,
     pub page_color: Option<crate::ui_types::Hsla>,
+    pub audio: Option<Audio>,
 }
 
 /// The other pane's bar's hover group (never the drag probe's
@@ -214,6 +218,13 @@ impl PaneBars {
                 address: other.url.clone(),
                 marker: page.marker.map(kit_marker),
                 page_color: other.url_bar_color,
+                audio: if other.is_muted {
+                    Some(Audio::Muted)
+                } else if other.is_audible {
+                    Some(Audio::Playing)
+                } else {
+                    None
+                },
             },
         })
     }
@@ -326,6 +337,19 @@ impl TopBarModel {
                 .as_ref()
                 .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key))
                 .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
+            audio: state
+                .active_tab_id
+                .as_ref()
+                .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key))
+                .and_then(|tab| {
+                    if tab.is_muted {
+                        Some(Audio::Muted)
+                    } else if tab.is_audible {
+                        Some(Audio::Playing)
+                    } else {
+                        None
+                    }
+                }),
             webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
             page_color: state.url_bar_color,
             active_tab: state.active_tab_id.clone(),
@@ -588,6 +612,26 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     if model.webkit {
         bar = bar.trailing(with_strip_theme(cx, &|_| webkit_chip(host)));
     }
+    // Browser-level audio control: whenever the active tab is playing audio or
+    // muted, expose a direct Mute/Unmute button in the top bar (works even when
+    // the sidebar is hidden or the tab is a saved/favorite tab).
+    if model.page_shown
+        && let (Some(audio), Some(target)) = (model.audio, model.active_tab.clone())
+    {
+        let muted = audio == Audio::Muted;
+        let glyph = if muted { Glyph::SpeakerMuted } else { Glyph::Speaker };
+        let label = if muted { "Unmute tab" } else { "Mute tab" };
+        let mute_btn = with_strip_theme(cx, &|cx| {
+            El::from(
+                toolbar_button(cx, glyph, label)
+                    .active(muted)
+                    .focus_stop(false)
+                    .on_press(emit(host, HostEvent::TabMuteToggled { target: target.clone() })),
+            )
+            .key("top-bar-audio")
+        });
+        bar = bar.trailing(mute_btn);
+    }
     // Whatever else the bar hides, a page that is capturing says so.
     if model.page_shown {
         let capture_pill = match &page_strip {
@@ -742,6 +786,21 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         )
         .key("pane-close")
     });
+    if let Some(audio) = model.audio {
+        let muted = audio == Audio::Muted;
+        let glyph = if muted { Glyph::SpeakerMuted } else { Glyph::Speaker };
+        let label = if muted { format!("Unmute {}", model.title) } else { format!("Mute {}", model.title) };
+        let mute_btn = with_strip_theme(cx, &|cx| {
+            El::from(
+                toolbar_button(cx, glyph, label.clone())
+                    .active(muted)
+                    .focus_stop(false)
+                    .on_press(emit(host, HostEvent::TabMuteToggled { target: model.target.clone() })),
+            )
+            .key("pane-audio")
+        });
+        bar = bar.trailing(mute_btn);
+    }
     bar = bar.trailing(split).trailing(close);
     let bar = bar.motion(cx);
     let width = right - left;
@@ -966,5 +1025,30 @@ mod tests {
         ui.frame_at(100.0, 32.0, 6.0);
         assert_eq!(*observed.borrow(), Some(crimson), "tab switch must cut immediately");
         assert!(!ui.animating(), "tab switch must NOT animate");
+    }
+
+    /// Top bar exposes a direct Mute/Unmute browser control whenever the active
+    /// tab is playing audio or muted, emitting `tab_mute_toggled` on press.
+    #[test]
+    fn top_bar_shows_audio_toggle_for_muted_active_tab() {
+        let mut cx = SecantDriver::mount_product(|state: &mut WindowState| {
+            let mut active = tab(1);
+            active.is_muted = true;
+            state.tabs = vec![active];
+            state.active_tab_id = Some(key(1));
+        });
+        let btn = cx
+            .rect_of_key("top-bar-audio")
+            .expect("top bar must render Unmute button when active tab is muted");
+        let (x, y) = (btn[0] + btn[2] * 0.5, btn[1] + btn[3] * 0.5);
+        take_events();
+        cx.mouse(2, x, y, u32::MAX, 0, 0);
+        cx.mouse(0, x, y, 0, 0, 1);
+        cx.mouse(1, x, y, 0, 0, 1);
+        let events = take_events();
+        assert!(
+            events.iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#) && e.contains(&key(1).uuid().to_string())),
+            "clicking top bar Unmute must emit tab_mute_toggled: {events:#?}"
+        );
     }
 }

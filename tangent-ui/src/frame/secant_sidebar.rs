@@ -681,9 +681,10 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
 /// (a saved favourite) or selects its tab; Command on a loaded saved
 /// favourite demotes its instance to an ordinary tab.
 fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chrome::FavoriteTile {
-    let (press, menu, down) = (host.clone(), host.clone(), host.clone());
+    let (press, menu, down, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (id, down_id) = (entry.id.clone(), entry.id.clone());
     let menu_id = entry.id.clone();
+    let mute_id = entry.id.clone();
     let tile = favorite(cx, entry.title.clone());
     let tile = match entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
         Some(bitmap) => tile.icon(&bitmap),
@@ -694,6 +695,14 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
         .selected(entry.active)
         .loading(entry.loading)
         .audio(audio(entry))
+        .on_audio(move |_| match &mute_id {
+            EntryId::Live(target) => mute.emit(HostEvent::TabMuteToggled { target: target.clone() }),
+            EntryId::Saved(key) => {
+                if let Some(target) = mute.bound_tab(key) {
+                    mute.emit(HostEvent::TabMuteToggled { target });
+                }
+            }
+        })
         .claims(false)
         .drag(entry.id.clone())
         // A Command press on a loaded saved favourite demotes it and never
@@ -747,14 +756,16 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
     let renaming = rename.filter(|model| model.rename.is_saved(&key, false));
     let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
     let loaded = entry.loaded;
-    let (activate, dbl, menu, control) = (host.clone(), host.clone(), host.clone(), host.clone());
-    let (dbl_key, control_key) = (key.clone(), key.clone());
+    let (activate, dbl, menu, control, mute) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
+    let (dbl_key, control_key, mute_key) = (key.clone(), key.clone(), key.clone());
     let (press_id, menu_id) = (entry.id.clone(), entry.id.clone());
     let is_renaming = renaming.is_some();
     let row: El = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
         .multi_selected(entry.multi_selected)
+        .loading(entry.loading)
+        .audio(audio(entry))
         .renaming(is_renaming)
         .indent(depth)
         .claims(false)
@@ -774,6 +785,11 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
             }
         })
         .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, None))
+        .on_audio(move |_| {
+            if let Some(target) = mute.bound_tab(&mute_key) {
+                mute.emit(HostEvent::TabMuteToggled { target });
+            }
+        })
         .end(end, move |_| {
             if let Some(target) = control.saved_target(&control_key) {
                 control.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
@@ -1825,7 +1841,11 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     let spaces = {
         let (pick, menu, add, library) = (host.clone(), host.clone(), host.clone(), host.clone());
         let menu_ids = ids.clone();
-        let mut rail = space_rail(cx, "space-rail", width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
+        // `footer` insets its children by `SIDEBAR_INSET` on both sides, so
+        // hand the space rail its actual inner width rather than the outer
+        // sidebar width (preventing the rail from overflowing into Downloads/+).
+        let rail_width = (width - 2.0 * SIDEBAR_INSET).max(0.0);
+        let mut rail = space_rail(cx, "space-rail", rail_width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
         for space in &model.spaces {
             let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
             rail = rail.space(space.name.clone(), icon, space.seed);

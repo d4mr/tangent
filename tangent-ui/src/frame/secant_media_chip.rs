@@ -363,18 +363,25 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         disabled_icon_slot("media-next", 26.0, 13.0, phosphor("skip-forward"))
     };
 
-    let mute_el = icon_button(
-        cx,
-        model,
-        "media-mute",
-        26.0,
-        13.5,
-        phosphor(if model.muted { "speaker-slash" } else { "speaker-high" }),
-        if model.muted { Ink::Primary } else { Ink::Quiet },
-        if model.muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
-        HostEvent::TabMuteToggled { target: model.target.clone() },
-        host,
-    );
+    let mute_el = {
+        let btn = icon_button(
+            cx,
+            model,
+            "media-mute",
+            26.0,
+            13.5,
+            phosphor(if model.muted { "speaker-slash" } else { "speaker-high" }),
+            if model.muted { Ink::Primary } else { Ink::Quiet },
+            if model.muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
+            HostEvent::TabMuteToggled { target: model.target.clone() },
+            host,
+        );
+        if model.muted {
+            btn.fill(paint(model.hover))
+        } else {
+            btn
+        }
+    };
 
     let transport = row()
         .key("media-transport")
@@ -751,5 +758,28 @@ mod tests {
         let settled = ui.rect_of_key("media-card").expect("settled");
         assert!((settled[3] - full_h).abs() < 0.5, "settled height: {settled:?}");
         assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary when open");
+    }
+
+    /// Muting from the mini-player emits `tab_mute_toggled`, and when muted the
+    /// chip keeps rendering with an interactive "Unmute" button to unmute back.
+    #[test]
+    fn muted_chip_stays_interactive_and_toggles_unmute() {
+        let (host, events) = test_host();
+        let mut model = sample_model(180_000);
+        model.muted = true;
+        let h = host.clone();
+        let m = model.clone();
+        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+            column().width(220.0).height(120.0).child(element(cx, &m, 220.0, &h))
+        });
+        ui.frame_at(220.0, 120.0, 0.0);
+        let mute_rect = ui.rect_of_key("media-mute").expect("unmute button visible while muted");
+        ui.input(Input::PointerDown { x: mute_rect[0] + mute_rect[2] * 0.5, y: mute_rect[1] + mute_rect[3] * 0.5 });
+        ui.frame_at(220.0, 120.0, 0.016);
+        assert!(
+            events.borrow().iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#)),
+            "clicking unmute must emit tab_mute_toggled: {:?}",
+            events.borrow()
+        );
     }
 }
