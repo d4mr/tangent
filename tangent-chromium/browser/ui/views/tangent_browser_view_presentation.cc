@@ -39,6 +39,7 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   }
   const gfx::Rect& bounds = layout.island;
   gpui_content_bounds_ = bounds;
+  gpui_corner_radius_ = layout.corner_radius;
   // Hide the traffic lights whenever no sidebar column exists to host them:
   // x == 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and
   // auto-hidden sidebar, both of which reserve exactly the 8px frame edge
@@ -53,27 +54,26 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   // there. The GPUI chrome moves the expand affordance inline into the top
   // bar's nav cluster while collapsed (top_bar.rs "sidebar-expand").
   SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() <= 8);
-  // Publish the sidebar-resize handle zone (12px straddling the island's
-  // left edge, spanning the island's height) so the GPUI host view claims
-  // presses on BOTH sides of the edge — island-side presses otherwise fall
-  // through to the web view and the drag can never start. Cleared while the
-  // sidebar is collapsed or auto-hidden (both reserve exactly the 8px frame
-  // edge — no island-side handle to reach) and in fullscreen (x=0).
-  // Crop Chromium's views compositor synchronously at the new island edge via
-  // a zero-offscreen-pass hardware scissor (`masksToBounds = YES` on the
-  // compositor's flipped sublayer) so stale oversized frames never bleed into
-  // the translucent sidebar, while keeping Chromium's Views layout deferred
-  // (`InvalidateLayout()`) so sidebar resizing stays locked at 120fps.
-  SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius);
-  // Skip AppKit cursor-rect invalidation during an active drag (the drag
-  // already owns the cursor); refresh it once when the resize ends.
-  if (!sidebar_resizing_) {
-    gfx::Rect resize_zone;
-    if (bounds.x() > 8) {
-      resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
+  // During an active sidebar drag, freeze Chromium's Views/Blink layout
+  // completely and glide+crop the already-rendered compositor layer in
+  // hardware at locked 120fps (`SetIslandClipGpuiMac`). A single Chromium
+  // layout runs when the drag ends (`OnEventSidebarResizeEnded`), avoiding
+  // 60+ full web-page reflows/sec that otherwise starve the 120Hz frame clock.
+  if (sidebar_resizing_) {
+    if (!sidebar_resize_anchor_x_.has_value()) {
+      sidebar_resize_anchor_x_ = bounds.x();
     }
-    SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
+    SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,
+                         sidebar_resize_anchor_x_);
+    return;
   }
+  SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,
+                       sidebar_resize_anchor_x_);
+  gfx::Rect resize_zone;
+  if (bounds.x() > 8) {
+    resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
+  }
+  SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
   peek_presentation_->UpdateInputClaim();
   InvalidateLayout();
 }

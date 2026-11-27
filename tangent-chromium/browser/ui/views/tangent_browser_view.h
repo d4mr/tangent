@@ -380,6 +380,9 @@ class TangentBrowserView : public BrowserView,
   // A native layer changed: the next frame commits it even if GPUI drew
   // nothing.
   void NoteCoreAnimationMutated() { core_animation_mutated_ = true; }
+  std::optional<int> sidebar_resize_anchor_x() const {
+    return sidebar_resize_anchor_x_;
+  }
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -1000,7 +1003,14 @@ class TangentBrowserView : public BrowserView,
   // While the sidebar resize handle is being dragged (GPUI emits
   // sidebar_resize_started/_ended), mouse events are forwarded to GPUI even
   // inside the content bounds so the drag keeps tracking over web content.
+  // Chromium's Views/Blink layout is frozen at `sidebar_resize_anchor_x_`
+  // during the drag while the compositor sublayer glides and crops at 120fps;
+  // on drag end a single layout runs and `sidebar_resize_anchor_x_` clears
+  // once Chromium's compositor presents the resized frame.
   bool sidebar_resizing_ = false;
+  std::optional<int> sidebar_resize_anchor_x_;
+  uint64_t sidebar_resize_epoch_ = 0;
+  int gpui_corner_radius_ = 10;
 
   // True while this window shows the zero-tab empty state (frost + pinned
   // palette); the palette is retired on the transition back to non-empty.

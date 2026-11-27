@@ -3,12 +3,15 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
+#include "components/viz/common/frame_timing_details.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
+#include "ui/compositor/compositor.h"
 
 namespace tangent {
 
@@ -726,11 +729,16 @@ void TangentBrowserView::OnEventSpaceIconChanged(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
   sidebar_resizing_ = true;
+  ++sidebar_resize_epoch_;
+  if (!sidebar_resize_anchor_x_.has_value() && !gpui_content_bounds_.IsEmpty()) {
+    sidebar_resize_anchor_x_ = gpui_content_bounds_.x();
+  }
   UpdateGpuiMouseIntercept();
 }
 
 void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
   sidebar_resizing_ = false;
+  const uint64_t epoch = ++sidebar_resize_epoch_;
   if (gpui_handle_) {
     gfx::Rect resize_zone;
     if (gpui_content_bounds_.x() > 8) {
@@ -740,7 +748,53 @@ void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
     }
     SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
   }
+  peek_presentation_->UpdateInputClaim();
   UpdateGpuiMouseIntercept();
+
+  const int corner_radius = gpui_corner_radius_;
+  const bool moved =
+      sidebar_resize_anchor_x_.has_value() &&
+      !gpui_content_bounds_.IsEmpty() &&
+      *sidebar_resize_anchor_x_ != gpui_content_bounds_.x();
+  // Run ONE Chromium Views/Blink layout for the final sidebar width now that
+  // the 120fps drag has ended.
+  InvalidateLayout();
+  if (!moved) {
+    sidebar_resize_anchor_x_.reset();
+    if (gpui_handle_) {
+      SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_, corner_radius);
+    }
+    return;
+  }
+  // Keep the frozen anchor active until Chromium's compositor actually
+  // presents the single newly laid-out frame so release never flashes 1 frame
+  // at the old x offset.
+  if (views::Widget* widget = GetWidget()) {
+    widget->LayoutRootViewIfNecessary();
+    if (ui::Compositor* compositor = widget->GetCompositor()) {
+      compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> self, uint64_t expected_epoch,
+             const viz::FrameTimingDetails&) {
+            if (!self || self->sidebar_resizing_ ||
+                self->sidebar_resize_epoch_ != expected_epoch) {
+              return;
+            }
+            self->sidebar_resize_anchor_x_.reset();
+            if (self->gpui_handle_) {
+              SetIslandClipGpuiMac(self->gpui_handle_,
+                                   self->gpui_content_bounds_,
+                                   self->gpui_corner_radius_);
+              self->NoteCoreAnimationMutated();
+            }
+          },
+          weak_factory_.GetWeakPtr(), epoch));
+      return;
+    }
+  }
+  sidebar_resize_anchor_x_.reset();
+  if (gpui_handle_) {
+    SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_, corner_radius);
+  }
 }
 
 // The user finished changing this window's split: persist it as the

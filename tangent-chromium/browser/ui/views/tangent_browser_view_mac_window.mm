@@ -527,7 +527,8 @@ void SetIslandRecedeGpuiMac(uintptr_t handle,
 
 void SetIslandClipGpuiMac(uintptr_t handle,
                           const gfx::Rect& island_top_down,
-                          int corner_radius) {
+                          int corner_radius,
+                          std::optional<int> content_anchor_x) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
   CALayer* root_layer = [superview layer];
@@ -536,9 +537,8 @@ void SetIslandClipGpuiMac(uintptr_t handle,
   }
   // DisplayCALayerTree creates one flipped sublayer (`maybe_flipped_layer_`)
   // holding Chromium's `CALayerHost` at (0, 0) in top-down DIP. Shifting its
-  // `position` and `bounds.origin` together with `masksToBounds = YES` clips
-  // the remote page with a hardware scissor rect (zero CALayer.mask offscreen
-  // render pass) while keeping every sublayer pixel stationary on screen and
+  // `position` and `bounds.origin` with `masksToBounds = YES` clips the remote
+  // page with a hardware scissor rect (zero CALayer.mask offscreen pass) while
   // leaving `root_layer` untouched for `SetIslandRecedeGpuiMac`.
   CALayer* clip_layer = root_layer.sublayers.firstObject;
   if (!clip_layer || !clip_layer.geometryFlipped) {
@@ -554,6 +554,9 @@ void SetIslandClipGpuiMac(uintptr_t handle,
   const CGFloat iy = island_top_down.y() - (parent_h - NSMaxY(frame));
   const CGFloat iw = island_top_down.width();
   const CGFloat ih = island_top_down.height();
+  const CGFloat bx = content_anchor_x.has_value()
+                         ? (*content_anchor_x - NSMinX(frame))
+                         : ix;
   const CGFloat radius = static_cast<CGFloat>(std::max(0, corner_radius));
 
   [CATransaction begin];
@@ -563,8 +566,8 @@ void SetIslandClipGpuiMac(uintptr_t handle,
     root_layer.mask = nil;
   }
   if (island_top_down.IsEmpty() ||
-      (radius == 0.0 && ix <= 0.0 && iy <= 0.0 && iw >= root_w &&
-       ih >= root_h)) {
+      (!content_anchor_x.has_value() && radius == 0.0 && ix <= 0.0 &&
+       iy <= 0.0 && iw >= root_w && ih >= root_h)) {
     clip_layer.anchorPoint = CGPointZero;
     clip_layer.position = CGPointZero;
     clip_layer.bounds = CGRectMake(0.0, 0.0, root_w, root_h);
@@ -572,13 +575,17 @@ void SetIslandClipGpuiMac(uintptr_t handle,
     clip_layer.cornerRadius = 0.0;
   } else {
     // In `root_layer`'s unflipped coords, `clip_layer`'s bottom-left sits at
-    // (ix, root_h - (iy + ih)). Its flipped bounds origin (ix, iy) aligns with
-    // the top-left of that frame at (ix, root_h - iy), so any sublayer point
-    // (x_sub, y_sub) maps to (x_sub, root_h - y_sub) — 100% invariant.
+    // (ix, root_h - (iy + ih)). Its flipped bounds origin (bx, iy) aligns with
+    // the top-left of that frame at (ix, root_h - iy):
+    // - When `bx == ix` (settled): every sublayer pixel stays stationary.
+    // - When `bx == anchor_x` (live sidebar drag): the frozen page's left edge
+    //   at `anchor_x` glides 1:1 with `ix`, cropping short on the right when
+    //   narrowing and revealing the URL-bar-colored underlay on the right when
+    //   widening — at locked 120fps with zero Blink reflows.
     const CGFloat frame_y = root_h - (iy + ih);
     clip_layer.anchorPoint = CGPointZero;
     clip_layer.position = CGPointMake(ix, frame_y);
-    clip_layer.bounds = CGRectMake(ix, iy, iw, ih);
+    clip_layer.bounds = CGRectMake(bx, iy, iw, ih);
     clip_layer.masksToBounds = YES;
     clip_layer.cornerRadius = radius;
     clip_layer.maskedCorners =

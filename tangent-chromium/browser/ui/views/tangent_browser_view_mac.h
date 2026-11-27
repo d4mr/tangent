@@ -305,14 +305,17 @@ void SetIslandRecedeGpuiMac(uintptr_t handle,
 // Synchronously clip Chromium's views compositor layer (`masksToBounds = YES`
 // on DisplayCALayerTree's flipped root sublayer — zero offscreen render pass,
 // hardware scissor only) to the live island rect in the same Core Animation
-// transaction as the Secant overlay and underlay. When the sidebar drags
-// faster than Chromium's GPU/Viz compositor can submit a resized frame, any
-// oversized stale page frame is cropped cleanly at the island edges instead of
-// bleeding under the translucent sidebar; any undersized frame exposes the
-// URL-bar-colored `UnderlayPlate` directly beneath.
+// transaction as the Secant overlay and underlay. When `content_anchor_x` is
+// set (during an active sidebar drag while Chromium layout is frozen, and
+// until the single post-drag compositor frame presents), the frozen page's
+// left edge at `*content_anchor_x` is pinned to `island_top_down.x()` so the
+// page glides 1:1 with the top bar at 120fps, crops short on the right when
+// narrowing, and exposes the URL-bar-colored `UnderlayPlate` on the right
+// when widening.
 void SetIslandClipGpuiMac(uintptr_t handle,
                           const gfx::Rect& island_top_down,
-                          int corner_radius);
+                          int corner_radius,
+                          std::optional<int> content_anchor_x = std::nullopt);
 // Receipt for the edge (recede exactly 0 / 1): the superview layer's actual
 // transform equals the one `inset` implies for `island_top_down`. Names the
 // difference in `mismatch` when it does not.

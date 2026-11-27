@@ -252,7 +252,8 @@ void TangentBrowserViewLayout::PlacePanes() {
   browser_view_->SyncIslandGapBackground(!dividers.empty());
   if (browser_view_->gpui_handle()) {
     SetIslandClipGpuiMac(browser_view_->gpui_handle(), placed.island,
-                         placed.corner_radius);
+                         placed.corner_radius,
+                         browser_view_->sidebar_resize_anchor_x());
   }
   // The panes' NSView frames and Core Animation island clip just moved (a
   // sidebar resize, divider drag step, split ratio, or shown pane): commit
