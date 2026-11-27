@@ -32,8 +32,52 @@ pub(crate) const CHIP: &str = "media-chip";
 const COMPACT_HEIGHT: f32 = 40.0;
 const EXPANDED_HEADER_HEIGHT: f32 = 30.0;
 const SEEK_ROW_HEIGHT: f32 = 22.0;
-const EXPAND_DURATION: f64 = 0.17;
+const EXPAND_IN_DURATION: f64 = 0.22;
+const EXPAND_OUT_DURATION: f64 = 0.16;
+const HOVER_OUT_GRACE: f64 = 0.05;
 const CARD_RADIUS: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ExpandAnim {
+    from: f32,
+    target: f32,
+    started_at: f64,
+    eased: f32,
+}
+
+impl ExpandAnim {
+    fn at(value: f32, now: f64) -> Self {
+        Self { from: value, target: value, started_at: now, eased: value }
+    }
+
+    fn advance(&mut self, want_target: f32, now: f64, still: bool) -> (f32, bool) {
+        if still {
+            *self = Self::at(want_target, now);
+            return (want_target, false);
+        }
+        if (want_target - self.target).abs() > 1e-4 {
+            self.from = self.eased;
+            self.target = want_target;
+            self.started_at = now;
+        }
+        let span = (self.target - self.from).abs();
+        if span <= 1e-4 {
+            self.eased = self.target;
+            return (self.target, false);
+        }
+        let base_dur = if self.target > self.from { EXPAND_IN_DURATION } else { EXPAND_OUT_DURATION };
+        let dur = (base_dur * span as f64).max(0.01);
+        let t = ((now - self.started_at) / dur).clamp(0.0, 1.0) as f32;
+        self.eased = self.from + (self.target - self.from) * ease_out_cubic(t);
+        if t >= 1.0 {
+            self.from = self.target;
+            self.eased = self.target;
+            (self.target, false)
+        } else {
+            (self.eased, true)
+        }
+    }
+}
 
 pub(crate) const MEDIA_MUTE_LABEL: &str = "Mute";
 pub(crate) const MEDIA_UNMUTE_LABEL: &str = "Unmute";
@@ -212,38 +256,30 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         cache.borrow_mut().take();
     }
 
-    // Hover & scrub state drive smooth upward expansion while keeping the
-    // compact bottom transport row anchored at the exact same position.
+    // Hover & scrub state drive smooth upward expansion on BOTH hover-in and
+    // hover-out (clock-anchored so waking from idle never jumps on frame 1),
+    // while keeping the compact bottom transport row anchored at the exact same
+    // screen coordinates.
     let now = cx.now();
     let hovered: Rc<Cell<bool>> = cx.state("media-chip-hovered", || Rc::new(Cell::new(false))).get(cx);
+    let left_at: Rc<Cell<Option<f64>>> = cx.state("media-chip-left-at", || Rc::new(Cell::new(None))).get(cx);
     let scrubbing: Rc<Cell<Option<f32>>> = cx.state("media-chip-scrub", || Rc::new(Cell::new(None))).get(cx);
-    let anim: Rc<Cell<(f32, f64)>> = cx.state("media-chip-expand", move || Rc::new(Cell::new((0.0, now)))).get(cx);
-    let want_open = hovered.get() || scrubbing.get().is_some();
-    let target = if want_open { 1.0_f32 } else { 0.0_f32 };
-    let (mut progress, last_t) = anim.get();
-    let dt = (now - last_t).clamp(0.0, 0.1) as f32;
+    let anim: Rc<Cell<ExpandAnim>> =
+        cx.state("media-chip-expand", move || Rc::new(Cell::new(ExpandAnim::at(0.0, now)))).get(cx);
     let still = cx.reduced_motion() || cx.instant();
-    if still {
-        progress = target;
-    } else if (progress - target).abs() > 0.001 {
-        let step = (dt / EXPAND_DURATION as f32).max(0.0);
-        if target > progress {
-            progress = (progress + step).min(1.0);
-        } else {
-            progress = (progress - step).max(0.0);
-        }
-    } else {
-        progress = target;
-    }
-    anim.set((progress, now));
+    let in_grace = !still && !hovered.get() && scrubbing.get().is_none()
+        && left_at.get().is_some_and(|t| now - t < HOVER_OUT_GRACE);
+    let want_open = hovered.get() || scrubbing.get().is_some() || in_grace;
+    let target = if want_open { 1.0_f32 } else { 0.0_f32 };
+    let mut state = anim.get();
+    let (eased, animating_expand) = state.advance(target, now, still);
+    anim.set(state);
 
-    let eased = ease_out_cubic(progress);
     let has_seek = model.duration_ms > 0;
     let upper_full = EXPANDED_HEADER_HEIGHT + if has_seek { SEEK_ROW_HEIGHT } else { 0.0 };
     let upper_h = upper_full * eased;
-    let animating_expand = (progress - target).abs() > 0.001;
     let animating_seek = eased > 0.05 && has_seek && model.playing && scrubbing.get().is_none();
-    cx.animate_while(animating_expand || animating_seek);
+    cx.animate_while(in_grace || animating_expand || animating_seek);
 
     let event = |control: &'static str| HostEvent::MediaControl { target: model.target.clone(), control };
 
@@ -498,6 +534,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
                 .height(upper_h)
                 .clip()
                 .opacity(eased)
+                .translate(0.0, (1.0 - eased) * 5.0)
                 .justify(Justify::End)
                 .child(header_row)
                 .children(seek_row),
@@ -509,6 +546,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     let select = host.clone();
     let target = model.target.clone();
     let hover_flag = hovered.clone();
+    let hover_left = left_at.clone();
     let chip = column()
         .key("media-card")
         .fill_width()
@@ -525,6 +563,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         .press_keeps_focus()
         .on_hover(move |act, inside| {
             if hover_flag.replace(inside) != inside {
+                hover_left.set((!inside).then_some(act.now()));
                 act.request_frame();
             }
         })
@@ -654,5 +693,52 @@ mod tests {
         ui.input(Input::PointerDown { x: header[0] + 24.0, y: header[1] + header[3] * 0.5 });
         ui.frame(220.0, 300.0, 0.016);
         assert!(events.borrow().last().unwrap().contains(r#""type":"media_tab_selected""#), "events={:?}", events.borrow());
+    }
+
+    /// Even after sitting idle for several seconds, hovering in animates the
+    /// opening sequence smoothly from compact to expanded (no frame-1 snap)
+    /// while keeping compact bottom-row controls pinned to the exact pixel.
+    #[test]
+    fn hover_in_animates_smoothly_after_idle_without_moving_buttons() {
+        let (host, _events) = test_host();
+        let model = sample_model(180_000);
+        let h = host.clone();
+        let m = model.clone();
+        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+            column()
+                .width(220.0)
+                .height(300.0)
+                .child(el().grow())
+                .child(element(cx, &m, 220.0, &h))
+                .child(el().height(36.0).fill_width())
+        });
+        // Settle at rest, then sit idle for 5 seconds before hovering.
+        ui.frame_at(220.0, 300.0, 0.0);
+        ui.frame_at(220.0, 300.0, 0.016);
+        let compact_card = ui.rect_of_key("media-card").expect("compact card");
+        let compact_play = ui.rect_of_key("media-play-pause").expect("play");
+
+        // Hover in after 5s of idle: frame 0 starts at compact height and asks to animate.
+        ui.input(Input::PointerMove { x: compact_card[0] + 50.0, y: compact_card[1] + 20.0 });
+        ui.frame_at(220.0, 300.0, 5.0);
+        let frame0 = ui.rect_of_key("media-card").expect("frame0");
+        assert!(
+            (frame0[3] - COMPACT_HEIGHT).abs() < 0.01,
+            "hover-in must start from compact instead of snapping on wakeup: {frame0:?}"
+        );
+        assert!(ui.animating(), "hover-in must keep animating");
+
+        // Mid-open (~55ms in): strictly between compact and full expanded height.
+        ui.frame_at(220.0, 300.0, 5.055);
+        let mid = ui.rect_of_key("media-card").expect("mid");
+        let full_h = COMPACT_HEIGHT + EXPANDED_HEADER_HEIGHT + SEEK_ROW_HEIGHT;
+        assert!(mid[3] > COMPACT_HEIGHT + 5.0 && mid[3] < full_h - 5.0, "mid-open height: {mid:?}");
+        assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary mid-open");
+
+        // Fully settled (+250ms): reaches full expanded height, button still stationary.
+        ui.frame_at(220.0, 300.0, 5.26);
+        let settled = ui.rect_of_key("media-card").expect("settled");
+        assert!((settled[3] - full_h).abs() < 0.5, "settled height: {settled:?}");
+        assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary when open");
     }
 }
