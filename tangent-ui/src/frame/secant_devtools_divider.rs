@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use crate::ui_types::Hsla;
+use crate::ui_types::{Hsla, Rgba};
 use secant::prelude::*;
 
 use super::devtools_divider::{DIVIDERS_LABEL, divider_label};
@@ -20,6 +20,25 @@ use crate::host_event::HostEvent;
 use crate::state::WindowState;
 use crate::theme::Theme;
 
+/// Exact Chromium DevTools `--sys-color-cdt-base-container` surfaces so the
+/// separator seamlessly meets both the top URL bar and the docked DevTools
+/// panel without letting the space frame background peek through.
+fn devtools_surface_colors(dark: bool) -> (Hsla, Hsla, Hsla) {
+    if dark {
+        // `--ref-palette-neutral15`: rgb(40, 40, 40) (#282828)
+        let bg = Hsla::from(Rgba { r: 40.0 / 255.0, g: 40.0 / 255.0, b: 40.0 / 255.0, a: 1.0 });
+        let rest = Hsla::from(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.22 });
+        let lit = Hsla::from(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.48 });
+        (bg, rest, lit)
+    } else {
+        // Light DevTools toolbar/container surface (#f3f3f3)
+        let bg = Hsla::from(Rgba { r: 243.0 / 255.0, g: 243.0 / 255.0, b: 243.0 / 255.0, a: 1.0 });
+        let rest = Hsla::from(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.20 });
+        let lit = Hsla::from(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.44 });
+        (bg, rest, lit)
+    }
+}
+
 /// One divider, as the pane layout places it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DividerModel {
@@ -27,13 +46,15 @@ pub(crate) struct DividerModel {
     pub rect: (f32, f32, f32, f32),
     pub column: bool,
     pub dragging: bool,
+    pub bg: Hsla,
     pub rest: Hsla,
     pub lit: Hsla,
 }
 
 /// The dividers the window's page layout has.
-pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Vec<DividerModel> {
+pub(crate) fn capture(state: &WindowState, _theme: &Theme) -> Vec<DividerModel> {
     let dragging = state.divider_drag.map(|drag| drag.pane);
+    let (bg, rest, lit) = devtools_surface_colors(state.system_dark);
     state
         .page_layout()
         .iter()
@@ -45,8 +66,9 @@ pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Vec<DividerModel> {
                 rect: (x as f32, y as f32, w as f32, h as f32),
                 column: layout.is_column(),
                 dragging: dragging == Some(pane),
-                rest: theme.border_strong,
-                lit: theme.text_muted,
+                bg,
+                rest,
+                lit,
             })
         })
         .collect()
@@ -75,6 +97,7 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
         .left(x)
         .top(y)
         .size(w, h)
+        .fill(paint(model.bg))
         .align(Align::Center)
         .justify(Justify::Center)
         .group(&group)

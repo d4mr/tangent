@@ -2743,11 +2743,27 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
     )
 }
 
-/// Light/dark appearance changed. Part of the ABI; the chrome's colours are
-/// its space theme's, so it has nothing to do with the system's.
+/// Light/dark system appearance changed (used to match native Chromium
+/// surfaces such as the docked DevTools separator to DevTools' theme).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
-    let _ = (handle, dark);
+    ffi_guard(
+        "tangent_gpui_window_set_appearance",
+        || (),
+        || {
+            if let Some(handle) = window_from(handle) {
+                let changed = {
+                    let mut state = handle.state.borrow_mut();
+                    let prev = state.system_dark;
+                    state.system_dark = dark;
+                    prev != dark
+                };
+                if changed {
+                    frame::notify_window(&handle);
+                }
+            }
+        },
+    )
 }
 
 /// Mouse event kinds: 0 = down, 1 = up, 2 = move, 3 = scroll (plain wheel

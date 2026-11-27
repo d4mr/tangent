@@ -1207,6 +1207,9 @@ bool TangentBrowserView::InitGpuiBridge() {
     // Vsync-phase ticks from the display link (timer fallback), only while
     // GPUI reports demand.
     StartFrameClock();
+    WindowSetAppearanceGpuiMac(
+        gpui_handle_, GetNativeTheme()->preferred_color_scheme() ==
+                          ui::NativeTheme::PreferredColorScheme::kDark);
     RestoreDevToolsDockToGpui();
     displayed_loading_observer_ =
         std::make_unique<DisplayedLoadingObserver>(this);

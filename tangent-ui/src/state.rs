@@ -1455,6 +1455,9 @@ pub struct WindowState {
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
+    /// True when the OS / Chromium native theme is in dark appearance (matches
+    /// Chromium DevTools' default surface color when following system theme).
+    pub system_dark: bool,
 }
 
 /// What an inline rename edits.
@@ -1600,6 +1603,7 @@ impl WindowState {
             divider_drag: None,
             split_drag: None,
             viewport_geometry_queued: false,
+            system_dark: true,
             space_theme_preview: None,
         }
     }
