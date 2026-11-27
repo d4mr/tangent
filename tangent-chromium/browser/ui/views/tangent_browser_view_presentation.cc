@@ -66,6 +66,13 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
   peek_presentation_->UpdateInputClaim();
   InvalidateLayout();
+  // Commit the updated island geometry synchronously on this tick so the Core
+  // Animation island clip and native pane frames flush in the same transaction
+  // as the Secant overlay/underlay (FlushCoreAnimationGpuiMac) instead of
+  // trailing a run-loop layout pass behind the top bar during sidebar resize.
+  if (views::Widget* widget = GetWidget()) {
+    widget->LayoutRootViewIfNecessary();
+  }
 }
 
 PeekOverlayPresenter* TangentBrowserView::AttachedPeekPresenter() const {
@@ -758,16 +765,19 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     return;
   }
 
-  // Content and an unverified content effect keep the opaque safety layer
-  // behind a single-page island, but hide it when split view or docked
-  // DevTools opens an 8pt gap between cards so the space frame shows cleanly
-  // through the separator instead of Chromium's flat grey fallback.
+  // Every live transplanted page sits over the Secant underlay's opaque
+  // URL-bar-colored card plate (which moves in the same Core Animation
+  // transaction as the top bar), so hide ContentsWebView's flat-grey Chromium
+  // fallback behind live panes; keep it only for unverified content
+  // attachments where no native pane is transplanted yet.
+  const bool has_transplant =
+      transplant_controller_ && transplant_controller_->has_transplant();
   const bool has_island_gap =
       (transplant_controller_ && transplant_controller_->is_split()) ||
       (devtools_dock_presenter_ &&
        (devtools_dock_presenter_->BoundFrontendContents(0) ||
         devtools_dock_presenter_->BoundFrontendContents(1)));
-  clear_contents_web(/*background_visible=*/!has_island_gap);
+  clear_contents_web(/*background_visible=*/!has_transplant && !has_island_gap);
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
   empty_state_ = false;
 }
@@ -776,9 +786,11 @@ void TangentBrowserView::SyncIslandGapBackground(bool has_gap) {
   if (empty_state_ || ghost_active_ || space_draft_generation_.has_value()) {
     return;
   }
+  const bool has_transplant =
+      transplant_controller_ && transplant_controller_->has_transplant();
   if (ContentsWebView* contents_web =
           multi_contents_view()->GetActiveContentsView()) {
-    contents_web->SetBackgroundVisible(!has_gap);
+    contents_web->SetBackgroundVisible(!has_transplant && !has_gap);
   }
 }
 

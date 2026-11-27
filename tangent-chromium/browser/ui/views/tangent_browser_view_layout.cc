@@ -250,12 +250,21 @@ void TangentBrowserViewLayout::PlacePanes() {
     SetDevToolsDividersGpuiMac(browser_view_->gpui_handle(), dividers);
   }
   browser_view_->SyncIslandGapBackground(!dividers.empty());
-  // The panes' NSView frames just moved (a divider drag step, a split
-  // ratio, a shown pane): commit them in this tick's Core Animation
-  // transaction, with the overlay frame that drew the bars, rings and
-  // divider at the same placement, as ApplyContentRecede does for the
-  // recede. Left to the run loop's implicit commit, the pages land a
-  // transaction apart from the chrome around them.
+  if (browser_view_->gpui_handle()) {
+    PeekOverlayPresenter* peek =
+        transplant ? transplant->peek_presenter() : nullptr;
+    const bool clip_to_whole_island =
+        (peek && peek->is_attached()) || content_recede_ > 0.0f;
+    SetIslandClipGpuiMac(browser_view_->gpui_handle(), placed,
+                         clip_to_whole_island);
+  }
+  // The panes' NSView frames and Core Animation island clip just moved (a
+  // sidebar resize, divider drag step, split ratio, or shown pane): commit
+  // them in this tick's Core Animation transaction, with the overlay and
+  // underlay frames that drew the bars, plates, rings and divider at the same
+  // placement, as ApplyContentRecede does for the recede. Left to the run
+  // loop's implicit commit, the pages land a transaction apart from the chrome
+  // around them.
   browser_view_->NoteCoreAnimationMutated();
 }
 

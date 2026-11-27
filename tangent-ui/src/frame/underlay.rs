@@ -71,6 +71,13 @@ pub(crate) struct UnderlayFacts {
     /// frame gradient and grain with zero opaque slab across the gap.
     page_panes: PaneFacts,
     devtools_dock: DevToolsDock,
+    /// Each shown pane's URL bar / page background color (opaque fallback
+    /// when a pane is widening faster than Chromium's Viz compositor can
+    /// submit a wider frame, preventing dark/black resize tearing).
+    pane_colors: [Option<Hsla>; 2],
+    /// Neutral page fill matching `secant_kit::chrome::page_fill` when a
+    /// pane has not reported a `url_bar_color` (or for a docked DevTools card).
+    default_page_color: Hsla,
     /// The theme pieces the frame fill and the plates read.
     frame_stops: Vec<Hsla>,
     frame_offsets: Vec<f32>,
@@ -78,6 +85,34 @@ pub(crate) struct UnderlayFacts {
     frame_finish: FrameFinish,
     grain: f32,
     island_radius: f32,
+}
+
+fn default_page_fill(theme: &Theme) -> Hsla {
+    if theme.appearance.is_dark() {
+        let hue = crate::oklch::Oklch::from_hsla(theme.frame_base).h_deg;
+        crate::oklch::Oklch { l: 0.13, c: 0.004, h_deg: hue }.to_hsla()
+    } else {
+        crate::oklch::Oklch { l: 0.995, c: 0.0, h_deg: 0.0 }.to_hsla()
+    }
+}
+
+fn capture_pane_colors(state: &WindowState) -> [Option<Hsla>; 2] {
+    if let Some([first, second]) = state.split_panes() {
+        let active = state.active_tab_id.as_ref();
+        let first_color = if active == Some(&first.key) {
+            state.url_bar_color.or(first.url_bar_color)
+        } else {
+            first.url_bar_color
+        };
+        let second_color = if active == Some(&second.key) {
+            state.url_bar_color.or(second.url_bar_color)
+        } else {
+            second.url_bar_color
+        };
+        [first_color, second_color]
+    } else {
+        [state.url_bar_color, None]
+    }
 }
 
 impl UnderlayFacts {
@@ -91,6 +126,8 @@ impl UnderlayFacts {
             page_expected: !state.empty_state && !state.space_draft_layout_active(),
             page_panes: state.shown_pane_facts(),
             devtools_dock: state.devtools_dock,
+            pane_colors: capture_pane_colors(state),
+            default_page_color: default_page_fill(theme),
             frame_stops: theme.frame_stops.clone(),
             frame_offsets: theme.frame_offsets.clone(),
             frame_base: theme.frame_base,
@@ -118,14 +155,17 @@ impl UnderlayFacts {
         Some((left, top, (right - left).max(0.0), (bottom - top).max(0.0)))
     }
 
-    /// Per-card plate rects `(x, y, width, height)` at the live recede.
+    /// Per-card plate specs `((x, y, width, height), pane_index)` at the live
+    /// recede. `pane_index` is `Some(0|1)` for a page/bar card (filled with
+    /// that pane's URL bar color or `default_page_color`) and `None` for a
+    /// docked DevTools card (filled with `default_page_color`).
     ///
     /// A single page with no docked DevTools yields one rect (the whole
     /// island). A split view (side-by-side or stacked) or docked DevTools
     /// yields one rect per card, leaving every 8pt divider gap completely open
     /// so the ONE continuous full-window Secant frame shows seamlessly through
     /// the separator with identical translucency, gradient, and grain.
-    pub(crate) fn plate_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+    fn plate_specs(&self) -> Vec<((f32, f32, f32, f32), Option<usize>)> {
         if self.chrome_hidden || !self.page_expected {
             return Vec::new();
         }
@@ -134,7 +174,7 @@ impl UnderlayFacts {
         let (fw, fh) = ((fr - fl).max(0.0), (fb - ft).max(0.0));
         let (rw, rh) = ((rr - rl).max(0.0), (rb - rt).max(0.0));
         if self.page_panes.split_ratio.is_none() && !self.page_panes.devtools[0] {
-            return vec![(rl, rt, rw, rh)];
+            return vec![((rl, rt, rw, rh), Some(0))];
         }
         let flush_page = (
             fl.round() as i32,
@@ -171,7 +211,7 @@ impl UnderlayFacts {
             let pw = pane.page_w as f32;
             let ph = pane.page_h as f32;
             if !pane.has_devtools() {
-                cards.push(map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))));
+                cards.push((map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))), Some(index)));
             } else {
                 let dx = pane.devtools_x as f32;
                 let dy = pane.devtools_y as f32;
@@ -180,19 +220,24 @@ impl UnderlayFacts {
                 if pane.is_column() {
                     let min_x = px.min(dx);
                     let max_x = (px + pw).max(dx + dw);
-                    cards.push(map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))));
-                    cards.push(map_recede((px, py, pw, ph)));
-                    cards.push(map_recede((dx, dy, dw, dh)));
+                    cards.push((map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))), Some(index)));
+                    cards.push((map_recede((px, py, pw, ph)), Some(index)));
+                    cards.push((map_recede((dx, dy, dw, dh)), None));
                 } else {
-                    cards.push(map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))));
-                    cards.push(map_recede((dx, dy, dw, dh)));
+                    cards.push((map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))), Some(index)));
+                    cards.push((map_recede((dx, dy, dw, dh)), None));
                 }
             }
         }
         if cards.is_empty() {
-            cards.push((rl, rt, rw, rh));
+            cards.push(((rl, rt, rw, rh), Some(0)));
         }
         cards
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plate_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        self.plate_specs().into_iter().map(|(rect, _)| rect).collect()
     }
 }
 
@@ -244,12 +289,16 @@ impl UnderlayPaint {
             })
             .collect();
         let plates = facts
-            .plate_rects()
+            .plate_specs()
             .into_iter()
-            .map(|(x, y, width, height)| {
-                // Opaque backing sampled at the card's vertical midpoint.
-                let mid = (y + height * 0.5) / facts.height.max(1.0);
-                let mut color = theme.frame_color_at(mid);
+            .map(|((x, y, width, height), pane_index)| {
+                // Opaque backing matching the pane's URL bar / page color
+                // (falling back to the neutral page fill) so widening a card
+                // faster than Chromium's Viz compositor reveals a seamless
+                // URL-bar-colored fill instead of a dark frame tear.
+                let mut color = pane_index
+                    .and_then(|i| facts.pane_colors.get(i).copied().flatten())
+                    .unwrap_or(facts.default_page_color);
                 color.a = 1.0;
                 UnderlayPlate {
                     rect: (x, y, width, height),
@@ -409,5 +458,74 @@ mod tests {
         assert_eq!(stacked_plates.len(), 2, "two stacked pane cards: {stacked_plates:?}");
         let gap_y = stacked_plates[1].1 - (stacked_plates[0].1 + stacked_plates[0].3);
         assert_eq!(gap_y, crate::devtools_dock::PANE_GAP as f32, "exact 8pt open horizontal gap: {stacked_plates:?}");
+    }
+
+    /// Each card's underlay plate uses that pane's opaque URL bar color (or
+    /// the theme's neutral page fill when unknown) instead of the dark space
+    /// frame color, so rapid sidebar expansion fills any exposed gutter
+    /// seamlessly with the URL bar color rather than a black tear strip.
+    #[test]
+    fn plate_uses_url_bar_color_or_default_page_fill_for_single_and_split() {
+        let dark = Theme::default_dark();
+        let light = Theme::resolve(&crate::theme::SpaceTheme {
+            appearance: crate::theme::Appearance::Light,
+            ..crate::theme::SpaceTheme::default_dark()
+        });
+        let white_bar = crate::ui_types::hsla(0.0, 0.0, 1.0, 0.5);
+        let teal_bar = crate::ui_types::hsla(0.5, 0.6, 0.4, 1.0);
+
+        let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        let unset_dark = UnderlayFacts::capture(&state, &dark);
+        let paint_dark = super::UnderlayPaint::new(&unset_dark, &dark);
+        assert_eq!(paint_dark.plates.len(), 1);
+        assert_eq!(paint_dark.plates[0].color.a, 1.0);
+        assert_eq!(paint_dark.plates[0].color, super::default_page_fill(&dark));
+
+        let unset_light = UnderlayFacts::capture(&state, &light);
+        let paint_light = super::UnderlayPaint::new(&unset_light, &light);
+        assert_eq!(paint_light.plates[0].color, super::default_page_fill(&light));
+        assert!(paint_light.plates[0].color.l > 0.95, "light theme default page fill is white");
+
+        state.url_bar_color = Some(white_bar);
+        let with_bar = UnderlayFacts::capture(&state, &dark);
+        assert_ne!(unset_dark, with_bar, "url_bar_color change must dirty underlay");
+        let paint_with_bar = super::UnderlayPaint::new(&with_bar, &dark);
+        assert_eq!(paint_with_bar.plates[0].color, white_bar.alpha(1.0));
+
+        // 2-pane split: each pane gets its own URL bar color.
+        let profile = crate::state::ProfileKey::new("p");
+        let space_id = uuid::Uuid::from_bytes([1; 16]);
+        let left_key = crate::state::TabKey::new(profile.clone(), uuid::Uuid::from_bytes([2; 16]));
+        let right_key = crate::state::TabKey::new(profile, uuid::Uuid::from_bytes([3; 16]));
+        let left_tab = crate::state::Tab {
+            key: left_key.clone(),
+            title: "Left".into(),
+            url: "https://left.example".into(),
+            favicon_png: None,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 7,
+            space_id,
+            capture_flags: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            security_level: crate::state::SecurityLevel::Neutral,
+            url_bar_color: Some(white_bar),
+            split_stacked: false,
+        };
+        let mut right_tab = left_tab.clone();
+        right_tab.key = right_key;
+        right_tab.title = "Right".into();
+        right_tab.url_bar_color = Some(teal_bar);
+        state.tabs = vec![left_tab, right_tab];
+        state.active_tab_id = Some(left_key);
+        state.page_panes.split_ratio = Some(0.5);
+
+        let split_facts = UnderlayFacts::capture(&state, &dark);
+        let split_paint = super::UnderlayPaint::new(&split_facts, &dark);
+        assert_eq!(split_paint.plates.len(), 2);
+        assert_eq!(split_paint.plates[0].color, white_bar.alpha(1.0));
+        assert_eq!(split_paint.plates[1].color, teal_bar.alpha(1.0));
     }
 }
