@@ -251,12 +251,8 @@ void TangentBrowserViewLayout::PlacePanes() {
   }
   browser_view_->SyncIslandGapBackground(!dividers.empty());
   if (browser_view_->gpui_handle()) {
-    PeekOverlayPresenter* peek =
-        transplant ? transplant->peek_presenter() : nullptr;
-    const bool clip_to_whole_island =
-        (peek && peek->is_attached()) || content_recede_ > 0.0f;
-    SetIslandClipGpuiMac(browser_view_->gpui_handle(), placed,
-                         clip_to_whole_island);
+    SetIslandClipGpuiMac(browser_view_->gpui_handle(), placed.island,
+                         placed.corner_radius);
   }
   // The panes' NSView frames and Core Animation island clip just moved (a
   // sidebar resize, divider drag step, split ratio, or shown pane): commit

@@ -297,16 +297,17 @@ uint32_t DevToolsDockSideGpuiMac(uintptr_t handle);
 void SetIslandRecedeGpuiMac(uintptr_t handle,
                             const gfx::Rect& island_top_down,
                             float inset);
-// Synchronously clip Chromium's views compositor superview (`CALayer.mask`) to
-// the live island / per-card rects in the same Core Animation transaction as
-// the Secant overlay and underlay. When the sidebar or split divider drags
+// Synchronously clip Chromium's views compositor layer (`masksToBounds = YES`
+// on DisplayCALayerTree's flipped root sublayer — zero offscreen render pass,
+// hardware scissor only) to the live island rect in the same Core Animation
+// transaction as the Secant overlay and underlay. When the sidebar drags
 // faster than Chromium's GPU/Viz compositor can submit a resized frame, any
-// oversized stale page frame is cropped cleanly at the card edges instead of
-// bleeding under the translucent sidebar or across divider gaps; any
-// undersized frame exposes the page-colored `UnderlayPlate` directly beneath.
+// oversized stale page frame is cropped cleanly at the island edges instead of
+// bleeding under the translucent sidebar; any undersized frame exposes the
+// URL-bar-colored `UnderlayPlate` directly beneath.
 void SetIslandClipGpuiMac(uintptr_t handle,
-                          const GpuiPageLayout& layout,
-                          bool clip_to_whole_island);
+                          const gfx::Rect& island_top_down,
+                          int corner_radius);
 // Receipt for the edge (recede exactly 0 / 1): the superview layer's actual
 // transform equals the one `inset` implies for `island_top_down`. Names the
 // difference in `mismatch` when it does not.

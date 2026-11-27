@@ -525,136 +525,65 @@ void SetIslandRecedeGpuiMac(uintptr_t handle,
   [CATransaction commit];
 }
 
-namespace {
-
-struct ClipCard {
-  CGRect frame;
-  CGFloat radius = 0;
-  CACornerMask corners = 0;
-};
-
-ClipCard MakeClipCard(NSView* superview,
-                      BOOL flipped,
-                      const gfx::Rect& rect_top_down,
-                      int corner_radius,
-                      uint32_t corner_bits) {
-  const NSRect frame = [superview frame];
-  const CGFloat superview_height = NSHeight([[superview superview] bounds]);
-  const CGFloat x = rect_top_down.x() - NSMinX(frame);
-  const CGFloat y = flipped
-                        ? (rect_top_down.y() - NSMinY(frame))
-                        : ((superview_height - rect_top_down.bottom()) -
-                           NSMinY(frame));
-  CACornerMask corners = 0;
-  if (corner_bits & GpuiPaneLayout::kCornerBottomLeft) {
-    corners |= flipped ? kCALayerMinXMaxYCorner : kCALayerMinXMinYCorner;
-  }
-  if (corner_bits & GpuiPaneLayout::kCornerBottomRight) {
-    corners |= flipped ? kCALayerMaxXMaxYCorner : kCALayerMaxXMinYCorner;
-  }
-  const CGFloat radius =
-      corners ? static_cast<CGFloat>(std::max(0, corner_radius)) : 0.0;
-  return ClipCard{
-      .frame = CGRectMake(x, y, rect_top_down.width(), rect_top_down.height()),
-      .radius = radius,
-      .corners = corners,
-  };
-}
-
-void ConfigureClipLayer(CALayer* clip, const ClipCard& card) {
-  clip.anchorPoint = CGPointMake(0.5, 0.5);
-  clip.frame = card.frame;
-  clip.cornerRadius = card.radius;
-  clip.maskedCorners = card.corners;
-  clip.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-}
-
-}  // namespace
-
 void SetIslandClipGpuiMac(uintptr_t handle,
-                          const GpuiPageLayout& layout,
-                          bool clip_to_whole_island) {
+                          const gfx::Rect& island_top_down,
+                          int corner_radius) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
-  CALayer* layer = [superview layer];
-  if (!layer) {
+  CALayer* root_layer = [superview layer];
+  if (!root_layer) {
     return;
   }
+  // DisplayCALayerTree creates one flipped sublayer (`maybe_flipped_layer_`)
+  // holding Chromium's `CALayerHost` at (0, 0) in top-down DIP. Shifting its
+  // `position` and `bounds.origin` together with `masksToBounds = YES` clips
+  // the remote page with a hardware scissor rect (zero CALayer.mask offscreen
+  // render pass) while keeping every sublayer pixel stationary on screen and
+  // leaving `root_layer` untouched for `SetIslandRecedeGpuiMac`.
+  CALayer* clip_layer = root_layer.sublayers.firstObject;
+  if (!clip_layer || !clip_layer.geometryFlipped) {
+    return;
+  }
+
+  const CGRect root_bounds = root_layer.bounds;
+  const CGFloat root_w = CGRectGetWidth(root_bounds);
+  const CGFloat root_h = CGRectGetHeight(root_bounds);
+  const NSRect frame = [superview frame];
+  const CGFloat parent_h = NSHeight([[superview superview] bounds]);
+  const CGFloat ix = island_top_down.x() - NSMinX(frame);
+  const CGFloat iy = island_top_down.y() - (parent_h - NSMaxY(frame));
+  const CGFloat iw = island_top_down.width();
+  const CGFloat ih = island_top_down.height();
+  const CGFloat radius = static_cast<CGFloat>(std::max(0, corner_radius));
+
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-
-  if (layout.island.IsEmpty()) {
-    layer.mask = nil;
-    [CATransaction commit];
-    return;
+  // Never leave a CALayer.mask installed (offscreen pass killer).
+  if (root_layer.mask) {
+    root_layer.mask = nil;
   }
-
-  const BOOL flipped = [layer isGeometryFlipped];
-  std::vector<ClipCard> cards;
-  cards.reserve(4);
-  if (clip_to_whole_island) {
-    cards.push_back(MakeClipCard(
-        superview, flipped, layout.island, layout.corner_radius,
-        GpuiPaneLayout::kCornerBottomLeft |
-            GpuiPaneLayout::kCornerBottomRight));
+  if (island_top_down.IsEmpty() ||
+      (radius == 0.0 && ix <= 0.0 && iy <= 0.0 && iw >= root_w &&
+       ih >= root_h)) {
+    clip_layer.anchorPoint = CGPointZero;
+    clip_layer.position = CGPointZero;
+    clip_layer.bounds = CGRectMake(0.0, 0.0, root_w, root_h);
+    clip_layer.masksToBounds = NO;
+    clip_layer.cornerRadius = 0.0;
   } else {
-    for (const GpuiPaneLayout& pane : layout.panes) {
-      if (!pane.page.IsEmpty()) {
-        cards.push_back(MakeClipCard(superview, flipped, pane.page,
-                                     layout.corner_radius, pane.page_corners));
-      }
-      if (!pane.devtools.IsEmpty()) {
-        cards.push_back(MakeClipCard(superview, flipped, pane.devtools,
-                                     layout.corner_radius,
-                                     pane.devtools_corners));
-      }
-    }
-    if (cards.empty()) {
-      cards.push_back(MakeClipCard(
-          superview, flipped, layout.island, layout.corner_radius,
-          GpuiPaneLayout::kCornerBottomLeft |
-              GpuiPaneLayout::kCornerBottomRight));
-    }
+    // In `root_layer`'s unflipped coords, `clip_layer`'s bottom-left sits at
+    // (ix, root_h - (iy + ih)). Its flipped bounds origin (ix, iy) aligns with
+    // the top-left of that frame at (ix, root_h - iy), so any sublayer point
+    // (x_sub, y_sub) maps to (x_sub, root_h - y_sub) — 100% invariant.
+    const CGFloat frame_y = root_h - (iy + ih);
+    clip_layer.anchorPoint = CGPointZero;
+    clip_layer.position = CGPointMake(ix, frame_y);
+    clip_layer.bounds = CGRectMake(ix, iy, iw, ih);
+    clip_layer.masksToBounds = YES;
+    clip_layer.cornerRadius = radius;
+    clip_layer.maskedCorners =
+        kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
   }
-
-  // Fullscreen single unrounded card covering the entire layer needs no mask.
-  if (cards.size() == 1 && cards[0].radius == 0.0 &&
-      CGRectEqualToRect(cards[0].frame, layer.bounds)) {
-    layer.mask = nil;
-    [CATransaction commit];
-    return;
-  }
-
-  if (cards.size() == 1) {
-    CALayer* mask = layer.mask;
-    if (!mask || mask.sublayers.count > 0) {
-      mask = [CALayer layer];
-      layer.mask = mask;
-    }
-    ConfigureClipLayer(mask, cards[0]);
-  } else {
-    CALayer* container = layer.mask;
-    if (!container || container.backgroundColor != nil) {
-      container = [CALayer layer];
-      container.backgroundColor = nil;
-      layer.mask = container;
-    }
-    container.anchorPoint = CGPointZero;
-    container.position = CGPointZero;
-    container.bounds = layer.bounds;
-
-    NSMutableArray<CALayer*>* sublayers =
-        [NSMutableArray arrayWithCapacity:cards.size()];
-    NSArray<CALayer*>* existing = container.sublayers;
-    for (size_t i = 0; i < cards.size(); ++i) {
-      CALayer* child =
-          i < existing.count ? existing[i] : [CALayer layer];
-      ConfigureClipLayer(child, cards[i]);
-      [sublayers addObject:child];
-    }
-    container.sublayers = sublayers;
-  }
-
   [CATransaction commit];
 }
 

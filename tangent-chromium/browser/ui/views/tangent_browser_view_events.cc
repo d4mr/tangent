@@ -753,6 +753,15 @@ void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
 
 void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
   sidebar_resizing_ = false;
+  if (gpui_handle_) {
+    gfx::Rect resize_zone;
+    if (gpui_content_bounds_.x() > 8) {
+      resize_zone = gfx::Rect(gpui_content_bounds_.x() - 6,
+                              gpui_content_bounds_.y(), 12,
+                              gpui_content_bounds_.height());
+    }
+    SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
+  }
   UpdateGpuiMouseIntercept();
 }
 

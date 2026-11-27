@@ -59,20 +59,23 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   // through to the web view and the drag can never start. Cleared while the
   // sidebar is collapsed or auto-hidden (both reserve exactly the 8px frame
   // edge — no island-side handle to reach) and in fullscreen (x=0).
-  gfx::Rect resize_zone;
-  if (bounds.x() > 8) {
-    resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
+  // Crop Chromium's views compositor synchronously at the new island edge via
+  // a zero-offscreen-pass hardware scissor (`masksToBounds = YES` on the
+  // compositor's flipped sublayer) so stale oversized frames never bleed into
+  // the translucent sidebar, while keeping Chromium's Views layout deferred
+  // (`InvalidateLayout()`) so sidebar resizing stays locked at 120fps.
+  SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius);
+  // Skip AppKit cursor-rect invalidation during an active drag (the drag
+  // already owns the cursor); refresh it once when the resize ends.
+  if (!sidebar_resizing_) {
+    gfx::Rect resize_zone;
+    if (bounds.x() > 8) {
+      resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
+    }
+    SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
   }
-  SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
   peek_presentation_->UpdateInputClaim();
   InvalidateLayout();
-  // Commit the updated island geometry synchronously on this tick so the Core
-  // Animation island clip and native pane frames flush in the same transaction
-  // as the Secant overlay/underlay (FlushCoreAnimationGpuiMac) instead of
-  // trailing a run-loop layout pass behind the top bar during sidebar resize.
-  if (views::Widget* widget = GetWidget()) {
-    widget->LayoutRootViewIfNecessary();
-  }
 }
 
 PeekOverlayPresenter* TangentBrowserView::AttachedPeekPresenter() const {
