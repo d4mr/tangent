@@ -1616,8 +1616,11 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // place in the tree (a focused New Tab keeps focus).
     let new_tab = {
         let host = host.clone();
+        let tip_theme = cx.theme().clone();
         // On the down.
-        on_down(El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)), move |_| host.request(RootRequest::Command(Command::NewTab))).key("new-tab")
+        on_down(El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)), move |_| host.request(RootRequest::Command(Command::NewTab)))
+            .key("new-tab")
+            .tooltip(move || secant_kit::tooltip_with_keys(&tip_theme, "New Tab", &["⌘", "T"]).layer(Place::TOOLTIP))
     };
     // A split tile is one item of the list: a slot past it counts both of its
     // tabs.
@@ -1844,7 +1847,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     // navigation, and no Tab stop: ⌘S is its key.
     let toggle = {
         let host = host.clone();
-        El::from(toolbar_button(cx, Glyph::Sidebar, "Hide sidebar").focus_stop(false).on_press(move |act| {
+        El::from(toolbar_button(cx, Glyph::Sidebar, "Hide sidebar").shortcut(&["⌘", "S"]).focus_stop(false).on_press(move |act| {
             // Its press focuses the sidebar.
             act.focus_key(secant_kit::chrome::SIDEBAR_NAV);
             host.request(RootRequest::Command(Command::ToggleSidebar));

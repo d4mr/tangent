@@ -523,7 +523,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     };
     if model.sidebar_collapsed {
         let toggle = with_strip_theme(cx, &|cx| {
-            El::from(toolbar_button(cx, Glyph::Sidebar, "Show sidebar").on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))))
+            El::from(toolbar_button(cx, Glyph::Sidebar, "Show sidebar").shortcut(&["⌘", "S"]).on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))))
                 .key(probe_keys::NAV_CLUSTER)
         });
         bar = bar.leading(toggle);

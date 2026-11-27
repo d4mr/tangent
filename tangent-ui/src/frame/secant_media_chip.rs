@@ -188,6 +188,7 @@ fn ease_out_cubic(t: f32) -> f32 {
 }
 
 fn icon_button(
+    cx: &Cx,
     model: &MediaChipModel,
     key: &'static str,
     size: f32,
@@ -200,6 +201,8 @@ fn icon_button(
 ) -> El {
     let host = host.clone();
     let hover = paint(model.hover);
+    let tip_theme = cx.theme().clone();
+    let tip_label = label.to_string();
     let mut button = column()
         .key(key)
         .size(size, size)
@@ -210,6 +213,7 @@ fn icon_button(
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(label.to_string())
+        .tooltip(move || secant_kit::tooltip(&tip_theme, tip_label.clone()).layer(Place::TOOLTIP))
         .hover(move |s| s.fill(hover.clone()))
         .press_keeps_focus()
         .on_press_down(move |_| host.emit(press.clone()))
@@ -299,6 +303,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
 
     let prev_el = if model.can_previous {
         icon_button(
+            cx,
             model,
             "media-prev",
             26.0,
@@ -315,6 +320,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
 
     let play_pause_el = if model.playing {
         icon_button(
+            cx,
             model,
             "media-play-pause",
             28.0,
@@ -327,6 +333,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         )
     } else {
         icon_button(
+            cx,
             model,
             "media-play-pause",
             28.0,
@@ -341,6 +348,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
 
     let next_el = if model.can_next {
         icon_button(
+            cx,
             model,
             "media-next",
             26.0,
@@ -356,6 +364,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     };
 
     let mute_el = icon_button(
+        cx,
         model,
         "media-mute",
         26.0,
@@ -392,6 +401,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     // --- Expanding upper section (reveals upwards on hover) ---
     let upper = if upper_h > 0.25 {
         let pip_btn = icon_button(
+            cx,
             model,
             "media-pip",
             24.0,
@@ -403,6 +413,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             host,
         );
         let stop_btn = icon_button(
+            cx,
             model,
             "media-stop",
             24.0,
