@@ -807,6 +807,24 @@ void TangentBrowserView::PageSecurityObserver::DidChangeVisibleSecurityState() {
                                     /*peeks_dirty=*/true);
 }
 
+void TangentBrowserView::PageSecurityObserver::DidFirstVisuallyNonEmptyPaint() {
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/true,
+                                    /*saved_dirty=*/false,
+                                    /*peeks_dirty=*/true);
+}
+
+void TangentBrowserView::PageSecurityObserver::OnBackgroundColorChanged() {
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/true,
+                                    /*saved_dirty=*/false,
+                                    /*peeks_dirty=*/true);
+}
+
+void TangentBrowserView::PageSecurityObserver::DidChangeThemeColor() {
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/true,
+                                    /*saved_dirty=*/false,
+                                    /*peeks_dirty=*/true);
+}
+
 void TangentBrowserView::PageSecurityObserver::WebContentsDestroyed() {
   Observe(nullptr);
 }

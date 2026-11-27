@@ -348,6 +348,18 @@ uint32_t TangentTabsProjection::ResolveStripColor(
   // Peek is the hidden kPeek host's theme, not the page. And never before a
   // document has committed: the initial empty document has no colour of its
   // own.
+  const base::Uuid tab_id = TangentTabId::GetOrCreate(contents);
+  const bool same_held_tab =
+      tab_id.is_valid() && tab_id == hold.tab_id && hold.packed != 0;
+  // During a same-tab navigation, hold the previous page's strip color until
+  // the new document completes its first visually non-empty paint (or finishes
+  // loading) so transient blank/default pre-paint backgrounds never flash the
+  // URL bar to black/default before the new page's real color arrives.
+  if (!TangentContentEngine::IsCarrier(contents) && same_held_tab &&
+      contents->IsLoading() &&
+      !contents->CompletedFirstVisuallyNonEmptyPaint()) {
+    return hold.packed;
+  }
   std::optional<SkColor> tc;
   if (TangentContentEngine::IsCarrier(contents)) {
     tc = TangentContentEngine::CarrierStripColor(contents);
@@ -355,7 +367,6 @@ uint32_t TangentTabsProjection::ResolveStripColor(
     const std::optional<SkColor> bg = contents->GetBackgroundColor();
     tc = bg && SkColorGetA(*bg) == 0xFF ? bg : contents->GetThemeColor();
   }
-  const base::Uuid tab_id = TangentTabId::GetOrCreate(contents);
   if (tc.has_value()) {
     SkColor c = *tc;
     // Force opaque: theme-color may carry alpha (YouTube declares
@@ -367,7 +378,7 @@ uint32_t TangentTabsProjection::ResolveStripColor(
     hold = {tab_id, packed};
     return packed;
   }
-  if (tab_id.is_valid() && tab_id == hold.tab_id) {
+  if (same_held_tab) {
     return hold.packed;
   }
   return 0;

@@ -282,6 +282,9 @@ class TangentBrowserView::PageSecurityObserver
 
   // content::WebContentsObserver:
   void DidChangeVisibleSecurityState() override;
+  void DidFirstVisuallyNonEmptyPaint() override;
+  void OnBackgroundColorChanged() override;
+  void DidChangeThemeColor() override;
   void WebContentsDestroyed() override;
 };
 

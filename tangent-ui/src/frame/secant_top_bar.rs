@@ -13,6 +13,7 @@
 //! sidebar", the Landing/draft strip surfaces, a Peek's recede and the host
 //! notice.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use secant::prelude::*;
@@ -117,6 +118,9 @@ pub(crate) struct TopBarModel {
     /// The page's own background / theme color (`WindowState::url_bar_color`),
     /// tinting the strip cap and choosing dark vs light strip controls.
     pub page_color: Option<crate::ui_types::Hsla>,
+    /// The tab this bar currently represents, so color transitions animate
+    /// smoothly on same-tab navigation/changes but cut immediately on tab switch.
+    pub active_tab: Option<crate::state::TabKey>,
     /// The split button, while a page shows.
     pub split: Option<SplitButton>,
     /// A split's cards: this bar is the shown pane's, over its own
@@ -324,6 +328,7 @@ impl TopBarModel {
                 .map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
             webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
             page_color: state.url_bar_color,
+            active_tab: state.active_tab_id.clone(),
             split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
             panes,
         }
@@ -388,11 +393,121 @@ fn page_strip_theme(color: crate::ui_types::Hsla) -> (secant::theme::Theme, f32)
     (secant::theme::Theme::resolve(ThemeSpec { seed, appearance }), tone.l)
 }
 
+/// How long a same-tab URL bar color transition takes (seconds).
+const STRIP_COLOR_DURATION: f64 = 0.24;
+
+#[derive(Clone, Debug, Default)]
+struct StripColorAnim {
+    tab: Option<crate::state::TabKey>,
+    from: Option<crate::ui_types::Hsla>,
+    target: Option<crate::ui_types::Hsla>,
+    current: Option<crate::ui_types::Hsla>,
+    started_at: f64,
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn lerp_hsla_srgb(a: crate::ui_types::Hsla, b: crate::ui_types::Hsla, t: f32) -> crate::ui_types::Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let ra = crate::ui_types::Rgba::from(a.alpha(1.0));
+    let rb = crate::ui_types::Rgba::from(b.alpha(1.0));
+    crate::ui_types::Hsla::from(crate::ui_types::Rgba {
+        r: ra.r + (rb.r - ra.r) * t,
+        g: ra.g + (rb.g - ra.g) * t,
+        b: ra.b + (rb.b - ra.b) * t,
+        a: 1.0,
+    })
+}
+
+/// Resolve the displayed page strip color for `tab`:
+/// - Switching to a different tab cuts immediately with zero animation.
+/// - On the same tab, a transient `None` never flashes to default/black; the
+///   previous color holds until the new page's color arrives.
+/// - On the same tab, a real color change smoothly animates directly from the
+///   previous color to the new page color (clock-anchored so idle wakeups never
+///   snap on frame 1).
+fn resolve_strip_color(
+    cx: &mut Cx,
+    key: &'static str,
+    surface: StripSurface,
+    tab: Option<&crate::state::TabKey>,
+    incoming: Option<crate::ui_types::Hsla>,
+) -> Option<crate::ui_types::Hsla> {
+    let now = cx.now();
+    let still = cx.reduced_motion() || cx.instant();
+    let cell: Rc<RefCell<StripColorAnim>> = cx.state(key, || Rc::new(RefCell::new(StripColorAnim::default()))).get(cx);
+    let mut anim = cell.borrow_mut();
+
+    if surface != StripSurface::Page {
+        *anim = StripColorAnim::default();
+        return None;
+    }
+
+    let incoming = incoming.map(|c| c.alpha(1.0));
+    let tab_owned = tab.cloned();
+    let same_tab = tab_owned.is_some() && anim.tab == tab_owned;
+
+    if !same_tab {
+        // Different tab (or first tab shown): instant cut, no animation.
+        *anim = StripColorAnim {
+            tab: tab_owned,
+            from: incoming,
+            target: incoming,
+            current: incoming,
+            started_at: now,
+        };
+        return incoming;
+    }
+
+    // Same tab: never flash to black/default when incoming transiently drops to None.
+    let effective = match incoming {
+        Some(color) => Some(color),
+        None if anim.target.is_some() => anim.target,
+        None => None,
+    };
+
+    if effective != anim.target {
+        if still || anim.current.is_none() || effective.is_none() {
+            anim.from = effective;
+            anim.target = effective;
+            anim.current = effective;
+            anim.started_at = now;
+        } else {
+            anim.from = anim.current;
+            anim.target = effective;
+            anim.started_at = now;
+        }
+    }
+
+    if let (Some(from), Some(target)) = (anim.from, anim.target)
+        && from != target
+        && !still
+    {
+        let t = ((now - anim.started_at) / STRIP_COLOR_DURATION).clamp(0.0, 1.0) as f32;
+        let shown = lerp_hsla_srgb(from, target, ease_out_cubic(t));
+        anim.current = Some(shown);
+        if t >= 1.0 {
+            anim.from = Some(target);
+            anim.current = Some(target);
+        } else {
+            cx.animate_while(true);
+        }
+        anim.current
+    } else {
+        anim.current = anim.target;
+        anim.current
+    }
+}
+
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
-    let page_strip = (model.surface == StripSurface::Page).then_some(model.page_color).flatten().map(|color| {
-        let opaque = color.alpha(1.0);
+    let resolved_color =
+        resolve_strip_color(cx, "top-bar-strip-color", model.surface, model.active_tab.as_ref(), model.page_color);
+    let page_strip = resolved_color.map(|opaque| {
         let (theme, l) = page_strip_theme(opaque);
         (opaque, theme, l)
     });
@@ -568,8 +683,9 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
     // Stacked, the other card may be the lower one: its bar stands at its
     // own strip top and its gutter (the divider's row) takes no input.
     let lower = strip_top > top;
-    let page_strip = model.page_color.map(|color| {
-        let opaque = color.alpha(1.0);
+    let resolved_color =
+        resolve_strip_color(cx, "inactive-bar-strip-color", StripSurface::Page, Some(&model.target), model.page_color);
+    let page_strip = resolved_color.map(|opaque| {
         let (theme, l) = page_strip_theme(opaque);
         (opaque, theme, l)
     });
@@ -778,5 +894,77 @@ mod tests {
         let events = take_events();
         let reload = events.iter().find(|json| json.contains(r#""type":"nav_reload""#)).unwrap_or_else(|| panic!("{events:#?}"));
         assert!(reload.contains(&key(3).uuid().to_string()), "it names its own tab: {reload}");
+    }
+
+    /// URL bar color transitions:
+    /// 1. Same-tab color changes animate smoothly directly from old -> new color
+    ///    (never snapping on frame 1 even after sitting idle).
+    /// 2. A transient `None` (black/default) mid-navigation on the same tab holds
+    ///    the previous color instead of flashing to default, then animates straight
+    ///    to the new page color.
+    /// 3. Switching to a different tab cuts instantaneously with zero animation.
+    #[test]
+    fn url_bar_color_animates_on_same_tab_never_flashes_default_and_cuts_on_tab_switch() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use secant::prelude::*;
+        use secant_kit::chrome::StripSurface;
+
+        let white = crate::ui_types::Hsla::from(crate::ui_types::rgb(0xFFFFFF));
+        let navy = crate::ui_types::Hsla::from(crate::ui_types::rgb(0x102040));
+        let crimson = crate::ui_types::Hsla::from(crate::ui_types::rgb(0xB02030));
+
+        #[derive(Clone, Default, PartialEq)]
+        struct StripInput(Option<TabKey>, Option<crate::ui_types::Hsla>);
+
+        let observed: Rc<RefCell<Option<crate::ui_types::Hsla>>> = Rc::new(RefCell::new(None));
+        let obs = observed.clone();
+        let mut ui = Ui::new(
+            ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark },
+            move |cx| {
+                let StripInput(tab, color) = (*cx.read::<StripInput>()).clone();
+                let shown = super::resolve_strip_color(cx, "test-strip-color", StripSurface::Page, tab.as_ref(), color);
+                *obs.borrow_mut() = shown;
+                el().size(100.0, 32.0)
+            },
+        );
+
+        // Settle on Tab 1 with white, then sit idle for 5 seconds.
+        ui.provide(StripInput(Some(key(1)), Some(white)));
+        ui.frame_at(100.0, 32.0, 0.0);
+        ui.frame_at(100.0, 32.0, 0.016);
+        assert_eq!(*observed.borrow(), Some(white));
+        assert!(!ui.animating());
+
+        // Same-tab link click: transient None must HOLD white (never flash to default/black).
+        ui.provide(StripInput(Some(key(1)), None));
+        ui.frame_at(100.0, 32.0, 5.0);
+        assert_eq!(*observed.borrow(), Some(white), "transient None must hold previous color");
+        assert!(!ui.animating(), "holding steady color should not animate");
+
+        // New page paints navy on Tab 1: starts at white on frame 0 and animates smoothly -> navy.
+        ui.provide(StripInput(Some(key(1)), Some(navy)));
+        ui.frame_at(100.0, 32.0, 5.05);
+        assert_eq!(*observed.borrow(), Some(white), "frame 0 of same-tab transition starts at old color");
+        assert!(ui.animating(), "same-tab color change must animate");
+
+        // Mid-transition (+80ms): blended cleanly between white and navy (strictly between in RGB).
+        ui.frame_at(100.0, 32.0, 5.13);
+        let mid_rgb = crate::ui_types::Rgba::from(observed.borrow().expect("mid color"));
+        let navy_rgb = crate::ui_types::Rgba::from(navy);
+        assert!(mid_rgb.r < 0.95 && mid_rgb.r > navy_rgb.r + 0.05, "mid red channel blended: {mid_rgb:?}");
+        assert!(ui.animating());
+
+        // Settled (+280ms): lands on navy.
+        ui.frame_at(100.0, 32.0, 5.33);
+        assert_eq!(*observed.borrow(), Some(navy), "settled on new page color");
+        assert!(!ui.animating());
+
+        // Switch to Tab 2 (crimson): cuts IMMEDIATELY on frame 0 with zero animation!
+        ui.provide(StripInput(Some(key(2)), Some(crimson)));
+        ui.frame_at(100.0, 32.0, 6.0);
+        assert_eq!(*observed.borrow(), Some(crimson), "tab switch must cut immediately");
+        assert!(!ui.animating(), "tab switch must NOT animate");
     }
 }
