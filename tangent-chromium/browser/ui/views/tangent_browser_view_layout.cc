@@ -249,6 +249,7 @@ void TangentBrowserViewLayout::PlacePanes() {
     published_dividers_ = dividers;
     SetDevToolsDividersGpuiMac(browser_view_->gpui_handle(), dividers);
   }
+  browser_view_->SyncIslandGapBackground(!dividers.empty());
   // The panes' NSView frames just moved (a divider drag step, a split
   // ratio, a shown pane): commit them in this tick's Core Animation
   // transaction, with the overlay frame that drew the bars, rings and

@@ -298,6 +298,11 @@ class TangentBrowserView : public BrowserView,
   // Purely project THIS viewport's committed DisplayedPresentation plus its
   // checked native receipt; host occupancy is never an input.
   void UpdateSpaceEmptyState();
+  // Keep `ContentsWebView`'s opaque safety background off whenever the island
+  // has an internal divider gap (split view or docked DevTools) so the frosted
+  // space frame shows cleanly through the 8pt separator instead of Chromium's
+  // flat dark grey default background.
+  void SyncIslandGapBackground(bool has_gap);
   CommittedSurface ProjectCommittedSurfaceForTesting() const;
 
   // Project DisplayedPresentation::RemoteActive into the pure-GPUI overlay

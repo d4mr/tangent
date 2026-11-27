@@ -1170,6 +1170,13 @@ impl OverlayRoot {
         self.chrome_keyboard = held;
         if held && !self.ui.has_focus() {
             self.ui.focus_first();
+        } else if !held && self.rename.is_some() {
+            if self.ui.focused_key() == Some(super::secant_rename::FIELD) {
+                self.ui.blur();
+            }
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Commit));
+            }
         } else if !held && self.ui.has_focus() && self.ui.text_input_rect().is_none() {
             self.ui.blur();
         }
@@ -1253,6 +1260,12 @@ impl OverlayRoot {
             && !self.ui.rect_of_key(super::secant_theme_picker::PANEL).is_some_and(|[rx, ry, w, h]| {
                 (x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h
             });
+        // An open inline rename commits on any press outside its field
+        // (sidebar, top bar, or web page).
+        let outside_rename = self.rename.is_some()
+            && self.ui.rect_of_key(super::secant_rename::FIELD).is_some_and(|[rx, ry, w, h]| {
+                !((x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h)
+            });
         if outside_picker && matches!(kind, 3 | 5 | 6 | 7) {
             return self.settle(true);
         }
@@ -1298,6 +1311,14 @@ impl OverlayRoot {
             }
             if let Some(host) = &self.sidebar {
                 host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
+            }
+        }
+        if outside_rename && kind == 0 {
+            if self.ui.focused_key() == Some(super::secant_rename::FIELD) {
+                self.ui.blur();
+            }
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Commit));
             }
         }
         // The live divider drag is tracked at the window's level, wherever the

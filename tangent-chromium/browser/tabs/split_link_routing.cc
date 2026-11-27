@@ -120,7 +120,12 @@ bool MaybeOpenLinkInSplit(content::WebContents* source,
   if (!source || !params.url.is_valid()) {
     return false;
   }
+  const bool links_in_other =
+      OpensLinksInOtherPane(source) && IsSplitPane(source) &&
+      (params.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
+       params.disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB);
   const bool split_open =
+      links_in_other ||
       params.disposition == WindowOpenDisposition::NEW_SPLIT_VIEW ||
       (params.disposition == WindowOpenDisposition::NEW_WINDOW &&
        TakeOptionShiftClick(source));

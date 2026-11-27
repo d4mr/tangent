@@ -1887,13 +1887,13 @@ impl BrowserFrame {
                 let mut state = self.state.borrow_mut();
                 state.collapsed_today_splits.remove(&group);
                 let seed = state.today_split_names.get(&group).cloned().unwrap_or_else(|| {
-                    state
-                        .tabs
-                        .iter()
-                        .filter(|tab| tab.split_group == group)
-                        .map(|tab| tab.title.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" + ")
+                    crate::state::default_split_title(
+                        state
+                            .tabs
+                            .iter()
+                            .filter(|tab| tab.split_group == group)
+                            .map(|tab| (tab.title.as_str(), tab.url.as_str())),
+                    )
                 });
                 state.begin_rename(crate::state::Rename {
                     target: crate::state::RenameTarget::TodaySplit(group),

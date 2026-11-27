@@ -199,7 +199,7 @@ fn a_tab_in_a_split_never_splits_again() {
 #[test]
 fn a_tab_dropped_high_on_a_split_header_lands_before_the_split() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3");
     let start = centre(&mut cx, Role::Tab, "Tab 4");
     let to = ((x0 + x1) / 2.0, top + 6.0);
     cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
@@ -238,49 +238,105 @@ fn grabbing_a_split_half_to_drag_it_shows_nothing() {
 }
 
 #[test]
-fn a_split_is_a_minimal_folder_with_full_width_panes_and_scales_to_many() {
+fn a_split_is_a_minimal_folder_with_indented_panes_clear_of_the_rail_and_scales_to_many() {
     fn three_way(state: &mut WindowState) {
         seed(state);
         state.tabs[2].split_group = 5;
         state.tabs[3].split_group = 5;
         state.tabs[4].split_group = 5;
+        state.active_tab_id = Some(key(2));
     }
     let mut cx = SecantDriver::mount_product(three_way);
-    let header = bounds(&mut cx, Role::Tab, "Tab 2 + Tab 3 + Tab 4");
+    let header = bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3 · Tab 4");
     let p0 = bounds(&mut cx, Role::Tab, "Tab 2");
     let p1 = bounds(&mut cx, Role::Tab, "Tab 3");
     let p2 = bounds(&mut cx, Role::Tab, "Tab 4");
     let single = bounds(&mut cx, Role::Tab, "Tab 0");
     assert!(header[3] <= p0[1] && p0[3] <= p1[1] && p1[3] <= p2[1], "vertical minimal folder stack: {header:?} {p0:?} {p1:?} {p2:?}");
-    assert_eq!(p0[2] - p0[0], single[2] - single[0], "each pane is a full-width row");
-    assert_eq!(p1[2] - p1[0], single[2] - single[0], "second pane is full width");
-    assert_eq!(p2[2] - p2[0], single[2] - single[0], "third pane is full width");
-    // Clicking the header collapses the split folder; clicking again expands it.
-    press(&mut cx, header);
+    // Child tab pills start cleanly past the vertical guide rail so the rail
+    // never runs underneath a selected child's candy pill.
+    let rail = cx.rect_of_key("split-guide-rail").expect("split guide rail present");
+    assert!(rail[0] + rail[2] < p0[0], "guide rail ({rail:?}) stays strictly to the left of child pill ({p0:?})");
+    assert!((p0[2] - single[2]).abs() < 1.0 && (p1[2] - single[2]).abs() < 1.0 && (p2[2] - single[2]).abs() < 1.0, "child pills align flush on the trailing edge");
+    // The disclosure beside the active split's header folds and unfolds it.
+    let fold = bounds(&mut cx, Role::Button, "Tab 2 panes");
+    press(&mut cx, fold);
     assert!(!labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" || t == "Tab 3" || t == "Tab 4"), "collapsed hides child panes");
     press(&mut cx, fold);
-    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" && labels(&mut cx, Role::Tab).contains(&"Tab 4".to_string())), "expanded restores all panes");
+    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2") && labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 4"), "expanded restores all panes");
 }
 
 #[test]
-fn double_clicking_a_today_split_header_renames_it_inline() {
+fn clicking_an_inactive_split_header_switches_to_it_immediately() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    // Active tab is Tab 0 (outside the split); collapse the split first via state.
+    cx.host(|state| {
+        state.collapsed_today_splits.insert(5);
+    });
+    let header = bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3");
+    take_events();
+    press(&mut cx, header);
+    let events = take_events();
+    assert!(
+        events.iter().any(|json| json.contains("tab_selected") && json.contains(&key(2).uuid().to_string())),
+        "clicking an inactive combined split switches directly to it: {events:#?}"
+    );
+    // Still collapsed as a combined tab, until its disclosure is pressed.
+    assert!(!labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2"), "switching keeps collapsed state until the disclosure is pressed");
+    cx.host(|state| state.active_tab_id = Some(key(2)));
+    let fold = bounds(&mut cx, Role::Button, "Tab 2 panes");
+    press(&mut cx, fold);
+    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" && labels(&mut cx, Role::Tab).contains(&"Tab 3".to_string())), "the disclosure expands it");
+}
+
+#[test]
+fn double_clicking_a_today_split_header_renames_it_inline_and_outside_click_commits() {
+    let mut cx = SecantDriver::mount_product(with_split);
+    let header = centre(&mut cx, Role::Tab, "Tab 2 · Tab 3");
     cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     cx.mouse(0, header.0, header.1, 0, 0, 2);
     cx.mouse(1, header.0, header.1, 0, 0, 2);
     assert!(labels(&mut cx, Role::TextInput).iter().any(|l| l == "Rename"), "inline rename field opened: {:?}", labels(&mut cx, Role::TextInput));
     cx.key(&Keystroke::parse("cmd-a"));
     type_text(&mut cx, "Research");
-    cx.key(&Keystroke::parse("enter"));
-    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Research"), "custom split name shown on header: {:?}", labels(&mut cx, Role::Tab));
+    // Clicking outside the rename input exits edit mode and commits the edit.
+    let outside = centre(&mut cx, Role::Tab, "Tab 0");
+    cx.mouse(0, outside.0, outside.1, 0, 0, 1);
+    cx.mouse(1, outside.0, outside.1, 0, 0, 1);
+    assert!(!labels(&mut cx, Role::TextInput).iter().any(|l| l == "Rename"), "clicking outside exits inline rename");
+    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Research"), "custom split name committed on outside click: {:?}", labels(&mut cx, Role::Tab));
     assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Tab 2"), "panes stay addressable underneath");
+}
+
+#[test]
+fn default_split_title_shortens_verbose_page_titles() {
+    assert_eq!(
+        crate::state::default_split_title([
+            ("Gmail: Secure, AI-Powered Email for Everyone", "https://mail.google.com/"),
+            ("Wikipedia, the free encyclopedia", "https://en.wikipedia.org/"),
+        ]),
+        "Gmail · Wikipedia"
+    );
+    assert_eq!(
+        crate::state::default_split_title([
+            ("(14) Inbox - you@example.com - Gmail", "https://mail.google.com/"),
+            ("GitHub · Build and ship software on a single, collaborative platform", "https://github.com/"),
+        ]),
+        "Inbox · GitHub"
+    );
+    assert_eq!(
+        crate::state::default_split_title([
+            ("", "https://www.linear.app/inbox"),
+            ("Docs", "https://docs.example/"),
+        ]),
+        "Linear · Docs"
+    );
 }
 
 #[test]
 fn a_press_on_the_indicator_separates_the_split() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    let header = centre(&mut cx, Role::Tab, "Tab 2 · Tab 3");
     cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     let at = centre(&mut cx, Role::Button, "Unsplit Tab 2");
     take_events();
@@ -296,7 +352,7 @@ fn a_press_on_the_indicator_separates_the_split() {
 #[test]
 fn a_right_press_on_the_indicator_opens_the_split_menu() {
     let mut cx = SecantDriver::mount_product(with_split);
-    let header = centre(&mut cx, Role::Tab, "Tab 2 + Tab 3");
+    let header = centre(&mut cx, Role::Tab, "Tab 2 · Tab 3");
     cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     let at = centre(&mut cx, Role::Button, "Unsplit Tab 2");
     take_events();
@@ -738,7 +794,7 @@ fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
     let key = state.saved_tabs[0].key();
     let split = state.saved_split(space, &key).expect("two rows: a saved split");
     assert_eq!((split.layout, split.panes), (SplitLayout::Stacked, [1, 2]));
-    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Docs + Mail");
+    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Docs · Mail");
     state.saved_tabs[0].title = "Research".into();
     assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Research");
 
@@ -764,14 +820,14 @@ fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
 fn an_unnamed_saved_split_is_a_minimal_folder_whose_panes_are_each_addressable() {
     let mut cx = SecantDriver::mount_product(saved_split);
     let (header, docs, mail, notes) = (
-        bounds(&mut cx, Role::Tab, "Docs + Mail"),
+        bounds(&mut cx, Role::Tab, "Docs · Mail"),
         bounds(&mut cx, Role::Tab, "Docs"),
         bounds(&mut cx, Role::Tab, "Mail"),
         bounds(&mut cx, Role::Tab, "Notes"),
     );
     assert!(header[3] <= docs[1] && docs[3] <= mail[1] && mail[3] <= notes[1], "vertical minimal folder stack");
-    assert_eq!(docs[2] - docs[0], notes[2] - notes[0], "full-width pane row");
-    assert_eq!(mail[2] - mail[0], notes[2] - notes[0], "full-width pane row");
+    assert!(docs[0] > header[0] && mail[0] > header[0], "child pills are indented cleanly past the guide rail");
+    assert!((docs[2] - notes[2]).abs() < 1.0 && (mail[2] - notes[2]).abs() < 1.0, "child pills align flush on trailing edge");
     take_events();
     press(&mut cx, mail);
     let events = take_events();
@@ -789,21 +845,32 @@ fn an_unnamed_saved_split_is_a_minimal_folder_whose_panes_are_each_addressable()
 }
 
 #[test]
-fn a_named_saved_split_keeps_its_panes_addressable_and_folds_on_header_click() {
+fn a_named_saved_split_switches_when_inactive_and_folds_by_its_disclosure() {
     fn named(state: &mut WindowState) {
         saved_split(state);
         state.saved_tabs[0].title = "Research".into();
         state.saved_tabs[0].icon = "phosphor:books".into();
+        state.saved_tabs[1].tab_key = Some(key(2));
+        state.saved_tabs[2].tab_key = Some(key(3));
     }
     let mut cx = SecantDriver::mount_product(named);
     let header = bounds(&mut cx, Role::Tab, "Research");
     let docs = bounds(&mut cx, Role::Tab, "Docs");
     assert!(header[3] <= docs[1], "panes sit directly underneath the named split header");
-    // Clicking the header collapses and expands the minimal folder.
+    // Inactive: clicking the header switches directly to the split.
+    take_events();
     press(&mut cx, header);
+    let events = take_events();
+    let activated = saved_events(&events, "saved_tab_activated");
+    assert_eq!(activated.len(), 1, "clicking inactive saved split header activates it: {events:#?}");
+    assert!(activated[0].contains(&saved_uuid(2)), "activates lead pane: {}", activated[0]);
+    // Active: its disclosure collapses and expands the minimal folder.
+    cx.host(|state| state.active_tab_id = Some(key(2)));
+    let fold = bounds(&mut cx, Role::Button, "Research panes");
+    press(&mut cx, fold);
     assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "collapsed hides panes");
     press(&mut cx, fold);
-    assert!(labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" && labels(&mut cx, Role::Tab).contains(&"Mail".to_string())), "expanded shows panes again");
+    assert!(labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs") && labels(&mut cx, Role::Tab).iter().any(|row| row == "Mail"), "expanded shows panes again");
 }
 
 #[test]
@@ -819,20 +886,20 @@ fn the_saved_split_tiles_end_control_unloads_a_loaded_split_and_removes_an_unloa
     }
     let mut cx = SecantDriver::mount_product(loaded);
     assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Tab 7"), "a loaded saved split's tabs are not in Today");
-    let header = bounds(&mut cx, Role::Tab, "Docs + Mail");
+    let header = bounds(&mut cx, Role::Tab, "Docs · Mail");
     cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
     take_events();
-    cx.a11y_click(Role::Button, "Unload Docs + Mail");
+    cx.a11y_click(Role::Button, "Unload Docs · Mail");
     let events = take_events();
     let unloads = saved_events(&events, "saved_tab_unloaded");
     assert_eq!(unloads.len(), 1, "{events:#?}");
     assert!(unloads[0].contains(&saved_uuid(1)), "both panes unload: {}", unloads[0]);
 
     let mut cx = SecantDriver::mount_product(saved_split);
-    let header = bounds(&mut cx, Role::Tab, "Docs + Mail");
+    let header = bounds(&mut cx, Role::Tab, "Docs · Mail");
     cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
     take_events();
-    cx.a11y_click(Role::Button, "Remove Docs + Mail");
+    cx.a11y_click(Role::Button, "Remove Docs · Mail");
     let events = take_events();
     let removes = saved_events(&events, "saved_tab_removed");
     assert_eq!(removes.len(), 1, "{events:#?}");

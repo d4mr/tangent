@@ -759,12 +759,27 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   }
 
   // Content and an unverified content effect keep the opaque safety layer
-  // behind the island. The latter is a degraded receipt failure that the
-  // serialized refresh path will resolve or fail closed; it is never derived
-  // from some other viewport's host occupancy.
-  clear_contents_web(/*background_visible=*/true);
+  // behind a single-page island, but hide it when split view or docked
+  // DevTools opens an 8pt gap between cards so the space frame shows cleanly
+  // through the separator instead of Chromium's flat grey fallback.
+  const bool has_island_gap =
+      (transplant_controller_ && transplant_controller_->is_split()) ||
+      (devtools_dock_presenter_ &&
+       (devtools_dock_presenter_->BoundFrontendContents(0) ||
+        devtools_dock_presenter_->BoundFrontendContents(1)));
+  clear_contents_web(/*background_visible=*/!has_island_gap);
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
   empty_state_ = false;
+}
+
+void TangentBrowserView::SyncIslandGapBackground(bool has_gap) {
+  if (empty_state_ || ghost_active_ || space_draft_generation_.has_value()) {
+    return;
+  }
+  if (ContentsWebView* contents_web =
+          multi_contents_view()->GetActiveContentsView()) {
+    contents_web->SetBackgroundVisible(!has_gap);
+  }
 }
 
 TangentBrowserView::CommittedSurface

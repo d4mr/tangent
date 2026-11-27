@@ -27,9 +27,10 @@ mount
   names Button "Remove Essay"
   names Button "New Tab"
   names TabList "Tabs"
-  names Group "Alpha + Beta"
-  names Tab "Alpha + Beta"
+  names Group "Alpha · Beta"
+  names Tab "Alpha · Beta"
   names Button "Unsplit Alpha"
+  names Button "Alpha panes" expanded
   names Tab "Alpha"
   names Button "Close Alpha"
   names Tab "Beta" selected
@@ -45,6 +46,7 @@ mount
   focus Window
 step 0: click Tab "Beta"
   took down false, up false
+  zones cleared
   event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000002"}}
   zones present
   focus Tab "Beta"
@@ -57,7 +59,8 @@ step 3: host: the pair dissolves
   model - today live:00000000-0000-0000-0000-000000000002 "Beta" active split7
   model + today live:00000000-0000-0000-0000-000000000001 "Alpha"
   model + today live:00000000-0000-0000-0000-000000000002 "Beta" active
-  names - Group "Alpha + Beta"
-  names - Tab "Alpha + Beta"
+  names - Group "Alpha · Beta"
+  names - Tab "Alpha · Beta"
   names - Button "Unsplit Alpha"
+  names - Button "Alpha panes" expanded
   focus Window

@@ -1824,13 +1824,18 @@ impl WindowState {
             .split
     }
 
-    /// What a saved split is called: its custom name, or its panes' titles
-    /// joined (an unnamed split's folder title is empty).
+    /// What a saved split is called: its custom name, or a concise joined label
+    /// from its panes' titles/hosts (an unnamed split's folder title is empty).
     pub fn saved_split_title(&self, folder: &SavedTab, split: &SavedSplitRows) -> String {
         if !folder.title.is_empty() {
             return folder.title.clone();
         }
-        split.panes.map(|index| self.saved_tabs[index].title.as_str()).join(" + ")
+        default_split_title(
+            split
+                .panes
+                .iter()
+                .map(|&index| (self.saved_tabs[index].title.as_str(), self.saved_tabs[index].url.as_str())),
+        )
     }
 
     pub fn saved_is_active(&self, row: &SavedTab) -> bool {
@@ -2812,6 +2817,94 @@ mod sealed_window_tests {
             "delayed durable projections remain structurally refused"
         );
     }
+}
+
+/// Short label for one pane in an unnamed split folder's header: strips unread
+/// count prefixes (`(3) `) and long taglines after common title delimiters (`:
+/// `, ` — `, ` | `, ` · `, ` - `, `, `), falling back to the URL's clean host
+/// when the title is empty.
+pub fn short_split_label(title: &str, url: &str, max_chars: usize) -> String {
+    let mut s = title.trim();
+    // Strip leading notification badges like "(12) " or "[3] ".
+    if let Some(rest) = s.strip_prefix('(')
+        && let Some((badge, tail)) = rest.split_once(')')
+        && !badge.is_empty()
+        && badge.chars().all(|c| c.is_ascii_digit() || c == '+')
+    {
+        s = tail.trim_start();
+    } else if let Some(rest) = s.strip_prefix('[')
+        && let Some((badge, tail)) = rest.split_once(']')
+        && !badge.is_empty()
+        && badge.chars().all(|c| c.is_ascii_digit() || c == '+')
+    {
+        s = tail.trim_start();
+    }
+    // Pull the concise leading name before common site-name delimiters.
+    for sep in [": ", " | ", " — ", " – ", " · ", " - ", ", "] {
+        if let Some((head, _)) = s.split_once(sep) {
+            let head = head.trim();
+            if head.chars().count() >= 2 {
+                s = head;
+            }
+        }
+    }
+    let fallback;
+    if s.is_empty() {
+        fallback = clean_host_label(url);
+        s = fallback.as_str();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    // Truncate cleanly on a word boundary when possible.
+    let mut cut: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    if let Some(space) = cut.rfind(' ')
+        && space >= max_chars / 2
+    {
+        cut.truncate(space);
+    }
+    let cut = cut.trim_end_matches(|c: char| !c.is_alphanumeric());
+    format!("{cut}…")
+}
+
+fn clean_host_label(url: &str) -> String {
+    let rest = url
+        .split_once("://")
+        .map_or(url, |(_, after)| after)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.");
+    let label = rest.split('.').next().unwrap_or(rest);
+    let mut chars = label.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Tab".to_string(),
+    }
+}
+
+/// Concise automatic title for an unnamed split folder (Today or Saved),
+/// e.g. `"Gmail · Wikipedia"` or `"Docs · Mail · Notes"` / `"Docs · Mail +2"`.
+pub fn default_split_title<'a>(panes: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let panes: Vec<(&'a str, &'a str)> = panes.into_iter().collect();
+    let max_each = if panes.len() <= 2 { 14 } else { 10 };
+    if panes.len() > 3 {
+        let head = panes
+            .iter()
+            .take(2)
+            .map(|&(title, url)| short_split_label(title, url, max_each))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        return format!("{head} +{}", panes.len() - 2);
+    }
+    panes
+        .iter()
+        .map(|&(title, url)| short_split_label(title, url, max_each))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Flat-order iterator over space `id`'s Saved-section rows (non-favorite,

@@ -3,6 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
+#include "components/tabs/public/split_tab_data.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -843,14 +844,28 @@ void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
   }
   tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(live.contents);
   if (tab && tab->IsSplit()) {
-    // The link replaces the OTHER pane; the replaced tab stays in Today.
-    // A saved split's panes are its rows: a new tab in one's place would
-    // leave the split showing a page it does not hold, so it is refused.
-    if (saved_tabs_->SavedSplitFolderOf(source)) {
-      VLOG(1) << "Tangent: a saved split's pane is not replaced by a link";
-      return;
+    // Already in a split: navigate the OTHER pane in-place rather than
+    // spawning a new tab and evicting the existing partner out of the split
+    // group. Works identically for Today splits and Saved splits, keeps the
+    // group intact, preserves Back/Forward history in the other pane, and
+    // leaves focus on the source pane.
+    BrowserWindowInterface* home = tab->GetBrowserWindowInterface();
+    TabStripModel* model = home ? home->GetTabStripModel() : nullptr;
+    split_tabs::SplitTabData* data =
+        model ? model->GetSplitData(*tab->GetSplit()) : nullptr;
+    if (data) {
+      for (tabs::TabInterface* pane_tab : data->ListTabs()) {
+        content::WebContents* other = pane_tab ? pane_tab->GetContents() : nullptr;
+        if (other && other != live.contents) {
+          if (!TangentContentEngine::RouteLoad(other, url)) {
+            other->GetController().LoadURL(url, content::Referrer(),
+                                           ui::PAGE_TRANSITION_LINK,
+                                           std::string());
+          }
+          return;
+        }
+      }
     }
-    service->OpenUrlReplacingOtherPane(viewport_id_, std::move(source), url);
     return;
   }
   service->OpenUrlInSplit(viewport_id_, std::move(source), url,
