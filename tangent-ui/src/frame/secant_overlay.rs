@@ -696,7 +696,7 @@ pub(crate) struct OverlayRoot {
 
 /// secant-kit's command bar panel: its key and corner radius.
 const PALETTE_PANEL: &str = "palette";
-const PALETTE_RADIUS: f32 = 10.0;
+const PALETTE_RADIUS: f32 = 14.0;
 /// secant-kit's top-bar notice pill, inside the bar: its key and radius.
 const NOTICE_PILL: &str = "notice";
 const NOTICE_RADIUS: f32 = 17.0;

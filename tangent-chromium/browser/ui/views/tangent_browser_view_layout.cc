@@ -245,7 +245,8 @@ void TangentBrowserViewLayout::PlacePanes() {
       dividers.push_back(divider);
     }
   }
-  if (dividers != published_dividers_ && browser_view_->gpui_handle()) {
+  if (!browser_view_->is_sidebar_resizing() &&
+      dividers != published_dividers_ && browser_view_->gpui_handle()) {
     published_dividers_ = dividers;
     SetDevToolsDividersGpuiMac(browser_view_->gpui_handle(), dividers);
   }

@@ -54,17 +54,17 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   // there. The GPUI chrome moves the expand affordance inline into the top
   // bar's nav cluster while collapsed (top_bar.rs "sidebar-expand").
   SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() <= 8);
-  // During an active sidebar drag, freeze Chromium's Views/Blink layout
-  // completely and glide+crop the already-rendered compositor layer in
-  // hardware at locked 120fps (`SetIslandClipGpuiMac`). A single Chromium
-  // layout runs when the drag ends (`OnEventSidebarResizeEnded`), avoiding
-  // 60+ full web-page reflows/sec that otherwise starve the 120Hz frame clock.
+  // During an active sidebar drag, glide+crop the compositor layer at locked
+  // 120fps (`SetIslandClipGpuiMac`) relative to Chromium's last presented
+  // `sidebar_resize_anchor_x_`, and schedule a single backpressured, paced
+  // best-effort live reflow (~30Hz max, never piling up) off the 120Hz tick.
   if (sidebar_resizing_) {
     if (!sidebar_resize_anchor_x_.has_value()) {
       sidebar_resize_anchor_x_ = bounds.x();
     }
     SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,
                          sidebar_resize_anchor_x_);
+    MaybeScheduleLiveSidebarResize();
     return;
   }
   SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,

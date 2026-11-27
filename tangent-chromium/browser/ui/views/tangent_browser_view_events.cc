@@ -730,14 +730,98 @@ void TangentBrowserView::OnEventSpaceIconChanged(const base::DictValue& event) {
 void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
   sidebar_resizing_ = true;
   ++sidebar_resize_epoch_;
+  sidebar_resize_commit_in_flight_ = false;
+  sidebar_resize_live_timer_.Stop();
   if (!sidebar_resize_anchor_x_.has_value() && !gpui_content_bounds_.IsEmpty()) {
     sidebar_resize_anchor_x_ = gpui_content_bounds_.x();
   }
   UpdateGpuiMouseIntercept();
 }
 
+void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
+  if (!sidebar_resizing_ || sidebar_resize_commit_in_flight_ ||
+      sidebar_resize_live_timer_.IsRunning() || !tangent_layout_) {
+    return;
+  }
+  if (!sidebar_resize_anchor_x_.has_value() || gpui_content_bounds_.IsEmpty() ||
+      *sidebar_resize_anchor_x_ == gpui_content_bounds_.x()) {
+    return;
+  }
+  // Best-effort live reflow paced to ~30Hz max with single-in-flight
+  // backpressure: the sidebar glides at 120fps while Chromium catches up at
+  // whatever rate the page can sustain without piling up reflows.
+  constexpr base::TimeDelta kMinInterval = base::Milliseconds(32);
+  const base::TimeDelta elapsed =
+      base::TimeTicks::Now() - sidebar_resize_last_commit_time_;
+  const base::TimeDelta delay =
+      elapsed >= kMinInterval ? base::TimeDelta() : (kMinInterval - elapsed);
+  sidebar_resize_live_timer_.Start(
+      FROM_HERE, delay,
+      base::BindOnce(&TangentBrowserView::RunLiveSidebarResizeStep,
+                     base::Unretained(this)));
+}
+
+void TangentBrowserView::RunLiveSidebarResizeStep() {
+  if (!sidebar_resizing_ || sidebar_resize_commit_in_flight_ ||
+      !tangent_layout_) {
+    return;
+  }
+  if (!sidebar_resize_anchor_x_.has_value() || gpui_content_bounds_.IsEmpty() ||
+      *sidebar_resize_anchor_x_ == gpui_content_bounds_.x()) {
+    return;
+  }
+  sidebar_resize_commit_in_flight_ = true;
+  sidebar_resize_last_commit_time_ = base::TimeTicks::Now();
+  const int committed_x = gpui_content_bounds_.x();
+  const uint64_t epoch = sidebar_resize_epoch_;
+
+  // Lightweight pane-only placement (skips full BrowserView layout, recursive
+  // child zeroing, and AppKit cursor-rect invalidation).
+  tangent_layout_->PlacePanes();
+
+  if (views::Widget* widget = GetWidget()) {
+    if (ui::Compositor* compositor = widget->GetCompositor()) {
+      compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> self, uint64_t expected_epoch,
+             int presented_x, const viz::FrameTimingDetails&) {
+            if (!self || self->sidebar_resize_epoch_ != expected_epoch) {
+              return;
+            }
+            self->sidebar_resize_commit_in_flight_ = false;
+            if (!self->sidebar_resizing_) {
+              return;
+            }
+            // Chromium's compositor now presents the page at `presented_x`:
+            // advance the anchor seamlessly while keeping the left edge
+            // glued to live `gpui_content_bounds_.x()`, then pace the next
+            // step if the drag has moved further.
+            self->sidebar_resize_anchor_x_ = presented_x;
+            if (self->gpui_handle_) {
+              SetIslandClipGpuiMac(self->gpui_handle_,
+                                   self->gpui_content_bounds_,
+                                   self->gpui_corner_radius_,
+                                   self->sidebar_resize_anchor_x_);
+              self->NoteCoreAnimationMutated();
+            }
+            self->MaybeScheduleLiveSidebarResize();
+          },
+          weak_factory_.GetWeakPtr(), epoch, committed_x));
+      return;
+    }
+  }
+  sidebar_resize_commit_in_flight_ = false;
+  sidebar_resize_anchor_x_ = committed_x;
+  if (gpui_handle_) {
+    SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_,
+                         gpui_corner_radius_, sidebar_resize_anchor_x_);
+    NoteCoreAnimationMutated();
+  }
+}
+
 void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
   sidebar_resizing_ = false;
+  sidebar_resize_live_timer_.Stop();
+  sidebar_resize_commit_in_flight_ = false;
   const uint64_t epoch = ++sidebar_resize_epoch_;
   if (gpui_handle_) {
     gfx::Rect resize_zone;
