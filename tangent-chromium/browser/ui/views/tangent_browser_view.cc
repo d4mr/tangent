@@ -3,6 +3,8 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
@@ -910,6 +912,13 @@ void TangentBrowserView::OnTabStripModelChanged(
     }
   }
   BrowserView::OnTabStripModelChanged(tab_strip_model, change, selection);
+  if (tab_strip_model->closing_all() || IsCloseCommitted(browser()) ||
+      browser_shutdown::HasShutdownStarted()) {
+    // Once a window or process close is committed and CloseAllTabs is draining
+    // the strip, never re-attach surviving tabs into the viewport, pop PiP,
+    // flash the empty Landing state, or re-push shrinking tab lists to Secant.
+    return;
+  }
   if (!headless_home_browser_ && !startup_initialization_finished_) {
     // Stock restore inserts tabs while the viewport is still a physical shell.
     // Persisting or presenting those intermediate inserts is precisely the
@@ -994,6 +1003,10 @@ void TangentBrowserView::ScheduleTabStripProjectionSync() {
 
 void TangentBrowserView::RunTabStripProjectionSync() {
   tab_strip_projection_sync_pending_ = false;
+  if (browser()->tab_strip_model()->closing_all() ||
+      IsCloseCommitted(browser()) || browser_shutdown::HasShutdownStarted()) {
+    return;
+  }
   UpdateSpaceEmptyState();
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();

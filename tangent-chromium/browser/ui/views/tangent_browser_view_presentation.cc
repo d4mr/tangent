@@ -5,7 +5,9 @@
 
 #include "base/check_is_test.h"
 #include "base/command_line.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "content/public/common/content_switches.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
@@ -282,7 +284,8 @@ void TangentBrowserView::OnPresentationRefreshed(
 }
 
 void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
-  if (!headless_home_browser_) {
+  if (!headless_home_browser_ || browser()->tab_strip_model()->closing_all() ||
+      IsCloseCommitted(browser()) || browser_shutdown::HasShutdownStarted()) {
     return;
   }
   // Defer out of the host model's mutation. Move-to-window removes then
@@ -294,7 +297,10 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
       FROM_HERE,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> home_view) {
-            if (!home_view || !home_view->headless_home_browser_) {
+            if (!home_view || !home_view->headless_home_browser_ ||
+                home_view->browser()->tab_strip_model()->closing_all() ||
+                IsCloseCommitted(home_view->browser()) ||
+                browser_shutdown::HasShutdownStarted()) {
               return;
             }
             Browser* home = BrowserForInterface(home_view->browser());
@@ -417,6 +423,19 @@ void TangentBrowserView::Activate() {
     return;
   }
   BrowserView::Activate();
+}
+
+void TangentBrowserView::Close() {
+  if (gpui_handle_ && GetWidget() && GetWidget()->IsVisible() &&
+      (browser_shutdown::IsTryingToQuit() ||
+       browser_shutdown::HasShutdownStarted() ||
+       IsCloseCommitted(browser()))) {
+    // Once quit or close is committed (all beforeunload checks have already
+    // passed), hide the visible viewport immediately so CloseAllTabs draining
+    // across hosts never visibly flickers tabs unloading one by one.
+    GetWidget()->Hide();
+  }
+  BrowserView::Close();
 }
 
 bool TangentBrowserView::CanActivate() const {

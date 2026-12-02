@@ -536,6 +536,7 @@ class TangentBrowserView : public BrowserView,
   void Show() override;
   void ShowInactive() override;
   void Activate() override;
+  void Close() override;
   bool CanActivate() const override;
   void GetAccessiblePanes(std::vector<views::View*>* panes) override;
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;

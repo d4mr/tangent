@@ -3,6 +3,8 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent::browser_view_internal {
@@ -318,9 +320,12 @@ WindowProjectionFanoutState& GlobalWindowProjectionFanoutState() {
 void RunAllWindowProjectionFanout(bool sync_tabs,
                                   bool sync_saved,
                                   bool sync_peeks) {
+  if (browser_shutdown::HasShutdownStarted()) {
+    return;
+  }
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
     if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled()) {
+        window->IsDeleteScheduled() || IsCloseCommitted(window)) {
       continue;
     }
     TangentBrowserView* tangent_view = TangentBrowserView::ForBrowser(window);
