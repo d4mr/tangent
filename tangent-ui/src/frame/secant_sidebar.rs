@@ -1292,16 +1292,13 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
     if open {
         let rename = extras.rename.as_ref();
         let pane_rows: Vec<El> = panes.iter().map(|pane| today_row_in(cx, pane, rename, host, 0, true)).collect();
-        let mut body = column()
+        let body = column()
             .key("split-panes")
             .fill_width()
             .padding_sides([split_child_inset(0), 0.0, 0.0, 0.0])
             .gap(ROW_GAP)
             .child(split_guide_rail(0, any_active))
             .children(pane_rows);
-        if extras.sheet.is_none() {
-            body = body.enter(|e| e.opacity(0.0).translate(0.0, -4.0)).animate_look(secant::motion::SNAPPY);
-        }
         folder = folder.child(body);
     }
     folder
@@ -1430,16 +1427,13 @@ fn saved_split_folder(
                     .into()
             })
             .collect();
-        let mut body = column()
+        let body = column()
             .key("saved-split-panes")
             .fill_width()
             .padding_sides([split_child_inset(depth), 0.0, 0.0, 0.0])
             .gap(ROW_GAP)
             .child(split_guide_rail(depth, is_active))
             .children(pane_rows);
-        if extras.sheet.is_none() {
-            body = body.enter(|e| e.opacity(0.0).translate(0.0, -4.0)).animate_look(secant::motion::SNAPPY);
-        }
         folder = folder.child(body);
     }
     folder
