@@ -401,8 +401,17 @@ void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   const std::optional<InsertAnchor> anchor =
       ParseInsertAnchor(event, "before_saved_id");
+  std::optional<base::Uuid> folder_id;
+  if (const std::string* raw = event.FindString("folder_id");
+      raw && !raw->empty()) {
+    const base::Uuid parsed = base::Uuid::ParseLowercase(*raw);
+    if (parsed.is_valid()) {
+      folder_id = parsed;
+    }
+  }
   if (target && anchor) {
-    saved_tabs_->SaveTab(std::move(*target), SavedInsertBefore(*anchor));
+    saved_tabs_->SaveTab(std::move(*target), SavedInsertBefore(*anchor),
+                         std::move(folder_id));
   }
 }
 

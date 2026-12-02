@@ -314,24 +314,31 @@ impl Host {
     }
 
     /// A row dropped on the Saved rows at visible slot `slot`: a Today tab is
-    /// saved in front of the root-level row there (or appended); a Favorite or
-    /// Saved row moves to that folder/slot via `SavedTabMovedToFolder`.
+    /// saved in front of the target row (inside a folder when dropped there, or
+    /// at root); a Favorite or Saved row moves to that folder/slot via
+    /// `SavedTabMovedToFolder`.
     fn saved_dropped(&self, dragged: &EntryId, slot: usize) {
         match dragged {
             EntryId::Live(key) => {
-                let (anchor, split) = {
+                let (folder_id, anchor, split) = {
                     let state = self.state.borrow();
                     let Some(space) = state.active_space_id else { return };
                     let target = state.saved_slot_target(space, slot);
                     let split = state.tabs.iter().any(|tab| &tab.key == key && tab.split_group != 0);
-                    (target.parent_folder.is_none().then_some(target.before).flatten(), split)
+                    let folder_id = target.parent_folder.as_ref().map(|folder| folder.uuid().to_string());
+                    let anchor = if split {
+                        target.parent_folder.is_none().then_some(target.before).flatten()
+                    } else {
+                        target.before
+                    };
+                    (folder_id, anchor, split)
                 };
                 let before_saved_id = InsertBefore::saved(anchor.as_ref());
                 // A pane of a split saves the split, both tabs as one item.
                 self.emit(if split {
                     HostEvent::SplitSave { target: key.clone(), before_saved_id }
                 } else {
-                    HostEvent::TabSaveRequested { target: key.clone(), before_saved_id }
+                    HostEvent::TabSaveRequested { target: key.clone(), before_saved_id, folder_id }
                 });
             }
             EntryId::Saved(key) => {
@@ -381,27 +388,43 @@ impl Host {
     }
 
     /// A row dropped onto the middle of a saved folder: a Favorite or Saved
-    /// row moves into that folder at its end.
+    /// row moves into that folder at its end, and a Today tab is saved directly
+    /// into that folder.
     fn saved_dropped_into_folder(&self, dragged: &EntryId, folder_key: &SavedKey) {
-        let EntryId::Saved(key) = dragged else { return };
-        if key == folder_key {
-            return;
-        }
-        let target = {
-            let state = self.state.borrow();
-            let Some(space) = state.active_space_id else { return };
-            let Some(row) = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder) else { return };
-            let drop_target = crate::state::SavedDropTarget { parent_folder: Some(folder_key.clone()), before: None };
-            if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
-                return;
+        match dragged {
+            EntryId::Live(key) => {
+                let split = self.state.borrow().tabs.iter().any(|tab| &tab.key == key && tab.split_group != 0);
+                if split {
+                    self.emit(HostEvent::SplitSave { target: key.clone(), before_saved_id: InsertBefore::APPEND });
+                } else {
+                    self.emit(HostEvent::TabSaveRequested {
+                        target: key.clone(),
+                        before_saved_id: InsertBefore::APPEND,
+                        folder_id: Some(folder_key.uuid().to_string()),
+                    });
+                }
             }
-            row.target()
-        };
-        self.emit(HostEvent::SavedTabMovedToFolder {
-            target,
-            folder_id: folder_key.uuid().to_string(),
-            before_saved_id: InsertBefore::APPEND,
-        });
+            EntryId::Saved(key) => {
+                if key == folder_key {
+                    return;
+                }
+                let target = {
+                    let state = self.state.borrow();
+                    let Some(space) = state.active_space_id else { return };
+                    let Some(row) = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder) else { return };
+                    let drop_target = crate::state::SavedDropTarget { parent_folder: Some(folder_key.clone()), before: None };
+                    if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
+                        return;
+                    }
+                    row.target()
+                };
+                self.emit(HostEvent::SavedTabMovedToFolder {
+                    target,
+                    folder_id: folder_key.uuid().to_string(),
+                    before_saved_id: InsertBefore::APPEND,
+                });
+            }
+        }
     }
 
     /// A row dropped on the favourites grid at cell `slot`: a Today tab or a
@@ -1269,15 +1292,16 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
     if open {
         let rename = extras.rename.as_ref();
         let pane_rows: Vec<El> = panes.iter().map(|pane| today_row_in(cx, pane, rename, host, 0, true)).collect();
-        let body = column()
+        let mut body = column()
             .key("split-panes")
             .fill_width()
             .padding_sides([split_child_inset(0), 0.0, 0.0, 0.0])
             .gap(ROW_GAP)
             .child(split_guide_rail(0, any_active))
-            .children(pane_rows)
-            .enter(|e| e.opacity(0.0).translate(0.0, -4.0))
-            .animate_look(secant::motion::SNAPPY);
+            .children(pane_rows);
+        if extras.sheet.is_none() {
+            body = body.enter(|e| e.opacity(0.0).translate(0.0, -4.0)).animate_look(secant::motion::SNAPPY);
+        }
         folder = folder.child(body);
     }
     folder
@@ -1406,15 +1430,16 @@ fn saved_split_folder(
                     .into()
             })
             .collect();
-        let body = column()
+        let mut body = column()
             .key("saved-split-panes")
             .fill_width()
             .padding_sides([split_child_inset(depth), 0.0, 0.0, 0.0])
             .gap(ROW_GAP)
             .child(split_guide_rail(depth, is_active))
-            .children(pane_rows)
-            .enter(|e| e.opacity(0.0).translate(0.0, -4.0))
-            .animate_look(secant::motion::SNAPPY);
+            .children(pane_rows);
+        if extras.sheet.is_none() {
+            body = body.enter(|e| e.opacity(0.0).translate(0.0, -4.0)).animate_look(secant::motion::SNAPPY);
+        }
         folder = folder.child(body);
     }
     folder
@@ -1565,6 +1590,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                 // state as the button goes down; the host is not told).
                 let mut folder = folder_row(cx, row.entry.title.clone(), !collapsed)
                     .key(row_key(&row.entry.id))
+                    .indent(row.depth)
                     .renaming(renaming.is_some())
                     .press_on(PressOn::Down)
                     .claims(false)
@@ -1588,13 +1614,18 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                     });
                 while let Some((_, child)) = rows.next_if(|(_, child)| child.depth > row.depth) {
                     folder = folder.child(match &child.split {
-                        Some(split) => saved_split_folder(cx, child, split, 0, extras, host),
-                        None => saved_row(cx, &child.entry, 0, extras.rename.as_ref(), host),
+                        Some(split) => saved_split_folder(cx, child, split, child.depth, extras, host),
+                        None => saved_row(cx, &child.entry, child.depth, extras.rename.as_ref(), host),
                     });
                 }
+                let folder: El = if steady {
+                    cx.scope(format!("folder/{space}/{}", row_key(&row.entry.id)), |cx| folder.motion(cx).into())
+                } else {
+                    folder.into()
+                };
                 saved = match renaming {
                     // Over the folder's own row, its rows left as they are.
-                    Some(model) => saved.child(super::secant_rename::over_row(cx, folder.into(), row.depth + 1, model, None, host)),
+                    Some(model) => saved.child(super::secant_rename::over_row(cx, folder, row.depth, model, None, host)),
                     None => saved.child(folder),
                 };
             }

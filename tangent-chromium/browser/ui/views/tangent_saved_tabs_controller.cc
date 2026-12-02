@@ -27,7 +27,8 @@ TangentSavedTabsController::~TangentSavedTabsController() = default;
 
 void TangentSavedTabsController::SaveTab(
     workspace::TabTarget target,
-    std::optional<TangentSavedTabBridge::InsertBefore> before) {
+    std::optional<TangentSavedTabBridge::InsertBefore> before,
+    std::optional<base::Uuid> folder_id) {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const auto resolved = service->Resolve(target);
   if (!resolved || !resolved.space_id || resolved.is_favorite) {
@@ -52,12 +53,20 @@ void TangentSavedTabsController::SaveTab(
     title = base::UTF8ToUTF16(url_host.empty() ? "Untitled" : url_host);
   }
   const GURL url = contents->GetVisibleURL();
-  // `before` names a row of the space folder itself; the bridge resolves it
-  // against the model now and refuses an anchor that is gone.
-  if (!bridge->AddRow(space_uuid, space->name, url, title, before,
-                      TangentTabId::GetOrCreate(contents))) {
+  const bool into_subfolder = folder_id && folder_id->is_valid();
+  // `before` names a row of the space folder (or of `folder_id` when saving
+  // directly into a subfolder); create in root then move into the subfolder so
+  // the anchor resolves against the target folder.
+  std::optional<base::Uuid> added = bridge->AddRow(
+      space_uuid, space->name, url, title,
+      into_subfolder ? std::nullopt : before,
+      TangentTabId::GetOrCreate(contents));
+  if (!added) {
     LOG(ERROR) << "Saved row add rejected by authoritative bridge";
     return;
+  }
+  if (into_subfolder) {
+    bridge->MoveRow(space_uuid, *added, folder_id, before);
   }
   view_->SyncTabsToAllWindows();
   view_->SyncSavedTabsToAllWindows();

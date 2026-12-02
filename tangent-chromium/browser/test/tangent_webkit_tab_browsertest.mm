@@ -602,7 +602,7 @@ IN_PROC_BROWSER_TEST_F(TangentWebKitTabTest, NewWindowOpensAsATab) {
       << "the opener stays a WebKit tab";
 }
 
-IN_PROC_BROWSER_TEST_F(TangentWebKitTabTest, UserAgentIsHonest) {
+IN_PROC_BROWSER_TEST_F(TangentWebKitTabTest, UserAgentReportsSafari) {
   content::WebContents* contents = ShowTab(PageUrl());
   ASSERT_NE(contents, nullptr);
   content::WebContents* carrier = EnterWebKit(contents);
@@ -611,9 +611,8 @@ IN_PROC_BROWSER_TEST_F(TangentWebKitTabTest, UserAgentIsHonest) {
 
   const std::string agent = base::UTF16ToUTF8(
       TitleAfter(carrier, "document.title = navigator.userAgent;"));
-  EXPECT_NE(agent.find("Tangent/0.1"), std::string::npos) << agent;
-  EXPECT_EQ(agent.find("Version/"), std::string::npos)
-      << "Safari's version token would claim to be Safari: " << agent;
+  EXPECT_NE(agent.find("Version/"), std::string::npos) << agent;
+  EXPECT_NE(agent.find("Safari/605.1.15"), std::string::npos) << agent;
 }
 
 // What a player asks first. A refusal here means FairPlay cannot work in this

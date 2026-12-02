@@ -35,11 +35,12 @@ class TangentSavedTabsController {
       delete;
   ~TangentSavedTabsController();
 
-  // Saves the target tab as a row of its own space's folder. `before`
-  // (optional) names the space-folder row the new row lands in front of;
-  // nullopt appends.
+  // Saves the target tab as a row of its own space's folder (or inside
+  // `folder_id` when given). `before` (optional) names the sibling row the new
+  // row lands in front of; nullopt appends.
   void SaveTab(workspace::TabTarget target,
-               std::optional<TangentSavedTabBridge::InsertBefore> before);
+               std::optional<TangentSavedTabBridge::InsertBefore> before,
+               std::optional<base::Uuid> folder_id = std::nullopt);
   // Saved-tab load/unload lifecycle. A saved tab is "loaded" when a live
   // WebContents with its durable Tangent TabId exists in the committed space
   // host. Activating focuses-or-loads; unloading closes the WebContents but

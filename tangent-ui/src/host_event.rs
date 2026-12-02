@@ -714,11 +714,13 @@ pub enum HostEvent {
         target: TabTarget,
         before_tab_id: InsertBefore,
     },
-    /// Save the tab as a row of its space's folder, in front of the
-    /// root-level row `before_saved_id` names (`null` = append).
+    /// Save the tab as a row of its space's folder (or inside `folder_id`),
+    /// in front of the sibling row `before_saved_id` names (`null` = append).
     TabSaveRequested {
         target: TabTarget,
         before_saved_id: InsertBefore,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_id: Option<String>,
     },
     TabSelected {
         target: TabTarget,
@@ -977,6 +979,7 @@ mod tests {
             HostEvent::TabSaveRequested {
                 target: tab_target(),
                 before_saved_id: InsertBefore::APPEND,
+                folder_id: None,
             }
             .to_json()
             .unwrap(),

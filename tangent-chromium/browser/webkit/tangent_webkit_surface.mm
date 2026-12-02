@@ -698,6 +698,31 @@ void TangentWebKitSurface::Start(const GURL& url) {
           weak_factory_.GetWeakPtr(), url));
 }
 
+namespace {
+
+// Safari-compatible application token for WKWebView's User-Agent string
+// (e.g. "Version/27.3 Safari/605.1.15"). Without "Version/<v> Safari/605.1.15",
+// Google and other sites serve barebones legacy HTML fallbacks to WKWebView.
+NSString* SafariCompatibleApplicationName() {
+  static NSString* const kAppName = ^{
+    NSString* version = nil;
+    NSDictionary* plist = [NSDictionary
+        dictionaryWithContentsOfFile:
+            @"/Applications/Safari.app/Contents/Info.plist"];
+    id raw = plist[@"CFBundleShortVersionString"];
+    if ([raw isKindOfClass:[NSString class]] && [raw length] > 0) {
+      version = raw;
+    }
+    if (!version) {
+      version = @"18.4";
+    }
+    return [NSString stringWithFormat:@"Version/%@ Safari/605.1.15", version];
+  }();
+  return kAppName;
+}
+
+}  // namespace
+
 void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
   NSObject* store = (__bridge NSObject*)raw_store;
   if (!store) {
@@ -707,8 +732,10 @@ void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
   id<TangentWKConfiguration> configuration =
       [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
   [configuration setWebsiteDataStore:store];
-  // Honest identity: WebKit's own UA plus Tangent. Never another browser's.
-  [configuration setApplicationNameForUserAgent:@"Tangent/0.1"];
+  // Report desktop Safari's application name so WebKit tabs receive modern
+  // Safari web experiences (Google Search, etc.) instead of legacy fallbacks.
+  [configuration
+      setApplicationNameForUserAgent:SafariCompatibleApplicationName()];
   id<TangentWKPreferences> preferences = [configuration preferences];
   if ([preferences respondsToSelector:@selector(setElementFullscreenEnabled:)]) {
     [preferences setElementFullscreenEnabled:YES];
