@@ -1939,7 +1939,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         let reach = if page_droppable { DRAG_LANE_REACH } else { f32::INFINITY };
         catchers.push(el().key("drag-lane").left(SIDEBAR_INSET).top(0.0).width(width - 2.0 * SIDEBAR_INSET).height(1.0).pass_through().decorative().drag_lane::<EntryId>(reach));
         let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
-        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SECTION_GAP - secant_kit::chrome::RAIL_HEIGHT - media);
+        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media);
         let ghost_w = if page_droppable && cx.drag_off_lane() { f32::INFINITY } else { width - 2.0 * SIDEBAR_INSET };
         secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, LIGHTS_HEIGHT, ghost_w, (footer_top - LIGHTS_HEIGHT).max(ROW_HEIGHT)]));
     } else {
@@ -1948,7 +1948,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     let nav = column()
         .width(width)
         .grow()
-        .padding_sides([0.0, 0.0, 0.0, SECTION_GAP])
+        .padding_sides([0.0, 0.0, 0.0, SIDEBAR_INSET])
         .key(SIDEBAR_NAV)
         .role(Role::Navigation)
         .label("Sidebar")
