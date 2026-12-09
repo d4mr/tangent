@@ -138,13 +138,16 @@ fn chip(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         }
     };
     let plate = el()
-        .left(PILL_PAD + if picker.dark { SEG } else { 0.0 })
+        .key("appearance-plate")
+        .left(PILL_PAD)
         .top(PILL_PAD)
         .size(SEG, SEG)
         .radius(SEG / 2.0)
         .fill(paint(picker.chip_ink.alpha(0.16)))
         .border(1.0, paint(picker.chip_ink.alpha(0.16)))
         .border_place(BorderPlace::Inside)
+        .translate(if picker.dark { SEG } else { 0.0 }, 0.0)
+        .animate_look(motion::SNAPPY)
         .pass_through()
         .decorative();
     let segments = row()
