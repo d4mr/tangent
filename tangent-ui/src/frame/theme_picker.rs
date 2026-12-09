@@ -370,17 +370,12 @@ impl FieldBand {
     }
 }
 
-/// How light the disc is drawn for an appearance and current depth (0..=1).
-/// Keeps every hue rich and legible while tracking the active depth so the
-/// color directly under the puck genuinely matches the Space theme it picks.
-fn disc_lightness(appearance: Appearance, depth: f32) -> f32 {
-    let d = depth.clamp(0.0, 1.0);
-    if appearance.is_dark() {
-        0.34 + 0.24 * d
-    } else {
-        // Light depth travels airy (0.93) -> rich (0.72) left to right.
-        0.90 - 0.18 * d
-    }
+/// How light the disc is drawn for an appearance. The disc shows COLOUR (hue
+/// and chroma), not the theme's depth: darkening the wheel toward the seed's
+/// own low lightness turns yellows muddy and the centre gloomy, so the wheel
+/// stays luminous and inviting while the pucks carry the real Space paint.
+fn disc_lightness(appearance: Appearance) -> f32 {
+    if appearance.is_dark() { 0.72 } else { 0.82 }
 }
 
 /// The disc's paint at `rho` of its travel and angle `theta` (radians).
@@ -492,8 +487,7 @@ impl ThemePickerState {
         };
         let active = working.active_pos();
         let depth = FieldBand::for_appearance(space_theme.appearance).radius(active.l);
-        // Quantize to 0.01 so the disc cache stays hot while idle.
-        let disc_l = (disc_lightness(space_theme.appearance, depth) * 100.0).round() / 100.0;
+        let disc_l = disc_lightness(space_theme.appearance);
         let disc = {
             let mut cached = self.chrome_disc.borrow_mut();
             match cached.as_ref() {
